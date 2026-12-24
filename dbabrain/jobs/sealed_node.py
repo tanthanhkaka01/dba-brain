@@ -1,10 +1,10 @@
-"""A sealed worker's daemon: its files open into memory at unlock, and stay sealed on disk (2.0.0, 1.500, S4).
+"""A sealed worker's daemon: its files open into memory at unlock, and stay sealed on disk (2.0.0).
 
-The operator, 2026-12-02: *on the worker the json files, the data, the secrets, even the sql, py,
-metric sql files must all be encrypted*; and *the key in RAM so the worker can run is fine - once
-dbabrain is stopped nothing shows*. A node whose environment names ``DBABRAIN_SEALED_TREE`` keeps its
-files only in the sealed tree (``lib.sealed_tree``) on disk; ``data/``, ``assets/`` and ``runtime/``
-are ``tmpfs`` mounts, empty until the daemon is unlocked. So:
+The rule: *on the worker the json files, the data, the secrets, even the sql, py, metric sql files
+must all be encrypted*; and *the key in RAM so the worker can run is fine - once dbabrain is stopped
+nothing shows*. A node whose environment names ``DBABRAIN_SEALED_TREE`` keeps its files only in the
+sealed tree (``lib.sealed_tree``) on disk; ``data/``, ``assets/`` and ``runtime/`` are ``tmpfs``
+mounts, empty until the daemon is unlocked. So:
 
 1. **Before anything**, :func:`prepare` refuses a clear folder that is not in memory - a clear file
    would land on a disk, the one thing this exists to prevent - and puts the secret store (already
@@ -80,12 +80,12 @@ def _sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _sig(path: Path) -> tuple[int, int, int] | None:
+def _sig(path: Path | str) -> tuple[int, int, int] | None:
     """What says a file changed: inode, mtime in ns, size. Not the mtime alone - it moves in ticks of a few
     milliseconds (ext4, NTFS), and two writes inside one tick look the same; an atomic replace (every
     writer here, and every tree file) always brings a new inode."""
     try:
-        found = path.stat()
+        found = os.stat(path)
     except OSError:
         return None
     return (found.st_ino, found.st_mtime_ns, found.st_size)
@@ -98,14 +98,14 @@ def _mtime(path: Path) -> float:
         return -1.0
 
 
-#: The most a pass seals in place, so the daemon's loop is never held for long: the 93 GB a worker held before
-#: S7 are the migration's (``sealed-file seal-in-place``), not one pass's.
+#: The most a pass seals in place, so the daemon's loop is never held for long: what a node held before
+#: 2.0 (93 GB on one) is the migration's (``sealed-file seal-in-place``), not one pass's.
 IN_PLACE_BUDGET_BYTES = 256 * 1024 * 1024
 
 
 @dataclass
 class InPlaceSealer:
-    """Seals, each pass, what the report writers and the log rotation left clear (plan S7): every file of
+    """Seals, each pass, what the report writers and the log rotation left clear: every file of
     :data:`lib.sealed_tree.IN_PLACE_FOLDERS` and every archived day under ``logs/``, once still for
     :attr:`settle_seconds`. A file known sealed is skipped by its signature - a ``stat`` each, 22,000 pages.
     Sealing needs only the public keys; nothing here can open what it seals."""
@@ -129,10 +129,11 @@ class InPlaceSealer:
         left = 0
         spent = 0
         wall_now = self.wall()
-        for path, relative in T.in_place_files(self.tool_root):
-            signature = _sig(path)
+        for name, relative in T.in_place_names(self.tool_root):
+            signature = _sig(name)
             if signature is None or self.known.get(relative) == signature:
                 continue
+            path = Path(name)
             try:
                 if path.stat().st_mtime > wall_now - self.settle_seconds:
                     continue

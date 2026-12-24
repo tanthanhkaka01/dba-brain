@@ -23,7 +23,7 @@ license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "Trieu Tan Thanh" }]
 keywords = ["dba", "dba-tool", "database", "database-tools", "sqlserver", "sql-server", "oracle", "postgresql", "mysql",
             "monitoring", "backup", "restore", "operations", "mcp", "mcp-server", "ai-agents", "claude"]
-version = "2.7.0"
+version = "2.8.0"
 
 # Measured 2026-08-21, not guessed (D-05):
 #
@@ -239,7 +239,7 @@ namespaces = false
 # added (2026-09-11), so the source tree's tests passed while an installed node's `init` skipped the
 # file in silence - found by building the wheel, which is why the test now derives its list from
 # scaffold.PACKAGED_DEFAULTS instead of naming files by hand.
-"dbabrain.backup_restore" = ["sql/**/*.sql", "**/*.ps1", "**/*.sh", "catalogue/*.json"]
+"dbabrain.backup_restore" = ["catalogue/*.json"]
 "dbabrain.sql_tasks" = ["**/*.sql"]
 
 

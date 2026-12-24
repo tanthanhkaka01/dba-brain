@@ -1,8 +1,7 @@
 """The Telegram support commands: what every part shares - the command record, its error, the dispatch log, and the argument helpers.
 
-Split out of ``telegram/command_processor.py`` on 2026-10-03 (Q11,
-``audits/20261002_audit_typed_requests_and_errors.md`` section 5). ``command_processor`` re-exports every
-name, so no import changes.
+Split out of ``telegram/command_processor.py`` on 2026-10-03; ``command_processor``
+re-exports every name, so no import changes.
 """
 
 from __future__ import annotations

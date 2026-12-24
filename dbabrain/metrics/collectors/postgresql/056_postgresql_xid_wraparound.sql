@@ -6,11 +6,11 @@
 -- cluster stops taking writes. Each database reports two rows, "<datname> :: xid" and
 -- "<datname> :: multixact", so the row names the horizon that is falling behind.
 --
--- **Re-graded 2026-12-11 (audit D1).** It went WARNING at 75 % and CRITICAL at 90 % of
--- autovacuum_freeze_max_age (150 M / 180 M by default) and called that "near emergency shutdown".
--- It is not: the freeze max age (200 M; 400 M for multixacts) is where autovacuum *starts* the
--- anti-wraparound vacuum, the normal course of a busy table, and the refusal point is about
--- 2^31 - 3 M, some ten times further (PostgreSQL docs, *Routine Vacuuming*). Now:
+-- **Re-graded in 2.1.** It went WARNING at 75 % and CRITICAL at 90 % of autovacuum_freeze_max_age
+-- (150 M / 180 M by default) and called that "near emergency shutdown". It is not: the freeze max
+-- age (200 M; 400 M for multixacts) is where autovacuum *starts* the anti-wraparound vacuum, the
+-- normal course of a busy table, and the refusal point is about 2^31
+-- - 3 M, some ten times further (PostgreSQL docs, *Routine Vacuuming*). Now:
 --
 --   WARNING   past warning_pct_of_freeze_max_age (110 %) of the freeze max age: the forced vacuum
 --             has started and has not caught up - autovacuum is behind (Crunchy pgMonitor 110 %).

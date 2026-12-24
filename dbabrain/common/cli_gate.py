@@ -1,8 +1,7 @@
 """The ``common.cli`` gated operations: host facts, services and restarts, the SQL Server patch and instance steps, the emergency actions, ``authorize`` and ``ask``.
 
-Split out of ``common/cli.py`` on 2026-10-03 (Q11,
-``audits/20261002_audit_typed_requests_and_errors.md`` section 5). ``cli`` re-exports every
-name, so no import changes.
+Split out of ``common/cli.py`` on 2026-10-03; ``cli`` re-exports every name, so no
+import changes.
 """
 
 from __future__ import annotations

@@ -81,7 +81,7 @@ def _server_moment(text: str) -> str:
 
     Never with an offset: STOPAT refuses one outright - ``Invalid value specified for STOPAT
     parameter`` (Msg 3217) for every point-in-time restore from the bot, whose moments carry
-    ``+HH:MM`` (the point-in-time drill, 2026-09-25)."""
+    ``+HH:MM`` (the point-in-time drill)."""
     from dbabrain.lib.restore.moment import MomentError, parse_moment
 
     try:
@@ -150,7 +150,7 @@ def _full_relocated(*, database: str, path: str, data_dir: str, log_dir: str, re
                     replace: bool, stats: int) -> str:
     """A full restored onto ANOTHER server: every file the backup names moved to the target's folders.
 
-    0.39.0 (1.354). A restore from the repository puts a Windows server's backup onto a Linux SQL
+    0.39.0. A restore from the repository puts a Windows server's backup onto a Linux SQL
     Server, and a RESTORE that keeps the source's paths (``D:\\SQLDATA\\APP.mdf``) fails there. Where
     the files go is read on the target, not stated by a caller who cannot know it: every row of
     ``RESTORE FILELISTONLY`` (not only the first data and log file, as ``move_files`` takes - a
@@ -229,14 +229,13 @@ def existing_guard(database: str) -> str:
 
     ``REPLACE`` overwrites whatever holds that name, and the full template first sets it
     ``SINGLE_USER WITH ROLLBACK IMMEDIATE`` - an ONLINE database on the wrong target lost its users'
-    work and then its data, and nothing asked (owner decision G2.10, 2026-10-01). That guard stopped
-    for an ONLINE database only: one OFFLINE, a log-shipping standby left RESTORING, or the half of
-    an unfinished restore was replaced without a word. The operator, 2026-11-13 (translated):
-    *overwriting a DB must be set explicitly, off by default* - so without ``overwrite_existing:
-    true`` a restore lands on a name the target does not hold, **in any state**, or it stops here
-    and names the state it found. A repeated drill, whose point is to replace its own last restore,
-    states ``overwrite_existing: true``. ``RAISERROR`` + ``RETURN`` rather than ``THROW``: the guard
-    runs on 2008 R2 too.
+    work and then its data, and nothing asked. That guard stopped for an ONLINE database only: one
+    OFFLINE, a log-shipping standby left RESTORING, or the half of an unfinished restore was
+    replaced without a word. The rule: *overwriting a DB must be set explicitly, off by default* -
+    so without ``overwrite_existing: true`` a restore lands on a name the target does not hold, **in
+    any state**, or it stops here and names the state it found. A repeated drill, whose point is to
+    replace its own last restore, states ``overwrite_existing: true``. ``RAISERROR`` + ``RETURN``
+    rather than ``THROW``: the guard runs on 2008 R2 too.
     """
     literal = str(database).replace("'", "''")
     # The one %s is RAISERROR's own - the state found; any other % in the name is doubled for it.
@@ -312,7 +311,7 @@ def build_statements(level: str, request: dict[str, Any], paths: list[str]) -> l
         raise RestoreStepError('move_files needs both "data" and "log": the two paths on the target.')
 
     # Whether this restore may replace a database the target holds - the entry's word, true or
-    # nothing (0.39.0, 1.362). Without it: the guard below, and no REPLACE in the statement either,
+    # nothing (0.39.0). Without it: the guard below, and no REPLACE in the statement either,
     # so SQL Server itself refuses a name that came into being between the guard and the RESTORE.
     overwrite = request.get("overwrite_existing") is True
     replace = bool(request.get("replace", True)) and (overwrite or level != FULL)
@@ -340,7 +339,7 @@ def _relocate(value: Any) -> dict[str, str] | None:
     """``relocate``: absent - not asked; an object - ``data_dir`` and ``log_dir``, either absent or
     empty for the target's own default (``{}``: both). An object, never ``true``: the request is held to
     its reference before it reaches here, and a boolean there was refused by it (the first restore from
-    the repository, 2026-11-13)."""
+    the repository)."""
     if value is None:
         return None
     if isinstance(value, dict) and set(value) <= {"data_dir", "log_dir"}:

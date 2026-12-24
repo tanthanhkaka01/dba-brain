@@ -1,4 +1,4 @@
-"""``table-info``, ``object-source``, ``db-activity``, ``query-plan`` - plumbing only (1.1.0, 1.421).
+"""``table-info``, ``object-source``, ``db-activity``, ``query-plan`` - plumbing only (1.1.0).
 
 :mod:`dbabrain.common.db_inspect` does the work; this reads the request, runs it and answers in the
 envelope of :mod:`dbabrain.lib.response`.

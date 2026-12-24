@@ -3,7 +3,7 @@
 "There is a backup" and "we can restore" are different claims, and only one of them can be tested.
 :mod:`dbabrain.backup_restore` runs the drills and the backup catalog records every one (``restore_runs``, and each file
 a run used). This module reads that record and judges it; it runs no drill, and every reader - the backup page, the
-restore page, the SLA, ``db.cli restore-drill-status`` - prints what it answers (2.7.0.44).
+restore page, the SLA, ``db.cli restore-drill-status`` - prints what it answers.
 
 Until then there were three rules. On 2026-12-22 the SLA held 53 databases to 168 hours or their server's tier, the
 restore page said *no drill states a tier yet, so none is held to a deadline*, and the backup page asked only that a
@@ -28,7 +28,7 @@ not judged, and said so.
 * ``failing`` - a drill failed after the last success. A newer failure outranks an older success: that is precisely the
   case where somebody assumes they are protected;
 * ``never_restored`` - drills ran and none ever succeeded. The backup page called this *not drilled yet* of the store's own
-  backup, which had been tried nine times (2.7.0.45);
+  backup, which had been tried nine times;
 * ``never_drilled`` - nobody has tried: ``never_drilled_status`` of the policy file;
 * ``not_required`` - the policy retires it (``"required": false``); ``not_judged`` - no deadline is stated for its server.
 """

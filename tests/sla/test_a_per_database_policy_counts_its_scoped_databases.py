@@ -26,7 +26,7 @@ from conftest import present_copies
 ROOT = Path(__file__).resolve().parents[2]
 WINDOW = ("2026-12-09T09:24:00Z", "2026-12-10T09:24:00Z")
 TARGET = "SRV-1/sqlserver/SALES"
-USER_DATABASES = ("ACME_Prod", "ACME_STG", "SALES_BK", "SALES_Prod", "VRS_Prod")
+USER_DATABASES = ("ACME_Prod", "ACME_STG", "SALES_BK", "SALES_Prod", "SHOP_Prod")
 
 
 def _row(item, status):

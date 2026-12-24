@@ -207,7 +207,7 @@ def switch_backend(raw: dict[str, Any], backend: str, *,
 
     ``postgres`` re-points the postgresql block at a different host, database or **schema** in the
     same call. Until 2026-09-14 the backend flag was all this could set, so moving a node onto a
-    named store — a soak node onto its own schema on the shared server, say — was still the hand
+    named store — a test node onto its own schema on the shared server, say — was still the hand
     edit this function was written to remove, and one with a trap in it: see
     :func:`_repoint_postgres`.
     """

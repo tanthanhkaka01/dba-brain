@@ -30,7 +30,7 @@ every database OK, ``15/15 DB within policy`` printed over a 168-day-old LOG bac
 ``eligible`` still counting what evidence was found, so the page reports a blind spot instead of a
 pass.
 
-**Three things a red must be told from (2.7.0.39).** On 2026-12-22 a server whose log backups ran every 15
+**Three things a red must be told from.** On 2026-12-22 a server whose log backups ran every 15
 minutes and were all verified on the repository was CRITICAL on its card, for none of these reasons:
 
 * *Where the copy is.* A database dbabrain backs up is answered by its catalog, in the metric's own row
@@ -169,7 +169,7 @@ def rule_of_row(judged: dict | None, code: object, item: object) -> dict | None:
     is): ``BACKUP_AGE`` is the newest full or
     differential, ``BACKUP_LAST_RESULT``'s item names the database and the type. The collector grades an age by its own
     hours and knows no policy: at 25 hours it said WARNING under a policy that warns at 30, and it held a database
-    red that ``exclude_databases`` names - beside a Backup tile that had judged both (2.7.0.51). One document judges
+    red that ``exclude_databases`` names - beside a Backup tile that had judged both. One document judges
     a backup's age, on the tile, on the card and in the verdict. No policy, or a reading that failed: the row's own."""
     code = str(code or "").upper()
     if code not in (*BACKUP_LAST_RESULT_CODES, "BACKUP_AGE") or not ((judged or {}).get("summary") or {}).get("configured"):
@@ -246,7 +246,7 @@ def by_reason(named: list[tuple[str, str]], *, most: int | None = None) -> list[
 def why_no_log(policy: dict | None, *, server_id: str, records: list[dict]) -> str:
     """Why no log backup is asked of a server's judged databases, in the policy's own words: an override with its note, or
     the databases' recovery model. The card told its reader to confirm a SIMPLE recovery model on a server whose log
-    backups an override had switched off, with the reason written in it (2.7.0.54, I-10)."""
+    backups an override had switched off, with the reason written in it."""
     said: dict[str, list[str]] = {}
     for record in records:
         if record["status"] == NOT_REQUIRED or (record["types"].get("LOG") or {}).get("required") is not False:
@@ -260,7 +260,7 @@ def why_no_log(policy: dict | None, *, server_id: str, records: list[dict]) -> s
 
 def missing_said(records: list[dict], *, most: int | None = None) -> list[str]:
     """What a server's judged databases lack, by name: the ones nobody backs up first, then the ones outside the policy
-    with the policy's own reason. The backup page and the fleet page's card print these lines (2.7.0.42)."""
+    with the policy's own reason. The backup page and the fleet page's card print these lines."""
     asked = [record for record in records if record["status"] != NOT_REQUIRED]
     nobody = [record for record in asked if taken_by(record) == BY_NOBODY]
     outside = [record for record in asked if record not in nobody and record["status"] in ("CRITICAL", "WARNING")]
@@ -274,9 +274,9 @@ def policy_is_configured(policy: dict | None) -> bool:
 
     An absent ``data/backup_policy.json`` loads as ``{}``; every type then evaluates to
     ``NOT_REQUIRED``, every database's worst state is ``OK``, and the summary reads
-    ``15/15 DB within policy`` on a server whose newest LOG backup is 168 days old. Measured on
-    2026-09-14 across two nodes holding *identical* backup evidence: the one with the policy file
-    reported nine servers in violation, the one without reported the whole estate compliant.
+    ``15/15 DB within policy`` on a server whose newest LOG backup is 168 days old. Measured
+    across two nodes holding *identical* backup evidence: the one with the policy file reported
+    nine servers in violation, the one without reported the whole estate compliant.
 
     So the question is asked here, before any database is judged, rather than inferred afterwards
     from "nothing came out required" - which is also what a deliberately permissive policy looks
@@ -345,7 +345,7 @@ def _minutes_since_collected(collected_at, as_of_utc: datetime.datetime | None) 
 
     ``metric_value`` is the engine's age at collection. Read at a later moment it has to grow by the
     time since: a LOG 1 h old in a row collected 20 h ago is 21 h old now, and the SLA called it
-    within policy (audit 2026-11-05, D1). ``collected_at`` is UTC, as metric_results stores it.
+    within policy. ``collected_at`` is UTC, as metric_results stores it.
     """
     if as_of_utc is None or not collected_at:
         return 0.0
@@ -918,7 +918,7 @@ def coverage_text(summary: dict) -> str:
 
 
 def rpo_limits(policy: dict, *, server_id: str, database: str, has_log: bool) -> tuple[float | None, float | None]:
-    """``(warn_hours, critical_hours)`` a restore point's age is held to on the restore page (2.1, 1.568): a
+    """``(warn_hours, critical_hours)`` a restore point's age is held to on the restore page (2.1): a
     unit with log backups (SQL Server's log, PostgreSQL's WAL, Oracle's archivelogs) to the LOG rule - its
     recovery point moves with every log - and one without to the data backup rule, the newest full or diff.
     The same rules as the fleet page's, read from ``backup_policy.json``; ``None`` where the policy states none, or

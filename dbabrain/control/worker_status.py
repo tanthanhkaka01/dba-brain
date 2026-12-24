@@ -103,7 +103,7 @@ def run_worker_status(*, host: str, user: str, password: str | None, port: int =
             client, f"docker exec {shlex.quote(container)} python -c 'import dbabrain;print(dbabrain.__version__)' 2>&1")
         print(f"version:   {ver.strip()}")
 
-        # Said before anything that needs the store: a locked daemon (1.409) runs nothing, and
+        # Said before anything that needs the store: a locked daemon runs nothing, and
         # cannot say so on Telegram - the token is in the store it cannot open.
         lock = worker_unlock.read_state(client, container)
         print(f"lock:      {worker_unlock.describe(lock)}")
@@ -124,7 +124,7 @@ def run_worker_status(*, host: str, user: str, password: str | None, port: int =
         # A PostgreSQL store needs its password decrypted, so the in-container status call needs the
         # passphrase. It used to go as `--key_base64 <value>` on `docker exec`'s argv - the host's
         # process table, which every login reads - and the container's configuration no longer holds
-        # it (1.409): it goes on stdin, into that one command's environment.
+        # it: it goes on stdin, into that one command's environment.
         secret_key = (base64.b64decode(key_base64).decode("utf-8") if key_base64 else key) or ""
         # The shared db layer's report (1.0.0) - not the jobs app's CLI, which control may not start (R42).
         command = ["python", "-m", "dbabrain.db.cli", "node-status", *flags]
@@ -171,10 +171,10 @@ def run_worker_status(*, host: str, user: str, password: str | None, port: int =
         client.close()
 
 
-#: What has to stay closed on the worker once 1.0.0's plan is in (audits/20261120_plan_worker_secret_exposure.md,
-#: S6): each check prints `name|ok|detail` or `name|BAD|detail`, names and modes only - never a value.
-#: The passphrase is looked for by its NAME in the container's configuration (F1/F2), the keys by mode
-#: (F4) and by whether they open with no passphrase (1.410), what deploys leave behind by its folders.
+#: What has to stay closed on the worker since 1.0.0: each check prints `name|ok|detail` or `name|BAD|detail`,
+#: names and modes only - never a value. The passphrase is looked for by its NAME in the container's
+#: configuration, the keys by mode and by whether they open with no passphrase, what deploys leave behind by
+#: its folders.
 _HYGIENE_CHECKS = r"""
 r={root}; c={container}; me=$(id -un)
 names=$(docker inspect -f '{{{{range .Config.Env}}}}{{{{println .}}}}{{{{end}}}}' "$c" 2>/dev/null | cut -d= -f1)
@@ -194,7 +194,7 @@ if [ -e "$r/sealed/sealed_tree.json" ]; then
     [ "$left" = 0 ] && echo "clear tree kept by seal-worker|ok|none" || echo "clear tree kept by seal-worker|BAD|$left under $r/archive (delete it)"
   fi
   echo "key files wider than 600|ok|sealed in the tree, clear only in the container's memory"
-  # Report pages, the SLA months and archived logs are sealed where they are by the daemon's pass (plans S7, S9):
+  # Report pages, the SLA months and archived logs are sealed where they are by the daemon's pass:
   # a clear one older than a minute is one the pass has not reached - a backlog, or a daemon that is not sealing.
   for x in runtime/reports runtime/sla logs; do
     if [ "$x" = logs ]; then set -- -maxdepth 1 -regex '.*/[^/]*_[0-9]\{{8\}}\(\.[A-Za-z0-9]*\)\?'; else set --; fi
@@ -206,7 +206,7 @@ if [ -e "$r/sealed/sealed_tree.json" ]; then
       echo "$x in memory|ok|tmpfs"
     else echo "$x in memory|BAD|not a tmpfs: it lands on the host's disk (deploy-code adds it)"; fi
   done
-  # What Docker keeps of the container's output is clear: capped, it is the last hours only (plan S9).
+  # What Docker keeps of the container's output is clear: capped, it is the last hours only.
   if docker inspect -f '{{{{json .HostConfig.LogConfig}}}}' "$c" 2>/dev/null | grep -q '"max-size"'; then
     echo "container output kept by Docker|ok|capped ($(docker inspect -f '{{{{index .HostConfig.LogConfig.Config "max-size"}}}}' "$c"))"
   else echo "container output kept by Docker|BAD|uncapped: every day's lines in clear under /var/lib/docker (deploy-code caps it)"; fi

@@ -1,8 +1,7 @@
 """The Telegram support commands: a command run in the background - started, watched, and judged complete from what it left behind.
 
-Split out of ``telegram/command_processor.py`` on 2026-10-03 (Q11,
-``audits/20261002_audit_typed_requests_and_errors.md`` section 5). ``command_processor`` re-exports every
-name, so no import changes.
+Split out of ``telegram/command_processor.py`` on 2026-10-03; ``command_processor``
+re-exports every name, so no import changes.
 """
 
 from __future__ import annotations
@@ -166,7 +165,7 @@ def execute_cli_background_command(
             popen_kwargs["stdin"] = subprocess.PIPE
         popen = subprocess.Popen(launch_argv, **popen_kwargs)  # noqa: S603
         # Read at once, while the process is certainly ours: the poller compares it before it
-        # trusts or kills this PID (review 0.25.0, B1.6).
+        # trusts or kills this PID.
         started_marker = process_start_marker(popen.pid)
         popen_kwargs["stdout"].close()
         popen_kwargs["stderr"].close()
@@ -395,10 +394,10 @@ def _is_our_process(pid: int, recorded: object) -> bool:
 def _stop_task_tree(pid: int, recorded: object = None) -> None:
     """Stop a background task: the wrapper AND the command it runs.
 
-    The wrapper (`detached_exit`) runs the real command as its child and waits for it. Killing the
-    wrapper's PID alone left the command running while the chat was told it had timed out (review
-    0.25.0, B1.6). The wrapper is started in a session (POSIX) or a process group (Windows) of its
-    own, so the whole tree can be stopped and nothing outside it is touched.
+    The wrapper (`detached_exit`) runs the real command as its child and waits for it. Killing
+    the wrapper's PID alone left the command running while the chat was told it had timed out.
+    The wrapper is started in a session (POSIX) or a process group (Windows) of its own, so the
+    whole tree can be stopped and nothing outside it is touched.
 
     A row from before the start time was recorded has no marker, so its tree cannot be told from
     a stranger's: it gets what it always got, the wrapper's PID alone.
@@ -424,7 +423,7 @@ def check_cli_background_tasks(*, sqlite_path: str | Path) -> dict[str, int]:
         values = dict(task_data.get("values") or {})
         created_at_str = str(task["created_at"] or "")
 
-        # Three questions before the PID is believed (review 0.25.0, B1.6). Has the wrapper written
+        # Three questions before the PID is believed. Has the wrapper written
         # its exit code? Then it is finished, whatever holds the PID now - the file is written
         # last. Is the process holding the PID the one that was started? A PID is reused once its
         # process ends, and the poller used to wait out the timeout on a stranger and then kill it.

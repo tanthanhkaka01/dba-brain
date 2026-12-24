@@ -1,10 +1,9 @@
-"""The step lists of every backup and restore, as rows of the backup catalog (2.5.0, item 2.2.0.5).
+"""The step lists of every backup and restore, as rows of the backup catalog (2.5.0).
 
-The operator, 2026-12-17: *each backup and each restore has its list of steps, kept in the DB - backup full is one,
-backup diff another, backup log another; restore mssql is one, oracle another*. Before, the steps were written in
-the code, in five places that each said them their own way, and restore run 21724's step 1 promised *5 RMAN_L0,
-6 RMAN_L1, 7 ARCHIVELOG* for one RMAN DUPLICATE that applies all three in step 5. The plan is
-``audits/20261217_plan_backup_restore_steps_in_the_store.md``.
+The rule: *each backup and each restore has its list of steps, kept in the DB - backup full is one, backup diff
+another, backup log another; restore mssql is one, oracle another*. Before, the steps were written in the code, in
+five places that each said them their own way, and one restore's step 1 promised *5 RMAN_L0, 6 RMAN_L1, 7
+ARCHIVELOG* for one RMAN DUPLICATE that applies all three in step 5.
 
 Six tables (catalog schema 23, :mod:`dbabrain.db.backup_catalog`):
 
@@ -15,16 +14,15 @@ Six tables (catalog schema 23, :mod:`dbabrain.db.backup_catalog`):
 * ``flow_kind_match``  the fields an entry must hold, every one, to be of a kind.
 * ``flow_kind_steps``  a kind's list: each step at its number, from 0 (the plan).
 * ``run_steps``        one row per step of one run, copied from its kind's list when the run starts - a later
-  edit never changes a run already going (the operator: *it runs the plan it had when it started*).
+  edit never changes a run already going (*it runs the plan it had when it started*).
 * ``flow_seed_loads``  each revision of the packaged seed the start wrote, with every row it replaced.
 
 **Where the first rows come from.** A store is not empty on its first day: the lists ship as
 ``catalogue/flow_steps_seed.json``, held by its model (``flow_steps_seed`` in the reference), and the start
 writes a revision the store does not hold yet (:func:`hold_seed`). Between versions the store is the authority;
 ``db.cli flow-steps`` edits it, each change a new revision with the old row soft-deleted - never a ``DELETE``
-and never by hand in SQL. **A new version's list is followed** (the operator, 2026-12-17): a seed revision the
-store has not had is written over the kinds it names, and an operator's edit it replaces is named in its
-``flow_seed_loads`` row.
+and never by hand in SQL. **A new version's list is followed**: a seed revision the store has not had is
+written over the kinds it names, and an operator's edit it replaces is named in its ``flow_seed_loads`` row.
 
 What a value may be - a step's function, its recoverability, a run step's state - is the reference's
 (``flow_step``, ``flow_kind``, ``run_step``), read from the generated models: never a list written here.
@@ -324,7 +322,7 @@ def set_run_step(conn: Any, run_step_id: int, *, state: str, now: str, result: A
 
 
 #: A failed row nothing later mends: a backup that wrote nothing usable, or a restore whose file is not what its catalog
-#: says or gives a database the check finds corrupt - the same files give the same result (the plan's section 5).
+#: says or gives a database the check finds corrupt - the same files give the same result.
 NOT_RECOVERABLE = "no"
 #: The declared answer of a step that ran - a backup's and a restore's alike, its row's ``result_json``.
 RUN_STEP_ANSWER = "output_run_step"
@@ -349,8 +347,8 @@ def run_steps_of(conn: Any, *, restore_run_id: int | None = None,
 
 def close_running_backup_steps(conn: Any, *, backup_id: str, error_text: str, now: str) -> list[int]:
     """The steps a backup entry's runs left ``running`` when no process of the entry is running - its backup jobs
-    and its offload all ended: each ``failed`` with why, never left running for ever (2.5.0, 2.2.0.5 S5, the plan's
-    UC-239-TC19). The backup runs whose steps it closed."""
+    and its offload all ended: each ``failed`` with why, never left running for ever.
+    The backup runs whose steps it closed."""
     rows = conn.execute(
         "SELECT rs.run_step_id, rs.backup_run_id FROM run_steps rs JOIN backup_runs br "
         "ON br.backup_run_id = rs.backup_run_id WHERE br.backup_id = ? AND rs.state = 'running'",
@@ -370,7 +368,7 @@ def close_running_steps(conn: Any, *, restore_run_id: int, error_text: str, now:
     return max(int(getattr(cursor, "rowcount", 0) or 0), 0)
 
 
-#: The run step states a later run closes an earlier run's open rows with (2.5.0, 2.2.0.5 S4): ``recovered`` by the
+#: The run step states a later run closes an earlier run's open rows with: ``recovered`` by the
 #: run that carried it on, ``abandoned`` with why where it is not carried on.
 CLOSING_STATES = ("recovered", "abandoned")
 #: The states of a row an earlier run left open - not done, not switched off.
@@ -379,8 +377,8 @@ OPEN_STATES = ("failed", "running", "planned")
 
 def prior_restore_runs(conn: Any, *, restore_id: str, kind_code: str, before: int) -> list[dict[str, Any]]:
     """The earlier runs of ``restore_id`` that hold ``run_steps`` of ``kind_code``, newest first - what a rerun reads
-    to carry one on (section 5.1). ``before``: the run asking, left out. A run from before 2.5.0 holds no steps and is
-    not among them: there is nothing to read, and nothing is invented for it."""
+    to carry one on. ``before``: the run asking, left out. A run from before 2.5.0 holds no steps and is not among
+    them: there is nothing to read, and nothing is invented for it."""
     sql = ("SELECT r.restore_run_id, r.phase, r.error_text FROM restore_runs r WHERE r.restore_id = ? AND EXISTS "
            "(SELECT 1 FROM run_steps s WHERE s.restore_run_id = r.restore_run_id AND s.kind_code = ?)")
     sql += " AND r.restore_run_id < ?"
@@ -393,7 +391,7 @@ def prior_restore_runs(conn: Any, *, restore_id: str, kind_code: str, before: in
 def open_restore_runs_before(conn: Any, *, restore_id: str, before: int, actions: tuple[str, ...]
                              ) -> list[dict[str, Any]]:
     """The runs of ``restore_id`` of ``actions`` opened before ``before`` and not ended - a run still going, or one
-    whose process ended and the sweep has not closed (1.506)."""
+    whose process ended and the sweep has not closed."""
     marks = ", ".join("?" for _ in actions)
     rows = conn.execute(f"SELECT restore_run_id, phase FROM restore_runs WHERE restore_id = ? AND action IN ({marks}) "
                         "AND ended_at IS NULL AND restore_run_id < ? ORDER BY restore_run_id",

@@ -1,8 +1,7 @@
 """The Telegram support commands: the conversation - the prompts a command asks, the answers it takes, and the workflow state between them.
 
-Split out of ``telegram/command_processor.py`` on 2026-10-03 (Q11,
-``audits/20261002_audit_typed_requests_and_errors.md`` section 5). ``command_processor`` re-exports every
-name, so no import changes.
+Split out of ``telegram/command_processor.py`` on 2026-10-03; ``command_processor``
+re-exports every name, so no import changes.
 """
 
 from __future__ import annotations
@@ -397,15 +396,41 @@ def workflow_history(state_data: dict[str, Any]) -> list[int]:
     return history
 
 
-def forget_secret_answer(store: Any, message: Any, *, delete_message: Any = None) -> None:
-    """Redact a secret answer where it is stored, and delete it from the chat. Never raises.
+def secret_positions(command: SupportCommand) -> list[int]:
+    """The positions of this command's answers that are secrets, for its run's state to carry."""
+    return ws.secret_positions(list((command.action_config or {}).get("parameters") or []))
+
+
+def masked_command_line(command: SupportCommand, args: list[str]) -> tuple[str, list[str]]:
+    """``(line, secrets)``: a command sent in one message, its secret answers masked, and what they were.
+
+    A word that switches a flag on may stand anywhere and shifts the answers after it, so the secrets are read at
+    their positions without those words and masked wherever they stand. In a command that asks for a secret an answer
+    in a place this run does not read counts as one too: a password typed one place too early lands there."""
+    from dbabrain.telegram.command_cli import _extract_flag_words
+
+    parameters = list((command.action_config or {}).get("parameters") or [])
+    answers, _flags = _extract_flag_words(parameters=parameters, args=list(args))
+    secret = set(ws.secret_positions(parameters))
+    if secret:
+        given = ws.answers_by_name(parameters, answers)
+        secret |= {int(step.get("position", 1)) for step in parameters if not ws.ask_when_holds(step, given)}
+    secrets = {str(answers[position - 1]) for position in secret if len(answers) >= position}
+    secrets = {value for value in secrets if value.strip() not in ("", ws.DEFAULT_SKIP_VALUE)}
+    line = render_command_line(command.command_text, [ws.SECRET_MASK if str(arg) in secrets else str(arg) for arg in args])
+    return line, sorted(secrets)
+
+
+def forget_secret_answer(store: Any, message: Any, *, delete_message: Any = None, kept: str = ws.SECRET_MASK) -> None:
+    """Redact a secret answer where it is stored, and delete it from the chat. Never raises. ``kept``: what the stored
+    message says instead - the masked line of a command that held the answer.
 
     Deleting can fail - a bot that is not an admin of a group may not delete others' messages, and
     a message older than 48 hours cannot be deleted - so the stored copies are redacted first and
     a failed delete is only logged.
     """
     try:
-        store.redact_telegram_message(telegram_message_id=int(message["telegram_message_id"]))
+        store.redact_telegram_message(telegram_message_id=int(message["telegram_message_id"]), replacement=kept)
     except Exception as exc:  # noqa: BLE001 - the answer itself must still be processed.
         print(f"telegram: could not redact a secret answer in the store: {exc}", file=sys.stderr)
     if delete_message is None or message["message_id"] is None:
@@ -618,6 +643,7 @@ def queue_missing_parameter_prompt(
             "parameter_name": missing_parameter.get("name"),
             "parameter_position": int(missing_parameter.get("position", 1)),
             "history": history,
+            "secret_positions": secret_positions(command),
         },
     )
     process_note = f"Command matched: {command.command_text}; waiting_state={state_id}; queued_prompt={queued_reply_id}"
@@ -687,6 +713,7 @@ def _chain_next_conversation_parameter(
             "parameter_name": next_missing.get("name"),
             "parameter_position": int(next_missing.get("position", 1)),
             "history": history,
+            "secret_positions": secret_positions(command),
         },
     )
 
@@ -787,7 +814,7 @@ def apply_conversation_control(
     # Nothing left to ask: the caller runs the command, exactly as it does after the last answer.
     # This re-chained the same step "so the next cycle would execute" - which queued the step's
     # question again and waited for a reply to it: /spbot_backup <id> asked for its level a second
-    # time after Skip, for ever (1.87, the 0.26 soak node's bot, 2026-10-02).
+    # time after Skip, for ever.
     return SKIPPED_LAST_STEP
 
 

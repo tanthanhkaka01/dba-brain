@@ -11,7 +11,7 @@ third route for a SQL Server restore and went (rules R43), and the spec with it.
 from __future__ import annotations
 
 from dbabrain.lib import errors
-from dbabrain.lib import backup_scope
+from dbabrain.lib import backup_scope, cmd_access
 from pathlib import Path
 from typing import Any
 
@@ -23,18 +23,18 @@ class SpecBuildError(errors.ConfigError):
     """The entry cannot be turned into a complete request: a secret or a script it names is missing."""
 
 
-#: The SQL Server folders a backup writes, each pruned by its own window (1.228).
+#: The SQL Server folders a backup writes, each pruned by its own window.
 SQLSERVER_RETENTION_TYPES = ("FULL", "DIFF", "LOG")
-#: PostgreSQL's two (1.229): the base chains (an INCR_BASE goes with its chain, so FULL_BASE's window
-#: is the chain's) and the WAL archive.
+#: PostgreSQL's two: the base chains (an INCR_BASE goes with its chain, so FULL_BASE's window is the
+#: chain's) and the WAL archive.
 POSTGRESQL_RETENTION_TYPES = ("FULL_BASE", "WAL")
-#: Oracle's (1.230): the level 0 sets RMAN's recovery window (a level 1 goes with its chain), the
+#: Oracle's: the level 0 sets RMAN's recovery window (a level 1 goes with its chain), the
 #: archived logs on disk, and the controlfile and spfile backups.
 ORACLE_RETENTION_TYPES = ("RMAN_L0", "ARCHIVELOG", "CONTROLFILE", "SPFILE")
 RETENTION_TYPES_BY_ENGINE = {"sqlserver": SQLSERVER_RETENTION_TYPES, "mssql": SQLSERVER_RETENTION_TYPES,
                              "postgresql": POSTGRESQL_RETENTION_TYPES, "postgres": POSTGRESQL_RETENTION_TYPES,
                              "oracle": ORACLE_RETENTION_TYPES}
-#: An Oracle export (2.88.28): one type, its dump.
+#: An Oracle export: one type, its dump.
 ORACLE_EXPORT_RETENTION_TYPES = {"exp": ("EXP_DUMP",), "expdp": ("EXPDP_DUMP",)}
 
 
@@ -53,9 +53,9 @@ NO_KEEP = {"RMAN_L0", "ARCHIVELOG"}
 
 def _retention_per_type_env(job: Any) -> dict[str, str]:
     """``RETENTION_<TYPE>_SECONDS`` for a job whose retention names types (0.35.0): each type cut
-    by its own window - seconds, or ``keep``. SQL Server's FULL / DIFF / LOG folders (1.228) instead
-    of one window over all three, where the job with the shortest decided for its siblings' files
-    too; PostgreSQL's base chains and WAL archive (1.229). The one-window form sends nothing new;
+    by its own window - seconds, or ``keep``. SQL Server's FULL / DIFF / LOG folders instead of one
+    window over all three, where the job with the shortest decided for its siblings' files too;
+    PostgreSQL's base chains and WAL archive. The one-window form sends nothing new;
     ``RETENTION_DAYS`` stays the longest, so a script from before reads what it always did and
     removes nothing early."""
     retention = getattr(job, "retention", None)
@@ -134,8 +134,8 @@ def backup_request_from_job(
     if getattr(job, "retention_seconds", None) is not None:
         env["RETENTION_SECONDS"] = str(job.retention_seconds)
     env.update(_retention_per_type_env(job))
-    # The age window cuts only what never goes to the repository (0.39.0, 1.373): an entry whose files
-    # the repository copy releases states the moment they start going there, or keep.
+    # The age window cuts only what never goes to the repository (0.39.0): an entry whose files the
+    # repository copy releases states the moment they start going there, or keep.
     cut_before = _source_age_cut_before(job)
     if cut_before is not None:
         env["RETENTION_ONLY_BEFORE"] = str(cut_before)
@@ -163,18 +163,18 @@ def backup_request_from_job(
         # The job's own window, as stated: 0 is no limit (0.39.0). It was `or 3600`, so a stated 0 ran
         # under an hour nobody wrote; an unstated one is refused with the job before it gets here.
         "timeout": _stated_timeout(job),
-        # How long the new files' hashing may take (1.518 phase 4): the entry's, never the command's own.
+        # How long the new files' hashing may take: the entry's, never the command's own.
         "hash_timeout_seconds": int(job.hash_timeout_seconds),
         "dry_run": dry_run,
     }
 
 
 def _oracle_home_env(job: Any, target: Any, env: dict[str, str]) -> dict[str, str]:
-    """``ORACLE_HOME`` for an RMAN backup of Oracle on a Linux host itself (2.2, 1.606): the instance's ``oracle_home``
-    (rules R59), which the scripts export after the login profile, with its ``bin`` first on ``PATH`` - as they
-    export the SID. A host may hold two homes, and the profile is not the instance's word. In a container, or on
-    Windows (the 8i export states its own home), nothing is added. A job whose env names another home is refused:
-    the home is the instance's, stated once."""
+    """``ORACLE_HOME`` for an RMAN backup of Oracle on a Linux host itself (2.2): the instance's ``oracle_home`` (rules
+    R59), which the scripts export after the login profile, with its ``bin`` first on ``PATH`` - as they export the
+    SID. A host may hold two homes, and the profile is not the instance's word. In a container, or on Windows (the 8i
+    export states its own home), nothing is added. A job whose env names another home is refused: the home is the
+    instance's, stated once."""
     if str(getattr(job, "db_type", "") or "").lower() != "oracle" or getattr(target, "container_name", "") \
             or str(getattr(target, "platform", "") or "linux").lower() == "windows":
         return {}
@@ -191,7 +191,7 @@ def _oracle_home_env(job: Any, target: Any, env: dict[str, str]) -> dict[str, st
 
 
 def _refuse_a_script_the_host_cannot_run(job: Any, target: Any, script_path: Path) -> None:
-    """Refuse, before anything is shipped, a script the host's stated shell cannot run (ORD 518).
+    """Refuse, before anything is shipped, a script the host's stated shell cannot run.
 
     A Windows Server 2012 host runs PowerShell 3.0; the script used a 5.0 cmdlet and died 0.7 s into its
     first FULL, at night, with a message about `&`. Stated in ``cmd_access.shell_version``, the same
@@ -212,6 +212,14 @@ def _stated_timeout(job: Any) -> int:
         raise SpecBuildError(f"{job.label}: time_window.timeout is not stated - the seconds its backup may run, "
                              "or 0 for no limit. State it, or run upgrade-config.")
     return int(timeout)
+
+
+def winrm_fields(target: Any) -> dict[str, Any]:
+    """What a WinRM session to ``target`` is opened with beside its login, as its instance states it - nothing for a
+    host reached any other way."""
+    if str(getattr(target, "access", "") or "").strip().lower() != "winrm":
+        return {}
+    return cmd_access.winrm_fields({name: getattr(target, name, None) for name in cmd_access.WINRM_FIELDS})
 
 
 def host_block(target: Any, *, secrets: dict[str, str], data_dir: str | Path | None = None) -> dict:
@@ -235,6 +243,7 @@ def host_block(target: Any, *, secrets: dict[str, str], data_dir: str | Path | N
         # SQL Server may answer on SSH or on WinRM, and hostcmd dispatches on this.
         "access": str(getattr(target, "access", "") or "ssh").strip().lower(),
         "ssl": bool(getattr(target, "ssl", False)),
+        **winrm_fields(target),
         **({"smb_min_protocol": target.smb_min_protocol} if getattr(target, "smb_min_protocol", "") else {}),
     }
 
@@ -260,7 +269,7 @@ def _resolved_key_file(target: Any, data_dir: str | Path | None = None) -> str:
 
 def _key_passphrase(target: Any, data_dir: str | Path | None = None,
                     secrets: dict[str, str] | None = None) -> str:
-    """What opens the target's key when it is sealed (1.410); empty otherwise."""
+    """What opens the target's key when it is sealed; empty otherwise."""
     key_file = _resolved_key_file(target, data_dir)
     if not key_file:
         return ""

@@ -343,11 +343,11 @@ class RunRequestStore:
 #: The history table on its own, because something other than this module has to be able to
 #: create it. ``DbaBrainStore.archive_old_job_runs`` does, when it finds an ``app_command_requests``
 #: table without one — which is **every store upgraded from a build that predates it**, on
-#: either backend. Measured 2026-09-04 on the production PostgreSQL store and on a brand-new
-#: SQLite one: the requests table existed, the history table did not, so the sweep's "nothing
-#: to move" guard read as normal and the foreign key went on failing the delete exactly as it
-#: did before the fix. Defined once and appended to :data:`SCHEMA_SQL`, so the two cannot
-#: disagree about the table a store ends up with.
+#: either backend. Measured on the production PostgreSQL store and on a brand-new SQLite one: the
+#: requests table existed, the history table did not, so the sweep's "nothing to move" guard read as
+#: normal and the foreign key went on failing the delete exactly as it did before the fix. Defined
+#: once and appended to :data:`SCHEMA_SQL`, so the two cannot disagree about the table a store ends
+#: up with.
 APP_COMMAND_REQUESTS_HISTORY_SQL = """
 -- Where a request goes when the run it points at ages out of `job_runs`. No foreign key: an
 -- archive that can refuse a row is an archive that can block the sweep, which is the failure this

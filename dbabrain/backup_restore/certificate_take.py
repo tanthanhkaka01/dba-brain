@@ -1,9 +1,8 @@
 """Take a SQL Server backup certificate into dbabrain's vault, once - then, if asked, off its server (0.37.0).
 
-The operator, 2026-11-10 (translated): *certificates and keys are not kept where the backups are, nor
-on the server_id being backed up: run once, copy them to dbabrain, then delete them on the server_id -
-but keep them carefully, never lose them.* Kept in the runtime store only
-(:mod:`dbabrain.db.certificate_vault`).
+Certificates and keys are not kept where the backups are, nor on the server_id being backed up: they
+are copied to dbabrain once, then deleted on the server_id - and never lost. Kept in the runtime store
+only (:mod:`dbabrain.db.certificate_vault`).
 
 ``backup_restore take-certificate --backup-id ID`` - run by hand, per backup entry, never scheduled:
 
@@ -130,7 +129,7 @@ def take_certificate(*, app_config: Any, config_path: str | Path, backup_id: str
     answer["verified_at"] = row["verified_at"]
     answer["steps"].append("proven: read back, decrypted, sha256 + bytes + thumbprint equal")
 
-    # 4. The physical copy: a sealed file on this node (the operator: in the vault AND as a file).
+    # 4. The physical copy: a sealed file on this node (in the vault AND as a file).
     from dbabrain.backup_restore import certificate_files
 
     try:

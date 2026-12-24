@@ -36,14 +36,10 @@ from dbabrain.telegram.menu import set_menu
 from dbabrain.telegram.command_permissions import set_command_level
 from dbabrain.telegram.updates import add_group, migrate_group_record, set_group_level, set_user_level
 from dbabrain.telegram.updates import fetch_and_save_updates
+from dbabrain.telegram.stored_secrets import mask_stored_secrets
 from dbabrain.telegram.workflow import run_bot_workflow
 from dbabrain.telegram.api import TelegramRateLimited, TelegramUnreachable
 from dbabrain.logging_ops.runtime_stdout import patch_stdout
-
-
-#: When this process started, on the clock the send budget is measured with: the daemon's timeout
-#: runs from the spawn, so the budget must too, not from the moment the send pass begins.
-_PROCESS_STARTED = time.monotonic()
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -64,7 +60,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
              "the bot read a group. The two values data/bot_telegram.json asks for.")
     info_parser.set_defaults(telegram_function=bot_info)
 
-    # 0.39.0 (1.348): the menu was pasted into BotFather by hand, and two commands were never
+    # 0.39.0: the menu was pasted into BotFather by hand, and two commands were never
     # pasted. It is set from the node's own commands instead.
     menu_parser = subparsers.add_parser(
         "set-menu",
@@ -215,6 +211,13 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     process_conversations_parser.add_argument("--limit", type=int, default=50, help="Maximum waiting conversation states to process.")
     process_conversations_parser.set_defaults(telegram_function=process_pending_conversation_messages)
 
+    mask_parser = subparsers.add_parser(
+        "mask-stored-secrets",
+        help="Find the passwords typed to the bot that this node's store still holds; --apply masks them.")
+    mask_parser.add_argument("--commands-path", default="data/telegram_support_commands.json", help="Path to support command JSON.")
+    mask_parser.add_argument("--apply", action="store_true", help="Mask them. Without it the rows are counted and nothing is changed.")
+    mask_parser.set_defaults(telegram_function=mask_stored_secrets)
+
     send_queue_parser = subparsers.add_parser("send-queue", help="Send pending rows from telegram_send_messages.")
     send_queue_parser.add_argument("--limit", type=int, default=50, help="Maximum pending messages to send.")
     send_queue_parser.add_argument("--retry-count", type=int, default=3, help="Retry count per message. Default: 3.")
@@ -314,11 +317,12 @@ def call_telegram_function(
         # passes (each pass is a process of its own).
         "send_per_chat": config.telegram.send_per_chat,
         "send_threads": config.telegram.send_threads,
+        "question_timeout_seconds": config.telegram.question_timeout_seconds,
         "pauses_path": Path(config.runtime_dir) / PAUSES_FILE_NAME,
         # Half of the timeout the daemon will kill this process at, so a pass stops on its own
         # before it is cut off mid-row; None (no budget) when nothing will kill it.
         "budget_seconds": app_timeout.budget_seconds(SEND_BUDGET_RATIO),
-        "budget_started_at": _PROCESS_STARTED,
+        "budget_started_at": app_timeout.PROCESS_STARTED,
         # run-workflow saves the update offset as soon as the updates are stored (see workflow).
         "save_offset": lambda next_offset: save_next_update_offset(config_path, next_offset),
     }
@@ -381,7 +385,7 @@ def main(argv: list[str]) -> int:
         # and getting that wrong failed *silently*: `route '{"level":"critical"}'` looked up a
         # level literally named `{"level":"critical"}`, found nothing, and answered `chat_id: ""`
         # — which is exactly what genuinely broken routing looks like. It was written down as a
-        # trap in the 0.17.0 sheet before that run started and still caught nobody during it; a
+        # trap before the run of 0.17.0 and still caught nobody during it; a
         # note two screens up does not stop anyone, and a refusal does.
         if args.command == "route":
             refusal = _route_argument_refusal(args.level)
@@ -465,7 +469,7 @@ def main(argv: list[str]) -> int:
             skipped = {
                 "skipped": True,
                 "reason": missing,
-                # 1.5.0 (1.462): this said to put the token in secrets/secret_text.json and run
+                # 1.5.0: this said to put the token in secrets/secret_text.json and run
                 # `encrypt-secret`, which replaces the whole store - every password instance-add had put
                 # there went with it. One secret goes in by secret-set, on stdin.
                 "fix": _no_token_fix(config),
@@ -484,8 +488,8 @@ def main(argv: list[str]) -> int:
             return 1
         # The polling pass met Telegram's gateway down, the road to it cut, or its rate limit: a state of this
         # second, said and left to the next pass. As an error it cost the bot the daemon's retry interval each
-        # time - 835 times in 14 days on the worker (2026-11-26) - and no row is lost: the queue puts back what
-        # it could not send.
+        # time - 835 times in 14 days on the worker - and no row is lost: the queue puts back what it could not
+        # send.
         print(json.dumps({"skipped": True, "reason": f"Telegram not reached this pass: {exc}",
                           "next": "the next pass tries again"}, ensure_ascii=False, indent=2))
         return 0
@@ -522,10 +526,10 @@ def _telegram_settings_raw(config_path: Any) -> dict:
 def _no_token_fix(config: Any) -> str:
     """What to do when there is no bot token - the two steps a new node needs, or one when the ref is set.
 
-    1.5.0 (1.462, 1.469): this said to put the token in secrets/secret_text.json and run `encrypt-secret`, which
+    1.5.0: this said to put the token in secrets/secret_text.json and run `encrypt-secret`, which
     replaces the whole store; then `secret-set` alone - but `init` leaves `telegram_bot_token_ref` empty, and
-    a token stored under a name nothing points at is never read (a new install's walk, 2026-11-30).
-    `use-bot` points the node at it, reading the bot's id and name back from Telegram.
+    a token stored under a name nothing points at is never read (a new install's walk). `use-bot` points the
+    node at it, reading the bot's id and name back from Telegram.
     """
     ref = str(getattr(config, "telegram_bot_token_ref", "") or "").strip()
     store = ("put its token into the store: `dbabrain common secret-set -` with "

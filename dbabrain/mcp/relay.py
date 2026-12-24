@@ -1,26 +1,25 @@
 """``dbabrain mcp connect`` - this machine's dbabrain as a node of dbabrain.dev (0.38.0, way 2).
 
-The operator, 2026-11-11 (translated): *every user connects their own databases*. claude.ai reaches
-dbabrain.dev's ``/mcp``; the Worker there signs the person in and hands each of their MCP
-requests to **their** node - this process, on their machine - over one WebSocket this process opened
-outbound. Nothing is opened on the machine (no port, no tunnel program), and one person's requests
-reach only their own node: the Worker keeps one relay per account.
+Every user connects their own databases. claude.ai reaches dbabrain.dev's ``/mcp``; the Worker there
+signs the person in and hands each of their MCP requests to **their** node - this process, on their
+machine - over one WebSocket this process opened outbound. Nothing is opened on the machine (no
+port, no tunnel program), and one person's requests reach only their own node: the Worker keeps one
+relay per account.
 
-* **Linking** is done with the node's own dbabrain key (ORD 535 A, 2026-12-14): ``connect`` already needs
-  the key, which the person approved once at ``key-request`` - so it sends that key to the Worker, which
-  answers a node token for **the key's signed account** and no other. No browser, no second approval
-  (the operator was asked to approve twice, on pages alike). The token is kept in the node's runtime store, sealed
-  with the store's passphrase (``db.node_certificate``) - never a plain file; the Worker keeps only its hash. There is
-  no other way: the device sign-in of 0.38.0 was taken out in 2.3 (the operator, 2026-12-17: no fallback) - a service
-  without ``/node/link/key`` links nothing, and says so.
-* **dbabrain.dev's address** (2.3, the operator 2026-12-17: *a signed record, not a constant*): linking goes to the
-  key's signed ``srv`` (``lib.dbabrain_key.link_server``); dbabrain.dev answers the token with a **server record**
-  (``dbbu1``, ``lib.node_registration.verify_server_record``) - its address, signed, for that token - which the node
-  keeps beside the token only when it names the address called. Every later call (the relay's socket, register, the
-  node's status, an invitation's link) goes to the stored record's address, verified again on each read; a node with
-  none, or one that does not hold, is told to relink - never given a default address.
-* **Each request is checked here first** (ORD 535, the operator's second layer): a frame carries a pass
-  dbabrain.dev signed for this node's token, the account that asked, the body and the time
+* **Linking** is done with the node's own dbabrain key: ``connect`` already needs the key, which the person approved
+  once at ``key-request`` - so it sends that key to the Worker, which answers a node token for **the key's signed
+  account** and no other. No browser, no second approval (a person was asked for both once, on pages alike). The
+  token is kept in the node's runtime store, sealed with the store's passphrase (``db.node_certificate``) - never a
+  plain file; the Worker keeps only its hash. There is no other way: the device sign-in of 0.38.0 was taken out in
+  2.3 (no fallback) - a service without ``/node/link/key`` links nothing, and says so.
+* **dbabrain.dev's address** (since 2.3 a signed record, not a constant): linking goes to the key's signed ``srv``
+  (``lib.dbabrain_key.link_server``); dbabrain.dev answers the token with a **server record** (``dbbu1``,
+  ``lib.node_registration.verify_server_record``) - its address, signed, for that token - which the node keeps
+  beside the token only when it names the address called. Every later call (the relay's socket, register, the node's
+  status, an invitation's link) goes to the stored record's address, verified again on each read; a node with none,
+  or one that does not hold, is told to relink - never given a default address.
+* **Each request is checked here first** (the second layer, after dbabrain.dev's own): a frame carries a
+  pass dbabrain.dev signed for this node's token, the account that asked, the body and the time
   (``lib.frame_pass``). A frame whose pass does not hold - not signed by dbabrain.dev, another node's
   token, another account than the one this node was linked for, a changed body, an old or repeated frame -
   is answered with the reason and no tool runs.
@@ -28,15 +27,15 @@ reach only their own node: the Worker keeps one relay per account.
   server, run in this process (the app ``serve --http`` serves, called directly) - so the protocol
   is the SDK's, not a copy of it. Every answer passes ``server.call_tool``: redacted, capped, logged
   with the signed-in email as ``asked_by``.
-* **Registration** (2.3 A8, the operator 2026-12-17: *a node must register with dbabrain.dev before anyone's MCP
-  account is added to it*; *first the admin registers the node, registering the admin email with it*):
-  ``dbabrain mcp register`` registers the node's node_id (one for the master and the worker: a one-row table in the
-  store they share, ``db.mcp_requests.node_id``) with its admin (the linked account) and the node token
+* **Registration** (since 2.3: a node registers with dbabrain.dev before anyone's MCP account is added to it, the
+  admin's first): ``dbabrain mcp register`` registers the node's node_id (one for the master and the worker: a one-row
+  table in the store they share, ``db.mcp_requests.node_id``) with its admin (the linked account) and the node token
   (``register_node``); the signed certificate is kept beside the token (``store_registration``) and checked whole
-  (``registration_of``, ``lib.node_registration.check_registration``): offline, then dbabrain.dev's signed status
-  about it within the contact window the certificate carries (dbabrain.dev's, signed into it). A relink makes it another token's until the node registers
-  again. **No registration, no relay**: the node connects only once registered, sends its node_id with every
-  connection, and answers a frame only while its registration holds - checked again for each frame.
+  (``registration_of``, ``lib.node_registration.check_registration``): offline, then dbabrain.dev's signed status about
+  it within the contact window the certificate carries (dbabrain.dev's, signed into it). A relink makes it another
+  token's until the node registers again. **No registration, no relay**: the node connects only once registered, sends
+  its node_id with every connection, and answers a frame only while its registration holds - checked again for each
+  frame.
 * **Several accounts, one node**: another person reaches this node only by redeeming one of its invitations. The
   node states each live invitation by its token's SHA-256 (``pending_invites``, or ``RelayControl.send_control`` in
   this process); the person opens ``<dbabrain.dev>/invite/<node_id>/<token>`` (``invite_url``) and signs
@@ -78,7 +77,7 @@ from dbabrain.lib import dbabrain_key, errors, frame_pass, node_registration
 MAX_IN_FLIGHT = 8
 #: How often a node waiting for its link reads the store again (``--wait-for-link``).
 LINK_WAIT_SECONDS = 60
-#: How often a connected node looks whether its accounts or its invitations changed (2.3 A8).
+#: How often a connected node looks whether its accounts or its invitations changed (2.3).
 STATE_EVERY_SECONDS = 15.0
 #: The longest wait between two tries of a connection that keeps ending (each try doubles it, from 1 s).
 BACKOFF_MOST_SECONDS = 60.0
@@ -122,8 +121,8 @@ def machine_name() -> str:
 
 
 def link_by_key(node: Any, *, post=_post, public_keys: Any = None, name: str = "") -> dict[str, Any]:
-    """The node token for this node's own key's account, asked with the key - no browser (ORD 535 A) - at the
-    address the key itself names (its signed ``srv``; a key without one links nothing).
+    """The node token for this node's own key's account, asked with the key - no browser - at the address the
+    key itself names (its signed ``srv``; a key without one links nothing).
 
     The key is read here first (its signature, offline) for the account it is; the Worker's answer is kept only
     when it names that account and carries a server record (``dbbu1``) dbabrain.dev signed for that token and that
@@ -160,7 +159,7 @@ def link_by_key(node: Any, *, post=_post, public_keys: Any = None, name: str = "
                          f"node's key's {mine.email} - refused; nothing was stored.")
     try:
         # By the key that signed this node's own key, at the address that key names: another dbabrain.dev key of the
-        # release is another service's (ORD 577), and its word on this link is refused as anybody's would be.
+        # release is another service's, and its word on this link is refused as anybody's would be.
         node_registration.verify_server_record(str(answer.get("server_record") or ""), node_token=token,
                                                server=server, public_keys=_the_keys_signer(mine, public_keys))
     except node_registration.RegistrationInvalid as exc:
@@ -179,8 +178,8 @@ def _other_service(node: Any, skid: str, what: str) -> str:
     ``mcp_tools.json``, read now.
 
     The link itself is a row of the store, and binds the node to whichever key signed it. A store restored from before a
-    move, or another service's key left in the secret store, would so bind it to the other service without a word (the
-    review of 2026-12-22, P-03). The configuration is no part of that restore: it says which one it has to be."""
+    move, or another service's key left in the secret store, would so bind it to the other service without a word. The
+    configuration is no part of that restore: it says which one it has to be."""
     from dbabrain.lib.mcp_users import McpUsersError, load_relay_settings
 
     try:
@@ -235,7 +234,7 @@ def store_token(node: Any, token: str, account: str, server_record: str) -> None
 def server_of(node: Any, *, public_keys: Any = None) -> str:
     """dbabrain.dev's address for this node - its stored server record verified now against its token
     (``db.node_certificate.server_of``); :class:`RelayError` naming the relink when there is none or it does not
-    hold. Never a default address (the operator, 2026-12-17)."""
+    hold. Never a default address."""
     from dbabrain.db import node_certificate
 
     try:
@@ -306,7 +305,7 @@ class LocalMcp:
         body = str(frame.get("body") or "").encode()
         token = ASKED_BY.set(headers.get("x-dbabrain-user", ""))
         # Read from the very text the SDK is handed below, in this frame's own task: the signature a call is checked
-        # against can be no other frame's, and no other body's (2.7.0.31).
+        # against can be no other frame's, and no other body's.
         stating = FRAME_CALL.set(stated_call(str(frame.get("body") or "")))
         sent: list[dict[str, Any]] = []
         read: list[bool] = []
@@ -319,7 +318,7 @@ class LocalMcp:
             # 2.3 the body was handed back again at once on every call: the SDK's watch on a stream's client
             # (`while (await receive()).get("type") != "http.disconnect"`, the 2026-07-28 protocol's
             # subscriptions/listen) then never yielded, and the worker's relay spun at full CPU with its loop held -
-            # no frame answered, no ping, no reconnect - until it was killed (2.89.98, 2026-12-17).
+            # no frame answered, no ping, no reconnect - until it was killed.
             if not read:
                 read.append(True)
                 return {"type": "http.request", "body": body, "more_body": False}
@@ -363,7 +362,7 @@ class LocalMcp:
 # The connection
 # --------------------------------------------------------------------------- #
 class RelayControl:
-    """What another part of this process puts onto the live socket (2.3 A8) - an invitation made or withdrawn here.
+    """What another part of this process puts onto the live socket (2.3) - an invitation made or withdrawn here.
 
     Thread-safe; held until the socket is open, then sent in order. An invitation made by another process reaches
     the socket through ``pending_invites`` instead, read again every ``STATE_EVERY_SECONDS``.
@@ -391,7 +390,7 @@ class RelayControl:
 
 
 class Statements:
-    """What the node tells dbabrain.dev of itself, and when (2.3 A8): its accounts and its live invitations.
+    """What the node tells dbabrain.dev of itself, and when (2.3): its accounts and its live invitations.
 
     ``due(connected=True)`` - just connected: everything again. Otherwise only what changed, and the accounts at least
     every ``ACCOUNTS_RESEND_SECONDS``. A callable that fails is said once and sends nothing - never a guess.
@@ -407,12 +406,12 @@ class Statements:
         self._said: set[str] = set()
 
     def await_route(self, account: str) -> None:
-        """``account`` has just taken an invitation of this node (2.7.0.80): the accounts are stated each turn until
+        """``account`` has just taken an invitation of this node: the accounts are stated each turn until
         dbabrain.dev answers that it routes it (:meth:`routed`).
 
         Its key's term comes only in the answer to that statement, and the node's own list need not change by an
         invitation - a user tied before opens one to be routed again. Nothing was stated then until the next connection
-        or the next day, and every call was refused: *has not stated this account's key term* (2026-12-23)."""
+        or the next day, and every call was refused: *has not stated this account's key term*."""
         self._awaited[account.lower()] = self.clock() + ROUTE_AWAITED_SECONDS
 
     def awaits(self, account: Any) -> bool:
@@ -499,10 +498,10 @@ async def redeem(frame: dict[str, Any], *, redeem_invite: Callable[[str, str, di
 
 
 def node_id_of(node: Any) -> str:
-    """This dbabrain's node_id (the operator, 2026-12-17: *shared by the master and the worker*): a one-row table in
-    the store both read (``db.mcp_requests.node_id``), made once - never a secret or a file of one machine.
-    :class:`RelayError` when the store cannot be reached: a node that cannot name itself relays nothing and registers
-    nothing (until 2.3 it connected as an unregistered node)."""
+    """This dbabrain's node_id (shared by every node on one store): a one-row table in the store both read
+    (``db.mcp_requests.node_id``), made once - never a secret or a file of one machine. :class:`RelayError` when the
+    store cannot be reached: a node that cannot name itself relays nothing and registers nothing (until 2.3 it
+    connected as an unregistered node)."""
     try:
         from dbabrain.db import mcp_requests
         from dbabrain.db.store import DbaBrainStore
@@ -524,8 +523,8 @@ def registration_of(node: Any, *, now: float | None = None, public_keys: Any = N
     :class:`lib.node_registration.RegistrationInvalid` saying why (a node_id that cannot be read too).
 
     What anything that adds a person to this node asks first (a user tie, an invitation), what a relay asks before it
-    connects and before each frame, and the key to the node's premium features (the operator, 2026-12-17) - revoked,
-    superseded, no contact within N, no N in the certificate: each refuses, naming why."""
+    connects and before each frame, and the key to the node's premium features - revoked, superseded, no contact
+    within N, no N in the certificate: each refuses, naming why."""
     try:
         record = held(node)
     except Exception as exc:  # noqa: BLE001 - the registration lives there: unreadable is not registered
@@ -585,13 +584,13 @@ def keep_status(node: Any, *, get: Any = None, public_keys: Any = None) -> dict[
 
 def contact_due(node: Any, *, tried_at: float | None, now: float, public_keys: Any = None) -> int:
     """How many seconds a running relay waits between two asks (``N // CONTACT_TRIES``) when dbabrain.dev is to be asked
-    now for its word on this node's certificate; 0 when it is not (2.7.0.70).
+    now for its word on this node's certificate; 0 when it is not.
 
     ``connect`` asked once, before it connected, and left the rest to the scheduler's watch. A node that runs only its
     relay has no scheduler: the test node of the public address answered for six hours and then refused every request,
-    still connected (2026-12-22 22:24Z). Due when the kept answer is that old and this process has not tried since -
-    where a scheduler keeps the answer fresh, the relay asks next to nothing. A node whose certificate cannot be read
-    is not asked about: each frame is refused with that reason."""
+    still connected. Due when the kept answer is that old and this process has not tried since - where a scheduler
+    keeps the answer fresh, the relay asks next to nothing. A node whose certificate cannot be read is not asked
+    about: each frame is refused with that reason."""
     try:
         record = held(node)
         keys = node_registration.bound_keys(record.server_record, node_token=record.node_token, public_keys=public_keys)
@@ -622,18 +621,18 @@ async def _beside(work: Coroutine[Any, Any, None]) -> Any:
 
 def register_node(node: Any, admin_account: str, *, post: Any = _post, public_keys: Any = None,
                   cert_seconds: int | None = None, now: float | None = None) -> dict[str, Any]:
-    """Register this node's node_id and its admin with dbabrain.dev, in one step (the operator, 2026-12-17: *first
-    the admin registers the node, registering the admin email with it; only after that can other emails register to
-    that same node*), at the address the node's server record names. The admin is the account this node was linked
-    for - one email (plan 1.4) - so any other is refused here before anything is sent. Answers the certificate's
-    payload with ``certificate`` and ``server_record`` - both checked as ``registration_of`` and :func:`server_of`
-    will; it writes nothing - the caller stores them (``store_registration``).
+    """Register this node's node_id and its admin with dbabrain.dev, in one step (first the admin registers the
+    node, and the admin's email with it; only after that can other emails register to it), at the address the
+    node's server record names. The admin is the account this node was linked for - one email - so any other is
+    refused here before anything is sent. Answers the certificate's payload with ``certificate`` and
+    ``server_record`` - both checked as ``registration_of`` and :func:`server_of` will; it writes nothing - the
+    caller stores them (``store_registration``).
 
-    2.4.0.1 (the operator, 2026-12-18): the body states the build this process runs, with its files
-    (``lib.build_digest``) - dbabrain.dev records it as stated (its operator compares it with the published release)
-    and refuses nothing for it - and the node's data recipient (``db.data_keys``, made the first time it is asked). The certificate must sign
-    the build as stated and carry a data key wrapped to this node's recipient, which its identity opens to the key
-    its dkid names; anything else refuses the whole registration, and nothing is stored."""
+    The body states the build this process runs, with its files (``lib.build_digest``) - dbabrain.dev records it as
+    stated (its operator compares it with the published release) and refuses nothing for it - and the node's data
+    recipient (``db.data_keys``, made the first time it is asked). The certificate must sign the build as stated and
+    carry a data key wrapped to this node's recipient, which its identity opens to the key its dkid names; anything else
+    refuses the whole registration, and nothing is stored."""
     from dbabrain.db import data_keys
     from dbabrain.lib import build_digest
 
@@ -649,7 +648,7 @@ def register_node(node: Any, admin_account: str, *, post: Any = _post, public_ke
     if not_ours:
         raise RelayError(f"{not_ours} Nothing was sent.")
     # Registering again renews what this node holds and never moves it: certificate and server record by the key it is
-    # bound to. Another address, or another key, is a relink (ORD 577).
+    # bound to. Another address, or another key, is a relink.
     public_keys = bound_keys(node, public_keys=public_keys)
     node_id = node_id_of(node)
     admin = str(admin_account or "").strip().lower()
@@ -701,8 +700,8 @@ def register_node(node: Any, admin_account: str, *, post: Any = _post, public_ke
 def store_registration(node: Any, certificate: str, server_record: str) -> None:
     """The checked certificate and the server record it came with, kept in one write of the node's row (read back and
     compared), where ``registration_of`` and :func:`server_of` read them - after its data key went into the node's
-    keyring (2.4.0.1): a certificate held with its key missing would close the gate (``no_data_key``), and a key kept
-    with no certificate held is only a key that signs nothing."""
+    keyring: a certificate held with its key missing would close the gate (``no_data_key``), and a key kept with no
+    certificate held is only a key that signs nothing."""
     if not certificate or not server_record:
         raise RelayError("a registration is kept whole - its certificate and its server record; run `dbabrain mcp "
                          "register` again.")
@@ -763,7 +762,7 @@ LINKED_AGAIN = ("this node was linked again, and this connection ran on the link
 
 
 def linked_again(node: Any, token: str) -> bool:
-    """Does the node hold another token than the one a connection runs on (2.7.0.65, ORD 577)?
+    """Does the node hold another token than the one a connection runs on?
 
     dbabrain.dev ends the token of a node linked again - its own. A node moved to **another** service of dbabrain.dev
     leaves the first with a token that service still takes: the process went on answering it, by the old key and the
@@ -778,8 +777,8 @@ NOT_ACCEPTED = "this node answers only the accounts its administrator listed (ac
 
 
 def accepts(node: Any, account: str) -> bool:
-    """May ``account`` be answered by this node at all - before who they are here is even asked (ORD 577, the operator
-    2026-12-22: *only some emails named beforehand; everybody else is refused, even a user or an admin*).
+    """May ``account`` be answered by this node at all - before who they are here is even asked (only the emails
+    named beforehand; everybody else is refused, even a user or an admin of the set).
 
     ``accepted_accounts`` of the node's ``mcp_tools.json``, read for every request, so a name taken out is refused at
     once. A file that cannot be read accepts nobody: a list that was stated must not turn into no list."""
@@ -812,14 +811,14 @@ async def serve(node: Any, *, server: str, token: str, accounts_of: Callable[[],
     fault) is tried again after a wait doubling from 1 s to ``BACKOFF_MOST_SECONDS``, back to 1 s only after a
     connection that stayed open ``BACKOFF_KEPT_SECONDS``.
 
-    ``accounts_of`` (2.3 A8) - the accounts that may reach this node, ``[{"account", "tunnel_key_seconds",
+    ``accounts_of`` (2.3) - the accounts that may reach this node, ``[{"account", "tunnel_key_seconds",
     "allowed_apps"}]``. ``accounts_answered`` - given dbabrain.dev's ``accounts-ok`` terms (``[{account,
-    tunnel_key_seconds_stated, tunnel_key_seconds}]``), so the node holds each key to the shorter of the two words
-    (plan 0b.9); a term it cannot keep **stops the relay** with the reason (:class:`RelayError`) - until 2.3 it was said
-    and the socket went on. ``redeem_invite(token_sha256, email, pass)`` answers ``{"ok", "why", "user"?}``; None takes
-    no invitation. ``pending_invites`` - the live invitations, ``[{"token_sha256", "expires_at"}]``, stated at connect
-    and when they change; ``control`` - messages put on the socket from this process. ``clock_slack_seconds`` - the
-    pass's clock slack, read from the node's ``mcp_tools.json`` when not given.
+    tunnel_key_seconds_stated, tunnel_key_seconds}]``), so the node holds each key to the shorter of the two words; a
+    term it cannot keep **stops the relay** with the reason (:class:`RelayError`) - until 2.3 it was said and the socket
+    went on. ``redeem_invite(token_sha256, email, pass)`` answers ``{"ok", "why", "user"?}``; None takes no invitation.
+    ``pending_invites`` - the live invitations, ``[{"token_sha256", "expires_at"}]``, stated at connect and when they
+    change; ``control`` - messages put on the socket from this process. ``clock_slack_seconds`` - the pass's clock
+    slack, read from the node's ``mcp_tools.json`` when not given.
 
     Every frame - a call or an invitation - is answered only while the node's registration holds
     (:func:`registration_of`, read again for each): a registration that lapses mid-run refuses each frame with why.
@@ -852,7 +851,7 @@ async def serve(node: Any, *, server: str, token: str, accounts_of: Callable[[],
         return passed
 
     async def answered_before(passed: Mapping[str, Any]) -> bool:
-        """Was this frame answered before this process ran (2.7.0.79, P-08)?
+        """Was this frame answered before this process ran?
 
         ``seen`` is this process's own memory, and a pass outlives a restart by its term and the clock's slack - seven minutes
         as shipped: in them a frame taken off the wire ran a second time. Every call has its row before it runs, with its
@@ -1005,7 +1004,7 @@ async def serve(node: Any, *, server: str, token: str, accounts_of: Callable[[],
                             except frame_pass.PassRefused as exc:
                                 await refuse_frame(frame, str(exc))
                                 return
-                            # This frame's task alone sees its pass (T12: two people's frames never mix).
+                            # This frame's task alone sees its pass (two people's frames never mix).
                             passing = PASS.set(dict(passed))
                             rows: list[str] = []
                             noting = FRAME_REQUESTS.set(rows)
@@ -1026,8 +1025,8 @@ async def serve(node: Any, *, server: str, token: str, accounts_of: Callable[[],
                     finally:
                         stating.cancel()
                         # A frame's task ends with its socket: its answer has nowhere to go, and the next connection
-                        # must not share the loop with what the last one left (2.89.98). Only the waiting ends - a
-                        # tool already running in a thread finishes there and is recorded as it ends.
+                        # must not share the loop with what the last one left. Only the waiting ends - a tool
+                        # already running in a thread finishes there and is recorded as it ends.
                         for task in list(tasks):
                             task.cancel()
                         if time.monotonic() - opened >= BACKOFF_KEPT_SECONDS:

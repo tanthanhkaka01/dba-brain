@@ -35,6 +35,11 @@ from dbabrain.lib import docker_db_registry as register_config
 from dbabrain.lib import docker_db_registry as resolve
 
 
+#: The private folder each host answers, and what every archive hashes to there.
+STAGE = "/tmp/dbabrain_move.Ab12Cd34Ef"
+SHA = "5" * 64
+
+
 class FakeHost:
     """One host, as the mover sees it: a command runner plus four filesystem calls.
 
@@ -45,7 +50,7 @@ class FakeHost:
 
     def __init__(self, host="10.0.0.1", answers=None, failures=None, paths=()):
         self.host = host
-        self.answers = dict(answers or {})
+        self.answers = {"mktemp -d": STAGE, "sha256sum": f"{SHA}  /a/file", **(answers or {})}
         self.failures = dict(failures or {})
         self.paths = set(paths)
         self.commands: list[str] = []
@@ -210,7 +215,7 @@ def test_the_containers_stop_before_a_volume_is_read_and_start_again_after():
     facts = _facts(source)
     source.commands.clear()
 
-    mover.export_bundle(source, facts, _spec(), log=lambda *_: None)
+    mover.export_bundle(source, facts, _spec(), stage=STAGE, log=lambda *_: None)
 
     stop = source.index_of("docker stop")
     pack = source.index_of("volume_ora11g_lab_ora11g_lab_data.tar.gz")
@@ -225,7 +230,7 @@ def test_the_stop_gives_the_engine_time_to_shut_itself_down():
     facts = _facts(source)
     source.commands.clear()
 
-    mover.export_bundle(source, facts, _spec(), log=lambda *_: None)
+    mover.export_bundle(source, facts, _spec(), stage=STAGE, log=lambda *_: None)
 
     assert f"docker stop -t {mover.STOP_TIMEOUT_SECONDS}" in source.commands[source.index_of("docker stop")]
 
@@ -237,7 +242,7 @@ def test_the_containers_start_again_even_when_packing_the_volume_fails():
     facts = _facts()
 
     with pytest.raises(mover.MoveError):
-        mover.export_bundle(source, facts, _spec(), log=lambda *_: None)
+        mover.export_bundle(source, facts, _spec(), stage=STAGE, log=lambda *_: None)
 
     assert source.ran("docker start")
 
@@ -249,7 +254,7 @@ def test_no_volumes_ships_no_volume_archive_and_never_stops_the_source():
 
     manifest = mover.export_bundle(source, facts, _spec(include_volumes=False,
                                                        commit_container=False),
-                                   log=lambda *_: None)
+                                   stage=STAGE, log=lambda *_: None)
 
     assert manifest["volumes"] == []
     assert not source.ran("docker stop")
@@ -269,7 +274,7 @@ def test_root_is_borrowed_from_the_instances_own_image_not_from_sudo():
     facts = _facts(source)
     source.commands.clear()
 
-    mover.export_bundle(source, facts, _spec(), log=lambda *_: None)
+    mover.export_bundle(source, facts, _spec(), stage=STAGE, log=lambda *_: None)
 
     root_runs = [c for c in source.commands if "docker run --rm --user 0" in c]
     assert root_runs, source.commands
@@ -282,7 +287,7 @@ def test_the_bundle_is_handed_back_to_the_ssh_user_that_has_to_stream_it():
     facts = _facts(source)
     source.commands.clear()
 
-    mover.export_bundle(source, facts, _spec(), log=lambda *_: None)
+    mover.export_bundle(source, facts, _spec(), stage=STAGE, log=lambda *_: None)
 
     assert source.ran("chown -R 1000:1000 /dbabrain_out")
 
@@ -290,6 +295,15 @@ def test_the_bundle_is_handed_back_to_the_ssh_user_that_has_to_stream_it():
 # --------------------------------------------------------------------------- #
 # Import
 # --------------------------------------------------------------------------- #
+#: What the transfer proved of each archive: its name and its sha256.
+PROVED = {name: SHA for name in (mover.IMAGES_ARCHIVE, mover.INSTANCE_ARCHIVE,
+                                 "volume_ora11g_lab_ora11g_lab_data.tar.gz")}
+
+
+def _transferred(size=0):
+    return [{"name": name, "path": f"{STAGE}/{name}", "sha256": sha, "size_bytes": size} for name, sha in PROVED.items()]
+
+
 def _manifest():
     return {
         "images_archive": mover.IMAGES_ARCHIVE,
@@ -304,7 +318,7 @@ def test_compose_creates_the_volumes_before_they_are_filled():
     """Compose refuses a volume it did not label — and refuses it *after* the data is in it."""
     destination = _destination()
 
-    mover.import_bundle(destination, _facts(), _spec(), _manifest(), log=lambda *_: None)
+    mover.import_bundle(destination, _facts(), _spec(), _manifest(), stage=STAGE, sha256=PROVED, log=lambda *_: None)
 
     load = destination.index_of("docker load")
     unpack = destination.index_of("tar xzf /dbabrain_out/instance.tar.gz")
@@ -319,7 +333,7 @@ def test_the_moved_instance_directory_belongs_to_the_user_that_must_run_compose(
     the SSH user — including the `compose create` two lines later."""
     destination = _destination()
 
-    mover.import_bundle(destination, _facts(), _spec(), _manifest(), log=lambda *_: None)
+    mover.import_bundle(destination, _facts(), _spec(), _manifest(), stage=STAGE, sha256=PROVED, log=lambda *_: None)
 
     unpack = destination.commands[destination.index_of("tar xzf /dbabrain_out/instance.tar.gz")]
     assert "chown -R 1001:1001" in unpack
@@ -328,7 +342,7 @@ def test_the_moved_instance_directory_belongs_to_the_user_that_must_run_compose(
 def test_a_restored_volume_is_emptied_first_so_the_copy_replaces_rather_than_merges():
     destination = _destination()
 
-    mover.import_bundle(destination, _facts(), _spec(), _manifest(), log=lambda *_: None)
+    mover.import_bundle(destination, _facts(), _spec(), _manifest(), stage=STAGE, sha256=PROVED, log=lambda *_: None)
 
     restore = destination.commands[destination.index_of("tar xzf /dbabrain_out/volume_")]
     assert "rm -rf" in restore
@@ -338,7 +352,7 @@ def test_a_restored_volume_is_emptied_first_so_the_copy_replaces_rather_than_mer
 # The source's fate
 # --------------------------------------------------------------------------- #
 def _move(spec, source, destination, monkeypatch, *, healthy=True):
-    monkeypatch.setattr(mover, "transfer_bundle", lambda *a, **k: [])
+    monkeypatch.setattr(mover, "transfer_bundle", lambda *a, **k: _transferred())
     monkeypatch.setattr(
         mover.healthcheck, "wait_healthy",
         lambda services, engine, **kwargs: {svc: ("healthy" if healthy else "timeout")
@@ -431,8 +445,10 @@ def test_the_bundle_travels_host_to_host_through_the_sessions_the_move_holds(mon
     manifest = {"images_archive": mover.IMAGES_ARCHIVE, "instance_archive": mover.INSTANCE_ARCHIVE,
                 "volumes": [{"volume": "v", "archive": "volume_v.tar.gz"}]}
 
-    results = mover.transfer_bundle(source, destination, _spec(), manifest, log=lambda *_: None)
+    results = mover.transfer_bundle(source, destination, manifest, source_stage="/tmp/a", dest_stage="/tmp/b",
+                                    log=lambda *_: None)
 
+    assert {(c[2].rsplit("/", 1)[0], c[3].rsplit("/", 1)[0]) for c in calls} == {("/tmp/a", "/tmp/b")}
     assert [(c[0], c[1]) for c in calls] == [("SRC-SESSION", "DST-SESSION")] * 4
     assert [c[2].rsplit("/", 1)[1] for c in calls] == [
         mover.IMAGES_ARCHIVE, mover.INSTANCE_ARCHIVE, "volume_v.tar.gz", mover.MANIFEST]
@@ -443,14 +459,13 @@ def test_a_move_reports_the_bytes_it_actually_transferred(monkeypatch):
     """The summary read `bytes`, which the relay never answered - every move reported 0."""
     source, destination = _source(), _destination()
     monkeypatch.setattr(mover, "transfer_bundle",
-                        lambda *a, **k: [{"path": "/s/a", "size_bytes": 900},
-                                         {"path": "/s/b", "size_bytes": 40}])
+                        lambda *a, **k: _transferred(size=300))
     monkeypatch.setattr(mover.healthcheck, "wait_healthy",
                         lambda services, engine, **kwargs: {svc: "healthy" for svc in services})
 
     result = mover.move(_spec(), source=source, destination=destination, log=lambda *_: None)
 
-    assert result["bytes_transferred"] == 940
+    assert result["bytes_transferred"] == 900
     assert result["compose_path"].endswith("/ora11g_lab/docker-compose.yml")
     assert "registered" not in result, "the registry is sre's to write"
 
@@ -529,7 +544,7 @@ def test_the_container_is_committed_while_it_is_stopped():
     facts = _facts(source)
     source.commands.clear()
 
-    manifest = mover.export_bundle(source, facts, _spec(commit_container=True), log=lambda *_: None)
+    manifest = mover.export_bundle(source, facts, _spec(commit_container=True), stage=STAGE, log=lambda *_: None)
 
     assert source.index_of("docker stop") < source.index_of("docker commit")
     assert manifest["image_overrides"] == {"ora11g_lab": manifest["images"][0]}
@@ -541,7 +556,7 @@ def test_the_committed_image_is_the_one_saved_not_the_stock_one():
     facts = _facts(source)
     source.commands.clear()
 
-    manifest = mover.export_bundle(source, facts, _spec(commit_container=True), log=lambda *_: None)
+    manifest = mover.export_bundle(source, facts, _spec(commit_container=True), stage=STAGE, log=lambda *_: None)
 
     save = source.commands[source.index_of("docker save")]
     assert manifest["images"][0] in save
@@ -555,7 +570,7 @@ def test_the_moved_instance_is_pinned_to_the_committed_image_by_an_override_file
     manifest = {**_manifest(), "images": ["dbabrain/ora11g_lab-ora11g_lab:moved-1"],
                 "image_overrides": {"ora11g_lab": "dbabrain/ora11g_lab-ora11g_lab:moved-1"}}
 
-    mover.import_bundle(destination, _facts(), _spec(), manifest, log=lambda *_: None)
+    mover.import_bundle(destination, _facts(), _spec(), manifest, stage=STAGE, sha256=PROVED, log=lambda *_: None)
 
     override = destination.written["/opt/db_ops/containers/ora11g_lab/docker-compose.override.yml"]
     assert "image: dbabrain/ora11g_lab-ora11g_lab:moved-1" in override

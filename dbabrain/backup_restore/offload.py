@@ -1,10 +1,8 @@
 """The repository copy: every backup file copied off its server, proven there, then released (0.34.0).
 
-Items 1.240 (the copy), 1.246 (delete at the source only after a verified copy) and 1.247 (the
-``verified`` state) of ``audits/20261030_gap_backup_restore_verification_scenario.md``. The operator,
-2026-10-30: *each backup run's files go to a repository - a shared folder or another VM - proven
-there by checksum and bytes as a restore's copy is, scanned if asked, and only then deleted on the
-database server*. The entry's ``offload_*`` fields (``dbabrain.lib.offload``) say whether and where.
+Each backup run's files go to a repository - a shared folder or another VM - proven there by checksum
+and bytes as a restore's copy is, and only then deleted on the database server. The entry's
+``offload_*`` fields (``dbabrain.lib.offload``) say whether and where.
 
 **A pass of its own, not a step inside the backup.** The scheduled workflow runs it after the
 backups and restores. A 500 GB FULL takes hours to cross the network; inside the backup run it would
@@ -20,17 +18,18 @@ repository's copy hashed on the repository and held to the source's checksum AND
 up to ``offload_copy_max_retry`` times. Only then is the catalog row ``verified`` - with where the
 copy is, the run that proved it, and when.
 
-**The source is released only on proof, never on a copy's exit code** (the scenario's first
-principle). With ``offload_delete_source``:
+**The source is released only on proof, never on a copy's exit code**. With
+``offload_delete_source``:
 
 * the repository copy is hashed again right before the delete - a copy that changed or vanished
   since it was proven is ``failed``, and its source is kept;
-* the newest chain of each database stays on the server - its newest full and everything after it -
-  so the server can still restore its latest point by itself and an incremental still has its base
-  (plan D8's proposed answer);
+* while ``offload_source_keeps_newest_chain`` is true, the newest chain of each database stays on
+  the server - its newest full and everything after it - so the server can still restore its latest
+  point by itself and an incremental still has its base; false leaves only the newest base backup's
+  manifest;
 * a base backup (a directory) is deleted file by file - each by the path, bytes and sha256 its offload
-  measured - and its folder only once it is empty (2026-11-11, the operator: *one file per delete, a
-  folder only when empty*); the script's own sweep stays ``keep`` on an entry that releases;
+  measured - and its folder only once it is empty; the script's own sweep stays ``keep`` on an entry
+  that releases;
 * the delete is ``common.cli delete-verified-file``, ONE file per command (0.37.0): the request
   states the file's name, path, size and sha256 as its backup recorded them, fenced to the entry's
   backup folder, and the host deletes it only when all of them are still true; the row then says
@@ -38,18 +37,17 @@ principle). With ``offload_delete_source``:
 * the copy itself (``copy-files``) carries each file's name, size and sha256 as measured on the
   source, and lands a file only when the bytes streamed match them.
 
-**The repository keeps each copy by its file type** (``offload_retention``, seconds per file type -
-the operator, 2026-10-31: *each file type's retention in the repository comes from config*; 2026-11-11:
-*one array, the file type and how long*). See :func:`expiry_plan`: a copy expires by its own type's
-age, never inside the newest chain of its database on the repository, a full never while a copy
-that depends on it is kept, a certificate never. :func:`prune_repository` deletes it one verified
-file per item - a plain copy or its ``.age`` files - and an emptied base backup folder after.
+**The repository keeps each copy by its file type** (``offload_retention``, seconds per file type). See
+:func:`expiry_plan`: a copy expires by its own type's age, never inside the newest chain of its
+database on the repository, a full never while a copy that depends on it is kept, a certificate never.
+:func:`prune_repository` deletes it one verified file per item - a plain copy or its ``.age`` files -
+and an emptied base backup folder after.
 
 **Every value the pass runs by is the entry's** (``offload_files_per_pass``, the pauses, the
 timeouts, ``offload_stall_seconds``) - nothing here is a number of its own.
 
-**Not built yet, refused by name rather than ignored:** ``offload_scan: clamav`` (1.242 - the
-scanner, decision V-3), and a repository that is not an SSH host.
+**Not built yet, refused by name rather than ignored:** ``offload_scan: clamav`` (the
+scanner), and a repository that is not an SSH host.
 """
 
 from __future__ import annotations
@@ -102,9 +100,9 @@ class _Entry:
     offload: Any
     jobs: tuple[BackupJob, ...]
     #: The instance bundle files its server's repository folder may hold (:func:`bundle_paths_of`), read from
-    #: the jobs this pass loaded - never by loading the configuration again mid-run (2.2, 1.621): a config
-    #: the loader refused, pushed while a check ran, made that load fail, allowed nothing, and failed a clean folder on its
-    #: own server's two bundle files (a LOG entry, 2026-12-15).
+    #: the jobs this pass loaded - never by loading the configuration again mid-run (2.2): a config the loader refused,
+    #: pushed while a check ran, made that load fail, allowed nothing, and failed a clean folder on its own server's two
+    #: bundle files.
     bundle_paths: frozenset[str] = frozenset()
 
     @property
@@ -113,7 +111,7 @@ class _Entry:
 
     @property
     def partial_settle_seconds(self) -> int:
-        """How long apart the encryption lists a partial - the entry's own (1.518), on every job of it."""
+        """How long apart the encryption lists a partial - the entry's own, on every job of it."""
         return int(self.jobs[0].partial_settle_seconds)
 
     @property
@@ -131,9 +129,9 @@ def entries_to_offload(config_path: str | Path) -> list[_Entry]:
 
 
 def entries_from_jobs(jobs: Any, *, every: Any = None) -> list[_Entry]:
-    """The offload entries of jobs already loaded - the workflow's backup pass reads its own (1.374).
-    ``every``: all the jobs the pass loaded, when ``jobs`` is a narrowed part of them - the instance bundle
-    another entry of the server states is allowed in its folder all the same (2.2, 1.621)."""
+    """The offload entries of jobs already loaded - the workflow's backup pass reads its own. ``every``:
+    all the jobs the pass loaded, when ``jobs`` is a narrowed part of them - the instance bundle another
+    entry of the server states is allowed in its folder all the same (2.2)."""
     jobs = list(jobs)
     grouped: dict[str, list[BackupJob]] = defaultdict(list)
     for job in jobs:
@@ -154,8 +152,8 @@ def entries_from_jobs(jobs: Any, *, every: Any = None) -> list[_Entry]:
 
 def refusal(entry: _Entry) -> str:
     """Why this entry's offload cannot run as stated - '' when it can."""
-    # The entry's own fields that decide its runs (0.39.0, 1.366) - its switch decides this pass too.
-    # Every job of an entry carries them; an entry with no job has none to read.
+    # The entry's own fields that decide its runs (0.39.0) - its switch decides this pass too. Every
+    # job of an entry carries them; an entry with no job has none to read.
     unstated = getattr(entry.jobs[0], "entry_unstated", ()) if entry.jobs else ()
     try:
         record_stated.require_stated(unstated, label=f"backup entry {entry.backup_id}")
@@ -163,7 +161,7 @@ def refusal(entry: _Entry) -> str:
         return str(exc)
     offload = entry.offload
     if offload.scan != "none":
-        return (f"offload_scan {offload.scan!r} is not built yet (1.242, decision V-3): no copy can be "
+        return (f"offload_scan {offload.scan!r} is not built yet: no copy can be "
                 "called scanned, so none is verified. State offload_scan none until it is.")
     if offload.server_id == entry.server_id:
         return (f"offload_server_id is the backup's own server ({entry.server_id}) - a copy on the same "
@@ -192,17 +190,15 @@ def _relative(file_path: str, root: str) -> str:
 
 def repository_path(entry: _Entry, row: dict[str, Any]) -> str:
     """Where a file's copy lives on the repository: ``<folder>/<server_id>/<db_name>/<the engine's own
-    layout below that>`` (0.37.0, the operator 2026-11-10: *the repository tells server_id and database
-    apart - <folder>/<server_id>/<db_name>/FULL, DIFF, LOG, ...*).
+    layout below that>`` (0.37.0: the repository tells server_id and database apart).
 
     The engine's own folders are kept below the database, so a restore from the repository reads the
     layout its script expects (``repository_source`` maps a server folder by the common ending):
     SQL Server's ``<DB>/FULL|DIFF|LOG/<file>`` already starts with the database and is kept as it is;
     PostgreSQL's ``base/`` and ``wal/`` belong to the whole cluster and go under ``cluster`` - the
     database name its scripts' receipts give every PostgreSQL row, PostgreSQL's own word for what a
-    base backup copies (the operator 2026-11-11: *the folder that is ok and reasonable*);
-    Oracle's RMAN pieces, flat in their folder, go under their database. A file outside the backup
-    folder goes under ``<db_name>/<file_type>/``."""
+    base backup copies; Oracle's RMAN pieces, flat in their folder, go under their database. A file
+    outside the backup folder goes under ``<db_name>/<file_type>/``."""
     database = str(row.get("database_name") or "").strip() or I.INSTANCE_LEVEL
     relative = _relative(str(row.get("file_path") or ""), entry.backup_dir)
     if not relative:
@@ -271,11 +267,11 @@ class _Hosts:
         self.share = _share_request(entry, secrets) if entry.offload.source_share else None
         dialect = str(getattr(source, "smb_min_protocol", "") or "")
         if self.share is not None and dialect:
-            # The source's own cmd_access.smb_min_protocol - NT1 for Windows Server 2003 (2.88.28).
+            # The source's own cmd_access.smb_min_protocol - NT1 for Windows Server 2003.
             self.share["min_protocol"] = dialect
         if self.share is not None:
-            # smbclient's wait for each SMB request, as the entry states it (1.532): its own 20 s failed
-            # a 14 GB file over a slow link eight times with NT_STATUS_IO_TIMEOUT.
+            # smbclient's wait for each SMB request, as the entry states it: its own 20 s failed a 14 GB
+            # file over a slow link eight times with NT_STATUS_IO_TIMEOUT.
             self.share["io_timeout_seconds"] = int(entry.offload.smb_timeout_seconds)
         login = {k: self.source_host[k] for k in ("host", "port", "username", "password", "key_file",
                                                   "key_passphrase") if k in self.source_host}
@@ -293,7 +289,7 @@ class _Hosts:
         self.target = {k: self.repository_host[k] for k in ("host", "port", "username", "password", "key_file",
                                                             "key_passphrase") if k in self.repository_host}
         self.copy_errors: dict[str, str] = {}
-        #: Set by offload_entry when the pass encrypts on the way (1.330); each copied file's .age facts.
+        #: Set by offload_entry when the pass encrypts on the way; each copied file's .age facts.
         self.sealing: Any = None
         self.copied_encrypted: dict[str, dict[str, Any]] = {}
 
@@ -422,16 +418,16 @@ def offload_entry(entry: _Entry, *, catalog: BackupCatalogStore, hosts: _Hosts, 
                   sleep=time.sleep, sealing: Any = None) -> dict[str, Any]:
     """Copy and prove ``rows`` onto the repository; mark each row; answer the counts.
 
-    With ``sealing`` (1.330) each file is encrypted on the way and lands only as ``<file>.age``; a copy is
-    proven by decrypting it back (``Sealing.verify``), and a verified row is recorded sealed - encrypted,
-    proven, no plain file on the repository - in this same pass."""
+    With ``sealing`` each file is encrypted on the way and lands only as ``<file>.age``; a copy is proven
+    by decrypting it back (``Sealing.verify``), and a verified row is recorded sealed - encrypted, proven,
+    no plain file on the repository - in this same pass."""
     items, of_row, copy_source = _items(entry, rows, hosts)
     hosts.sealing = sealing
     hosts.copied_encrypted = {}
     run_id = catalog.start_restore_run(
         # To the microsecond: the run's natural key ends in its start, and an entry's passes come a
         # second apart - two short ones in one second were refused as the same run. Held as the run's clock,
-        # so it is ended on it (end=True, 2.2.0.13) and never by a second reading of the wall clock.
+        # so it is ended on it (end=True) and never by a second reading of the wall clock.
         clock=RunClock.start(microseconds=True),
         action=I.ACTION_OFFLOAD, restore_id=entry.backup_id, source_server_id=entry.server_id,
         target_server_id=entry.offload.server_id, target_folder=entry.offload.folder,
@@ -543,14 +539,14 @@ def release_sources(entry: _Entry, *, catalog: BackupCatalogStore, hosts: _Hosts
                     rows: list[dict[str, Any]], encrypted: set[int] | frozenset[int] = frozenset(),
                     sealed: dict[int, list[dict[str, Any]]] | None = None) -> dict[str, Any]:
     """Delete on the server the files whose repository copy is verified - after proving it again, and
-    never the newest chain of a database (1.246).
+    never the newest chain of a database.
 
     A copy held ENCRYPTED on the repository (0.37.0) is released too, since a restore decrypts a
-    repository copy (1.294; the operator: *once encrypted ok, delete the old file - on the server_id
-    too*). Its plain file is gone from the repository, so what is proven again is its ``.age`` files
-    (``sealed``: every one already proven to decrypt to the backup's bytes) against the bytes and
-    sha256 recorded when each was made. A row in ``encrypted`` but not in ``sealed`` - encrypted only in
-    part, or not yet proven - stays at the source: no whole copy of it is proven anywhere else."""
+    repository copy (once the copy is encrypted, the plain file goes - on the server_id too). Its plain
+    file is gone from the repository, so what is proven again is its ``.age`` files (``sealed``: every
+    one already proven to decrypt to the backup's bytes) against the bytes and sha256 recorded when each
+    was made. A row in ``encrypted`` but not in ``sealed`` - encrypted only in part, or not yet proven -
+    stays at the source: no whole copy of it is proven anywhere else."""
     sealed = sealed or {}
     keep_chain = bool(getattr(entry.offload, "source_keeps_newest_chain", True))
     newest_full: dict[str, str] = {}
@@ -561,8 +557,8 @@ def release_sources(entry: _Entry, *, catalog: BackupCatalogStore, hosts: _Hosts
     for row in rows:
         name = str(row.get("file_name") or "")
         if not keep_chain and name.endswith("/backup_manifest"):
-            # A base backup recorded file by file (1.386): its newest manifest stays - what MANIFEST_KEPT
-            # did for a base recorded as its directory.
+            # A base backup recorded file by file: its newest manifest stays - what MANIFEST_KEPT did for
+            # a base recorded as its directory.
             database = str(row.get("database_name") or "")
             if database not in newest_manifest:
                 newest_manifest[database] = catalog.newest_base_manifest(
@@ -636,15 +632,15 @@ def release_sources(entry: _Entry, *, catalog: BackupCatalogStore, hosts: _Hosts
             refused.append(f"{row['file_name']}: repository copy {result}")
             continue
         to_delete.append(row)
-    # A source is released only when its catalog row and its repository copy's verify against the node's data key
-    # (2.4.0.1): the copy is all that remains after, and a restore would refuse a row that does not verify.
+    # A source is released only when its catalog row and its repository copy's verify against the node's data
+    # key: the copy is all that remains after, and a restore would refuse a row that does not verify.
     verdicts = catalog.file_verdicts([int(row["file_id"]) for row in to_delete], repository=True) if to_delete else {}
     for row in [r for r in to_delete if not verdicts[int(r["file_id"])].ok]:
         verdict = verdicts[int(row["file_id"])]
         refused.append(f"{row['file_name']}: kept - signature: {verdict.state} - {verdict.reason}"[:500])
     to_delete = [r for r in to_delete if verdicts[int(r["file_id"])].ok]
     deleted = 0
-    # Which files went, not only how many: a backup's step 8 tells its own from earlier backups' (1.374).
+    # Which files went, not only how many: a backup's step 8 tells its own from earlier backups'.
     deleted_ids: list[int] = []
     for row in to_delete:
         if int(row["file_id"]) in members:
@@ -667,9 +663,9 @@ def release_sources(entry: _Entry, *, catalog: BackupCatalogStore, hosts: _Hosts
             else:
                 refused.append(f"{row['file_name']}: {why}"[:500])
             continue
-        # ONE file per command, with its every fact (0.37.0, the operator 2026-11-10): the host deletes
-        # it only when its name, path, size and sha256 are still the ones its backup recorded - which
-        # its repository copy was just proven to hold.
+        # ONE file per command, with its every fact (0.37.0): the host deletes it only when its name,
+        # path, size and sha256 are still the ones its backup recorded - which its repository copy was
+        # just proven to hold.
         try:
             request = release_request(entry, row, hosts)
         except OffloadRefused as exc:
@@ -697,9 +693,9 @@ def release_sources(entry: _Entry, *, catalog: BackupCatalogStore, hosts: _Hosts
 
 def _remove_emptied_base_folders(entry: _Entry, catalog: BackupCatalogStore, hosts: _Hosts,
                                  rows: list[dict[str, Any]]) -> list[str]:
-    """The folder of each base backup recorded file by file (1.386) whose every file is now released:
-    deleted when empty (``delete-empty-folder``), as a base recorded as its directory always was - an
-    empty ``base/<stamp>_<level>/`` left at the source reads as a backup with nothing in it."""
+    """The folder of each base backup recorded file by file whose every file is now released: deleted
+    when empty (``delete-empty-folder``), as a base recorded as its directory always was - an empty
+    ``base/<stamp>_<level>/`` left at the source reads as a backup with nothing in it."""
     if not rows:
         return []
     inside = bool(getattr(hosts, "share", None)) or bool(getattr(hosts, "container", ""))
@@ -801,7 +797,7 @@ def release_request(entry: _Entry, row: dict[str, Any], hosts: _Hosts) -> dict[s
         raise OffloadRefused(f"its catalog name {name!r} is not the name {path!r} is catalogued under")
     root = _release_root(entry, row, hosts)
     # The command holds the name to the path's last part; a base backup's file is catalogued from its
-    # directory on (1.386), and checked against that above.
+    # directory on, and checked against that above.
     return {"host": hosts.source_host, "path": path, "file_name": _last_part(path), "size_bytes": size,
             "sha256": sha256, "must_be_under": root,
             "timeout_seconds": int(entry.offload.hash_timeout_seconds)}
@@ -821,7 +817,7 @@ def repository_source(locations: list[dict[str, Any]], host_dir: str,
     (Oracle's chain recorded at backup time): only their copies decide. An Oracle entry offloaded
     before 0.40.0 named its database ``database``, and one since names it by its SID, so the same
     server folder has copies in two repository folders; a chain lies in one of them, and reading all
-    the copies refused every restore of that entry (1.402, a lab drill, 2026-11-17).
+    the copies refused every restore of that entry.
     """
     from dbabrain.lib.repository_keys import SUFFIX
 
@@ -878,6 +874,28 @@ _CHAIN_LINKS = frozenset(R.CHAIN_MEMBERS.values())
 _SQLSERVER_TYPES = frozenset({"FULL", "DIFF", "LOG"})
 
 
+def _past_window(row: dict[str, Any], offload: Any, *, now: datetime) -> bool:
+    """Rule 1 of the expiry plan: older than its own type's window; never, for a type kept for good."""
+    keep_for = offload.retention_of(str(row["file_type"]))
+    if keep_for is None or int(keep_for) <= 0 or not _at(row):
+        return False
+    ended = datetime.strptime(_at(row)[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+    return (now - ended).total_seconds() > int(keep_for)
+
+
+def _level_of(row: dict[str, Any]) -> str | None:
+    return I.LEVEL_OF_FILE_TYPE.get(str(row["file_type"]).upper())
+
+
+def _start_of(row: dict[str, Any]) -> str:
+    return str(row.get("chain_start") or _at(row))
+
+
+def _read_by_lsn(copies: list[dict[str, Any]]) -> bool:
+    """Whether a database's chains are read by LSN (rule 7 of the expiry plan): every backup of it is SQL Server's."""
+    return all(str(row["file_type"]).upper() in _SQLSERVER_TYPES for row in copies if _level_of(row))
+
+
 def expiry_plan(rows: list[dict[str, Any]], offload: Any, *, now: datetime) -> tuple[list[dict[str, Any]], list[str]]:
     """Which repository copies have outlived their retention: ``(expire, kept_reasons)``.
 
@@ -897,18 +915,18 @@ def expiry_plan(rows: list[dict[str, Any]], offload: Any, *, now: datetime) -> t
     5. **A certificate never expires here.** Every encrypted backup made with it needs it, and a lost
        certificate makes all of them unreadable; it is removed by hand or not at all. A control file or
        spfile that belongs to no full on the repository is kept for the same reason.
-    6. **An incremental that needs every link back to its base goes with its chain** (0.39.0, 1.373):
+    6. **An incremental that needs every link back to its base goes with its chain** (0.39.0):
        PostgreSQL's ``INCR_BASE`` and Oracle's ``RMAN_L1`` (``cleanup_retention.CHAIN_MEMBERS``) expire
-       together, when the NEWEST of them in that chain is past its window. By its own age (rule 1)
-       the oldest link went first, and for as many days as the chain was long the incrementals after
-       it - still inside their window, still listed - restored nothing. A SQL Server DIFF is
-       cumulative and needs only its full: it still goes by its own age.
-    7. **SQL Server: what depends on what is read by LSN** (2.2.0, 1.597; the operator, 2026-12-14:
-       *SQL Server by LSN too*), not by which full came before it in time (rule 3). A copy past its
-       retention expires unless a copy that stays needs it - the full a staying DIFF names by its
-       differential base LSN, the logs and the base a staying LOG rolls forward from, every stripe of
-       a staying backup (:func:`dbabrain.lib.chain_coordinates.still_needed`). A copy whose LSNs the
-       catalog does not hold is kept and said, never expired on a guess. Rules 1, 2, 4 and 5 stand.
+       together, when the NEWEST of them in that chain is past its window. By its own age (rule 1) the
+       oldest link went first, and for as many days as the chain was long the incrementals after it -
+       still inside their window, still listed - restored nothing. A SQL Server DIFF is cumulative and
+       needs only its full: it still goes by its own age.
+    7. **SQL Server: what depends on what is read by LSN** (2.2.0), not by which full came before it
+       in time (rule 3). A copy past its retention expires unless a copy that stays needs it - the
+       full a staying DIFF names by its differential base LSN, the logs and the base a staying LOG
+       rolls forward from, every stripe of a staying backup
+       (:func:`dbabrain.lib.chain_coordinates.still_needed`). A copy whose LSNs the catalog does not
+       hold is kept and said, never expired on a guess. Rules 1, 2, 4 and 5 stand.
     """
     expire: list[dict[str, Any]] = []
     kept: list[str] = []
@@ -917,18 +935,9 @@ def expiry_plan(rows: list[dict[str, Any]], offload: Any, *, now: datetime) -> t
         by_db[str(row.get("database_name") or "")].append(row)
 
     def old(row: dict[str, Any]) -> bool:
-        keep_for = offload.retention_of(str(row["file_type"]))
-        if keep_for is None or int(keep_for) <= 0 or not _at(row):
-            return False
-        ended = datetime.strptime(_at(row)[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
-        return (now - ended).total_seconds() > int(keep_for)
+        return _past_window(row, offload, now=now)
 
-    def level_of(row: dict[str, Any]) -> str | None:
-        return I.LEVEL_OF_FILE_TYPE.get(str(row["file_type"]).upper())
-
-    def start_of(row: dict[str, Any]) -> str:
-        return str(row.get("chain_start") or _at(row))
-
+    level_of, start_of = _level_of, _start_of
     for database, copies in by_db.items():
         copies.sort(key=lambda r: (_at(r), int(r["file_id"])))
         # One full = every full-level file of one run, keyed by that run's start.
@@ -942,7 +951,7 @@ def expiry_plan(rows: list[dict[str, Any]], offload: Any, *, now: datetime) -> t
             continue
         starts = sorted(groups)
         newest = starts[-1]
-        if all(str(row["file_type"]).upper() in _SQLSERVER_TYPES for row in copies if level_of(row)):
+        if _read_by_lsn(copies):
             gone, spared = _sqlserver_expiry(copies, old=old, level_of=level_of, start_of=start_of, newest=newest)
             expire.extend(gone)
             kept.extend(spared)
@@ -1025,13 +1034,13 @@ def prune_repository(entry: _Entry, *, catalog: BackupCatalogStore, hosts: _Host
 
     One ``delete-verified-files`` per copy, each of its files an item with every fact - its path,
     name, bytes and sha256 - so the repository deletes a file only while it is still the one proven
-    (0.37.0, the operator: *one file per delete, with its every fact*; *by an array of files*):
-    a plain copy is held to its backup's facts, a base backup directory's files to the proofs its
-    offload recorded, an ENCRYPTED copy's ``.age`` files (``sealed``) to the facts measured when
-    each was made. A copy is expired when every one of its files is gone; then an emptied base
-    backup folder goes too (``delete-empty-folder`` - a stray left in it keeps it, and the repository
-    check names it). One copy's refusal is its own; the rest go on. A copy encrypted only in part is
-    kept until the encryption finishes - neither set of facts covers all of it."""
+    (0.37.0: one file per delete, with its every fact): a plain copy is held to its backup's facts,
+    a base backup directory's files to the proofs its offload recorded, an ENCRYPTED copy's ``.age``
+    files (``sealed``) to the facts measured when each was made. A copy is expired when every one of
+    its files is gone; then an emptied base backup folder goes too (``delete-empty-folder`` - a
+    stray left in it keeps it, and the repository check names it). One copy's refusal is its own;
+    the rest go on. A copy encrypted only in part is kept until the encryption finishes - neither
+    set of facts covers all of it."""
     sealed = sealed or {}
     now = now or datetime.now(timezone.utc)
     expire, kept = _entry_expiry(entry, catalog, now=now)
@@ -1042,7 +1051,7 @@ def prune_repository(entry: _Entry, *, catalog: BackupCatalogStore, hosts: _Host
     proofs: dict[str, dict[str, Any]] | None = None
     refused: list[str] = []
     expired = 0
-    # A copy whose catalog row does not verify against the node's data key stays (2.4.0.1): kept, and said why.
+    # A copy whose catalog row does not verify against the node's data key stays: kept, and said why.
     verdicts = catalog.file_verdicts([int(row["file_id"]) for row in expire], repository=True)
     for row in expire:
         file_id, name = int(row["file_id"]), str(row["file_name"])
@@ -1122,9 +1131,9 @@ def backup_runs_still_running(store: Any) -> set[int]:
 
 
 def backup_jobs_running(store: Any) -> set[str]:
-    """The job codes of the backups running now (2.2.0.12): an entry one of whose jobs is backing up has none of its
-    files copied by a pass of its own until that backup's end is said - run 24272's file was said copied a second
-    before run 25772's own end (2026-12-17). Unreadable is none, as :func:`backup_runs_still_running`."""
+    """The job codes of the backups running now: an entry one of whose jobs is backing up has none of its files
+    copied by a pass of its own until that backup's end is said - a file was once said copied a second before its
+    own backup's end. Unreadable is none, as :func:`backup_runs_still_running`."""
     try:
         return {str(row["job_code"]) for row in store.fetch_running_job_runs(schedule.BACKUP_JOB_PREFIX + ".")}
     except Exception:  # noqa: BLE001
@@ -1147,7 +1156,7 @@ def by_backup_run(rows: list[dict[str, Any]]) -> list[tuple[int | None, list[dic
 
 
 def said(summary: dict[str, Any], *, backup_id: str | None, dry_run: bool) -> str:
-    """The pass in one sentence, for whoever started it from a chat (0.39.0, 1.347).
+    """The pass in one sentence, for whoever started it from a chat (0.39.0).
 
     `/spbot_offload` answers in the chat it was typed in, from this summary: its per-step message goes
     to the entry's backup group, as a scheduled pass's does. Without a sentence of its own the chat
@@ -1246,9 +1255,9 @@ def check_repository(entry: _Entry, *, catalog: BackupCatalogStore, app_config: 
 
 def bundle_paths_of(jobs: Any, server_id: str) -> set[str]:
     """The two files of each sealed instance bundle ``jobs`` carry for ``server_id`` - every backup entry of
-    it with ``server_metadata`` on and a ``repository_path`` (0.40.0, 1.384). A bundle inside the server's
-    repository folder failed every offload of that server as two strays (the 1.376 drill, 2026-11-16).
-    Read from the jobs the pass already loaded (2.2, 1.621); a pass with no jobs allows none."""
+    it with ``server_metadata`` on and a ``repository_path`` (0.40.0). A bundle inside the server's
+    repository folder failed every offload of that server as two strays. Read from the jobs the pass already
+    loaded (2.2); a pass with no jobs allows none."""
     from dbabrain.backup_restore.instance_bundle_store import MANIFEST_NAME, SEALED_NAME
 
     paths: set[str] = set()
@@ -1264,26 +1273,105 @@ def _encryptable(entry: _Entry, catalog: BackupCatalogStore, app_config: Any) ->
     """The entry's proven repository copies not yet wholly encrypted - none when it does not encrypt."""
     if not entry.offload.encrypt:
         return []
-    # The difference is taken in the store (ORD 559): read here, both sides were the entry's whole set every pass.
+    # The difference is taken in the store: read here, both sides were the entry's whole set every pass.
     return catalog.repository_copies_to_encrypt(backup_id=entry.backup_id)
 
 
-def _expirable(entry: _Entry, catalog: BackupCatalogStore) -> list[dict[str, Any]]:
+def _expirable(entry: _Entry, catalog: BackupCatalogStore, *, now: datetime | None = None) -> list[dict[str, Any]]:
     """The copies the repository's retention would remove now - none when every level keeps for good,
-    without reading the catalog: an entry that never prunes costs nothing here."""
+    without reading the catalog: an entry that never prunes costs nothing here.
+
+    The same copies as :func:`_entry_expiry` names, whose whole read is left to the pass that deletes
+    (:func:`prune_repository`, which plans again from it): here most passes find a copy past its window that a
+    staying one still needs, and 76,911 rows a pass were read whole to say so."""
     offload = entry.offload
     shortest = offload.shortest_retention()
     if shortest is None:
         return []
-    now = datetime.now(timezone.utc)
+    now = now or datetime.now(timezone.utc)
     # One cheap question a second before the whole plan: is any copy past its own type's window and
-    # older than its database's newest chain? Most passes answer no, and read nothing more. It asked
-    # "older than the shortest window" until ORD 559 (2026-12-16), which the newest chain's full always
-    # was: every pass read the server's whole set of copies to plan nothing.
+    # older than its database's newest chain? Most passes answer no, and read nothing more. It once
+    # asked "older than the shortest window", which the newest chain's full always was: every pass
+    # read the server's whole set of copies to plan nothing.
     if not catalog.has_expirable_copy(backup_id=entry.backup_id, **_retention_starts(offload, now=now)):
         return []
-    expire, _kept = _entry_expiry(entry, catalog, now=now)
-    return expire
+    expire, _kept = expiry_plan(_deciding_copies(entry.server_id, offload, catalog, now=now), offload, now=now)
+    return [row for row in expire if str(row.get("backup_id") or "") == entry.backup_id]
+
+
+def _deciding_copies(server_id: str, offload: Any, catalog: BackupCatalogStore, *,
+                     now: datetime) -> list[dict[str, Any]]:
+    """The copies of a server that can decide what :func:`expiry_plan` expires: every backup that is not a log, the
+    logs past their window, and of the logs still inside it only the ones :func:`_logs_that_decide` asks for. Those
+    left out change nothing the plan says to delete, so nothing is remembered between two passes: each reads anew."""
+    # A second later than the plan's own: the store compares a moment whole, the plan by its seconds.
+    windows = _retention_starts(offload, now=now + timedelta(seconds=1))["before_by_type"]
+    logs_before = {kind: start for kind, start in windows.items() if I.LEVEL_OF_FILE_TYPE[kind] == "log"}
+    copies = {int(row["file_id"]): row for row in catalog.repository_copies_but_new_logs(
+        server_id=server_id, logs_before=logs_before)}
+    asked: set[tuple[str, str]] = set()
+    while True:
+        wanted = [ask for ask in _logs_that_decide(list(copies.values()), offload, now=now)
+                  if (ask["database_name"], ask["by"]) not in asked]
+        if not wanted:
+            return list(copies.values())
+        # Asked again only of a database whose logs turn out to be another engine's than its other backups said.
+        asked.update((ask["database_name"], ask["by"]) for ask in wanted)
+        copies.update((int(row["file_id"]), row) for row in catalog.repository_new_logs(
+            server_id=server_id, logs_before=logs_before, wanted=wanted))
+
+
+def _second(moment: str, by: int) -> str:
+    """``moment``'s whole second, ``by`` seconds on. The plan orders moments as text, the store as moments: the two
+    can differ within one second, so what is asked of the store is a second wider."""
+    whole = datetime.strptime(moment[:19], "%Y-%m-%dT%H:%M:%S") + timedelta(seconds=by)
+    return whole.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _logs_that_decide(copies: list[dict[str, Any]], offload: Any, *, now: datetime) -> list[dict[str, Any]]:
+    """Of the logs still inside their window, which ones :func:`expiry_plan` must see to say what expires: one ask a
+    database, for :meth:`BackupCatalogStore.repository_new_logs`. ``copies``: its other backups and its old logs.
+
+    A database none of whose copies is past its window before the newest chain expires nothing (rules 1 and 2), and
+    asks nothing. The others, by how the plan reads them:
+
+    * **by LSN** (SQL Server, rule 7) - the logs that begin at or before the last LSN of all that would go (``by``
+      ``"lsn"``). What stays spares a going copy by rolling forward from it: the walk goes back from log to log, each
+      ending where the next begins, to a base a log holds. A log that begins past every going copy ends past them
+      too: no walk of its own meets a going copy, and it is in the walk of no log that does. One rule looks forward -
+      the newest base's reach - so a database whose newest base does not end past every going copy is asked whole
+      (``"all"``);
+    * **by time** (every other engine, rules 3 and 6) - a log inside its window only ever keeps the full it follows.
+      The logs of the chains whose full the plan would remove without them (``"time"``)."""
+    wanted: list[dict[str, Any]] = []
+    by_db: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in copies:
+        by_db[str(row.get("database_name") or "")].append(row)
+    for database, rows in by_db.items():
+        starts = sorted({_start_of(row) for row in rows if _level_of(row) == "full"})
+        if not starts:
+            continue
+        going = [row for row in rows if _level_of(row) and _past_window(row, offload, now=now)
+                 and (_start_of(row) if _level_of(row) == "full" else _at(row)) < starts[-1]]
+        if not going:
+            continue
+        if not _read_by_lsn(rows):
+            alone = [_start_of(row) for row in expiry_plan(rows, offload, now=now)[0] if _level_of(row) == "full"]
+            if alone:
+                end = min(start for start in starts if start > max(alone))
+                wanted.append({"database_name": database, "by": "time", "from": _second(min(alone), -1),
+                               "before": _second(end, 1)})
+            continue
+        placed = [(str(row["file_type"]).upper(), C.of(row)) for row in rows]
+        placed = [(kind, coords) for kind, coords in placed if C.placed(kind, coords)]
+        reaches = max((coords.last for row in going for kind, coords in [(str(row["file_type"]).upper(), C.of(row))]
+                       if C.placed(kind, coords)), default=0)
+        fulls = {coords.checkpoint for kind, coords in placed if kind == "FULL"}
+        bases = [coords.last for kind, coords in placed
+                 if kind == "FULL" or (kind == "DIFF" and coords.diff_base in fulls)]
+        wanted.append({"database_name": database, "by": "all"} if bases and max(bases) <= reaches else
+                      {"database_name": database, "by": "lsn", "begins_by": str(reaches)})
+    return wanted
 
 
 def _retention_starts(offload: Any, *, now: datetime) -> dict[str, Any]:
@@ -1301,8 +1389,8 @@ def _retention_starts(offload: Any, *, now: datetime) -> dict[str, Any]:
 def _entry_expiry(entry: _Entry, catalog: BackupCatalogStore, *, now: datetime) -> tuple[list[dict[str, Any]], list[str]]:
     """:func:`expiry_plan` over the server's copies - every entry's, so a LOG or DIFF entry sees the
     fulls its server's FULL entry wrote (the newest chain, what depends on what) - and only this
-    entry's copies expired by this entry, each by this entry's retention. Before 2026-11-11 the plan
-    read one entry's copies, and a LOG entry, with no full of its own, never expired anything."""
+    entry's copies expired by this entry, each by this entry's retention. The plan once read one
+    entry's copies, and a LOG entry, with no full of its own, never expired anything."""
     expire, kept = expiry_plan(catalog.server_repository_copies(server_id=entry.server_id), entry.offload, now=now)
     own = [row for row in expire if str(row.get("backup_id") or "") == entry.backup_id]
     names = {str(row.get("file_name") or "") for row in catalog.repository_copies(backup_id=entry.backup_id)}
@@ -1338,10 +1426,10 @@ class OffloadPlan:
 
 def plan_entry(entry: _Entry, *, catalog: BackupCatalogStore, app_config: Any, running: set[int], locked: bool,
                limit: int | None = None, backing_up: set[str] | None = None) -> OffloadPlan:
-    """An entry's work this pass. A backup still running is not taken (0.40.0, 1.374): the workflow
-    copies a backup's files right after it, and a pass of its own takes only what is left. While one of the entry's
-    jobs is backing up (``backing_up``, :func:`backup_jobs_running`) no file of the entry is copied at all (2.2.0.12):
-    an earlier run's copy is never said ahead of that backup's end, and that backup's own process copies after it."""
+    """An entry's work this pass. A backup still running is not taken (0.40.0): the workflow copies a backup's files
+    right after it, and a pass of its own takes only what is left. While one of the entry's jobs is backing up
+    (``backing_up``, :func:`backup_jobs_running`) no file of the entry is copied at all: an earlier run's copy is
+    never said ahead of that backup's end, and that backup's own process copies after it."""
     retry_before = (datetime.now(timezone.utc) - timedelta(seconds=entry.retry_seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
     per_pass = int(limit or entry.offload.files_per_pass)
     busy = bool(set(process_codes(entry)[:-1]) & set(backing_up or ()))
@@ -1349,7 +1437,7 @@ def plan_entry(entry: _Entry, *, catalog: BackupCatalogStore, app_config: Any, r
         row for row in catalog.files_to_offload(backup_id=entry.backup_id, limit=per_pass, retry_before=retry_before,
                                                 since=entry.offload.files_since)
         if row.get("job_run_id") is None or int(row["job_run_id"]) not in running]
-    # The delete at the source waits out a lockdown (1.220); the copy off the host goes on.
+    # The delete at the source waits out a lockdown; the copy off the host goes on.
     releasable = (catalog.files_to_release(backup_id=entry.backup_id, limit=per_pass,
                                            keep_newest_chain=entry.offload.source_keeps_newest_chain)
                   if entry.offload.delete_source and not locked else [])
@@ -1364,7 +1452,7 @@ def run_rows(entry: _Entry, *, catalog: BackupCatalogStore, backup_run_id: int) 
 
 
 #: A moment before any attempt: a failed copy is not counted. A moment, not "0" - a PostgreSQL store
-#: compares it as a timestamptz since 2.0.0 (1.504), where "0" is refused (22008, the worker, 2026-12-03).
+#: compares it as a timestamptz since 2.0.0, where "0" is refused (22008).
 NEVER_RETRIED = "1970-01-01T00:00:00Z"
 
 
@@ -1385,8 +1473,8 @@ def release_refresher(entry: _Entry, *, catalog: BackupCatalogStore, locked: boo
 
 def start_offload_run(entry: _Entry, *, store: Any, metadata: dict[str, Any]) -> tuple[int, str]:
     """Claim the entry's offload run row - raises ``RunAlreadyClaimed`` when another pass holds it, on
-    any node (the operator, 2026-11-16, 1.383: a run by hand on the master and the worker's pass both
-    offloaded the same backup, each claim held on its own host)."""
+    any node (a run by hand on the master and the worker's pass both offloaded the same backup, each
+    claim held on its own host)."""
     return schedule.start_run(store=store, job_code=schedule.offload_job_code(entry.backup_id),
                               message=f"Offload {entry.backup_id} started.", metadata=metadata,
                               every_node=True)
@@ -1423,8 +1511,8 @@ def open_hosts(entry: _Entry, *, data_dir: Any, key: str | None, key_base64: str
 
 def sealing_of(entry: _Entry, *, app_config: Any, secrets: dict[str, str], key: str | None,
                key_base64: str | None) -> Any:
-    """1.330: the key to encrypt on the way, taken before the copy - ``None`` when the entry does not
-    encrypt, or the key cannot be had here (the copy is then plain, and :func:`encrypt_copies` says why)."""
+    """The key to encrypt on the way, taken before the copy - ``None`` when the entry does not encrypt, or
+    the key cannot be had here (the copy is then plain, and :func:`encrypt_copies` says why)."""
     if not entry.offload.encrypt:
         return None
     from dbabrain.backup_restore.repository_encryption import sealing_for
@@ -1465,16 +1553,16 @@ def encryption_state(entry: _Entry, *, app_config: Any) -> tuple[set[int], dict[
 def check_folder(entry: _Entry, *, store: Any, catalog: BackupCatalogStore, app_config: Any,
                  hosts: _Hosts) -> dict[str, Any]:
     """The repository folder checked once a pass, last - or skipped, said why, while another entry of
-    the server is writing into it (2026-11-11, a LOG pass beside its server's FULL failed on its
-    partial and not-yet-recorded files): checked by the next pass, never judged mid-copy.
+    the server is writing into it (a LOG pass beside its server's FULL once failed on its partial and
+    not-yet-recorded files): checked by the next pass, never judged mid-copy.
 
-    Asked again after the listing, when it found anything (1.438): on 2026-11-26 a DIFF pass found
-    nothing running, then listed ~7000 files for half a minute while its server's LOG offload started
-    and sealed four ``.age`` files there - *4 not in the catalog*, clean on the next pass."""
+    Asked again after the listing, when it found anything: once a DIFF pass found nothing running,
+    then listed ~7000 files for half a minute while its server's LOG offload started and sealed
+    four ``.age`` files there - *4 not in the catalog*, clean on the next pass."""
     began = utc_now_text()
     busy = offloads_running_beside(store, entry)
     if busy:
-        # Not checked is not clean (2.2, 1.615): `clean` stays null, and who was writing is a list, not a sentence.
+        # Not checked is not clean (2.2): `clean` stays null, and who was writing is a list, not a sentence.
         return {"clean": None, "skipped": True, "offloads_running": list(busy),
                 "message": f"repository folder not checked this pass - {', '.join(busy)} "
                            "of this server is offloading into it now"}
@@ -1536,10 +1624,10 @@ def waiting_backups(store: Any, entry: _Entry, *, catalog: BackupCatalogStore) -
     """The backup runs of this entry whose step 7 a pass said "waiting" and no pass has finished since, oldest first,
     each with the files it waits for - from the offload's own run rows (``encrypt_waiting``).
 
-    The rows read are the window of those backups (the operator, 2026-12-19): every one written since the oldest run
-    whose encryption is still open in its steps - none open, nothing read. It was the newest 500 rows, about two and a
-    half days of a log backup, asked since the time ``""`` - which PostgreSQL's typed store refuses, and the refusal was
-    answered as *none waiting* (2.5.0.14). A read that fails is raised: the pass says it.
+    The rows read are the window of those backups: every one written since the oldest run whose encryption is still open
+    in its steps - none open, nothing read. It was the newest 500 rows, about two and a half days of a log backup, asked
+    since the time ``""`` - which PostgreSQL's typed store refuses, and the refusal was answered as *none waiting*. A
+    read that fails is raised: the pass says it.
     """
     import json
 

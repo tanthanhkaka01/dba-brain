@@ -1,4 +1,4 @@
-"""What an Oracle instance and its database are, asked so the answer cannot be misread (2.2, 1.615).
+"""What an Oracle instance and its database are, asked so the answer cannot be misread (2.2).
 
 A restore step used to judge RMAN by its text: a duplicate was done when "Finished Duplicate Db" was printed,
 which a localised NLS_LANG hides and which says nothing of the database it left. The step now asks the

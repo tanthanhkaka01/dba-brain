@@ -13,7 +13,7 @@
 -- 1. 'server': active user process sessions, running requests, and blocking sessions,
 --    LOGGING when any session is blocked - recorded, not graded: LOCK_BLOCKING_SESSIONS grades
 --    blocking by how long it lasted and names the head blocker, and grading it here too paged one
---    blocking event twice (2.1.0, the 2026-12-11 SQL Server audit, (d) 3).
+--    blocking event twice (2.1.0).
 -- 2. 'connection_limit_ratio': the ratio of active sessions to the configured limit, graded when
 --    configured and LOGGING when 0.
 DECLARE @connection_limit_critical_pct int = 90;

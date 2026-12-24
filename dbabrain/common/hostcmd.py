@@ -47,7 +47,7 @@ RUNTIMES = (WINDOWS, LINUX, DOCKER, K8S)
 SSH = "ssh"
 WINRM = "winrm"
 #: A Windows host with no PowerShell (Server 2003), reached over DCOM - :mod:`dbabrain.common.wmi`.
-#: Its commands and scripts run under ``cmd.exe`` (2026-12-07: the Oracle 8i hosts' export backup).
+#: Its commands and scripts run under ``cmd.exe`` (the Oracle 8i hosts' export backup).
 WMI = "wmi"
 ACCESSES = (SSH, WINRM, WMI)
 
@@ -60,9 +60,9 @@ class HostCommandTimeout(HostCommandError):
     """The command **started** and was cut off at its deadline - its process may still be running.
 
     Distinct from a connect that never happened: the transport only stops *waiting*, and a script
-    started over WinRM or SSH goes on where it runs. A server's first LOG backup (2026-12-10) was cut at
-    1800 s and its script backed up eight more databases beside the next run - files no catalog held.
-    A caller that owns such a run stops it on the host (``backup-stop``); this is how it knows to.
+    started over WinRM or SSH goes on where it runs. A server's first LOG backup was cut at 1800 s and
+    its script backed up eight more databases beside the next run - files no catalog held. A caller that
+    owns such a run stops it on the host (``backup-stop``); this is how it knows to.
     """
 
 
@@ -76,7 +76,7 @@ class Host:
     username: str = ""
     password: str = ""
     key_file: str = ""
-    #: Opens a sealed key file (1.410), resolved by the caller.
+    #: Opens a sealed key file, resolved by the caller.
     key_passphrase: str = ""
     #: runtime=docker
     container: str = ""
@@ -93,6 +93,8 @@ class Host:
     #: WinRM only.
     ssl: bool = False
     winrm_auth: str = "negotiate"
+    #: With ``ssl``: the host's certificate must be one this node trusts.
+    cert_validation: bool = False
     #: The oldest SMB dialect its drive shares are read with (``smb`` ``min_protocol``), from the
     #: instance's ``cmd_access.smb_min_protocol`` - ``NT1`` for Windows Server 2003. Read where a file
     #: of a host reached over WMI is hashed over its share; stated, never assumed from the transport.
@@ -154,6 +156,7 @@ def parse_host(raw: Any, *, where: str = "host") -> Host:
         access=access,
         ssl=ssl,
         winrm_auth=str(raw.get("auth") or raw.get("winrm_auth") or "negotiate").strip() or "negotiate",
+        cert_validation=bool(raw.get("cert_validation", False)),
         smb_min_protocol=str(raw.get("smb_min_protocol") or "").strip().upper(),
     )
     # Each runtime names its own thing. Missing it is refused here rather than becoming a command
@@ -218,7 +221,7 @@ def access_for(host: Host) -> dict[str, Any]:
         "platform": "windows" if host.is_windows else "linux",
     }
     if host.access == WINRM:
-        access.update({"ssl": host.ssl, "auth": host.winrm_auth})
+        access.update({"ssl": host.ssl, "auth": host.winrm_auth, "cert_validation": host.cert_validation})
     else:
         access["auth_type"] = "key" if host.key_file else "password"
         if host.key_file:
@@ -248,8 +251,12 @@ def open_session(host: Host):
         raise HostCommandError(f"could not connect to {host.username}@{host.host}: {exc}") from exc
 
 
-def run(host: Host, command: str, *, timeout: int = 300, session: Any = None) -> dict[str, Any]:
+def run(host: Host, command: str, *, timeout: int = 300, session: Any = None,
+        stdin: str | None = None) -> dict[str, Any]:
     """Run ``command`` and return ``{exit_code, stdout, stderr}``. Never raises on a non-zero exit.
+
+    ``stdin`` is what the command reads on its standard input, inside the container too (``exec -i``) - where a
+    secret goes: the command itself is an argument, on the host and in the container, for as long as it runs.
 
     A non-zero exit is an answer — ``rman`` refusing, a directory that is not there — and the
     caller decides what it means. Only being unable to run at all raises.
@@ -267,7 +274,8 @@ def run(host: Host, command: str, *, timeout: int = 300, session: Any = None) ->
     # wrapping would start a second one inside it.
     # Over WMI the command is cmd.exe's already, and the host has no PowerShell to wrap it in.
     full = command if (host.is_winrm or host.is_wmi) else wrap(host, command)
-    return _through_remote_exec(host, session, lambda live: live.run(full, timeout_seconds=timeout))
+    return _through_remote_exec(host, session, lambda live: live.run(full, timeout_seconds=timeout,
+                                                                   **({} if stdin is None else {"stdin": stdin})))
 
 
 def run_script(host: Host, script: str, *, env: dict[str, str] | None = None,

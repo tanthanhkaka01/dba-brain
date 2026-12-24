@@ -1,7 +1,7 @@
 """The first run: turn an empty directory into a working tool root.
 
-**Measured on 2026-08-22, on a real `pip install` into a clean virtualenv, from an empty
-directory.** The toolkit resolved its configuration to `site-packages`, and then told the reader:
+**Measured on a real `pip install` into a clean virtualenv, from an empty directory.** The
+toolkit resolved its configuration to `site-packages`, and then told the reader:
 
     Config file not found: .../site-packages/config.json.
     Create it from .../site-packages/config.example.json.
@@ -128,9 +128,10 @@ STARTER_METRICS = {
         "This is a starter set. The full catalogue is much larger and arrives with the docs.",
     ],
     # One batch at a time, so one kept process, ended after 200 batches and waited for 5 seconds on its way
-    # out - the shipped catalog's two values (2.7.0.34: all three stated, a pass has no default for any).
+    # out, and a collect process that goes on for a minute - the shipped catalog's three values (all four are
+    # stated, a pass has no default for any).
     "collection": {"max_parallel_servers": 1, "batch_workers": 1, "batch_worker_max_batches": 200,
-                   "batch_worker_leave_seconds": 5},
+                   "batch_worker_leave_seconds": 5, "collect_process_seconds": 60},
     "metrics": [
         {
             "metric_id": 1,
@@ -412,14 +413,13 @@ def write_guide(root: Path, *, force: bool = False) -> tuple[str, Path | None]:
     """Write ``root/AGENTS.md`` as this build's guide: ``(outcome, saved_copy)``.
 
     ``outcome`` is ``written`` (there was none), ``unchanged`` or ``replaced`` (another guide was there:
-    an older build's said ``written`` until 2.2, ORD 535 - the reader could not tell a new file from an
+    an older build's said ``written`` until 2.2 - the reader could not tell a new file from an
     overwritten one). **The guide always matches the
-    installed version** (the operator, 2026-09-24: 0.22.0 and 0.23.0 changed too much for an old one
-    to be left in place). Until then an edited guide was kept, so the root an agent opened after an
-    upgrade told it the previous version's field names. Nothing a person wrote is lost for it: an
-    edited file - or one from before the stamp - is copied to ``runtime/agents_guide/`` first, and
-    that copy is ``saved_copy``. ``force`` is accepted for the callers that pass it and changes
-    nothing any more.
+    installed version** (0.22.0 and 0.23.0 changed too much for an old one to be left in place). Until
+    then an edited guide was kept, so the root an agent opened after an upgrade told it the previous
+    version's field names. Nothing a person wrote is lost for it: an edited file - or one from before
+    the stamp - is copied to ``runtime/agents_guide/`` first, and that copy is ``saved_copy``. ``force``
+    is accepted for the callers that pass it and changes nothing any more.
     """
     del force
     root = Path(root)
@@ -437,7 +437,7 @@ def write_guide(root: Path, *, force: bool = False) -> tuple[str, Path | None]:
             saved = root / GUIDE_BACKUP_DIR / f"AGENTS.{utc_file_stamp()}.md"
             saved.parent.mkdir(parents=True, exist_ok=True)
             saved.write_text(current, encoding="utf-8")
-    # Atomic (review 0.25.0, B9.2): the operator's edited guide is replaced, not truncated first.
+    # Atomic: the operator's edited guide is replaced, not truncated first.
     atomic_write_text(path, text)
     return ("replaced" if existed else "written"), saved
 
@@ -475,9 +475,9 @@ def _config(app_name: str) -> dict:
 #: commands name the apps `jobs` can schedule and how often.
 #:
 #: **All four are needed before the daemon does anything**, which is what put them here. Measured
-#: on 2026-08-23 in a clean `pip install`: `dbabrain init`, one target, then `dbabrain daemon` — the
-#: metrics command ran and the other two failed every cycle on a missing file, in a child process
-#: whose output nobody watches. Every one of those commands worked by hand.
+#: in a clean `pip install`: `dbabrain init`, one target, then `dbabrain daemon` — the metrics
+#: command ran and the other two failed every cycle on a missing file, in a child process whose
+#: output nobody watches. Every one of those commands worked by hand.
 PACKAGED_DEFAULTS: dict[str, str] = {
     "data/metric_definitions.json": "metrics/catalogue/metric_definitions.json",
     "data/reports_config.json": "reports/catalogue/reports_config.json",
@@ -551,9 +551,9 @@ PACKAGED_DEFAULTS: dict[str, str] = {
     # The one file here that must NOT ship empty. An absent backup policy does not make the
     # backup report quiet - it makes it *wrong*: with no rule, every type is "not required",
     # every database is OK, and the fleet page prints "15/15 DB within policy" across a server
-    # whose newest LOG backup is 168 days old. Measured on 2026-09-14 on two nodes holding
-    # identical backup evidence - one with this file reported nine servers in violation, one
-    # without reported the estate compliant, and no line anywhere said which of them to believe.
+    # whose newest LOG backup is 168 days old. Measured on two nodes holding identical backup
+    # evidence - one with this file reported nine servers in violation, one without reported the
+    # estate compliant, and no line anywhere said which of them to believe.
     # `dbabrain.lib.backup_policy` now refuses to grade without a policy, and this entry is the
     # other half: a fresh install starts with the common daily-full-plus-log plan already in
     # force, so it grades from the first collection instead of waiting to be told how.
@@ -691,13 +691,13 @@ def next_steps(root: Path) -> str:
     Numbered, one action per line, with the exact command. An agent that can read this and edit
     JSON needs nothing else; a human reading the same lines is not being talked down to.
     """
-    # 1.5.0 (1.453; the operator 2026-11-30, walking a new install of 1.4.0 from PyPI: 1.4's guidance
-    # is not sound - fix it in 1.5): these lines taught the hand edit - db_instances.json, users.json,
-    # secrets/secret_text.json, then `encrypt-secret` - while AGENTS.md, written by the same `init`,
-    # says to use the registrar and never `encrypt-secret` after `secret-set` (it replaces the whole
-    # store); they skipped the clock AGENTS.md sets before anything is scheduled, and called the key
-    # "first" without saying that the monitoring runs without one. Now AGENTS.md's path, in its order.
-    # ORD 535 G03 (2026-12-14): the key sat outside the numbered list, "so it can wait", and step 1 was the clock.
+    # 1.5.0 (walking a new install of 1.4.0 from PyPI: 1.4's guidance is not sound - fix it in 1.5):
+    # these lines taught the hand edit - db_instances.json, users.json, secrets/secret_text.json, then
+    # `encrypt-secret` - while AGENTS.md, written by the same `init`, says to use the registrar and
+    # never `encrypt-secret` after `secret-set` (it replaces the whole store); they skipped the clock
+    # AGENTS.md sets before anything is scheduled, and called the key "first" without saying that the
+    # monitoring runs without one. Now AGENTS.md's path, in its order.
+    # Before 2.2 the key sat outside the numbered list, "so it can wait", and step 1 was the clock.
     # The operator: first `init` and `dbabrain`, then the key, then the AI helps with the rest of the install - so
     # one numbered list, in that order: the passphrase, the key, the assistant, and the steps it walks you through.
     return "\n".join([

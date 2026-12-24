@@ -45,9 +45,9 @@ DECLARE @cpu_count varchar(12) =
 
 -- How many of those CPUs the engine may actually run on. cpu_count is what the host has; the
 -- schedulers are what SQL Server uses, and the edition decides the difference: Standard stops at
--- the lesser of 4 sockets or 24 cores. Measured 2026-10-16 on a 2019 Standard instance: 60 logical
--- CPUs, 48 schedulers VISIBLE ONLINE, 12 VISIBLE OFFLINE. A percentage taken of 60 there tops out
--- at 80 with the engine saturated, which is the instance at full load reading as healthy.
+-- the lesser of 4 sockets or 24 cores. Measured on a 2019 Standard instance: 60 logical CPUs, 48
+-- schedulers VISIBLE ONLINE, 12 VISIBLE OFFLINE. A percentage taken of 60 there tops out at 80
+-- with the engine saturated, which is the instance at full load reading as healthy.
 DECLARE @schedulers_online varchar(12) =
     CAST((SELECT COUNT(*) FROM sys.dm_os_schedulers WHERE status = 'VISIBLE ONLINE') AS varchar(12));
 
@@ -71,10 +71,10 @@ DECLARE @rows TABLE (
 --
 -- **Only where the pools account CPU at all.** Resource Governor is an Enterprise feature, and on
 -- Standard, Web and Express the DMV lists the internal pool alone and its total never moves -
--- measured 2026-10-16 on five instances of the estate: 0, 0, 0, 1 and 3 ms since startup, while
--- one of them served seven cores of work. Every Enterprise and Developer instance listed the
--- default pool with real totals. Reporting the flat 0 put "CPU used 0.0%" on a busy ERP instance
--- for weeks, so a server with no default pool reports no pool CPU, and the page says why.
+-- measured on five instances of the estate: 0, 0, 0, 1 and 3 ms since startup, while one of them
+-- served seven cores of work. Every Enterprise and Developer instance listed the default pool
+-- with real totals. Reporting the flat 0 put "CPU used 0.0%" on a busy ERP instance for weeks, so
+-- a server with no default pool reports no pool CPU, and the page says why.
 -- ------------------------------------------------------------------------------------------
 DECLARE @cpu_ms bigint =
     (SELECT SUM(total_cpu_usage_ms) FROM sys.dm_resource_governor_resource_pools);
@@ -99,8 +99,8 @@ WHERE @cpu_ms IS NOT NULL AND @pools_account_cpu = '1';
 -- Records whose idle and process figures are both 0 are dropped, the rule SYSTEM_CPU_MEMORY uses:
 -- that pair is a record the monitor wrote without measuring, not an idle host running nothing.
 --
--- On Linux the host half is not reported. SystemIdle reads 0 there - measured 2026-10-16 on a
--- 2025 container: system idle 0%, SQL Server 7%, the host plainly not at 100% - so only the
+-- On Linux the host half is not reported. SystemIdle reads 0 there - measured on a 2025
+-- container: system idle 0%, SQL Server 7%, the host plainly not at 100% - so only the
 -- process share is kept, and the host's CPU comes from OS_CPU_COUNTERS.
 -- ------------------------------------------------------------------------------------------
 DECLARE @ms_ticks bigint = (SELECT ms_ticks FROM sys.dm_os_sys_info);

@@ -91,6 +91,30 @@ def test_the_next_run_reads_the_catalog_again():
     assert LATER not in first and LATER in second
 
 
+class _GrowingExports:
+    """A catalog of an Oracle instance's exports: a dump is written to it after its first reading."""
+
+    def __init__(self) -> None:
+        self.runs = [{"backup_run_id": 1, "ended_at": "2026-12-22T15:00:00Z"}]
+        self.files = [{"backup_run_id": 1, "file_name": "ORCL_1.dmp", "file_type": "EXP_DUMP"}]
+
+    def oracle_chain_rows(self, *, server_id):
+        answer = list(self.runs), list(self.files)
+        self.runs.append({"backup_run_id": 2, "ended_at": "2026-12-22T17:00:00Z"})
+        self.files.append({"backup_run_id": 2, "file_name": "ORCL_2.dmp", "file_type": "EXP_DUMP"})
+        return answer
+
+
+def test_an_import_takes_the_dump_the_copy_took_whatever_is_exported_meanwhile():
+    """An export's dump is chosen by its run, not by a position: a read of its own, asked again by every step."""
+    job = SimpleNamespace(db_type="oracle", server_id="S", label="restore_id=IMP", oracle_restore_method="imp")
+    reading = restore_flow.OneReading(_GrowingExports())
+    copied, applied = (restore_script._oracle_recorded_pieces(job, catalog=reading, point_in_time="")[0]
+                       for _step in ("the copy", "the planner"))
+
+    assert copied == applied == ["ORCL_1.dmp"]
+
+
 def test_everything_else_is_the_catalog_itself():
     store = SimpleNamespace(position_rows=None, run_files=lambda run_id: [run_id])
 

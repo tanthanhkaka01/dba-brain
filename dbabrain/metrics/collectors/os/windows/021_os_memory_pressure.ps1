@@ -17,8 +17,8 @@ $ErrorActionPreference = 'Stop'
 #   virtual memory condition", which names the processes that used the most) in the System log over
 #   OS_OOM_WINDOW_SECONDS (3600), WARNING from one - the counterpart of the Linux OOM kill. A log that
 #   cannot be read says so rather than reading as none.
-# Since 2.1.0 (audit 20261211 Windows gaps 6 and 10) - the OS's own shortage signal, which a SQL Server
-# host's used % cannot be (SQL Server holds memory by design and gives it back on this very signal):
+# Since 2.1.0 - the OS's own shortage signal, which a SQL Server host's used % cannot be (SQL Server
+# holds memory by design and gives it back on this very signal):
 # - low_memory: QueryMemoryResourceNotification on the low-memory resource notification (Windows
 #   Server 2003 and later), the flag SQL Server itself watches - CRITICAL while it is signalled.
 # - available_mb: WARNING below OS_AVAILABLE_MB_WARN (256) - before the low-memory signal, which

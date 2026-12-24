@@ -132,9 +132,6 @@ class MoveSpec:
     def dest_instance_dir(self) -> str:
         return f"{self.target_containers_dir}/{self.name}"
 
-    def stage(self) -> str:
-        return f"{self.stage_dir.rstrip('/')}/{self.name}"
-
 
 @dataclass
 class InstanceFacts:
@@ -213,8 +210,8 @@ def inspect_instance(host, name: str, containers_dir: str) -> InstanceFacts:
     instance_dir = f"{containers_dir.rstrip('/')}/{name}"
     facts = InstanceFacts(name=name, instance_dir=instance_dir)
     # Compose lower-cases the directory name into the project name. Filtering on the name as
-    # typed found no containers for any lab named in capitals - which is how this estate names
-    # them (`POSTGRE_172_...`) - and refused the move as "no containers" (1.37, on the labs).
+    # typed found no containers for any lab named in capitals - which is how one estate names
+    # them - and refused the move as "no containers" (on the labs).
     project = compose_project(name)
 
     containers = _checked(
@@ -448,21 +445,52 @@ def stop_containers(host, containers: list[str]) -> None:
              what="docker stop")
 
 
+def make_stage(host, spec: MoveSpec) -> str:
+    """A folder for this move's bundle that only the SSH login opens, made under a name nobody could have taken.
+
+    The bundle is the whole database and its password, and its ``instance.tar.gz`` is unpacked as root and started. In
+    ``/tmp/dbabrain_move/<name>`` every login of the host could read it, and whoever made that folder first owned the
+    one above it and could put another archive in its place. ``stage_dir`` is where the folder is made: ``/tmp`` and the
+    like (root's, sticky - nobody renames another's), or a folder of the login's own that nobody else enters.
+    """
+    return _sh(host, f"d={shlex.quote(spec.stage_dir.rstrip('/') or '/')}; mkdir -p -m 700 \"$d\" || exit 1; "
+                     "case \"$(stat -L -c '%u %a' \"$d\")\" in \"0 \"[1357]???|\"$(id -u) 700\") ;; "
+                     "*) echo \"stage_dir $d can be entered by others: chmod 700 a folder of the login's own, or leave "
+                     "stage_dir out for /tmp\" >&2; exit 1 ;; esac; "
+                     "mktemp -d \"$d/dbabrain_move.XXXXXXXXXX\"",
+               what="making the staging directory")
+
+
+def drop_stage(host, stage: str, *, log=_say) -> None:
+    """The stage removed, or said to be there still: it holds the database and its password."""
+    completed = host.run(["rm", "-rf", stage], capture_output=True)
+    if getattr(completed, "returncode", 1) != 0:
+        log(f"The staging directory {stage} on {getattr(host, 'host', 'the host')} was not removed - it holds the "
+            f"database and its password: {(getattr(completed, 'stderr', '') or '').strip()[:300]}")
+
+
+def held_to(host, stage: str, archive: str, sha256: dict[str, str]) -> str:
+    """The archive's path, once its bytes are again the ones the transfer proved - read just before each is unpacked."""
+    path = posixpath.join(stage, archive)
+    found = (_checked(host, ["sha256sum", path], what=f"hashing {archive}").split() or [""])[0]
+    if not sha256.get(archive) or found != sha256[archive]:
+        raise MoveError(f"{path} on {getattr(host, 'host', 'the destination')} is not the file the transfer proved "
+                        f"(sha256 {found or 'none'}, transferred {sha256.get(archive) or 'none'}) - nothing of it was "
+                        "unpacked.")
+    return path
+
+
 def _volume_archive(volume: str) -> str:
     return f"volume_{volume}.tar.gz"
 
 
-def export_bundle(host, facts: InstanceFacts, spec: MoveSpec, *, log=_say) -> dict:
-    """Write the whole instance — image, files, volume contents — into one staging directory.
+def export_bundle(host, facts: InstanceFacts, spec: MoveSpec, *, stage: str, log=_say) -> dict:
+    """Write the whole instance — image, files, volume contents — into ``stage`` (:func:`make_stage`).
 
     Returns the manifest. The stack is stopped around the volume export and started again
     before this function returns, whatever happens: leaving a lab database down because a
     ``tar`` failed is a worse outcome than the failure itself.
     """
-    stage = spec.stage()
-    _checked(host, ["rm", "-rf", stage], what="clearing the staging directory")
-    _checked(host, ["mkdir", "-p", stage], what="creating the staging directory")
-
     images = list(facts.images)
     image_overrides: dict[str, str] = {}
     if spec.commit_container:
@@ -565,7 +593,8 @@ def _artifact_sizes(host, stage: str) -> dict:
 # --------------------------------------------------------------------------- #
 # Transfer
 # --------------------------------------------------------------------------- #
-def transfer_bundle(source, destination, spec: MoveSpec, manifest: dict, *, log=_say) -> list[dict]:
+def transfer_bundle(source, destination, manifest: dict, *, source_stage: str, dest_stage: str,
+                    log=_say) -> list[dict]:
     """Stream every artifact from the source's staging directory to the destination's.
 
     Host to host through the two sessions this move already holds, and not two copies: the bytes
@@ -576,7 +605,6 @@ def transfer_bundle(source, destination, spec: MoveSpec, manifest: dict, *, log=
     - a CLI launched from ``common``, reading config, for something the two open sessions can do
     (0.23.0).
     """
-    stage = spec.stage()
     names = [manifest["images_archive"], manifest["instance_archive"]]
     names += [entry["archive"] for entry in manifest.get("volumes", [])]
     names.append(MANIFEST)
@@ -585,34 +613,34 @@ def transfer_bundle(source, destination, spec: MoveSpec, manifest: dict, *, log=
     for name in names:
         size = manifest.get("sizes", {}).get(name)
         log(f"Relaying {name}" + (f" ({size} bytes)" if size else "") + " ...")
-        path = posixpath.join(stage, name)
+        path = posixpath.join(dest_stage, name)
         try:
             streamed = ssh_relay.relay(
-                source.session, destination.session, path, path, overwrite=True, make_dirs=True,
+                source.session, destination.session, posixpath.join(source_stage, name), path, make_dirs=False,
                 source_name=getattr(source, "host", "source"),
                 dest_name=getattr(destination, "host", "destination"),
                 source_user=getattr(source, "user", ""))
         except ssh_relay.RelayError as exc:
             raise MoveError(str(exc)) from exc
-        results.append({"path": path, **streamed})
+        results.append({"name": name, "path": path, **streamed})
     return results
 
 
 # --------------------------------------------------------------------------- #
 # Import
 # --------------------------------------------------------------------------- #
-def import_bundle(host, facts: InstanceFacts, spec: MoveSpec, manifest: dict, *, log=_say) -> None:
+def import_bundle(host, facts: InstanceFacts, spec: MoveSpec, manifest: dict, *, stage: str,
+                  sha256: dict[str, str], log=_say) -> None:
     """Load the image, place the files, create the volumes, fill them, and start the stack.
 
     The order is the docstring at the top of this module; the one step that looks redundant —
     ``docker compose create`` before restoring the volumes — is the step that makes the volumes
-    compose's own.
+    compose's own. ``sha256`` is what the transfer proved of each archive, by name.
     """
-    stage = spec.stage()
     instance_dir = spec.dest_instance_dir
 
     log("Loading the image(s) ...")
-    _sh(host, f"gunzip -c {shlex.quote(posixpath.join(stage, IMAGES_ARCHIVE))} | docker load",
+    _sh(host, f"gunzip -c {shlex.quote(held_to(host, stage, IMAGES_ARCHIVE, sha256))} | docker load",
         what="docker load")
 
     log(f"Placing the instance directory in {instance_dir} ...")
@@ -626,6 +654,7 @@ def import_bundle(host, facts: InstanceFacts, spec: MoveSpec, manifest: dict, *,
     # in every way that matters here. This is the same ownership `create-db-docker --remote-host`
     # produces, so a moved instance ends up indistinguishable from a provisioned one.
     ids = _sh(host, "id -u; id -g", what="reading the SSH user's uid/gid").split()
+    held_to(host, stage, INSTANCE_ARCHIVE, sha256)
     _checked(host, _root_run(
         facts.helper_image,
         mounts=[f"{spec.target_containers_dir}:{_SRC_MOUNT}",
@@ -658,6 +687,7 @@ def import_bundle(host, facts: InstanceFacts, spec: MoveSpec, manifest: dict, *,
     for entry in manifest.get("volumes", []):
         volume, archive = entry["volume"], entry["archive"]
         log(f"Restoring volume {volume} ...")
+        held_to(host, stage, archive, sha256)
         # The volume compose just made is empty; a stray lost+found or an aborted earlier run
         # would make `tar x` merge rather than replace, so it is emptied first.
         _checked(host, _root_run(
@@ -704,7 +734,7 @@ def format_plan(facts: InstanceFacts, spec: MoveSpec, *, source_host: str, dest_
             f"{name} {size / 1e9:.2f} GB" for name, size in facts.layer_bytes.items())
         + ("   [MOVED: --commit-container]" if spec.commit_container
            else "   [NOT moved: only the image and the volumes travel]"),
-        f"Staging dir:     {spec.stage()} (on both hosts)",
+        f"Staging dir:     a private folder in {spec.stage_dir} (on both hosts)",
         f"Source after:    {'stopped (docker stop; containers, volumes and files kept)' if spec.stop_source else 'left running'}",
     ]
     if not spec.include_volumes and facts.volumes:
@@ -765,9 +795,23 @@ def move(
     check_ports_free(destination, facts.ports)
     check_subnets_free(destination, facts.subnets)
 
-    manifest = export_bundle(source, facts, spec, log=log)
-    transferred = transfer_bundle(source, destination, spec, manifest, log=log)
-    import_bundle(destination, facts, spec, manifest, log=log)
+    stages: list[tuple] = []
+    try:
+        for host in (source, destination):
+            stages.append((host, make_stage(host, spec)))
+        (_source, source_stage), (_destination, dest_stage) = stages
+        manifest = export_bundle(source, facts, spec, stage=source_stage, log=log)
+        transferred = transfer_bundle(source, destination, manifest, source_stage=source_stage, dest_stage=dest_stage,
+                                      log=log)
+        import_bundle(destination, facts, spec, manifest, stage=dest_stage,
+                      sha256={item["name"]: item["sha256"] for item in transferred}, log=log)
+    finally:
+        # Whether the move ended well or not: a move that failed left the database and its password there.
+        for host, stage in stages:
+            if spec.keep_stage:
+                log(f"Kept (keep_stage): {stage} on {getattr(host, 'host', 'the host')}")
+            else:
+                drop_stage(host, stage, log=log)
 
     wait_seconds = int(spec.health_timeout) if spec.health_timeout else ENGINE_META[engine].health_timeout
     log(f"Waiting for health on {dest_host} (up to {wait_seconds}s) ...")
@@ -789,10 +833,6 @@ def move(
         log(f"Stopping the source stack on {source_host} (containers, volumes and files kept) ...")
         stop_containers(source, facts.containers)
         log(f"  undo: docker start {' '.join(facts.containers)}  on {source_host}")
-
-    if not spec.keep_stage:
-        for host in (source, destination):
-            host.run(["rm", "-rf", spec.stage()], capture_output=True)
 
     result = {
         "ok": True,

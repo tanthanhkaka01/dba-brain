@@ -1,11 +1,11 @@
-"""``dbabrain mcp signer-init | signer-login | signer-rotate | signer-show | signer-serve`` - the person's own machine
-(2.7.0.31).
+"""``dbabrain mcp signer-init | signer-login | signer-rotate | signer-show | signer-serve`` - the person's own
+machine.
 
-The operator, 2026-12-14 (translated): *when a key is issued a private + public pair is made; the node keeps the public
-key, the AI's side keeps the private one; Cloudflare never knows the key.* This is the AI's side. It runs on a PC that
-may hold no dbabrain node at all - no tool root, no store - so nothing here reads one: a signer is **one folder**, named
-by ``--signer DIR`` or ``DBABRAIN_SIGNER_HOME`` and by nothing else (neither is refused, never a default folder: a
-person who does not know where their key lies cannot look after it).
+A key issued is a pair: the node keeps the public half, the AI's side keeps the private one, and the relay between them
+never knows it. This is the AI's side. It runs on a PC that may hold no dbabrain node at all - no tool root, no store -
+so nothing here reads one: a signer is **one folder**, named by ``--signer DIR`` or ``DBABRAIN_SIGNER_HOME`` and by
+nothing else (neither is refused, never a default folder: a person who does not know where their key lies cannot look
+after it).
 
 What lies in the folder:
 
@@ -25,12 +25,12 @@ before the call it signs is sent (:meth:`Signer.take_nonce`), and the folder's l
 call's answer (``mcp.signer_serve``), so the node meets one key's calls in order. The lock is the operating system's, on
 an open file: a process that dies gives it back.
 
-**A key is never deleted** (the operator, 2026-12-22: *a key expired or rotated: update its status and insert the new
-key*). ``signer-rotate`` adds a pair as ``pending``, and the old one goes on signing while the node's admin puts the new
-public key in; ``signer-rotate --activate`` then makes the new one ``signing`` and the old one ``rotated``, with the time.
-Which key signs is said in ``signer.json`` and nowhere else, so that step is one file replaced whole: a machine that dies
-in it is left with the one key or with the other, never with two or none. Both steps hold the folder's lock, so no call
-is signed half way through, and a ``signer-serve`` that is running reads the key again for each call it signs.
+**A key is never deleted** (one that expired or was rotated has its status updated, and the new one is added beside it).
+``signer-rotate`` adds a pair as ``pending``, and the old one goes on signing while the node's admin puts the new public
+key in; ``signer-rotate --activate`` then makes the new one ``signing`` and the old one ``rotated``, with the time.
+Which key signs is said in ``signer.json`` and nowhere else, so that step is one file replaced whole: a machine that
+dies in it is left with the one key or with the other, never with two or none. Both steps hold the folder's lock, so no
+call is signed half way through, and a ``signer-serve`` that is running reads the key again for each call it signs.
 
 **Signing in** (``signer-login``) is the MCP SDK's OAuth client: registration, PKCE and the token exchange are its own.
 What is here is where the browser comes back to - one page on 127.0.0.1 that takes one answer - and where the token is

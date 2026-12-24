@@ -1,13 +1,13 @@
-"""Which RMAN pieces an Oracle restore from the repository copies (0.40.0, 1.380).
+"""Which RMAN pieces an Oracle restore from the repository copies (0.40.0).
 
 An RMAN folder is flat and its names are RMAN's own - level 0, level 1, archived logs, controlfile
 autobackups and spfiles side by side - so the chain cannot be read from the names on the repository,
 as it is for PostgreSQL and SQL Server. From the server the copy asks the source's RMAN (`RESTORE
 DATABASE PREVIEW`, ``common.backup_copy.oracle_chain_include``); from the repository the source may be
-the very thing that is gone. The operator, 2026-11-16: **the chain is recorded at backup time** - after
-each backup of an entry with ``record_chain`` the source's RMAN is asked, and its answer kept on the
-backup run (``backup_runs.rman_chain_json``) - **with a point in time too**, and **a restore that finds
-no recorded chain refuses** before it copies anything: never the whole folder (review 0.25.0, G2.9).
+the very thing that is gone. So **the chain is recorded at backup time** - after each backup of an
+entry with ``record_chain`` the source's RMAN is asked, and its answer kept on the backup run
+(``backup_runs.rman_chain_json``) - **with a point in time too**, and **a restore that finds no
+recorded chain refuses** before it copies anything: never the whole folder.
 
 This reads those answers, pure: the runs come in, the pieces go out, with a sentence saying which.
 
@@ -69,8 +69,8 @@ def _at(text: str) -> datetime:
 
 
 def runs_from_rows(runs: Iterable[dict[str, Any]], files: Iterable[dict[str, Any]]) -> list[ChainRun]:
-    """``ChainRun`` s from the catalog's rows: a run's ``rman_chain_json`` (``output_rman_chain_record`` since 2.2,
-    1.633 - before it ``{"pieces": [...]}`` or ``{"error": "..."}``; NULL when none was recorded), and its files'
+    """``ChainRun`` s from the catalog's rows: a run's ``rman_chain_json`` (``output_rman_chain_record`` since 2.2 -
+    before it ``{"pieces": [...]}`` or ``{"error": "..."}``; NULL when none was recorded), and its files'
     ``backup_run_id`` and name."""
     import json
 
@@ -85,7 +85,7 @@ def runs_from_rows(runs: Iterable[dict[str, Any]], files: Iterable[dict[str, Any
                 recorded = json.loads(str(row["rman_chain_json"]))
             except ValueError:
                 recorded = {"error": "its recorded chain does not read as JSON"}
-        # A chain that could not be asked has no pieces, whatever list it carries (an empty one since 1.633).
+        # A chain that could not be asked has no pieces, whatever list it carries (an empty one since 2.2).
         pieces = None if recorded.get("error") else recorded.get("pieces")
         run_id = int(row["backup_run_id"])
         chosen.append(ChainRun(
@@ -145,10 +145,10 @@ def choose(runs: Iterable[ChainRun], *, point_in_time: datetime | None = None,
                        reaches_run_id=reaches.backup_run_id, reaches_at=reaches.ended_at, said=said)
 
 
-#: How an Oracle restore entry restores (2.1, G-26): RMAN ``DUPLICATE`` of a level 0 chain, or ``imp`` of an
+#: How an Oracle restore entry restores (2.1): RMAN ``DUPLICATE`` of a level 0 chain, or ``imp`` of an
 #: export's dump. Every entry before it ran RMAN, so that is what ``upgrade-config`` writes.
 ORACLE_RESTORE_METHODS = ("rman", "imp")
-#: The dump an ``imp`` restore reads - the ``exp`` backup's file type (1.513).
+#: The dump an ``imp`` restore reads - the ``exp`` backup's file type.
 EXPORT_DUMP_TYPE = "EXP_DUMP"
 
 

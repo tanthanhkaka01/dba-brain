@@ -86,7 +86,7 @@ def roles(*, view: int, edit: int, run: int, admin: int) -> list[tuple[str, int]
     A role is a name for the lowest level that unlocks something - not a second permission system:
     the console still gates by level (`min_level_*` in `webhost_config.json`), and the Telegram bot
     reads the same 1-100 scale. Naming them is what lets a person choose "Editor" instead of
-    remembering that editing starts at 50 (the operator, 2026-10-02: *add users, set permissions*).
+    remembering that editing starts at 50 (*add users, set permissions*).
     """
     return [("Viewer", int(view)), ("Editor", max(int(edit), int(run))), ("Admin", int(admin)),
             ("Owner", MAX_LEVEL)]

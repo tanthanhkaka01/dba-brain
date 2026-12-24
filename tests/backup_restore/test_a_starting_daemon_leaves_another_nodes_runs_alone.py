@@ -180,7 +180,7 @@ def test_the_restore_sweep_holds_another_hosts_run_inside_its_grace(monkeypatch)
     monkeypatch.setattr(schedule.socket, "gethostname", lambda: THIS_HOST)
     store = _RunningJobRows([_restore_row(host=WORKER_HOST, seconds_ago=7260)])
 
-    assert schedule.reap_stale_runs(store=store, timeouts={schedule.restore_job_code("R1"): 7200}) == []
+    assert schedule.reap_stale_runs(store=store, kinds=(schedule.RESTORE_JOB_PREFIX,), timeouts={schedule.restore_job_code("R1"): 7200}) == []
     assert store.updated == []
 
 
@@ -189,7 +189,7 @@ def test_the_restore_sweep_frees_this_hosts_dead_run_at_once(monkeypatch):
     monkeypatch.setattr(schedule.process_liveness, "is_pid_alive", lambda pid: False)
     store = _RunningJobRows([_restore_row(host=THIS_HOST, seconds_ago=60)])
 
-    reaped = schedule.reap_stale_runs(store=store, timeouts={schedule.restore_job_code("R1"): 7200})
+    reaped = schedule.reap_stale_runs(store=store, kinds=(schedule.RESTORE_JOB_PREFIX,), timeouts={schedule.restore_job_code("R1"): 7200})
 
     assert [item["restore_id"] for item in reaped] == ["R1"]
     assert "pid 4242 is gone" in store.updated[0]["message"]

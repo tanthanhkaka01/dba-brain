@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from dbabrain.lib import sealed_tree as _sealed
-from dbabrain.lib import data_sources, engine_sections, page_banner, page_kit, page_style
+from dbabrain.lib import data_sources, engine_sections, page_banner, page_kit, page_source, page_style
 from dbabrain.lib.json_io import atomic_write_text
 from dbabrain.db import lockdown_store
 from dbabrain.sla.models import SlaPolicy, SlaPolicyResult, SlaValidationSummary, state_key
@@ -175,7 +175,7 @@ def _transition_block(title: str, keys, by_key: dict, *, detail: bool = True) ->
         result = by_key.get(key)
         if result is not None and detail:
             # Every model but a time SLO in its own words: a finding inventory read "0.0%" here and a
-            # current_state check "0.0% / SLO 99%" (1.525).
+            # current_state check "0.0% / SLO 99%".
             if result.policy_model in ("backup_rpo", "restore_drill", "finding_inventory", "current_state"):
                 reading = _reading(result)
                 extra = f" ({result.reason})" if result.reason and result.status != "PASSED" else ""
@@ -212,7 +212,7 @@ def render_html(summary: SlaValidationSummary, *, recent_runs: list[dict],
                 calendar_month_html: str | None = None,
                 tiers: Any = None,
                 inventory: list[dict] | None = None) -> str:
-    """The SLA page, read by system first (ORD 552, 2026-12-21).
+    """The SLA page, read by system first.
 
     ``inventory`` is ``db_instances.json``'s records (``data_sources.load_db_instances``): each
     instance's ``system`` and ``db_type`` are read from its record. ``None`` reads none - every
@@ -220,9 +220,9 @@ def render_html(summary: SlaValidationSummary, *, recent_runs: list[dict],
     """
     generated_at = format_display()
     # An SLA belongs to a service, and a service is several machines: the page reads the estate,
-    # then each system (the instance record's `system`), then each instance. Until 2026-12-21 the
-    # only grouping was the engine, which put one application cluster under three headings, and every
-    # instance with a finding was open - on this estate all 54, a page 49,512 px tall.
+    # then each system (the instance record's `system`), then each instance. The only grouping was
+    # once the engine, which put one application cluster under three headings, and every instance
+    # with a finding was open - all 54 of one estate, a page 49,512 px tall.
     records = _records_by_server(inventory)
     instances = _instances(summary, records)
     groups = _system_groups(instances, records)
@@ -259,7 +259,7 @@ def render_html(summary: SlaValidationSummary, *, recent_runs: list[dict],
         else:
             calendar_month_html = ""
 
-    return page_kit.inline(_PAGE_TEMPLATE.format(
+    return page_kit.inline(page_source.page(_PAGE_TEMPLATE).format(
         banner_css=page_banner.CSS,
         page_css=page_style.CSS,
         page_banner=page_banner.render(alert=lockdown_store.page_notice(), console=data_sources.console_href(),
@@ -332,7 +332,7 @@ def _tiers_section(tiers: Any) -> str:
             f'<td class="num-cell">{len(members)}</td>'
             f'<td class="prose">{names}</td>'
             "</tr>")
-    # Folded (2026-12-21): reference, read when a tier is in question - not on the way to a finding.
+    # Folded: reference, read when a tier is in question - not on the way to a finding.
     return ('<section><details class="fold ref"><summary><h2>Service tiers</h2>'
             f'<span class="hint">{len(defined)} tier{"s" if len(defined) != 1 else ""}, '
             f'{len(assignments)} instance{"s" if len(assignments) != 1 else ""} assigned</span></summary>'
@@ -479,7 +479,7 @@ def render_index_html(summary: SlaValidationSummary | None, *, directory: Path, 
             f'<span class="badge {css}">{emoji} {html.escape(summary.status)}</span> '
             f"· {summary.passed_count} passed / {summary.at_risk_count} at risk{burn_part} / "
             f"{summary.failed_count} failed / {summary.no_data_count} no-data"
-            # The status is red on most days; what moved is what a reader comes back for (2.7.0.54, X-2).
+            # The status is red on most days; what moved is what a reader comes back for.
             + (f"<br>{html.escape(changed)}" if changed else "")
         )
     else:
@@ -491,11 +491,11 @@ def render_index_html(summary: SlaValidationSummary | None, *, directory: Path, 
         title="Database inventory report",
         # Naming the command and what it waits for, because "not generated yet" reads as "wait and
         # it will appear" and on a fresh install it will not until something is monitored. The
-        # command ships active since 2026-09-11 (it shipped inactive before, and this card was a
-        # standing promise on a node where the page had 404'd since install); with no instance
-        # registered it reports NOT_CONFIGURED and publishes nothing, which is correct and is
-        # exactly what this card has to say. The same run writes `server-metrics.html` and the
-        # `index-usage_*` pages, so all three are missing together and for this one reason.
+        # command ships active (it shipped inactive once, and this card was a standing promise on
+        # a node where the page had 404'd since install); with no instance registered it reports
+        # NOT_CONFIGURED and publishes nothing, which is correct and is exactly what this card has
+        # to say. The same run writes `server-metrics.html` and the `index-usage_*` pages, so all
+        # three are missing together and for this one reason.
         note=(_state_note(directory, "database-inventory.html") + "servers, storage, health triage · supports ?date="
               if inventory_available else
               "not generated yet — produced hourly by "
@@ -504,11 +504,11 @@ def render_index_html(summary: SlaValidationSummary | None, *, directory: Path, 
         disabled=not inventory_available,
     )
     sla_card = _index_card(href="sla.html", emoji="📊", title="SLA / SLO compliance", note=sla_status, disabled=False)
-    # Every report has its card and says its own state on it; until 2.7.0.54 there were two, and nothing here spoke of a backup.
+    # Every report has its card and says its own state on it; until 2.7 there were two, and nothing here spoke of a backup.
     report_cards = "\n  ".join(
         _index_card(href=name, emoji=emoji, title=title, note=_state_note(directory, name) + html.escape(what), disabled=False)
         for name, emoji, title, what in _REPORT_CARDS if (directory / name).exists())
-    return page_kit.inline(_INDEX_TEMPLATE.format(
+    return page_kit.inline(page_source.page(_INDEX_TEMPLATE).format(
         banner_css=page_banner.CSS,
         page_banner=page_banner.render(alert=lockdown_store.page_notice(), console=data_sources.console_href(),
             title="Reports", snapshot_at=generated_at, here="index.html",
@@ -597,7 +597,7 @@ def _records_by_server(inventory: list[dict] | None) -> dict[str, dict]:
 
 def _system_of(record: dict | None) -> str:
     """The ``system`` a record states, or ``""`` when it states none. A label, compared and printed;
-    never inferred from the site, the environment or a host name (ORD 552)."""
+    never inferred from the site, the environment or a host name."""
     if not record:
         return ""
     return str(record.get("system") or "").strip()
@@ -612,7 +612,7 @@ def _instances(summary, records: dict[str, dict] | None = None) -> list[dict]:
 
     The engine is the instance record's ``db_type`` when ``records`` holds it: a host registered
     with ``target_id`` ``<server_id>/<host name>`` read its host name as the engine and landed
-    under *Other* (17 machines of one cluster, 2026-12-21). A server with no record keeps its
+    under *Other* (17 machines of one cluster). A server with no record keeps its
     ``target_id``'s middle segment - the only statement of it there is.
     """
     records = records or {}
@@ -720,7 +720,7 @@ def _count_cell(value: int, css: str) -> str:
 
 
 def _engine_table(instances: list[dict]) -> str:
-    """One row per engine: its verdict and its counts - the engine cards of 2026-10-02 as one table.
+    """One row per engine: its verdict and its counts - the engine cards as one table.
 
     Kept beside the systems because the question it answers is still asked: *is PostgreSQL fine
     while SQL Server is not*.
@@ -904,7 +904,7 @@ def _area_columns(summary) -> list[tuple[str, str]]:
 def _reading(result) -> str:
     """The shortest honest reading of one result, for a matrix cell."""
     # Nothing measured is said first, whatever the model: a current_state check with no data read
-    # "ok" here (D2).
+    # "ok" here.
     if getattr(result, "no_data", False) or (result.policy_model == "current_state" and result.actual_value is None):
         return "no data"
     if result.policy_model == "finding_inventory":
@@ -1005,12 +1005,12 @@ def _attention_table(instances: list[dict]) -> str:
         engine = (engine_sections.section_label(entry["engine"]) if entry["server"]
                   else "Fleet-wide")
         reason = str(getattr(result, "reason", "") or "")
-        # How far back a restore reaches beside how old the newest backup is (1.233).
+        # How far back a restore reaches beside how old the newest backup is.
         reach = str(getattr(result, "recovery_reach", "") or "")
         if reach:
             reason = f"{reason} Point-in-time reach: {reach}." if reason else f"Point-in-time reach: {reach}."
         # The system databases a "user"-scoped policy measured and did not count, on a line of
-        # their own (1.525): left out of the count, never out of sight.
+        # their own: left out of the count, never out of sight.
         not_counted = str(getattr(result, "not_counted", "") or "")
         if not_counted:
             reason = f"{reason} Not counted: {not_counted}." if reason else f"Not counted: {not_counted}."
@@ -1038,9 +1038,9 @@ def _attention_table(instances: list[dict]) -> str:
 def _detail_blocks(members: list[dict]) -> str:
     """Each instance's every check, one folded block per instance, worst instance first.
 
-    Closed, all of them (2026-12-21): the rule was "open when anything did not pass", and on an
-    estate where every instance has one finding it opened all 54 and hid nothing. A click on the
-    instance anywhere on the page opens its block.
+    Closed, all of them: the rule was "open when anything did not pass", and on an estate where
+    every instance has one finding it opened all 54 and hid nothing. A click on the instance
+    anywhere on the page opens its block.
     """
     output = []
     for entry in members:
@@ -1225,7 +1225,7 @@ def _burn_rates_html(result: SlaPolicyResult) -> str:
 
 
 def _good_total(result) -> str:
-    """``0/5 databases``, ``591/598 samples``: the two numbers with what they count (1.525)."""
+    """``0/5 databases``, ``591/598 samples``: the two numbers with what they count."""
     unit = str(getattr(result, "count_unit", "") or "")
     return f"{result.good_count}/{result.total_count}" + (f" {html.escape(unit)}" if unit else "")
 
@@ -1234,7 +1234,7 @@ def _status_cell(result) -> str:
     """The verdict, and beside a PASSED whose data is not whole, what is wrong with the data.
 
     PASSED over 92.8 % coverage with failed collections read as a clean pass; the Data column said
-    otherwise two columns away (1.525)."""
+    otherwise two columns away."""
     badge = _badge(result.status)
     quality = str(getattr(result, "data_quality_status", "") or "OK")
     if result.status == "PASSED" and quality != "OK":
@@ -1304,8 +1304,8 @@ def _html_history_row(run: dict) -> str:
 
 
 #: The page. Light, and in the inventory page's palette and parts - masthead, KPI strip, section
-#: heads, bordered tables, badges - so the reports read as one product. Read by system since
-#: 2026-12-21 (ORD 552): the estate, each system, each instance; the filters are the backup page's.
+#: heads, bordered tables, badges - so the reports read as one product. Read by system: the
+#: estate, each system, each instance; the filters are the backup page's.
 _PAGE_TEMPLATE = """<!doctype html>
 <html lang="en">
 <head>
@@ -1419,8 +1419,8 @@ _PAGE_TEMPLATE = """<!doctype html>
   </details></section>
 </div>
 <script>
-/* The filter bar (2026-12-21): which system, which engine, what to show, a name to find. Nothing is
-   fetched; it hides what does not match. ?system=<name> opens the page on one system. */
+/* The filter bar: which system, which engine, what to show, a name to find. Nothing is fetched; it
+   hides what does not match. ?system=<name> opens the page on one system. */
 (function () {{
   var fs = document.getElementById("f-system"), fe = document.getElementById("f-engine"),
       fw = document.getElementById("f-show"), ff = document.getElementById("f-find"),
@@ -1483,11 +1483,11 @@ _INDEX_TEMPLATE = """<!doctype html>
 <title>DBA Brain · Reports</title>
 <style>
   /* Tabler draws the cards and badges (lib.page_kit.ALIASES); this is the page's layout. */
-  /* The whole window like every other report page, not a centred 760px column (1.279). */
+  /* The whole window like every other report page, not a centred 760px column. */
   .wrap {{ max-width: none; margin: 0; padding: 20px 24px 64px; }}
   .sub {{ color: var(--tblr-secondary); margin-bottom: 24px; }}
   /* The cards are Tabler card-links: its ".card-link + .card-link" (aliased "a.hub-card+a.hub-card")
-     pushed every card after the first right; this reset must be at least as specific (1.279). */
+     pushed every card after the first right; this reset must be at least as specific. */
   .hub-card {{ display: block; text-decoration: none; color: inherit; padding: 20px 22px; margin: 0 0 14px 0; }}
   .wrap a.hub-card + a.hub-card {{ margin-inline-start: 0; }}
   .hub-card.disabled {{ opacity: .55; }}

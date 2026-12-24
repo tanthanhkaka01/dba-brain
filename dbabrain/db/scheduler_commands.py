@@ -1,4 +1,4 @@
-"""What a person, a deploy and a status page ask of the scheduler lease (2.7.0.20).
+"""What a person, a deploy and a status page ask of the scheduler lease.
 
 Three questions, each a ``db.cli`` command that takes a JSON object and answers the one envelope:
 
@@ -92,7 +92,7 @@ def this_node(config: Any) -> str:
 
 def schedules_here(store: Any, config: Any) -> bool:
     """Does this node hold the scheduler lease right now? What the console's health path asks, every few
-    seconds, for the proxy in front of two nodes (2.7.0.20) - so it is one read of the lease row and the
+    seconds, for the proxy in front of two nodes - so it is one read of the lease row and the
     store's clock, not the status a person reads (the nodes, every open run, the backup catalog).
 
     Judged as the store judges it: the row names this node and has not ended on the store's own clock. A
@@ -114,10 +114,10 @@ class LeaseWatch:
 
     The proxy in front of two nodes asks each console's health path every `check_seconds`, for as long
     as the node runs. A store connection is the whole cost of that ask: on the first run of two real
-    containers (2026-12-22) one new connection to PostgreSQL took 91 ms of CPU - the password proof,
-    computed in Python - against a millisecond for the read; at an ask every 2 s that is a twentieth of
-    a processor on each node, to say "holder" or "standby". So the reader the console is given keeps
-    its connection, and what it reads is unchanged: the lease row and the store's own clock, in one
+    containers one new connection to PostgreSQL took 91 ms of CPU - the password proof, computed in
+    Python - against a millisecond for the read; at an ask every 2 s that is a twentieth of a processor
+    on each node, to say "holder" or "standby". So the reader the console is given keeps its
+    connection, and what it reads is unchanged: the lease row and the store's own clock, in one
     statement, at every ask.
 
     * **Every statement commits where it ends.** The store's clock is its transaction's: on a

@@ -6,8 +6,9 @@ now opens a few processes, hands them its batches one after another and closes t
 its run row. What the pass itself owes for that is held here:
 
 * how many it keeps, how many batches one serves before it is ended, and how many seconds one is
-  waited for when it is asked to leave, are the node's three numbers (`collection.batch_workers`,
-  `collection.batch_worker_max_batches`, `collection.batch_worker_leave_seconds`). **There is no
+  waited for when it is asked to leave, are the node's numbers (`collection.batch_workers`,
+  `collection.batch_worker_max_batches`, `collection.batch_worker_leave_seconds`), and so is how long the
+  process they are kept in goes on from pass to pass (`collection.collect_process_seconds`). **There is no
   default.** A pass with a batch to run and a number missing fails by the field's name before it
   writes anything - it is not run on somebody else's number, and it does not go back to a process a
   batch;
@@ -67,7 +68,7 @@ class _Kept:
         return self._report
 
 
-def _wire(monkeypatch, *, servers, collect_one=lambda **_kw: [], max_parallel=16, workers=BatchWorkers(4, 200, 5),
+def _wire(monkeypatch, *, servers, collect_one=lambda **_kw: [], max_parallel=16, workers=BatchWorkers(4, 200, 5, 60),
           report=None):
     """A pass over ``servers``, one availability batch each. Returns what happened to its kept processes."""
     events: list = []
@@ -96,26 +97,29 @@ def _catalog(tmp_path, collection):
     return path
 
 
-# --------------------------------------------------------------------------- the node's three numbers
-STATED = {"batch_workers": 4, "batch_worker_max_batches": 150, "batch_worker_leave_seconds": 7}
+# --------------------------------------------------------------------------- the node's numbers
+STATED = {"batch_workers": 4, "batch_worker_max_batches": 150, "batch_worker_leave_seconds": 7,
+          "collect_process_seconds": 45}
 
 
 def _without(*fields):
     return {name: value for name, value in STATED.items() if name not in fields}
 
 
-def test_the_three_numbers_are_read_from_the_nodes_catalog(tmp_path):
+def test_the_numbers_are_read_from_the_nodes_catalog(tmp_path):
     path = _catalog(tmp_path, {"max_parallel_servers": 16, **STATED})
 
-    assert load_batch_workers(path) == BatchWorkers(processes=4, max_batches=150, leave_seconds=7)
+    assert load_batch_workers(path) == BatchWorkers(processes=4, max_batches=150, leave_seconds=7, process_seconds=45)
 
 
 @pytest.mark.parametrize(("collection", "named"), [
     ({"max_parallel_servers": 16},
-     "collection.batch_workers or collection.batch_worker_max_batches or collection.batch_worker_leave_seconds"),
+     "collection.batch_workers or collection.batch_worker_max_batches or collection.batch_worker_leave_seconds "
+     "or collection.collect_process_seconds"),
     (_without("batch_workers"), "collection.batch_workers"),
     (_without("batch_worker_max_batches"), "collection.batch_worker_max_batches"),
     (_without("batch_worker_leave_seconds"), "collection.batch_worker_leave_seconds"),
+    (_without("collect_process_seconds"), "collection.collect_process_seconds"),
 ])
 def test_a_number_that_is_not_stated_is_named_with_the_step_that_writes_it(tmp_path, collection, named):
     path = _catalog(tmp_path, collection)
@@ -146,10 +150,10 @@ def test_a_number_that_is_no_count_is_refused_by_its_name(tmp_path, field, value
         load_batch_workers(path)
 
 
-def test_what_is_shipped_states_all_three_numbers(tmp_path):
+def test_what_is_shipped_states_every_number(tmp_path):
     """The catalog a new node starts from, the example beside the node's own, and the starter file
     `init` writes: a new install must not meet the refusal on its first pass - and the shipped catalog
-    is where `upgrade-config` takes the two numbers no node ran on."""
+    is where `upgrade-config` takes the numbers no node ran on."""
     root = collector.DEFAULT_DEFINITIONS_PATH.parents[1]
     for path in (root / "dbabrain" / "metrics" / "catalogue" / "metric_definitions.json",
                  root / "data" / "metric_definitions.example.json"):
@@ -166,7 +170,7 @@ def test_no_number_of_the_kept_processes_is_written_into_the_pass(monkeypatch):
         named = [name for name, value in vars(module).items()
                  if "WORKER" in name.upper() and isinstance(value, (int, float)) and not isinstance(value, bool)]
         assert named == [], (module.__name__, named)
-    assert set(BatchWorkers._fields) == {"processes", "max_batches", "leave_seconds"}
+    assert set(BatchWorkers._fields) == {"processes", "max_batches", "leave_seconds", "process_seconds"}
     assert not BatchWorkers._field_defaults
 
 
@@ -211,7 +215,7 @@ def test_a_dry_run_asks_for_no_number_and_keeps_no_process(tmp_path, monkeypatch
 
 
 def test_the_pass_opens_its_processes_with_the_nodes_numbers_and_closes_them_before_its_run_row(tmp_path, monkeypatch):
-    events = _wire(monkeypatch, servers=["server-a", "server-b"], workers=BatchWorkers(3, 50, 9))
+    events = _wire(monkeypatch, servers=["server-a", "server-b"], workers=BatchWorkers(3, 50, 9, 60))
     finish = collector.MetricStore.finish_run
 
     def finish_run(self, **kwargs):
@@ -222,7 +226,7 @@ def test_the_pass_opens_its_processes_with_the_nodes_numbers_and_closes_them_bef
 
     collect_metrics(config=_config(tmp_path), dry_run=False, force=True)
 
-    assert events == [("kept", BatchWorkers(processes=3, max_batches=50, leave_seconds=9)), "closed", "run row"]
+    assert events == [("kept", BatchWorkers(processes=3, max_batches=50, leave_seconds=9, process_seconds=60)), "closed", "run row"]
 
 
 def test_the_processes_are_closed_when_the_pass_fails(tmp_path, monkeypatch):
@@ -269,7 +273,7 @@ def test_a_pass_runs_no_more_batches_at_once_than_it_keeps_processes(tmp_path, m
         return []
 
     _wire(monkeypatch, servers=[f"server-{n}" for n in range(8)], collect_one=collect_one, max_parallel=16,
-          workers=BatchWorkers(2, 200, 5))
+          workers=BatchWorkers(2, 200, 5, 60))
 
     collect_metrics(config=_config(tmp_path), dry_run=False, force=True)
 
@@ -290,7 +294,7 @@ def test_fewer_batches_at_once_than_processes_is_the_nodes_other_number(tmp_path
         return []
 
     _wire(monkeypatch, servers=[f"server-{n}" for n in range(8)], collect_one=collect_one, max_parallel=3,
-          workers=BatchWorkers(16, 200, 5))
+          workers=BatchWorkers(16, 200, 5, 60))
 
     collect_metrics(config=_config(tmp_path), dry_run=False, force=True)
 
@@ -380,10 +384,10 @@ def test_a_batch_sent_where_no_process_is_kept_is_a_defect_and_not_a_result(monk
         batch.run(None, {}, ITEMS)
 
 
-def test_keeping_states_the_nodes_three_numbers_and_starts_nothing(monkeypatch):
+def test_keeping_states_the_nodes_numbers_and_starts_nothing(monkeypatch):
     stated: dict = {}
     monkeypatch.setattr(batch.standing, "keep",
                         lambda command, **kwargs: stated.update(command=command, **kwargs) or "kept")
 
-    assert batch.keep(BatchWorkers(processes=4, max_batches=150, leave_seconds=7)) == "kept"
+    assert batch.keep(BatchWorkers(processes=4, max_batches=150, leave_seconds=7, process_seconds=45)) == "kept"
     assert stated == {"command": "metric-batch", "processes": 4, "max_requests": 150, "leave_seconds": 7}

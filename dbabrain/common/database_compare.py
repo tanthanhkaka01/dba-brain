@@ -1,6 +1,6 @@
-"""Two databases side by side: rows per table, and the tables only one of them has - read only (G-06, 2.1).
+"""Two databases side by side: rows per table, and the tables only one of them has - read only (2.1).
 
-What ORD 504 had lost was shown by a hand-written row-count comparison of the restored copy against the live
+What an incident had lost was shown by a hand-written row-count comparison of the restored copy against the live
 database - the answer an incident restore owes its requester ("these tables differ by this many rows"). This is
 that comparison as an operation, on any engine dbabrain reads, on one instance (two databases of it) or two.
 

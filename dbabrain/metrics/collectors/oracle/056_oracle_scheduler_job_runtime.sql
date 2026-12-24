@@ -1,5 +1,5 @@
--- SQL_AGENT_JOB_RUNTIME (Oracle 10g+): scheduler jobs running now, and each enabled job's next run
--- (1.149's port, 2026-10-16).
+-- SQL_AGENT_JOB_RUNTIME (Oracle 10g+): scheduler jobs running now, and each enabled job's next
+-- run.
 --
 -- SQL Server's variant (056) is an inventory of the moment and grades nothing: a running job with its
 -- elapsed seconds, an enabled job with its next run, OK. Ported as it is, so the two engines mean the

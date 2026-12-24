@@ -8,11 +8,11 @@
 --                      another cluster's backup)
 --
 -- An inventory, OK, read every 5 minutes; nothing here compares. A change of any of the three against
--- the read before is POSTGRES_IDENTITY_CHANGE's (2.1.0, a store metric - store/inventory_change.py; audit
--- 20261211 PostgreSQL gap 8: a promotion or demotion is an incident even when it worked).
--- The pg_control functions may be granted away from a login: has_function_privilege decides first, and a
--- login that may not run one gets that row as unit 'unreadable' (the section skipped by the change
--- metric, never "changed to n/a"). The CASE runs the function's sub-query only in its own branch.
+-- the read before is POSTGRES_IDENTITY_CHANGE's (2.1.0, a store metric - store/inventory_change.py: a
+-- promotion or demotion is an incident even when it worked). The pg_control functions may be granted away
+-- from a login: has_function_privilege decides first, and a login that may not run one gets that row as
+-- unit 'unreadable' (the section skipped by the change metric, never "changed to n/a"). The CASE runs the
+-- function's sub-query only in its own branch.
 SELECT 'role' AS metric_item,
        CASE WHEN pg_is_in_recovery() THEN 'standby' ELSE 'primary' END AS metric_value,
        NULL::text AS metric_unit, 'OK' AS status,

@@ -4,8 +4,7 @@
 -- may still need. While one holder keeps that horizon old, autovacuum runs and removes nothing:
 -- the tables bloat, and the anti-wraparound vacuum cannot advance datfrozenxid past it however
 -- often it runs. The PostgreSQL docs (*Routine Vacuuming*) name four holders, and this reads all
--- four (audit 2026-12-11, gap 2) - the actionable cause behind POSTGRES_TABLE_BLOAT and
--- POSTGRES_XID_WRAPAROUND:
+-- four - the actionable cause behind POSTGRES_TABLE_BLOAT and POSTGRES_XID_WRAPAROUND:
 --
 --   session           a backend's backend_xmin / backend_xid (pg_stat_activity): a long or idle-in-
 --                     transaction session, a long query on a REPEATABLE READ snapshot

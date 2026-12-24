@@ -1,5 +1,5 @@
 -- PERFORMANCE_IO_LATENCY (Oracle 10g+): per-datafile read latency over Oracle's own last interval.
--- Gap 9 of audits/20261211_audit_metrics_oracle_gap.md (2.1.0).
+-- Since 2.1.
 --
 -- 019_oracle_io_latency.sql (9i, and the 8i file) grades the average since the instance started:
 -- after weeks of uptime it cannot move, so a disk that went slow today stays OK, and it mixes

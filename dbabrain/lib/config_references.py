@@ -129,8 +129,8 @@ def _is_active(record: dict[str, Any], active_field: str) -> bool:
     value = _dotted(record, active_field)
     if value is None:
         # A file not yet moved to the standard names says `enabled` where the rule says `active`
-        # (0.22.0 section 1.4). Reading only the rule's spelling counted a switched-off instance as
-        # active, and its dangling pointer as a failure.
+        # (0.22.0). Reading only the rule's spelling counted a switched-off instance as active, and
+        # its dangling pointer as a failure.
         legacy = [old for renames in field_names.RENAMES.values()
                   for old, new in renames.items() if new == active_field]
         value = next((record[old] for old in legacy if old in record), None)
@@ -146,7 +146,7 @@ def check(data_dir: str | Path | None = None) -> dict[str, Any]:
 
     Returns ``dangling`` (active records pointing at nothing — the ones that will fail at run time),
     ``inactive`` (the same, on a record nobody runs), ``not_configured`` (a pointer into a set nothing has
-    been put in yet, on a rule that says ``unconfigured_is_a_state`` - 1.1.0, 1.423: a new install's assistant
+    been put in yet, on a rule that says ``unconfigured_is_a_state`` - a new install's assistant
     names its chat before any chat exists) and ``unreadable`` (a rule naming a file that is not there, which
     is a rule to fix rather than an estate to fix).
     """
@@ -192,8 +192,8 @@ def check(data_dir: str | Path | None = None) -> dict[str, Any]:
             if not isinstance(record, dict):
                 continue
             raw_value = _dotted(record, source_field)
-            # A pointer field may hold a list of pointers (ai_assist.json telegram_chat, 2026-11-04):
-            # each is followed, rather than the list's text compared with nothing it could equal.
+            # A pointer field may hold a list of pointers (ai_assist.json telegram_chat): each is
+            # followed, rather than the list's text compared with nothing it could equal.
             for value in (raw_value if isinstance(raw_value, list) else [raw_value]):
                 if value in (None, ""):
                     continue  # an absent pointer is the object's own required-field question

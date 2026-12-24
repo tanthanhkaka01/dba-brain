@@ -47,7 +47,7 @@ STATUS, PROBE = "INSTANCE_STATUS", "OS_CPU_USAGE"
 HOST = "ACME-127-0-0-1-HOST"
 SHIPPED = Path(collector.__file__).parent / "catalogue" / "metric_definitions.json"
 STATED = {"max_parallel_servers": 16, "batch_workers": 2, "batch_worker_max_batches": 200,
-          "batch_worker_leave_seconds": 5}
+          "batch_worker_leave_seconds": 5, "collect_process_seconds": 60}
 
 #: The host's collector: one row, as a cmd metric answers - or, while the file beside it says so, a
 #: script that never returns (its pid written first, so the test can see what became of it).
@@ -272,8 +272,9 @@ def test_a_node_whose_catalog_states_no_number_collects_nothing_until_the_upgrad
 
     shipped = json.loads(SHIPPED.read_text(encoding="utf-8"))["collection"]
     assert definitions.load_batch_workers(node.estate.data_dir / "metric_definitions.json") == (
-        16, shipped["batch_worker_max_batches"], shipped["batch_worker_leave_seconds"]), (
-        "as many as the pass ran batches at once before the upgrade; the other two as the shipped catalog states")
+        16, shipped["batch_worker_max_batches"], shipped["batch_worker_leave_seconds"],
+        shipped["collect_process_seconds"]), (
+        "as many as the pass ran batches at once before the upgrade; the others as the shipped catalog states")
     assert node.processes_said(summary)[1] == 4
     assert [server.asked for server in node.servers] == [1, 1, 1]
     assert node.rows(HOST, PROBE) == [("OK", "CPU 7% busy.")]

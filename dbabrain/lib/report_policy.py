@@ -1,14 +1,13 @@
 """An instance's ``report_policy``: which of its metrics are kept out of the alerts.
 
 ``report_policy.disabled_metric_codes`` on a ``db_instances.json`` record is the one switch that keeps a machine's
-metrics out of the warning / critical messages and the restart notice (the operator, 2026-12-21, ORD 552: *remove
-the alerts field entirely, since it is not used, and let disabled_metric_codes take ``*``*). A list of codes names
-those metrics; ``["*"]`` names every metric - a metric added to the catalogue later included, which a list of every
-code today misses.
+metrics out of the warning / critical messages and the restart notice (*remove the alerts field entirely, since it
+is not used, and let disabled_metric_codes take ``*``*). A list of codes names those metrics; ``["*"]`` names every
+metric - a metric added to the catalogue later included, which a list of every code today misses.
 
 It is read once, here: the reports apply it (``reports.metrics_reports._report_disabled_metric_codes``) and the
 reference judges it (``object_checked_by`` on ``db_instance.report_policy``, :func:`problems`), so both read one
-meaning. The SLA does not read it (the operator, 2026-12-21): a machine kept out of the alerts is still graded.
+meaning. The SLA does not read it: a machine kept out of the alerts is still graded.
 
 Also here: :func:`retire_alerts`, ``upgrade-config``'s ``retired-alerts`` step - the instance field ``alerts`` this
 switch replaced.
@@ -28,7 +27,7 @@ from dbabrain.lib.target_flags import is_reports_enabled
 FIELD = "disabled_metric_codes"
 #: The one element that names every metric.
 ALL = "*"
-#: The instance field ``disabled_metric_codes: ["*"]`` replaced (2026-12-21, ORD 552).
+#: The instance field ``disabled_metric_codes: ["*"]`` replaced.
 RETIRED_FIELD = "alerts"
 
 

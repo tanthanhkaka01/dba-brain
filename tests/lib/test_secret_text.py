@@ -101,3 +101,29 @@ def test_telegram_bot_token_resolves_from_encrypted(tmp_path, monkeypatch):
         secret_text_file=tmp_path / "secret_text.json",
     )
     assert config.resolved_bot_token == "8301738507:AA-token"
+
+
+def test_a_store_opened_again_costs_no_second_derivation(monkeypatch):
+    """The scheduler opens the secret store for the password of every connection it makes, several a pass, and each
+    opening was 200,000 rounds of PBKDF2: 66 ms of CPU, more than all the pass read."""
+    derived = []
+    blob = secret_text.encrypt_secret_text(SECRETS, KEY)
+    real = secret_text._crypto()
+    monkeypatch.setattr(secret_text, "_crypto", lambda: (*real[:3], lambda **asked: derived.append(1) or real[3](**asked)))
+    secret_text._derive_fernet_key.cache_clear()
+
+    assert [secret_text.decrypt_secret_text(blob, KEY) for _ in range(5)] == [SECRETS] * 5
+    assert len(derived) == 1
+
+    sealed_again = secret_text.encrypt_secret_text({"ACME_PWD": "new"}, KEY)
+    assert secret_text.decrypt_secret_text(sealed_again, KEY) == {"ACME_PWD": "new"}
+    assert len(derived) == 2, "a store sealed again has a salt of its own, and so a key of its own"
+
+
+def test_a_wrong_passphrase_is_refused_after_the_right_one_was_kept():
+    blob = secret_text.encrypt_secret_text(SECRETS, KEY)
+    assert secret_text.decrypt_secret_text(blob, KEY) == SECRETS
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="wrong key or corrupted"):
+            secret_text.decrypt_secret_text(blob, "not-the-key")
+    assert secret_text.decrypt_secret_text(blob, KEY) == SECRETS

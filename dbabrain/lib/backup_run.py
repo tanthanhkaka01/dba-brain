@@ -1,4 +1,4 @@
-"""The tag a backup run is started and stopped by (0.34.0, 1.238).
+"""The tag a backup run is started and stopped by (0.34.0).
 
 Both sides need it and neither may import the other: the backup app hands it to the script as
 ``DBABRAIN_RUN_TAG`` when the run starts, and ``backup-stop`` (in ``common``) finds the run on its host

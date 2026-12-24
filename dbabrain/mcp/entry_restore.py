@@ -1,10 +1,10 @@
-"""A restore over MCP runs its entry, as the schedule and the command line run it (2.2, item 1.593).
+"""A restore over MCP runs its entry, as the schedule and the command line run it (2.2).
 
-The operator, 2026-12-14: *MCP must run as dbabrain runs on the CLI and on the schedule.* Until 2.2 the MCP restore
-tools ran the ``common.cli`` steps one by one - ``restore-full``, ``-diff``, ``-log``, ``-key``, ``-metadata``,
-``verify-restore`` - and those take every value from the request (rules R09): the caller stated the host, the Oracle
-home and SID, the backup path. The schedule and ``backup_restore restore-workflow`` take a ``restore_id`` and build
-every step from the entry. So over MCP a restore is now that, and only that:
+MCP runs a restore as the command line and the schedule do. Until 2.2 the MCP restore tools ran the ``common.cli``
+steps one by one - ``restore-full``, ``-diff``, ``-log``, ``-key``, ``-metadata``, ``verify-restore`` - and those
+take every value from the request (rules R09): the caller stated the host, the Oracle home and SID, the backup path.
+The schedule and ``backup_restore restore-workflow`` take a ``restore_id`` and build every step from the entry. So
+over MCP a restore is now that, and only that:
 
 * ``run-restore`` ``entry`` - ``{restore_id, point_in_time?, dry_run}``. ``dry_run`` is stated, never defaulted. A plan
   runs to its end and is answered; a restore is **started** on the node, as Telegram's restore command starts it
@@ -38,8 +38,8 @@ _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
 #: Where a started restore's output goes, under the tool root (beside the daemon's logs).
 LOG_FOLDER = Path("logs") / "mcp_restores"
 #: The command line it starts - configuration, as the bot's restore command is: the MCP code builds no other app's
-#: command line (rules R42; 2.2, 1.637 - until then it was an argv list written here). Declared as
-#: ``mcp_restore_entry_command`` and validated by its model where it is read.
+#: command line (rules R42; until 2.2 it was an argv list written here). Declared as ``mcp_restore_entry_command``
+#: and validated by its model where it is read.
 COMMAND_FILE = Path(__file__).resolve().parent / "catalogue" / "restore_entry_command.json"
 
 
@@ -60,8 +60,8 @@ def _filled(argv: list[str], values: dict[str, str]) -> list[str]:
 def argv_for(command: str, request: dict[str, Any], *, config_path: Path) -> list[str]:
     """The ``restore-workflow`` command line this request runs - or :class:`McpToolError` saying why nothing runs."""
     allowed = TAKES[command]
-    # Its own request model refused any other field before this ran (lib.mcp_calls.hold, 2.7.0.27); a caller that
-    # reaches this module another way is refused the same.
+    # Its own request model refused any other field before this ran (lib.mcp_calls.hold); a caller that reaches
+    # this module another way is refused the same.
     other = sorted(set(request) - set(allowed))
     if other:
         raise McpToolError(

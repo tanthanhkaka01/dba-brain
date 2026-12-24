@@ -59,7 +59,7 @@ def _pack_command(host: Host, *, archive: str, folder: str, files: list[str],
         if fmt == ZIP:
             item = quote_powershell(f"{folder}\\*") if folder else ",".join(quote_powershell(f) for f in files)
             return f"Compress-Archive -Path {item} -DestinationPath {quote_powershell(archive)} -Force"
-        # Single-quoted, every kind of quote doubled: in "..." a `$(...)` in a file's name is run (R-13).
+        # Single-quoted, every kind of quote doubled: in "..." a `$(...)` in a file's name is run.
         listed = " ".join(quote_powershell(_remote_path(host, f).name) for f in files)
         base = folder or (str(_remote_path(host, files[0]).parent) if files else "")
         return f"tar -cf {quote_powershell(archive)} -C {quote_powershell(base)} {listed or '.'}"
@@ -78,7 +78,7 @@ def _pack_command(host: Host, *, archive: str, folder: str, files: list[str],
 
 
 def _hash_command(host: Host, path: str) -> str:
-    # `file-checksum`'s command (R43, 1.210): it prints `<hash>  <path>` or the bare hash, and
+    # `file-checksum`'s command (R43): it prints `<hash>  <path>` or the bare hash, and
     # every reader here takes the first word.
     return filechecksum.hash_command("powershell" if host.runtime == WINDOWS else "bash", path)
 
@@ -188,7 +188,7 @@ def push(request: dict[str, Any]) -> dict[str, Any]:
         if parent and parent != remote:
             _ensure_dir(host, parent)
         if host.is_winrm:
-            # A Windows host reached by WinRM alone (1.510): no SFTP. Streamed straight to the path over
+            # A Windows host reached by WinRM alone: no SFTP. Streamed straight to the path over
             # the remoting pipeline - pypsrp's own copy() lands the file in the host's %TEMP% first, and a
             # restore's certificate pair must lie nowhere but where it is imported from.
             with open(local, "rb") as handle:

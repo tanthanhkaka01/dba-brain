@@ -3,7 +3,7 @@
 --
 -- Until 0.26.0 this file still counted blocked sessions per database and named no session, so on
 -- the two 2008 R2 servers a blocking alert said where it hurt and not what to do - no head
--- blocker, no login, no host, no client address (0.26.0 section 1.71).
+-- blocker, no login, no host, no client address (0.26.0).
 --
 -- What differs from the current file: sys.dm_exec_sessions has no open_transaction_count before
 -- SQL Server 2012, so open_tran is counted from sys.dm_tran_session_transactions, as this folder's
@@ -11,12 +11,12 @@
 -- session gives one row. Everything else here exists on 10.50: the recursive CTE, FOR XML PATH,
 -- sys.dm_exec_connections with its client_net_address and most_recent_sql_handle.
 
--- Graded on how long the victims have waited, not on blocking existing (2.1.0, the 2026-12-11 SQL
--- Server audit, (d) 3): any blocking was WARNING and ten victims CRITICAL with no minimum duration, so
--- ten sessions queued for 200 ms behind an ordinary update read CRITICAL. Redgate Monitor raises
--- blocking at 60 s. Now a head blocker whose longest victim has waited @blocking_warning_seconds is
--- WARNING; @blocking_critical_seconds, or @blocking_critical_sessions victims once that wait has also
--- reached @blocking_warning_seconds, is CRITICAL; shorter blocking is LOGGING - recorded, still named.
+-- Graded on how long the victims have waited, not on blocking existing (2.1.0): any blocking was
+-- WARNING and ten victims CRITICAL with no minimum duration, so ten sessions queued for 200 ms behind
+-- an ordinary update read CRITICAL. Redgate Monitor raises blocking at 60 s. Now a head blocker whose
+-- longest victim has waited @blocking_warning_seconds is WARNING; @blocking_critical_seconds, or
+-- @blocking_critical_sessions victims once that wait has also reached @blocking_warning_seconds, is
+-- CRITICAL; shorter blocking is LOGGING - recorded, still named.
 DECLARE @blocking_warning_seconds int = 60;
 DECLARE @blocking_critical_seconds int = 300;
 DECLARE @blocking_critical_sessions int = 10;

@@ -4,8 +4,8 @@ The daemon (``jobs.daemon``) schedules by these rules, and a node's status repor
 (``db.node_status``, which the master's ``control worker-status`` runs in the worker's container)
 reads by them. They lived in the daemon until 1.0.0, so the report was the jobs app's CLI, and the
 control app started it - one app driving another's CLI (rules R42), hidden while the call was a
-shell string; 1.0.0's 1.409 made it an argv list and the guard saw it. A rule shared by two
-components belongs here (the operator, 2026-11-21: *move the report into db.cli*).
+shell string; 1.0.0 made it an argv list and the guard saw it. A rule shared by two
+components belongs here (*move the report into db.cli*).
 
 Pure: the parsing of one record, and the three questions - does it run on this node, is its window
 open, is it due. The daemon's own defaults (retry 60 s, timeout 300 s) are stated here once.
@@ -13,6 +13,8 @@ open, is it due. The daemon's own defaults (retry 60 s, timeout 300 s) are state
 
 from __future__ import annotations
 
+import os
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
@@ -28,6 +30,15 @@ RETRY_DEFAULT_SECONDS = 60
 TIMEOUT_DEFAULT_SECONDS = 300
 WINDOW_DEFAULTS = {"from_day": 1, "to_day": 31, "from_hour": 0, "to_hour": 23,
                    "retry_interval": RETRY_DEFAULT_SECONDS, "timeout": TIMEOUT_DEFAULT_SECONDS}
+
+
+#: How the daemon tells a child which command it is a run of: an app command's id. A process started by hand has none.
+COMMAND_ID_ENV_VAR = "DBABRAIN_APP_COMMAND_ID"
+
+
+def command_id_from_env(environ: Mapping[str, str] | None = None) -> str:
+    """The app command the daemon started this process for, or ``""`` when a person started it."""
+    return str((os.environ if environ is None else environ).get(COMMAND_ID_ENV_VAR) or "").strip()
 
 
 @dataclass(frozen=True)
@@ -46,7 +57,7 @@ class AppCommand:
     #: it starts the command whenever it is due, in flight or not, up to max_parallel. An async
     #: command must refuse its own duplicate work — see dbabrain/lib/run_mode.py.
     run_mode: run_mode_lib.RunMode = field(default_factory=run_mode_lib.RunMode)
-    #: Where the command runs on an estate of two nodes (2.7.0.20). ``on_standby``: true = every node's
+    #: Where the command runs on an estate of two nodes. ``on_standby``: true = every node's
     #: daemon runs it (the console); false = only the node that holds the scheduler lease.
     #: ``beside_another_node``: true = the holder starts it while another node that is still reporting
     #: has a run of it open (safe only when the app claims each unit of its work in the store, as SQL
@@ -132,8 +143,8 @@ def due(command: AppCommand, latest_run: Any | None, now: datetime | None = None
 
     An ``async`` command's own run in flight is not a reason to withhold the next one - that is what
     the field means, and ``max_parallel`` is the cap. Without this the store-side due check answered
-    "running within timeout" and the concurrency never happened (measured 2026-09-19). What keeps the
-    *work* from doubling is the claim, not this check.
+    "running within timeout" and the concurrency never happened. What keeps the *work* from doubling
+    is the claim, not this check.
 
     ``other_nodes_run`` says the newest run is **another node's**, still open, and the scheduler has
     already decided it does not hold this command (that node is silent, or the command may run beside

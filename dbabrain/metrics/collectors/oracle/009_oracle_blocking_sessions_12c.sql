@@ -1,7 +1,7 @@
 -- LOCK_BLOCKING_SESSIONS (Oracle 12c+): sessions waiting on another session, with the head of the
 -- chain.
 --
--- 2.1.0 (audits/20261211_audit_metrics_oracle_gap.md, section 4):
+-- Since 2.1:
 --   * the wait is wait_time_micro of a session in state WAITING - its current wait. seconds_in_wait
 --     is deprecated from 11g (19c Reference, V$SESSION);
 --   * final_blocking_session names the session at the head of the chain (11.2+), which is the one to

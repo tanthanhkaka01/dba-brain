@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from conftest import receipt_result, whole
+from conftest import whole
 
 from dbabrain.backup_restore import schedule, workflow
 from dbabrain.lib.time_window import TimeWindow
@@ -122,56 +122,6 @@ def test_script_restores_are_loaded_from_the_same_restores_list(tmp_path):
     assert jobs[0].job_code == schedule.restore_job_code("ORA_DRILL")
 
 
-def test_a_script_restore_refuses_to_target_its_own_source(monkeypatch, tmp_path):
-    """A drill that restores over the database it is validating destroys the thing it proves."""
-    from dbabrain.backup_restore import restore_script
-    from dbabrain.backup_restore.backup import BackupTarget
-
-    job = restore_script.load_script_restores(_script_config(tmp_path, target_container="same_c"))[0]
-    monkeypatch.setattr(restore_script, "resolve_ssh_target", lambda *a, **k: BackupTarget(
-        server_id="SRC", host="h", port=22, username="u",
-        container_name="same_c", key_file=None, password_ref=None,
-    ))
-
-    with pytest.raises(ValueError, match="must not overwrite"):
-        restore_script.run_script_restore(job)
-
-
-def test_a_script_restore_without_the_ok_receipt_is_an_error(monkeypatch, tmp_path):
-    """Exit 0 alone is not proof: the script prints its ok result only after verifying the restore."""
-    from dbabrain.backup_restore import restore_script
-    from dbabrain.backup_restore.backup import BackupTarget
-
-    job = restore_script.load_script_restores(_script_config(tmp_path))[0]
-    monkeypatch.setattr(restore_script, "resolve_ssh_target", lambda *a, **k: BackupTarget(
-        server_id="SRC", host="h", port=22, username="u",
-        container_name="source_c", key_file=None, password_ref=None,
-    ))
-    monkeypatch.setattr(restore_script, "_script_path", lambda *a, **k: __import__("pathlib").Path(__file__))
-    monkeypatch.setattr(restore_script, "execute_over_ssh", lambda **_: ("phases ran", "", 0))
-
-    status, exit_code, _out, _err = restore_script.run_script_restore(job)
-
-    assert status == "error" and exit_code == 0
-
-
-def test_a_script_restore_with_the_receipt_is_done(monkeypatch, tmp_path):
-    from dbabrain.backup_restore import restore_script
-    from dbabrain.backup_restore.backup import BackupTarget
-
-    job = restore_script.load_script_restores(_script_config(tmp_path))[0]
-    monkeypatch.setattr(restore_script, "resolve_ssh_target", lambda *a, **k: BackupTarget(
-        server_id="SRC", host="h", port=22, username="u",
-        container_name="source_c", key_file=None, password_ref=None,
-    ))
-    monkeypatch.setattr(restore_script, "_script_path", lambda *a, **k: __import__("pathlib").Path(__file__))
-    monkeypatch.setattr(restore_script, "execute_over_ssh", lambda **_: (receipt_result(phase="verify", restore_id="ORA_DRILL"), "", 0))
-
-    status, _code, _out, _err = restore_script.run_script_restore(job)
-
-    assert status == "done"
-
-
 # ---------------------------------------------------------------------------
 # Restoring onto another machine
 # ---------------------------------------------------------------------------
@@ -235,148 +185,22 @@ def test_remote_and_native_modes_are_derived_from_the_entry(tmp_path):
         tmp_path, target_container="", target_server_id="VM1", target_backup_dir="/opt/db_ops/stage",
         source_backup_host_dir="/host/backup",
     ))[0]
-    assert remote.is_remote and remote.target_mode == "native"
+    assert remote.is_remote and not remote.target_container
 
     in_place = load_script_restores(_script_config(tmp_path))[0]
-    assert not in_place.is_remote and in_place.target_mode == "docker"
+    assert not in_place.is_remote and in_place.target_container == "target_c"
 
     # A container ON another machine is remote but still driven through docker.
     remote_docker = load_script_restores(_script_config(
         tmp_path, target_server_id="VM1", target_backup_dir="/opt/db_ops/stage",
         source_backup_host_dir="/host/backup",
     ))[0]
-    assert remote_docker.is_remote and remote_docker.target_mode == "docker"
-
-
-def test_a_remote_restore_transfers_then_runs_on_the_target_host(monkeypatch, tmp_path):
-    """The script must run where the database will live, not where the backup came from."""
-    from dbabrain.backup_restore import restore_script as rs
-    from dbabrain.backup_restore.backup import BackupTarget
-
-    job = load_remote_job(tmp_path)
-    hosts = {"SRC": "src.host", "VM1": "vm1.host"}
-    monkeypatch.setattr(rs, "resolve_ssh_target", lambda sid, **k: BackupTarget(
-        server_id=sid, host=hosts[sid], port=22, username="u",
-        container_name="source_c", key_file=None, password_ref=None,
-    ))
-    transferred = {}
-
-    def fake_transfer(_job, **_kwargs):
-        transferred["done"] = True
-        return {"copied": 3, "skipped": 1, "bytes_copied": 99}
-
-    monkeypatch.setattr(rs, "transfer_backup_to_target", fake_transfer)
-    monkeypatch.setattr(rs, "_script_path", lambda *a, **k: __import__("pathlib").Path(__file__))
-    ran_on = {}
-
-    def fake_exec(*, script_text, env, target, **_):
-        ran_on["host"] = target.host
-        ran_on["env"] = env
-        return (receipt_result(phase="verify"), "", 0)
-
-    monkeypatch.setattr(rs, "execute_over_ssh", fake_exec)
-
-    status, _code, out, _err = rs.run_script_restore(job)
-
-    assert status == "done"
-    assert transferred.get("done"), "the backup must be transferred before the restore runs"
-    assert ran_on["host"] == "vm1.host", "the script must run on the target host"
-    # The script reads the transferred copy, not the source path.
-    assert ran_on["env"]["BACKUP_DIR"] == "/opt/target/backup"
-    assert ran_on["env"]["TARGET_MODE"] == "native"
-    assert "PHASE=copy-backup transferred" in out
-
-
-def load_remote_job(tmp_path):
-    from dbabrain.backup_restore.restore_script import load_script_restores
-
-    return load_script_restores(_script_config(
-        tmp_path, target_container="", target_server_id="VM1", target_backup_dir="/opt/target/backup",
-        source_backup_host_dir="/host/backup",
-    ))[0]
+    assert remote_docker.is_remote and remote_docker.target_container == "target_c"
 
 
 # --------------------------------------------------------------------------- #
 # A long restore must not be silent between its start and its end
 # --------------------------------------------------------------------------- #
-def _remote_restore_with_phases(monkeypatch, tmp_path, *, transfer=None, fail_announce=False):
-    """Run a remote restore, collecting the phase boundaries it announces."""
-    from dbabrain.backup_restore import restore_script as rs
-    from dbabrain.backup_restore.backup import BackupTarget
-
-    job = load_remote_job(tmp_path)
-    hosts = {"SRC": "src.host", "VM1": "vm1.host"}
-    monkeypatch.setattr(rs, "resolve_ssh_target", lambda sid, **k: BackupTarget(
-        server_id=sid, host=hosts[sid], port=22, username="u",
-        container_name="source_c", key_file=None, password_ref=None,
-    ))
-    monkeypatch.setattr(rs, "transfer_backup_to_target",
-                        lambda _job, **_k: transfer or {"copied": 3, "skipped": 1, "bytes_copied": 99})
-    monkeypatch.setattr(rs, "_script_path", lambda *a, **k: __import__("pathlib").Path(__file__))
-    monkeypatch.setattr(rs, "execute_over_ssh",
-                        lambda **_k: (receipt_result(phase="verify"), "", 0))
-
-    seen = []
-
-    def on_phase(phase, message, extra=None):
-        seen.append((phase, message, extra or {}))
-        if fail_announce:
-            raise RuntimeError("telegram queue is down")
-
-    status, _code, _out, _err = rs.run_script_restore(job, on_phase=on_phase)
-    return status, seen
-
-
-def test_the_copy_announces_when_it_starts_and_when_it_finishes(monkeypatch, tmp_path):
-    """The copy is the long half - 17 GB over two internet hops took hours on the CLOUD pair.
-    Without these two, START and END are the only events and "still copying" is indistinguishable
-    from "hung" until the timeout reaper speaks, two hours later."""
-    status, seen = _remote_restore_with_phases(monkeypatch, tmp_path)
-
-    assert status == "done"
-    assert [phase for phase, _m, _e in seen] == ["COPY_START", "COPY_DONE"]
-
-
-def test_the_copy_done_message_carries_what_actually_moved(monkeypatch, tmp_path):
-    """'Copy done' that does not say how much moved cannot distinguish a real copy from one
-    that skipped everything - which is what a wrongly narrowed chain looks like."""
-    _status, seen = _remote_restore_with_phases(
-        monkeypatch, tmp_path, transfer={"copied": 61, "skipped": 192, "bytes_copied": 5368709120})
-
-    _phase, message, extra = seen[1]
-    assert "61 piece(s)" in message and "192 already present" in message
-    assert extra["copied"] == 61 and extra["bytes_copied"] == 5368709120
-
-
-def test_an_in_place_restore_announces_no_copy_because_none_happens(monkeypatch, tmp_path):
-    """In place, both ends share the directory through a mount. Reporting a copy there would
-    describe work that never ran."""
-    from dbabrain.backup_restore import restore_script as rs
-    from dbabrain.backup_restore.backup import BackupTarget
-    from dbabrain.backup_restore.restore_script import load_script_restores
-
-    job = load_script_restores(_script_config(tmp_path, target_container="target_c"))[0]
-    monkeypatch.setattr(rs, "resolve_ssh_target", lambda sid, **k: BackupTarget(
-        server_id=sid, host="src.host", port=22, username="u",
-        container_name="source_c", key_file=None, password_ref=None,
-    ))
-    monkeypatch.setattr(rs, "_script_path", lambda *a, **k: __import__("pathlib").Path(__file__))
-    monkeypatch.setattr(rs, "execute_over_ssh", lambda **_k: (receipt_result(phase="verify"), "", 0))
-    seen = []
-
-    rs.run_script_restore(job, on_phase=lambda p, m, e=None: seen.append(p))
-
-    assert seen == []
-
-
-def test_a_failing_announcement_does_not_fail_the_restore(monkeypatch, tmp_path):
-    """A Telegram queue that is down is a bad reason to fail a restore that worked."""
-    status, seen = _remote_restore_with_phases(monkeypatch, tmp_path, fail_announce=True)
-
-    assert status == "done"
-    assert len(seen) == 2, "both boundaries are still attempted after the first one raises"
-
-
 def test_a_remote_restore_requires_the_source_host_path(tmp_path):
     """backup_dir is a container path; SFTP reads the host, so the two cannot be the same field."""
     from dbabrain.backup_restore.restore_script import load_script_restores
@@ -384,19 +208,6 @@ def test_a_remote_restore_requires_the_source_host_path(tmp_path):
     cfg = _script_config(tmp_path, target_server_id="VM1", target_backup_dir="/backup")
     with pytest.raises(ValueError, match="source_backup_host_dir"):
         load_script_restores(cfg, strict=True)
-
-
-def test_a_remote_restore_hides_the_source_container_from_the_script(tmp_path, monkeypatch):
-    """The source container does not exist on the target host, so guarding on it would fail a
-    perfectly good restore."""
-    from dbabrain.backup_restore import restore_script as rs
-    from dbabrain.backup_restore.backup import BackupTarget
-
-    job = load_remote_job(tmp_path)
-    source = BackupTarget(server_id="SRC", host="src", port=22, username="u",
-                          container_name="source_c", key_file=None, password_ref=None)
-
-    assert rs._script_env(job, source)["SOURCE_CONTAINER"] == ""
 
 
 def test_the_transfer_recreates_empty_directories(monkeypatch):

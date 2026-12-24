@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 # OS_TIME_SYNC (Windows): the time source w32tm reports - a failure or a free-running clock WARNING.
-# Since 2.1.0 (audit 20261211 Windows gap 8), from the same /query /status answer:
+# Since 2.1.0, from the same /query /status answer:
 # - last_sync_age: hours since "Last Successful Sync Time", WARNING above OS_TIME_SYNC_MAX_AGE_HOURS
 #   (24) - a source configured but not answering keeps its name for days while the clock drifts;
 #   a time w32tm does not give (unspecified, a free-running clock) is not graded;
@@ -52,9 +52,9 @@ try {
     $source = $source.Trim()
     if (-not $source) { $source = 'UNKNOWN' }
     # A host on its own hardware clock answers w32tm with exit 0 and a source, so the exit alone
-    # graded it OK - yet nothing is keeping its time (2.1.0, 1.505: a host whose time service is not
-    # synchronised is WARNING while its offset is still small - that is how a drift starts).
-    # The hypervisor's provider (VM IC Time Synchronization Provider, 7 hosts here on 2026-12-05) IS a
+    # graded it OK - yet nothing is keeping its time (2.1.0: a host whose time service is not
+    # synchronised is WARNING while its offset is still small - that is how a drift starts). The
+    # hypervisor's provider (VM IC Time Synchronization Provider, common on virtual machines) IS a
     # source: whether its time is right is INSTANCE_CLOCK's offset to say, not this.
     $freeRunning = $source -match 'Local CMOS Clock|Free-running System Clock'
     if ($exit -eq 0 -and $freeRunning) { $status = 'WARNING' }

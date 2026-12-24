@@ -45,7 +45,7 @@ SKIP_DATABASES = frozenset({"template0", "template1"})
 
 KINDS = ("sql", "script", "local")
 
-#: The connect failures of this batch, by database (1.5.0, 1.457): a target that did not answer the
+#: The connect failures of this batch, by database (1.5.0): a target that did not answer the
 #: first metric is not asked again by every later one. One unreachable SQL Server cost ~36 connect
 #: attempts a pass - ODBC, then pymssql, each to its timeout - over a minute for the same answer.
 #: The failure is said again for each item, with the same message, so each row is graded as before.
@@ -128,7 +128,7 @@ def _sql(item: dict[str, Any], target: dict[str, Any], secrets: dict[str, str]) 
     if sql_access_rules.is_legacy(legacy):
         # No connect/execute split to carry here: the bridge connects and runs in one call and
         # reports a single error, classified by the caller from its message. A clock item is timed
-        # around that whole call - login and all - and the metric's grader grades beyond that (1.505).
+        # around that whole call - login and all - and the metric's grader grades beyond that.
         sent_at = time.time()
         answer = {"rows": oracle_bridge.run_bridge_query(
             sql=sql_text, sql_access=legacy, secrets=secrets,
@@ -160,7 +160,7 @@ STATEMENT, CALL = "statement", "call"
 
 
 def _clock_reading(clock: dict[str, Any], timing: dict[str, float], *, around: str) -> dict[str, Any]:
-    """An item that reads a server's clock (2.1.0, 1.505): when this node sent the item and had its
+    """An item that reads a server's clock (2.1.0): when this node sent the item and had its
     answer, what those two instants are around (:data:`STATEMENT` or :data:`CALL` - said, so the metric's
     grader never infers how wide the reading is), and this node's offset from the reference servers the item
     names, asked right after. The metric's grader compares the server's time with the midpoint, corrected by
@@ -199,6 +199,7 @@ def _connect(target: dict[str, Any], database: str, *, timeout: int) -> Any:
             # transaction one such error dooms the whole transaction (error 3930) and every later
             # statement fails; autocommit keeps each statement independent.
             autocommit=True,
+            # A metric that reads a schema of the application names it: its bare names are the server's (``login_names``).
         )
     except Exception as exc:  # noqa: BLE001 - every connect failure is graded as one.
         failure = ItemFailure(f"Connection failed: {exc}", phase=PHASE_CONNECT, kind="connect")
@@ -284,7 +285,7 @@ def _script(item: dict[str, Any], secrets: dict[str, str]) -> dict[str, Any]:
     """A metric script shipped to the target over SSH or WinRM, with its environment prepended."""
     timeout = int(item.get("timeout_seconds") or 5)
     started = time.monotonic()
-    # A clock script (OS_CLOCK, 1.505) is timed around its whole run - the session, the upload and the
+    # A clock script (OS_CLOCK) is timed around its whole run - the session, the upload and the
     # script: the host's reading lies somewhere inside, and the metric's grader grades beyond that.
     sent_at = time.time()
     try:

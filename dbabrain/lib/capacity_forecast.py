@@ -88,14 +88,8 @@ def _theil_sen_per_day(points: list[tuple[float, float]]) -> float:
     growth on a volume that is actually draining.
     """
     slopes: list[float] = []
-    for i in range(len(points)):
-        t0, v0 = points[i]
-        for j in range(i + 1, len(points)):
-            t1, v1 = points[j]
-            span = t1 - t0
-            if span <= 0:
-                continue
-            slopes.append((v1 - v0) / span * 86400.0)
+    for i, (t0, v0) in enumerate(points):
+        slopes += [(v1 - v0) / (t1 - t0) * 86400.0 for t1, v1 in points[i + 1:] if t1 > t0]
     return statistics.median(slopes) if slopes else 0.0
 
 

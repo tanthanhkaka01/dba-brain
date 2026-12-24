@@ -1,9 +1,9 @@
 """The AI assistant in Telegram: a question in its chat, answered with dbabrain's own tools, every
-step kept, every token priced (0.34.0, 1.261).
+step kept, every token priced (0.34.0).
 
-The operator, 2026-10-31: *the group System - AI assists is special - an AI agent that supports me
-directly, like petweb.* One run of ``python -m dbabrain.telegram.cli ai-assist`` (the
-``APP-TELEGRAM-AI`` job, every few seconds, one at a time):
+The rule: *the group System - AI assists is special - an AI agent that supports the operator
+directly.* One run of ``python -m dbabrain.telegram.cli ai-assist`` (the ``APP-TELEGRAM-AI`` job,
+every few seconds, one at a time):
 
 1. reads ``data/ai_assist.json`` - off, no key, no chat: *not configured*, a state, said and skipped;
 2. closes a question a dead run left ``running``;
@@ -15,12 +15,12 @@ directly, like petweb.* One run of ``python -m dbabrain.telegram.cli ai-assist``
    and run through :func:`dbabrain.telegram.ai_agent.run_agent`;
 4. queues the answer in ``telegram_send_messages`` (the bot's workflow sends it).
 
-The same run answers the report pages' corner box (2.1, 1.569; the operator, 2026-12-11: *attach petweb's
-AI Q&A to the report pages*): the console queues a signed-in reader's question in ``ai_web_questions``, the
-run takes it (one claim, as a Telegram message's), answers it as any question - its limits, conversation,
-tools and every row kept - and writes the answer back on that row, where the console is waiting for it.
+The same run answers the report pages' corner box (2.1): the console queues a signed-in reader's question
+in ``ai_web_questions``, the run takes it (one claim, as a Telegram message's), answers it as any question
+- its limits, conversation, tools and every row kept - and writes the answer back on that row, where the
+console is waiting for it.
 
-**Its tools run as the person who asks** (2.7.0.75, ORD 572 N-05): the MCP user their entry of ``ai_assist.json`` names,
+**Its tools run as the person who asks**: the MCP user their entry of ``ai_assist.json`` names,
 or the node's ``local_user_id`` at its command line (``telegram.ai_asker``). Whoever is named as nobody is answered
 without tools, and told why.
 
@@ -115,57 +115,74 @@ class FromDbabrainDev(errors.Refused):
 class OwnKeyRefused(errors.Refused):
     """Anthropic refused the node's own API key (provider anthropic, 401 / 403) - said with the ref and the fix.
 
-    1.5.0 (1.472): a walk with a wrong key answered "<name> failed: AuthenticationError: Error code: 401 - {...}",
+    1.5.0: a walk with a wrong key answered "<name> failed: AuthenticationError: Error code: 401 - {...}",
     the SDK's repr - nothing about which key, or what to do.
     """
 
 
 class NeedsAKey(errors.Refused):
-    """This node refused the question itself: its dbabrain key does not allow the assistant (1.5.0, 1.471).
+    """This node refused the question itself: its dbabrain key does not allow the assistant (1.5.0).
 
     Not ``FromDbabrainDev``: with no key nothing is sent to dbabrain.dev, and a walk of a new install read
     "dbabrain.dev says: ... need a dbabrain key" for a refusal made on the node.
     """
 
 
-def sdk_call(settings: A.AiAssistSettings, api_key: str, *, relay_url: str = "") -> ai_agent.ModelCall:
-    """One call through the ``anthropic`` SDK, its answer as a plain dict for the loop and the store.
+class SdkCall:
+    """The model through the ``anthropic`` SDK: one call, its answer as a plain dict for the loop and the store.
 
-    With ``provider: dbabrain`` the same client talks to dbabrain.dev's relay at ``relay_url`` - the address of the
-    node's server record and ``RELAY_PATH`` (:func:`relay_url_here`; 2.3: never a constant) - and ``api_key`` is the
-    node's dbabrain key: the relay holds the Anthropic key (D-36.1). Its refusals - a month's dollar spent, a key
-    ended - are said in its own words, not as an HTTP error's repr.
+    The package is imported and its client made by :meth:`ready`, not when this object is: importing it is over a second
+    of CPU, and the job runs every few seconds to find that nobody wrote. A run that finds a message waiting makes it
+    ready before it takes the first (:meth:`Runner.model_ready`), so a package that will not load, or a proxy that is no
+    address, still fails the run with the message unread - never a question already taken.
     """
-    import anthropic
 
-    relay = settings.provider == "dbabrain"
-    if relay and not relay_url:
-        raise ValueError("the AI relay is reached at the address of this node's server record - none was given")
-    options: dict[str, Any] = {"api_key": api_key, "timeout": float(settings.api_timeout_seconds),
-                               "max_retries": int(settings.api_max_retries)}
-    if relay:
-        options["base_url"] = relay_url
-    if settings.http_proxy:
-        options["http_client"] = anthropic.DefaultHttpxClient(proxy=settings.http_proxy)
-    client = anthropic.Anthropic(**options)
+    def __init__(self, settings: A.AiAssistSettings, api_key: str, *, relay_url: str = "") -> None:
+        self.relay = settings.provider == "dbabrain"
+        if self.relay and not relay_url:
+            raise ValueError("the AI relay is reached at the address of this node's server record - none was given")
+        self.settings, self.api_key, self.relay_url = settings, api_key, relay_url
+        self._sdk: Any = None
+        self._client: Any = None
 
-    def call(params: dict[str, Any]) -> dict[str, Any]:
+    def ready(self) -> None:
+        if self._client is not None:
+            return
+        import anthropic
+
+        options: dict[str, Any] = {"api_key": self.api_key, "timeout": float(self.settings.api_timeout_seconds),
+                                   "max_retries": int(self.settings.api_max_retries)}
+        if self.relay:
+            options["base_url"] = self.relay_url
+        if self.settings.http_proxy:
+            options["http_client"] = anthropic.DefaultHttpxClient(proxy=self.settings.http_proxy)
+        self._sdk, self._client = anthropic, anthropic.Anthropic(**options)
+
+    def __call__(self, params: dict[str, Any]) -> dict[str, Any]:
+        self.ready()
         try:
-            message = client.beta.messages.create(**{"thinking": THINKING, **params}, betas=[THINKING_BINDING_BETA])
-        except anthropic.APIStatusError as exc:
+            message = self._client.beta.messages.create(**{"thinking": THINKING, **params}, betas=[THINKING_BINDING_BETA])
+        except self._sdk.APIStatusError as exc:
             said = ((exc.body or {}).get("error") or {}).get("message") if isinstance(exc.body, dict) else None
-            if relay and said:
+            if self.relay and said:
                 raise FromDbabrainDev(str(said)) from exc
-            if not relay and getattr(exc, "status_code", None) in (401, 403):
+            if not self.relay and getattr(exc, "status_code", None) in (401, 403):
                 raise OwnKeyRefused(
-                    f"Anthropic refused the API key stored as {settings.api_key_ref} "
+                    f"Anthropic refused the API key stored as {self.settings.api_key_ref} "
                     f"({exc.status_code}: {said or 'not accepted'}) - store the right one with `dbabrain ai-key`") from exc
             raise
         answer = message.to_dict()
         answer["request_id"] = str(getattr(message, "_request_id", "") or "")
         return answer
 
-    return call
+
+def sdk_call(settings: A.AiAssistSettings, api_key: str, *, relay_url: str = "") -> SdkCall:
+    """The node's call to the model. With ``provider: dbabrain`` the same client talks to dbabrain.dev's relay at
+    ``relay_url`` - the address of the node's server record and ``RELAY_PATH`` (:func:`relay_url_here`; never a
+    constant) - and ``api_key`` is the node's dbabrain key: the relay holds the Anthropic key. Its refusals - a month's
+    dollar spent, a key ended - are said in its own words, not as an HTTP error's repr.
+    """
+    return SdkCall(settings, api_key, relay_url=relay_url)
 
 
 def refusing_call(sentence: str) -> ai_agent.ModelCall:
@@ -180,7 +197,7 @@ def refusing_call(sentence: str) -> ai_agent.ModelCall:
 def relay_url_here() -> tuple[str, str]:
     """``(url, '')`` - dbabrain.dev's AI relay at the address of this node's server record, verified now
     (``db.node_certificate.server_for_data_dir``) - or ``('', why)``: no record, or one that does not hold, names the
-    relink; never a default address (the operator, 2026-12-17)."""
+    relink; never a default address."""
     from dbabrain.db import node_certificate
 
     try:
@@ -193,7 +210,7 @@ def _key_and_call(settings: A.AiAssistSettings, secrets: dict[str, str],
                   call: ai_agent.ModelCall | None) -> tuple[str, ai_agent.ModelCall | None, str]:
     """The key the client takes, the call to use (None: the SDK's), and what is missing (a skip).
 
-    The assistant needs a dbabrain key with either provider (D3): its own Anthropic key with the
+    The assistant needs a dbabrain key with either provider: its own Anthropic key with the
     ``assistant`` feature, the relay with ``ai_relay``. Without one, every question is answered with
     how to get a key - never a queue left unread. 2.3: the node's registration certificate decides
     (``db.node_certificate``); the relay still sends the dbabrain key to dbabrain.dev, which checks it.
@@ -252,7 +269,7 @@ def language_rule(settings: A.AiAssistSettings) -> str:
 
 
 def name_rule(settings: A.AiAssistSettings) -> str:
-    """Who the model is told it is (0.38.0, 1.326): the name ``ai_assist.json`` states, and nothing
+    """Who the model is told it is (0.38.0): the name ``ai_assist.json`` states, and nothing
     it may do by it. Read from the settings on every question - a node renames its assistant by
     editing the field."""
     name = settings.assistant_name
@@ -281,7 +298,7 @@ def system_prompt(settings: A.AiAssistSettings, *, node: dict[str, str]) -> str:
 
 
 def _timezone_said(zone: str) -> str:
-    """The node's clock as the model reads it. ORD 535 P04 (a first-install run): asked "what do I set up next?"
+    """The node's clock as the model reads it. In a first-install run, asked "what do I set up next?"
     on a node still on init's UTC, the assistant went straight to instance-add and the daemon - "timezone UTC" read as
     a choice. UTC is what init writes, so it is said as possibly not chosen, with the step that sets it."""
     if str(zone).strip().upper() not in ("", "UTC", "Z", "+00:00"):
@@ -322,7 +339,7 @@ def context_block(*, raw: dict[str, Any], now: datetime, zone: Any, user_name: s
     if attachments:
         lines.append("attachments: " + "; ".join(attachments))
     # Said here, next to the question, as well as in the system prompt: a rule there alone lost to a
-    # long Vietnamese conversation and an English question was answered in Vietnamese (2026-10-31).
+    # long Vietnamese conversation and an English question was answered in Vietnamese.
     language = str(reply_language or "").strip()
     lines.append("answer_language: " + (
         "the language of the question above - not of earlier turns, this block or tool results"
@@ -435,8 +452,8 @@ class Runner:
         self.redact = ai_tools.Redactor(secrets)
         self.secrets = secrets
         self.tool_root = (tool_root or self.config_path.absolute().parent).resolve()
-        # How this node runs, so a proposed command line is written for its shell and its install
-        # (1.267). Stable for the node's life, so it sits in the cached system prompt.
+        # How this node runs, so a proposed command line is written for its shell and its install.
+        # Stable for the node's life, so it sits in the cached system prompt.
         self.environment = node_environment.describe(self.tool_root)
         self.node["environment"] = node_environment.summary_line(self.environment)
         self.counts = {"read": 0, "answered": 0, "refused": 0, "errors": 0, "commands": 0, "skipped": 0}
@@ -451,7 +468,7 @@ class Runner:
         self._users: UsersOfNode | None = None
 
     def mcp_tools(self) -> "ai_tools.McpReadTools | None":
-        """The MCP server's read-only tools on this node (2.1, 1.569), read when a question first needs them - a
+        """The MCP server's read-only tools on this node (2.1), read when a question first needs them - a
         run with nothing to answer does not read the reference. None when switched off or not readable here - and
         then said, naming why, on stderr and in the answer (2.3: a node with no ``mcp_tools.json`` of its own is not
         read as the shipped one). What one person is given of them is :meth:`tools_of`'s."""
@@ -495,6 +512,11 @@ class Runner:
             return None, None, (f"the MCP user {asker.known_as} reaches none of the assistant's tools - an administrator "
                                 "gives them a role or a grant (`dbabrain mcp user-set`).")
         return reached, asker, ""
+
+    def model_ready(self) -> None:
+        """The model's client, made now that a message waits - and before one is taken (:class:`SdkCall`)."""
+        if isinstance(self.call, SdkCall):
+            self.call.ready()
 
     def _now(self) -> datetime:
         return self.now or datetime.now(timezone.utc)
@@ -546,7 +568,7 @@ class Runner:
                           f"(telegram group-level --group <id or title> --level {unrouted[0]}), or map it in "
                           f"telegram_config.json level_chat_map.")
             else:
-                # 2.2.0 (ORD 535 G01): telegram_chat ships empty - say how a group becomes the assistant's.
+                # 2.2.0: telegram_chat ships empty - say how a group becomes the assistant's.
                 reason = (f"{A.FILE_NAME} telegram_chat names no level: give a group a level (telegram group-level "
                           f"--group <id or title> --level {A.AI_ASSIST_LEVEL}) and name it in telegram_chat.")
             if self.settings.private_chat_enabled:
@@ -554,6 +576,8 @@ class Runner:
             return {"ok": True, "skipped": True, "reason": reason, **web}
         rows = self.store.unclaimed_messages(chat_ids=chats, since_epoch=since,
                                              limit=int(self.settings.questions_per_run))
+        if rows:
+            self.model_ready()
         for row in rows:
             if self.clock() >= self.deadline:
                 break
@@ -570,7 +594,7 @@ class Runner:
         return answer
 
     # ------------------------------------------------------------------ #
-    # The report pages' corner box (2.1, 1.569)
+    # The report pages' corner box (2.1)
     # ------------------------------------------------------------------ #
     def run_web(self) -> dict[str, Any]:
         """Answer the box's queued questions, oldest first, within the run's time - ``{}`` with the box off."""
@@ -580,7 +604,10 @@ class Runner:
             taken_before=_utc_text(self._now() - timedelta(seconds=self.settings.stale_running_seconds)),
             reason="the run that took it ended before it answered")
         answered = 0
-        for row in self.store.queued_web_questions(limit=int(self.settings.questions_per_run)):
+        waiting = self.store.queued_web_questions(limit=int(self.settings.questions_per_run))
+        if waiting:
+            self.model_ready()
+        for row in waiting:
             if self.clock() >= self.deadline:
                 break
             if self.web_question(row):
@@ -709,7 +736,7 @@ class Runner:
         addressed, text = self._addressed(raw, text, word, private=private)
         if not addressed:
             # People talking to each other. Not answered, and its text is not kept - only that it
-            # was read and why it was left (the operator, 2026-10-31: answer only when @mentioned).
+            # was read and why it was left (answer only when @mentioned).
             self.store.claim_request(**base, kind="command", status="stopped",
                                      reason="not addressed to the assistant (no @mention, not called by its "
                                             "name, not a reply to it)",
@@ -828,7 +855,7 @@ class Runner:
     def question(self, *, base: dict[str, Any], raw: dict[str, Any], user: A.AiUser, text: str,
                  asker_level: Any = None) -> None:
         """``asker_level`` is what the model is told of the asker when it is not Telegram's. It opens no tool: what is
-        read for them is their MCP user's (:meth:`tools_of`, 2.7.0.75)."""
+        read for them is their MCP user's (:meth:`tools_of`)."""
         s = self.settings
         now = self._now()
         fingerprint = A.question_fingerprint(user.telegram_user_id, text)
@@ -933,7 +960,7 @@ class Runner:
         result = ai_agent.run_agent(call=self.call, model=s.model, effort=s.effort, system=system, tools=tools,
                                     history=history, question=question, limits=limits, prices=s.prices,
                                     run_tool=run_tool, record_call=record_call, clock=self.clock)
-        # 1.5.0 (1.473): a question its first call failed on (a wrong own key, the relay down) reached no
+        # 1.5.0: a question its first call failed on (a wrong own key, the relay down) reached no
         # model, and kept in the conversation it rode along with the next question: the walk of 1.5.0 asked
         # "which timezone?" under a wrong key, then "how many targets?" under the right one, and got both
         # answered. Its row in ai_requests keeps it; the conversation keeps only what a model saw.
@@ -969,11 +996,12 @@ class Runner:
         """One question typed at this node's command line (``telegram ai-ask``), answered through
         ``deliver``. The asker is whoever runs the node's CLI - they hold its passphrase already - so
         no users[] row is needed; the system's limits and the question's own still hold. Its tools run as
-        ``local_user_id`` of ``mcp_tools.json``, as every MCP call made on the node (2.7.0.75). The same
+        ``local_user_id`` of ``mcp_tools.json``, as every MCP call made on the node. The same
         conversation continues within ``conversation_idle_seconds``, as a chat does."""
         text = self.redact(str(text or "").strip())
         if not text:
             return {"ok": False, "error": "no question"}
+        self.model_ready()
         if new_conversation:
             self.store.close_conversations(chat_id=CLI_CHAT_ID, user_id=CLI_CHAT_ID, reason="new")
         base = {"chat_id": CLI_CHAT_ID, "message_id": self.store.next_message_id(CLI_CHAT_ID),
@@ -1001,7 +1029,7 @@ class Runner:
         chosen: int | None = None
         replied = (raw.get("reply_to_message") or {}).get("message_id")
         if replied:
-            # The asker's own only (2.7.0.75): another's conversation holds what the tools read for them, and a reply to
+            # The asker's own only: another's conversation holds what the tools read for them, and a reply to
             # their answer would hand it to whoever replies. The answer replied to goes along as text - the chat saw it.
             chosen = self.store.conversation_of_reply(chat_id=base["chat_id"], message_id=int(replied),
                                                       user_id=user.telegram_user_id)
@@ -1044,7 +1072,7 @@ class Runner:
             # (its rate) - not under "failed" with a class name in front of it.
             notes["error"] = f"{self.name} stopped here - dbabrain.dev says: {result.error[len(relay_said):]}"
         if result.stopped == "refusal":
-            # Answered as the model declined - the operator's word: no fallback, no rewording.
+            # Answered as the model declined: no fallback, no rewording.
             if text:
                 return text
             category = result.refusal.get("category") or "unstated"
@@ -1082,10 +1110,10 @@ def ask_from_cli(*, config: Any, config_path: str | Path, question: str, asker: 
     """``dbabrain telegram ai-ask``: the assistant asked at this node's command line.
 
     On a new install the assistant was out of reach until Telegram worked - step 6 of the guide's
-    *A new install*, while the questions it is there for come first (1.267, the operator's test of
-    2026-11-06: *install, add the AI key, then ask the CLI what to set up next*). Here it needs only
-    ``ai_assist.json`` (``enabled``, ``api_key_ref``), the key in the secret store and the SDK. Not
-    configured is a state, said and skipped, as for the job.
+    *A new install*, while the questions it is there for come first (*install, add the AI key, then
+    ask the CLI what to set up next*). Here it needs only ``ai_assist.json`` (``enabled``,
+    ``api_key_ref``), the key in the secret store and the SDK. Not configured is a state, said and
+    skipped, as for the job.
     """
     import getpass
 

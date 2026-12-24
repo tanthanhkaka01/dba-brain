@@ -136,13 +136,8 @@ def _dup(**over):
 
 
 def _script(result, name):
-    """The script of one step, decoded back out of the base64 it travels as."""
-    import base64
-    import re
-
-    command = result["scripts"][name]
-    return base64.b64decode(re.search(r"printf %s '?([A-Za-z0-9+/=]+)'?",
-                                      command).group(1)).decode()
+    """What one step's sqlplus or rman reads, as the dry run answers it."""
+    return result["scripts"][name]
 
 
 def test_duplicate_is_the_default_because_a_drill_is_a_different_instance():
@@ -172,8 +167,10 @@ def test_the_shutdown_is_abort_and_never_immediate():
 def test_set_decryption_is_outside_the_run_block():
     """Inside one, RMAN answers RMAN-03032. Verified on 23.26.2; wrapping both in RUN{} does not
     help."""
-    script = _script(_ora("full", encryption_password="s3cret"), "restore")
-    assert script.index("SET DECRYPTION") < script.index("RUN {")
+    from dbabrain.common.restorestep import oracle
+
+    script = oracle.build_steps("full", {"mode": "restore", "encryption_password": "s3cret"}, ["/b/a.bkp"])[-1]["run"].stdin
+    assert script.index("SET DECRYPTION IDENTIFIED BY 's3cret';") < script.index("RUN {")
 
 
 def test_a_quote_in_the_passphrase_is_refused_rather_than_breaking_the_script():
@@ -204,7 +201,10 @@ def test_duplicate_has_no_separate_diff_or_log_step():
 def test_duplicate_connects_as_the_auxiliary():
     """`DUPLICATE ... BACKUP LOCATION` restores INTO this instance, so it is the AUXILIARY; a
     plain `target /` would be the database being duplicated FROM."""
-    assert "rman auxiliary /" in _dup()["scripts"]["duplicate"]
+    from dbabrain.common.restorestep import oracle
+
+    steps = oracle.build_steps("full", {"backup_location": "/b", "oracle_sid": "FREE"}, [])
+    assert "rman auxiliary /" in steps[-1]["run"].command
 
 
 def test_a_duplicate_is_judged_by_the_database_it_leaves_not_by_its_banner():
@@ -248,12 +248,14 @@ def test_only_a_recovering_step_opens_the_database():
     assert "OPEN RESETLOGS" in _script(result, "open")
 
 
-def test_scripts_travel_as_base64_never_as_shell_text():
+def test_scripts_travel_on_stdin_never_as_shell_text():
     """`v$database` became `v` more than once while this was built: sh -c -> docker exec -> sh -lc
     is three chances for a shell to eat a `$`, and it reports as ORA-00942."""
-    command = _ora("full")["scripts"]["restore"]
-    assert "base64 -d" in command
-    assert "CATALOG" not in command      # the SQL itself never appears on any command line
+    from dbabrain.common.restorestep import oracle
+
+    step = oracle.build_steps("full", {"mode": "restore"}, ["/b/a.bkp"])[-1]["run"]
+    assert "CATALOG BACKUPPIECE" in step.stdin
+    assert "CATALOG" not in step.command and "base64" not in step.command
 
 
 # --------------------------------------------------------------------------- #

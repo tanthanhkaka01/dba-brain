@@ -1,6 +1,6 @@
-"""A change between the two newest reads of an inventory metric, as rows of its own (2.1.0; 1.324 in 0.38.0).
+"""A change between the two newest reads of an inventory metric, as rows of its own (2.1.0; in the engine since 0.38.0).
 
-A ``store`` collector (plan audits/20261211_plan_metrics_read_from_the_store.md, section 6): the change
+A ``store`` collector (docs/04): the change
 report of ``SECURITY_HOST_ADMINS`` (who can administer the host) and ``SECURITY_DATA_ENCRYPTION`` (whether
 each database's files are encrypted) - ``SECURITY_HOST_ADMINS_CHANGE`` and
 ``SECURITY_DATA_ENCRYPTION_CHANGE``, one file for both. Their rows are OK on purpose: a WARNING for every
@@ -22,7 +22,7 @@ database, and reads only ``DBABRAIN_STORE_READS`` (the source's two newest good 
   read of this pass failed (a failed read is never handed over) and nothing is compared: "could not read
   the host" is the source's own failure row, never "every administrator was removed".
 
-The rules of 1.324: the **first read is the baseline** - nothing to compare, nothing reported; a read that
+The rules: the **first read is the baseline** - nothing to compare, nothing reported; a read that
 **failed** is never a baseline (the store never hands one over); a section of the inventory the source
 could not read (``metric_unit`` ``unreadable``, its item the section) on **either** read is skipped whole;
 rows of unit ``summary`` (what the read was made with) are not inventory. Items are ``<section>:<name>``.
@@ -117,7 +117,7 @@ def change_message(change: dict, *, previous_at: str, current_at: str) -> str:
 
 
 def evaluate(handover: dict, env: dict | None = None, *, now: float | None = None) -> list[dict]:
-    """The rows for one hand-over - pure, so a test holds every 1.324 case without a process."""
+    """The rows for one hand-over - pure, so a test holds every case without a process."""
     env = os.environ if env is None else env
     source = str(handover.get("metric_code") or "the source")
     state = str(handover.get("state") or "")

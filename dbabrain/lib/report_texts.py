@@ -1,9 +1,8 @@
 """The texts a report page shows are data, and a node's own files get the shipped ones (0.39.0).
 
-The operator, 2026-11-13, reading a Linux host that was told to read the Windows event log: *fix
-what is hard-coded, the texts too ... look at the other places as well.* The pages' words were
-tables in the reports' code - one sentence per metric code for every operating system and engine,
-one note per health area whatever the engine. They are data now, in two files:
+The rule: *fix what is hard-coded, the texts too ... look at the other places as well.* The
+pages' words were tables in the reports' code - one sentence per metric code for every operating
+system and engine, one note per health area whatever the engine. They are data now, in two files:
 
 * ``metric_definitions.json`` - each metric's own: ``report_policy.label`` (what the page calls it),
   ``report_policy.action`` (*What to do*), and ``action_by_platform`` / ``action_by_db_type`` for
@@ -37,12 +36,12 @@ __all__ = ["ACTION_KEYS", "LABEL_KEY", "PAGE_TEXTS", "SUMMARY_KEY", "pick", "sta
 ACTION_KEYS = ("action", "action_by_platform", "action_by_db_type")
 #: The key of a metric's ``report_policy`` that holds what a page calls it.
 LABEL_KEY = "label"
-#: The key of a metric's ``report_policy`` that names its rows which only sum up the others (2.7.0.74): what a page needs
+#: The key of a metric's ``report_policy`` that names its rows which only sum up the others: what a page needs
 #: to count a finding once. No text, but stated the same way: a node's file that says nothing of it gets the shipped names.
 SUMMARY_KEY = "summary_items"
 #: The key of ``reports_config.json`` that holds the pages' own texts.
 PAGE_TEXTS = "page_texts"
-#: Entries no page reads any more, taken out of a node's file. ``log_rpo_violated`` (2.7.0.46): raised on a late log and
+#: Entries no page reads any more, taken out of a node's file. ``log_rpo_violated``: raised on a late log and
 #: listing whatever else was wrong; ``backup_policy_violated`` is every server the policy calls CRITICAL.
 RETIRED_ENTRIES = {"fleet_cards": ("log_rpo_violated",)}
 
@@ -101,7 +100,7 @@ def state_metric_texts(document: dict[str, Any], shipped: dict[str, Any]) -> lis
 
 def state_quiet_restarts(document: dict[str, Any], shipped: dict[str, Any]) -> list[dict[str, str]]:
     """``restart_notice_quiet_environments`` at the shipped value in a node's file that leads its pages with the restarts and
-    does not say whose are no news (2.7.0.53). An empty list is an answer, and stays."""
+    does not say whose are no news. An empty list is an answer, and stays."""
     name = "restart_notice_quiet_environments"
     if not isinstance(document, dict) or not document.get("restart_notice_hours") or name in document or not (shipped or {}).get(name):
         return []

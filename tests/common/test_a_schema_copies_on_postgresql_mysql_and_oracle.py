@@ -10,6 +10,7 @@ showed, 2026-12-08:
   The lab had 8 indexes on the source and 6 on the destination.
 * **Oracle answers an unquoted alias in upper case** and DBMS_METADATA names a synonym's
   target schema whatever EMIT_SCHEMA says; an ALWAYS identity refuses the copied values.
+* **Every name it calls is the server's own** (``test_a_schema_copy_gives_the_source_no_rights_at_either_end``).
 * **A plan reads only the source**, and a re-run resumes: an object already there is counted, not
   failed.
 """
@@ -201,7 +202,7 @@ def test_an_object_already_on_the_destination_is_counted_there_not_failed(monkey
     assert out["phases"]["tables"] == {"planned": 2, "done": 2, "already_there": 1, "passes": 1}
     assert out["errors"] == []
     assert cursor.ran[0] == 'CREATE SCHEMA IF NOT EXISTS "shop_copy"'
-    assert cursor.ran[1] == 'SET search_path = "shop_copy", pg_catalog'
+    assert cursor.ran[1] == 'SET search_path = "shop_copy"'
 
 
 def test_a_module_is_retried_while_each_pass_makes_progress(monkeypatch):
@@ -300,7 +301,8 @@ def test_a_mysql_plan_carries_tables_rows_views_routines_triggers_and_foreign_ke
     my = E.MySQL()
     request = SchemaCopyRequest.from_json({
         "source": {"connection": MY, "database_name": "mysql", "schema": "shop"},
-        "destination": {"connection": MY, "database_name": "mysql", "schema": "shop_copy"}, "with_data": ["orders"]})
+        "destination": {"connection": MY, "database_name": "mysql", "schema": "shop_copy"}, "with_data": ["orders"],
+        "keep_definer_rights": True})
     notes: list[str] = []
     steps = my.plan(None, request, ["orders"], [{"name": "v", "kind": "view"}, {"name": "p", "kind": "procedure"}], notes)
     assert [(s.phase, s.name) for s in steps] == [
@@ -312,7 +314,7 @@ def test_a_mysql_plan_carries_tables_rows_views_routines_triggers_and_foreign_ke
     assert steps[2].sql == ("CREATE OR REPLACE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v` AS select "
                             "`shop_copy`.`orders`.`id` AS `id` from `shop_copy`.`orders`")
     assert "`shop`.`orders`" in steps[3].sql and any("its body names database shop" in n for n in notes)
-    assert any("copying login as their DEFINER" in n for n in notes)
+    assert "trigger orders.trg: owner's rights" in notes
     assert my.create_schema("shop_copy") == [
         "CREATE DATABASE IF NOT EXISTS `shop_copy` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci"]
 
@@ -383,14 +385,14 @@ def oracle_catalog(monkeypatch):
                                          'REFERENCES "CUSTOMER" ("ID") ENABLE',
     }
     answers = [
-        ("FROM all_sequences", [{"name": "ORDER_NO"}]),
-        ("FROM all_tab_identity_cols", [{"table_name": "ORDERS", "column_name": "ID", "generation_type": "ALWAYS"}]),
-        ("FROM all_tab_cols", [{"name": "ID"}, {"name": "NOTE"}]),
+        ("FROM SYS.all_sequences", [{"name": "ORDER_NO"}]),
+        ("FROM SYS.all_tab_identity_cols", [{"table_name": "ORDERS", "column_name": "ID", "generation_type": "ALWAYS"}]),
+        ("FROM SYS.all_tab_cols", [{"name": "ID"}, {"name": "NOTE"}]),
         ("COUNT(*) AS n FROM", [{"n": 7}]),
-        ("FROM all_indexes", [{"name": "ORDERS_STATE_IDX", "table_name": "ORDERS"},
+        ("FROM SYS.all_indexes", [{"name": "ORDERS_STATE_IDX", "table_name": "ORDERS"},
                               {"name": "OTHER_IDX", "table_name": "NOT_COPIED"}]),
-        ("FROM all_triggers", [{"name": "TRG", "table_name": "ORDERS", "status": "DISABLED"}]),
-        ("FROM all_constraints", [{"name": "ORDERS_FK", "table_name": "ORDERS"}]),
+        ("FROM SYS.all_triggers", [{"name": "TRG", "table_name": "ORDERS", "status": "DISABLED"}]),
+        ("FROM SYS.all_constraints", [{"name": "ORDERS_FK", "table_name": "ORDERS"}]),
     ]
 
     def rows(cursor, sql, db_type):

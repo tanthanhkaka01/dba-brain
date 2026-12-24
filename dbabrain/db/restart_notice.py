@@ -1,9 +1,9 @@
-"""The restarts the inventory page leads with, and the server page shows for the server picked (1.557, 1.562).
+"""The restarts the inventory page leads with, and the server page shows for the server picked.
 
-The operator, 2026-12-11: a Windows database host restarted twice for Windows Update in working hours and no page
-said so; the pages must show it in a red block at the top, for a period (24 hours or so) stated in
-``data/reports_config.json`` ``restart_notice_hours``. The rows are the stored ``HOST_RESTART`` /
-``INSTANCE_RESTART`` events (``lib.restart_events``); the block is drawn by ``lib.page_banner``.
+A Windows database host restarted twice for Windows Update in working hours and no page said so; the pages must
+show it in a red block at the top, for a period (24 hours or so) stated in ``data/reports_config.json``
+``restart_notice_hours``. The rows are the stored ``HOST_RESTART`` / ``INSTANCE_RESTART`` events
+(``lib.restart_events``); the block is drawn by ``lib.page_banner``.
 
 Read once per process from the store :func:`dbabrain.db.lockdown_store.watch_for_pages` named - a report
 run writes many pages in a minute. A store that cannot be read, or no window stated, shows no block: the
@@ -38,11 +38,11 @@ _CACHE: dict[int, tuple[float, dict[str, tuple[Entry, bool]]]] = {}
 def _restarts(now: datetime | None = None) -> tuple[float, dict[str, tuple[Entry, bool]]]:
     """``(hours, {server_id: (entry, quiet)})`` of the servers that restarted in the last ``restart_notice_hours``,
     in the order they came back. ``quiet``: every restart of it was clean and asked for, and its ``environment`` is one of
-    ``restart_notice_quiet_environments`` (2.7.0.53: nine servers of a sandbox somebody was restarting stood in red above
+    ``restart_notice_quiet_environments`` (nine servers of a sandbox somebody was restarting stood in red above
     everything the page had to say). Its alert is as it was: every reboot is critical to the chat. Only the events told at CRITICAL: a lab's ``severity_map`` logs its findings and
-    alerts none, so its restarts are no red block either (the operator, 2026-12-11: a lab VM's container restart was
-    on every page). The block is the alert's reminder, so it reads the alert level - since 2.4.0.3 the store holds the
-    grade and the map is applied here, as the alerts apply it (``lib.severity_map.told_rows``)."""
+    alerts none, so its restarts are no red block either (a lab VM's container restart was on every page). The block is
+    the alert's reminder, so it reads the alert level - since 2.4 the store holds the grade and the map is applied here,
+    as the alerts apply it (``lib.severity_map.told_rows``)."""
     source: Any = lockdown_store.page_source()
     if source is None:
         return 0.0, {}

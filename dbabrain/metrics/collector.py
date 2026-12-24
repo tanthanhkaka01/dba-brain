@@ -114,7 +114,7 @@ class _Tally:
     no_data_count: int = 0
     skipped_unreachable_count: int = 0
     messages: list[str] = field(default_factory=list)
-    #: server_id -> the connect failure its SQL metrics met in this pass (1.457): the rest are not asked.
+    #: server_id -> the connect failure its SQL metrics met in this pass: the rest are not asked.
     unreachable: dict[str, str] = field(default_factory=dict)
 
     def merge(self, other: "_Tally") -> None:
@@ -309,12 +309,12 @@ def _run_target_items(
     """
     pending: list[tuple[MetricDefinition, int]] = []
     server = str(target.server_id or target.target_id)
-    # 1.457 (second pass, 2026-11-30): INSTANCE_STATUS first, and once the target refused its connect the
+    # INSTANCE_STATUS first, and once the target refused its connect the
     # target's later SQL metrics are not asked. A windowed metric runs in a batch of its own, so the merge of
     # one batch's refusals never saw them: a server that answered nothing still gave INSTANCE_STATUS CRITICAL
     # and four WARNING rows (DATABASE_STATUS, AVAILABILITY_DATABASE_HEALTH, LINKED_SERVER_STATUS,
     # SERVER_DIAGNOSTICS) on its first pass - found writing the guide from a real run. Which metric goes
-    # first is the catalog's word (gates_the_batch), not a code in the engine (plan 20261211 6a, row 6).
+    # first is the catalog's word (gates_the_batch), not a code in the engine.
     items = sorted(items, key=lambda item: not item[0].gates_the_batch)
     skipped = 0
 
@@ -353,26 +353,26 @@ def _run_target_items(
                               f"{tally.unreachable.get(server, '')[:200]}")
 
 
-#: The batch of a server that runs before its others in a pass (1.5.0, 1.457): INSTANCE_STATUS is in it, and a
+#: The batch of a server that runs before its others in a pass (1.5.0): INSTANCE_STATUS is in it, and a
 #: server it cannot connect to is not asked by the server's other SQL metrics in the same pass.
 GATE_CATEGORY = "availability"
 
-#: The NTP servers this pass hands a grader that reads ``reference`` (``config.json`` ``clock.reference``,
-#: 1.505), set by :func:`collect_metrics` from its config: the item builder below has no config of its own.
+#: The NTP servers this pass hands a grader that reads ``reference`` (``config.json`` ``clock.reference``),
+#: set by :func:`collect_metrics` from its config: the item builder below has no config of its own.
 _CLOCK_REFERENCE: list[tuple[str, ...]] = [()]
 #: The variable a grader reads its hand-over from, one JSON value: the collector's rows and what this node
 #: measured around the item, as the catalog's ``grader.node_reads`` declares (2.1.0, R58). Defined in lib.store_reads.
 from dbabrain.lib.store_reads import GRADER_READING_ENV  # noqa: E402
 #: The store a ``store_reads`` hand-over reads from, set by :func:`collect_metrics`: the pass's own store, or
-#: for a test run - which writes nothing - the same store opened to read only (plan 20261211, section 7).
+#: for a test run - which writes nothing - the same store opened to read only.
 #: ``None``: none this pass (a dry run, or a metric run by a caller with no store), and the hand-over says so.
 _STORE_READER: list[Any] = [None]
-#: The variable a collector reads its store reads from, one JSON value (plan 20261211, section 3).
+#: The variable a collector reads its store reads from, one JSON value.
 STORE_READS_ENV = "DBABRAIN_STORE_READS"
 #: The ``key=value`` pairs a row made from stored results names its sources by, in its own message (3a).
 SOURCE_PAIRS = ("source_metric", "source_ids", "source_at")
 
-#: A test run's rights gaps, ``(target, metric, item, right)`` in the order met (G-13, 2.1): said together at its
+#: A test run's rights gaps, ``(target, metric, item, right)`` in the order met (2.1): said together at its
 #: end, the list to grant before the target is switched on. Batches of one test run share one thread.
 _TEST_GAPS: list[tuple[str, str, str, str]] = []
 
@@ -397,11 +397,11 @@ def _skip_unreachable(items: list[tuple[MetricTarget, MetricDefinition, int]], *
                       tally: _Tally, quiet: bool) -> list[tuple[MetricTarget, MetricDefinition, int]]:
     """A server whose gate batch could not connect keeps only what does not need that connection.
 
-    1.5.0 (1.457; the operator's walk of a new install, 2026-11-30): a SQL Server that answered nothing
-    gave INSTANCE_STATUS CRITICAL and ~36 more WARNING rows, one per metric, each after its own connect
-    attempt - over a minute, and an alert per row for one fact. The rest are left due: no row is written,
-    so the next pass asks again and the coverage shows them not collected, which is what they are. The OS
-    metrics go another way onto the host and still run.
+    1.5.0: a SQL Server that answered nothing gave INSTANCE_STATUS CRITICAL and ~36 more WARNING rows,
+    one per metric, each after its own connect attempt - over a minute, and an alert per row for one
+    fact. The rest are left due: no row is written, so the next pass asks again and the coverage shows
+    them not collected, which is what they are. The OS metrics go another way onto the host and still
+    run.
     """
     kept: list[tuple[MetricTarget, MetricDefinition, int]] = []
     skipped: dict[str, int] = {}
@@ -437,7 +437,7 @@ def _flush(
     # No store is a test run (`collect --test-run`): the rows are printed, never inserted.
     assert store is None or run_id is not None
     answered = list(zip(planned, _collect_metric_batch(target=target, planned=planned, secrets=secrets)))
-    # 1.457: the batch's SQL metrics that all met the same refused connect are one fact - kept as one row,
+    # The batch's SQL metrics that all met the same refused connect are one fact - kept as one row,
     # the most severe (INSTANCE_STATUS's CRITICAL), the rest left due like the server's other batches.
     refusals = [index for index, ((metric, _i), results) in enumerate(answered) if _connect_refused(metric, results)]
     if len(refusals) > 1:
@@ -487,8 +487,12 @@ def collect_metrics(
     include_windowed: bool = False,
     archive_days: int = 30,
     test_run: bool = False,
+    processes: batch.Processes | None = None,
 ) -> CollectSummary:
     """One collection pass - or, with ``test_run``, a trial of the metrics on ONE named target.
+
+    ``processes``: the ``metric-batch`` processes of a caller that runs pass after pass, which closes them when
+    it ends. Without them the pass keeps its own, and closes them before it writes its run row.
 
     A test run is how a metric is tried on an engine version the estate does not run yet: on a lab
     instance, which the inventory keeps switched off so the scheduler never collects it. It runs
@@ -502,7 +506,9 @@ def collect_metrics(
     _TEST_GAPS.clear()
     started = datetime.now(timezone.utc)
     started_at = _format_utc(started)
-    definitions = load_metric_definitions(DEFAULT_DEFINITIONS_PATH, active_only=True)
+    # Read once: the overrides below are held to every code of the catalog, the switched-off ones too.
+    every_definition = load_metric_definitions(DEFAULT_DEFINITIONS_PATH)
+    definitions = [item for item in every_definition if item.active]
     # A store metric applies where its source runs (_source_reason), also when the pass names only it.
     catalog = {item.metric_code: item for item in definitions}
     if metric_code:
@@ -515,7 +521,7 @@ def collect_metrics(
 
     overrides = load_metric_importance_overrides(
         DEFAULT_OVERRIDES_PATH,
-        known_metric_codes={item.metric_code for item in load_metric_definitions(DEFAULT_DEFINITIONS_PATH)},
+        known_metric_codes={item.metric_code for item in every_definition},
     )
     targets = load_metric_targets(data_dir=DEFAULT_DATA_DIR, db_type=db_type, target_id=target_id,
                                   include_switched_off=test_run)
@@ -536,7 +542,7 @@ def collect_metrics(
     secrets = {} if dry_run else data_sources.load_secret_text(DEFAULT_DATA_DIR)
     store = None if dry_run or test_run else MetricStore.from_config(config)
     # A test run inserts nothing, and still reads what store_reads declare: its figure is compared with the
-    # pages' for the same hour (plan 20261211, section 7). A dry run connects to nothing.
+    # pages' for the same hour. A dry run connects to nothing.
     _STORE_READER[0] = store if store is not None else (
         MetricStore.from_config(config) if test_run and any(item.store_reads for item in definitions) else None)
 
@@ -567,7 +573,7 @@ def collect_metrics(
                                    started=started, dry_run=dry_run,
                                    include_windowed=include_windowed, tally=tally, quiet=quiet,
                                    catalog=catalog)
-        except Exception as exc:  # noqa: BLE001 - one target must not end the pass (F3.1).
+        except Exception as exc:  # noqa: BLE001 - one target must not end the pass.
             _target_failed(target, exc, tally)
             continue
         candidates.extend((target, metric, importance) for metric, importance in planned)
@@ -604,6 +610,7 @@ def collect_metrics(
             finished_at=_format_utc(finished),
             duration_seconds=round((finished - started).total_seconds(), 3),
             message=message,
+            longest_timeout=max((item.default_timeout for item in definitions), default=0),
         )
 
     if not batches:
@@ -611,7 +618,7 @@ def collect_metrics(
         # are this one now - started a second after the last, finding everything collected.
         return summary(None, datetime.now(timezone.utc), _summary_message(tally.messages))
 
-    # 2.7.0.34: the batches go to a few `metric-batch` processes this pass keeps, not to a process each.
+    # The batches go to a few `metric-batch` processes this pass keeps, not to a process each.
     # How many, and how many batches one serves, are the node's to state - read here, before anything is
     # written, so a node that states neither fails with the field's name and leaves no run row, no moved
     # rows and nothing half-done. There is no default, and no going back to a process a batch.
@@ -661,7 +668,7 @@ def collect_metrics(
             claim.__exit__(None, None, None)
         return batch_tally
 
-    # 1.5.0 (1.457): a server's availability batch - INSTANCE_STATUS - runs before its other batches, and
+    # 1.5.0: a server's availability batch - INSTANCE_STATUS - runs before its other batches, and
     # a server it could not connect to is not asked by the rest of its SQL metrics in this pass. Only that
     # server's batches wait, and only for that one batch; every other server runs as before.
     order = list(batches.items())
@@ -682,13 +689,13 @@ def collect_metrics(
         return gate if gate in gates and gate != key else None
 
     results: dict[tuple[str, str], _Tally] = {}
-    # Opened here and started by the first batch that needs one; closed in the `finally`, before the run
-    # row is written, so a pass that ends - done, failed or interrupted - leaves no process of its own.
+    # Opened here and started by the first batch that needs one; its own are closed in the `finally`, before the
+    # run row is written, so a pass that ends - done, failed or interrupted - leaves no process of its own.
     # Opened inside the `try`: a pass that is refused its processes has a run row by now, and ends it as
     # failed like any other failure - it is never left running.
-    kept = None
+    kept = batch.Processes() if processes is None else processes
     try:
-        kept = batch.keep(batch_workers)
+        kept.for_pass(batch_workers)
         if max_workers == 1:
             for key, items in order:
                 if key in gates:
@@ -712,6 +719,9 @@ def collect_metrics(
         # whatever the hosts do - a pass is compared against yesterday's by eye.
         for key, _items in order:
             tally.merge(results[key])
+        # Added after the message's lines are cut, so it is never among those not shown: how many processes
+        # this pass started for its batches is what says, on a node, whether keeping them pays.
+        kept_said = batch.said(kept.report())
         status = "DONE"
     except Exception:
         if store is not None and run_id is not None:
@@ -729,14 +739,11 @@ def collect_metrics(
             )
         raise
     finally:
-        if kept is not None:
+        if processes is None:
             kept.close()
 
     finished = datetime.now(timezone.utc)
     message = _summary_message(tally.messages)
-    # After the cut of the lines above, so it is never among those not shown: how many processes this
-    # pass started for its batches is what says, on a node, whether keeping them pays.
-    kept_said = batch.said(kept.report())
     if kept_said:
         message = f"{message}\n{kept_said}" if message else kept_said
     if test_run:
@@ -765,7 +772,7 @@ def _target_failed(target: MetricTarget, exc: Exception, tally: _Tally) -> None:
 
     A mistyped `disabled_collector_types` raises by design; it used to fail the whole pass, lose
     every other group's tally and skip the estate-wide health rebuild. Now it is this target's
-    error, named in the run message (review 0.25.0, F3.1).
+    error, named in the run message.
     """
     from dbabrain.lib import store_outage
 
@@ -825,7 +832,7 @@ def _run_batch_items(
         try:
             _run_target_items(target=target, items=target_items, secrets=secrets, store=store,
                               run_id=run_id, tally=tally)
-        except Exception as exc:  # noqa: BLE001 - one target must not end the pass (F3.1).
+        except Exception as exc:  # noqa: BLE001 - one target must not end the pass.
             _target_failed(target, exc, tally)
 
 
@@ -981,7 +988,7 @@ def _graded(metric: MetricDefinition, target: MetricTarget, item: dict[str, Any]
 
 def _store_handover(metric: MetricDefinition, target: MetricTarget) -> tuple[str, set[str]]:
     """What ``store_reads`` declares, read from the store and serialised for ``DBABRAIN_STORE_READS`` - and
-    the result ids it carries, the only ones a row of this run may name as its source (plan 20261211, 3/3a).
+    the result ids it carries, the only ones a row of this run may name as its source.
 
     ``state`` is ``ok`` (reads found), ``none`` (no read in ``max_age_seconds``: a first read, or a
     source that has not run) or ``store_error`` (the store could not answer, or this pass has none) - never
@@ -1032,7 +1039,7 @@ def _store_handover(metric: MetricDefinition, target: MetricTarget) -> tuple[str
 
 def _catalog_handover(declared: dict[str, Any], target: MetricTarget, now: datetime) -> tuple[str, set[str]]:
     """A ``backup_catalog`` read, serialised for ``DBABRAIN_STORE_READS`` - and the backup run ids it carries,
-    the only ones a row may name in its ``source_ids`` (2.2.0, ORD 559).
+    the only ones a row may name in its ``source_ids`` (2.2.0).
 
     ``{state, source: backup_catalog, target: same_server, server_id, as_of, backups: [{backup_run_id,
     <field>...}]}``, newest first: the backups of this server the estate still holds
@@ -1069,7 +1076,7 @@ _SOURCE_PAIR_RE = re.compile(r"(?:,\s*|^\s*)(?:" + "|".join(SOURCE_PAIRS) + r")=
 
 def _checked_sources(rows: list[dict[str, Any]], *, handed: set[str], metric: MetricDefinition,
                      target: MetricTarget) -> list[dict[str, Any]]:
-    """Each row's ``source_ids`` held to the ids this run was handed (plan 20261211, 3a).
+    """Each row's ``source_ids`` held to the ids this run was handed.
 
     A collector cannot cite a row it was never given: such a row is kept, its source pairs are cut from its
     message, and the run line names the mistake - the collector's, to fix in its file. Read back with the
@@ -1127,7 +1134,7 @@ def _results(
                 "exit_code": exc.exit_code,
                 "execution_time": exc.execution_time,
             }
-        # Stored at the metric's own grade for a failure (2.4.0.3): a target's severity_map lowers the ALERT,
+        # Stored at the metric's own grade for a failure: a target's severity_map lowers the ALERT,
         # read where an alert is decided (lib.severity_map) - a mounted Data Guard standby refusing every connect
         # with ORA-01033 is quieted there, its rows still saying what happened.
         return [_metric_result(metric, target, importance, collected_at, status=_exception_status(exc, metric),
@@ -1283,7 +1290,7 @@ def _collector_env(
 ) -> dict[str, str]:
     """Per-target inputs for a cmd collector, as environment variables the script reads.
 
-    The metric states its defaults in metric_definitions.json (``collector_env``, 1.552); a target
+    The metric states its defaults in metric_definitions.json (``collector_env``); a target
     writes over them in db_instances.json, target-wide and/or per metric (the per-metric block wins)::
 
         "metrics": {
@@ -1320,7 +1327,7 @@ def _collector_env(
         for name in metric.target_env:
             if identity.get(name):
                 resolved[name] = identity[name]
-    # The metric's own defaults first (metric_definitions.json, 1.552), so a target's word wins.
+    # The metric's own defaults first (metric_definitions.json), so a target's word wins.
     for source in (metric.collector_env, metrics_cfg.get("collector_env"), override_cfg.get("collector_env")):
         if not isinstance(source, dict):
             continue
@@ -1453,7 +1460,7 @@ def _cmd_access_json(target: MetricTarget) -> dict[str, Any]:
             pass
     if Path(str(access.get("key_file") or "")).is_absolute():
         try:
-            data_sources.with_key_passphrase(access)   # a sealed key's passphrase (1.410)
+            data_sources.with_key_passphrase(access)   # a sealed key's passphrase
         except Exception:  # noqa: BLE001 - the connect then fails naming the sealed key.
             pass
     return access
@@ -1607,7 +1614,7 @@ def _row_to_result(
     collector_failed = status == metric_status.COLLECTION_FAILED
     if collector_failed:
         status = metric_status.normalize(metric.execution_error_severity)
-    # A per-target threshold is a grade, and stays here; a severity_map is an alert decision and is not (2.4.0.3).
+    # A per-target threshold is a grade, and stays here; a severity_map is an alert decision and is not.
     status, message = _apply_threshold_override(
         metric=metric, target=target, metric_value=metric_value, status=status, message=message
     )
@@ -1742,7 +1749,7 @@ def _print_metric_progress(
 
 def _print_readiness() -> None:
     """The rights the login lacks, one per line with the metrics that need it - what to grant before the target is
-    switched on (G-13). ``READINESS ... none`` when no error was about rights."""
+    switched on. ``READINESS ... none`` when no error was about rights."""
     gaps: dict[str, list[str]] = {}
     for target_id, metric_code, item, right in _TEST_GAPS:
         gaps.setdefault(right, [])
@@ -1811,7 +1818,7 @@ def _exception_status(exc: Exception, metric: MetricDefinition) -> str:
     data/metric_definitions.json, as connection_error_severity / execution_error_severity.
 
     An instance that is *expected* to refuse connects — a mounted Data Guard standby — is quieted by its
-    ``severity_map`` where alerts are decided (``lib.severity_map``, 2.4.0.3), without weakening the metric for the
+    ``severity_map`` where alerts are decided (``lib.severity_map``), without weakening the metric for the
     rest of the estate and without lowering what its rows say.
     """
     if resolve_failure_phase(exc) == PHASE_CONNECT:
@@ -1877,7 +1884,7 @@ def _metric_enabled_for_target(metric: MetricDefinition, target: MetricTarget) -
     stop its collection as well. Kept for a noisy alert, it also emptied the store: a SQL Server had
     listed its nine ``OS_*`` codes since its ``cmd_access`` was ``local``, kept them once SSH
     worked, and its CPU tile could not name a socket or its memory tile the host's RAM, because
-    ``OS_CPU_USAGE`` and ``OS_MEMORY_USAGE`` had never run (2026-10-23, 0.31.0 sheet 1.189). A
+    ``OS_CPU_USAGE`` and ``OS_MEMORY_USAGE`` had never run (2026-10-23, 0.31.0). A
     metric that cannot run on a target is switched off with ``metric_overrides.<CODE>.enabled``
     or ``disabled_collector_types``; one without a way onto the host is skipped by itself.
     """
@@ -1895,8 +1902,8 @@ def _metric_override_config(target: MetricTarget, metric_code: str) -> dict[str,
 #: Verdicts a threshold override never overrules. The thresholds grade a *number*; these are what the
 #: metric decided without one - the check failed, there was nothing to read, the database is offline
 #: and reports `0`. Re-graded by value, each became OK the moment any override with thresholds
-#: existed for that metric on the target (review 0.25.0, F3.2). Lowering its ALERT stays possible, said
-#: outright: a `severity_map`, read where alerts are decided (2.4.0.3).
+#: existed for that metric on the target. Lowering its ALERT stays possible, said
+#: outright: a `severity_map`, read where alerts are decided.
 _VERDICTS_THRESHOLDS_DO_NOT_OVERRULE = frozenset({"CRITICAL", "ERROR", "NO_DATA"})
 
 
@@ -2015,6 +2022,9 @@ def _metric_due(*, store: MetricStore, target: MetricTarget, metric: MetricDefin
 
 def _repeat_interval_for(metric: MetricDefinition, target: MetricTarget) -> int:
     """The metric's interval, or the one the variant that runs on this target states for itself."""
+    if all(variant.repeat_interval is None for variant in metric.variants):
+        # Whichever variant runs, it states none: a pass asks this of every target and metric it plans.
+        return metric.interval_seconds
     try:
         path = _resolve_metric_file_path(metric, target)
     except errors.DbaBrainError:
@@ -2035,8 +2045,8 @@ def _sql_settings_for(metric: MetricDefinition, path: Path | None,
     A metric-wide setting is applied to every variant, and a variant that does not declare it fails,
     which is the point of the rule. A number that is one engine's goes on that engine's variants:
     ``LOCK_TRANSACTION_HOLDERS``'s lock-scan limits stated for the metric failed every PostgreSQL
-    and Oracle collection of it the day those variants were added (1.149, 2026-10-15). The variant
-    is found by path, as :func:`_variant_is_per_database` finds it.
+    and Oracle collection of it the day those variants were added. The variant is found by path, as
+    :func:`_variant_is_per_database` finds it.
     """
     settings = dict(metric.sql_settings)
     for variant in metric.variants:
@@ -2180,7 +2190,7 @@ def _metric_unsupported_reason(metric: MetricDefinition, target: MetricTarget) -
     if (major_version is None and target.db_type not in ("", "host")
             and any(v.supported and (v.min_major_version is not None or v.max_major_version is not None)
                     for v in variants)):
-        # Never a guess (ORD 535 P17): with no version stated every variant matched and the last listed answered -
+        # Never a guess: with no version stated every variant matched and the last listed answered -
         # PostgreSQL 18 was handed the pre-17 checkpoint query (`column "checkpoints_timed" does not exist`) and
         # graded WARNING, as if the server had the problem. A test run already refused this; a scan says it here.
         return (f"major_version is not stated for {target.target_id} in db_instances.json, and this metric's SQL "
@@ -2242,10 +2252,10 @@ def _optional_text(value: Any, default: str | None = None) -> str | None:
 def _summary_message(messages: list[str]) -> str:
     if not messages:
         return ""
-    # 1.457: a server left out because it did not connect is the one line a reader of the run must see -
+    # A server left out because it did not connect is the one line a reader of the run must see -
     # first, before the twenty are cut, not after the "not applicable" skips of every OS metric.
     # One line per server: every batch of a server that was left out said so on its own, and a new install's
-    # walk read twelve lines for one address (1.5.0, 1.457).
+    # walk read twelve lines for one address (1.5.0).
     unreachable: dict[str, list] = {}
     for line in messages:
         found = re.match(r"SKIP unreachable server=(\S+) sql_metrics=(\d+): (.*)", line, re.S)
@@ -2257,7 +2267,7 @@ def _summary_message(messages: list[str]) -> str:
     lines = first + _each_target_in_turn([line for line in messages if not line.startswith("SKIP unreachable")])
     if len(lines) <= SUMMARY_LINES:
         return "\n".join(lines)
-    # 2.2 (ORD 535 P11): the cut was silent, and the twenty were all one target's - a second target's
+    # 2.2: the cut was silent, and the twenty were all one target's - a second target's
     # skips (the metrics its SQL Server 2008 does not run) never showed. Each target in turn, and the cut said.
     return "\n".join(lines[:SUMMARY_LINES] + [
         f"... {len(lines) - SUMMARY_LINES} more lines not shown - `dbabrain metrics collect --dry-run` lists every "

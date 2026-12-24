@@ -14,12 +14,11 @@
 --                          file growth and restore writes zeros first. The engine's service is
 --                          "SQL Server (<instance>)" on Windows, "MSSQLSERVER" on Linux.
 -- The rule is an alarm for a dangerous setting, not a tuning target, and the message says which rule it
--- applied (2.1.0, the 2026-12-11 SQL Server audit, (d) 12): Microsoft's starting point for max server
--- memory is the RAM less the thread stacks less about 25 % ("Server memory configuration options") -
--- looser settings than that pass here, settings that starve the OS do not.
--- One instance's view: two instances on one host each read the whole RAM, and their sum is the
--- operator's to add. sys.dm_os_sys_memory is 2008 and later; the newer columns are read through
--- dynamic SQL in TRY / CATCH, so one file runs on every version.
+-- applied (2.1.0): Microsoft's starting point for max server memory is the RAM less the thread stacks
+-- less about 25 % ("Server memory configuration options") - looser settings than that pass here,
+-- settings that starve the OS do not. One instance's view: two instances on one host each read the
+-- whole RAM, and their sum is the operator's to add. sys.dm_os_sys_memory is 2008 and later; the newer
+-- columns are read through dynamic SQL in TRY / CATCH, so one file runs on every version.
 SET NOCOUNT ON;
 
 DECLARE @min_os_mb int = 2048;           -- the OS keeps at least this much ...

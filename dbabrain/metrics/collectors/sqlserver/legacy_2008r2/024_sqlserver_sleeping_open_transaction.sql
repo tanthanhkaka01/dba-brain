@@ -1,8 +1,7 @@
 -- The 2008 R2 variant. It carries the client's address like the current one does (0.25.0):
 -- host_name is whatever the client says it is, and an application can send any name or none;
 -- client_net_address is the address SQL Server saw the connection come from. The view has it on
--- 2008 R2. Without it, 144 of 214 rows on 2026-09-30 - all from the two 2008 R2 servers - named no
--- address (0.26.0 section 1.71).
+-- 2008 R2. Without it, 144 of 214 rows - all from two 2008 R2 servers - named no address (0.26.0).
 SELECT
     'SPID=' + CAST(s.session_id AS varchar(20)) AS metric_item,
 

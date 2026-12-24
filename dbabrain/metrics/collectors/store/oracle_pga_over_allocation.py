@@ -1,12 +1,12 @@
 """ORACLE_PGA_OVER_ALLOCATION - did the instance overrun pga_aggregate_target since the last read (2.1.0).
 
-A ``store`` collector (plan audits/20261211_plan_metrics_read_from_the_store.md): it runs on the dbabrain
+A ``store`` collector (docs/04): it runs on the dbabrain
 node, reaches no host and no database, and reads only ``DBABRAIN_STORE_READS`` - the two newest reads of
 ``ORACLE_PGA_USAGE``'s ``over_allocation_count`` row (``v$pgastat`` 'over allocation count', 9i+, with the
 instance's startup time as ``counters_since``) - and its thresholds in its environment.
 
 Why: the count is times since startup the instance could not keep to ``pga_aggregate_target`` - Oracle's
-Tuning Guide says it should be 0 (gap 27 of audits/20261211_audit_metrics_oracle_gap.md). Graded as it
+Tuning Guide says it should be 0. Graded as it
 stands, one overrun months ago would warn until the next restart, so ``ORACLE_PGA_USAGE`` only reports it.
 What somebody has to look at is the count **rising**: this file tells that, from the difference of two
 reads - WARNING from ``PGA_OVER_ALLOCATION_WARN_COUNT`` (1) overruns since the last read.

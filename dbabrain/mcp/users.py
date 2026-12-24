@@ -1,32 +1,32 @@
-"""Who a relayed MCP call runs as, on this node - the users and roles of the store, held whole (2.3, item 2.3.0.1).
+"""Who a relayed MCP call runs as, on this node - the users and roles of the store, held whole (2.3).
 
-The operator, 2026-12-17: *users and roles live in the store*, each tied to an email by an admin or by an invite the
-person redeems; *nothing hard-coded*. ``lib.mcp_users`` holds the rules of a set and ``db.mcp_requests`` keeps the
-rows; this module is the node's runtime view of them (plan ``audits/20261217_plan_mcp_users_levels_grants.md``, 0b, 3):
+Users and roles live in the store, each tied to an email by an admin or by an invite the person redeems; nothing is
+hard-coded. ``lib.mcp_users`` holds the rules of a set and ``db.mcp_requests`` keeps the rows; this module is the
+node's runtime view of them:
 
 * **The set as the node runs it** (``db.node_users.UsersOfNode.snapshot``, which the AI assistant reads too): the store's users and roles, ``data/mcp_tools.json``'s
   relay settings, the inventory and the tool-level table, read through ``parse_mcp_users``. Kept, and built again only
   when something it was read from moved: ``users_version`` - **one** ``COUNT(*)`` of ``mcp_user_changes`` per relayed
   call, the only query a call costs here - and the three files' (mtime, size). So a user switched off or removed is
-  refused from the very next call, with no restart (T09), and a SQL Server added to the inventory is in a selector's
-  reach at once (T22).
-* **Fail closed** (T08): a set the store holds that the rules refuse, or relay settings that cannot be read, refuses
+  refused from the very next call, with no restart, and a SQL Server added to the inventory is in a selector's reach
+  at once.
+* **Fail closed**: a set the store holds that the rules refuse, or relay settings that cannot be read, refuses
   every relayed call naming why (``refused_users_file``) - nothing falls back to "the linked account is admin". A local
   stdio call is the machine owner's and still runs (plan 1.3).
-* **The relay's three callables** (A8): :meth:`NodeUsers.accounts_of` (each active user tied to an email, with their
+* **The relay's three callables**: :meth:`NodeUsers.accounts_of` (each active user tied to an email, with their
   tunnel key's lifetime and apps), :meth:`NodeUsers.redeem_invite` (the store ties the email, then Telegram says so) and
   :meth:`NodeUsers.pending_invites` (the open invites by their token's SHA-256). :meth:`NodeUsers.check_linked_admin`
-  is A7's gate: the relay does not start while the node's linked account is not an admin of the set.
+  is the relay's gate: it does not start while the node's linked account is not an admin of the set.
 * **The tunnel key's lifetime** is the shorter of what the node states for the user and what dbabrain.dev last
-  answered it routes for that account (the operator, 2026-12-17: dbabrain.dev caps every key at its policy maximum):
+  answered it routes for that account (dbabrain.dev caps every key at its policy maximum):
   :meth:`NodeUsers.accounts_answered` keeps that answer in the relay process; a key never lives longer than either
   side says, and **no key is accepted before dbabrain.dev's term for that account is held** - until 2.3 the node's
   own word stood alone until dbabrain.dev answered.
 
 Every change is said on the operator's Telegram (:meth:`NodeUsers.notice`) - the chat of the level ``notice_level`` of
-``mcp_tools.json`` names (2.7.0.84; ``critical`` was fixed here until then) - **in the change's own store transaction**: the change and its message are written together or not at all, and a node with no
-route for that level refuses the change, naming the setting (the operator, 2026-12-17: no fallback - until 2.3 a
-change stood when its message could not be queued).
+``mcp_tools.json`` names (``critical`` was fixed here until then) - **in the change's own store transaction**: the
+change and its message are written together or not at all, and a node with no route for that level refuses the change,
+naming the setting (no fallback - until 2.3 a change stood when its message could not be queued).
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Any
 
 from dbabrain.db import mcp_requests as R
-# The half the AI assistant reads too (2.7.0.75): the names stay importable from here.
+# The half the AI assistant reads too: the names stay importable from here.
 from dbabrain.db.node_users import (  # noqa: F401 - re-exported
     SET_REFUSED, Snapshot, UsersOfNode, inventory_document, relay_document, set_document)
 from dbabrain.lib import mcp_tools as M
@@ -169,9 +169,9 @@ class NodeUsers(UsersOfNode):
         return settings.tunnel_key_seconds if settings is not None else None
 
     def clock_slack(self) -> int:
-        """How far this node's clock may be from dbabrain.dev's - ``pass_clock_slack_seconds`` (2.6.0.3: a key's issue,
-        on dbabrain.dev's clock, against its tie, on this node's). Raises :class:`McpUsersError` when the settings
-        cannot be read: never a number of its own."""
+        """How far this node's clock may be from dbabrain.dev's - ``pass_clock_slack_seconds`` (a key's issue, on
+        dbabrain.dev's clock, against its tie, on this node's). Raises :class:`McpUsersError` when the settings cannot
+        be read: never a number of its own."""
         settings = self.snapshot().settings
         if settings is None:
             raise McpUsersError(SET_REFUSED)
@@ -192,7 +192,7 @@ class NodeUsers(UsersOfNode):
         return min(stated, effective)
 
     # ----------------------------------------------------------------------- #
-    # The relay's callables (A7, A8)
+    # The relay's callables
     # ----------------------------------------------------------------------- #
     def accounts_of(self) -> list[dict[str, Any]]:
         """Every active user tied to an email, with their key's lifetime and apps - what dbabrain.dev routes here.
@@ -202,7 +202,7 @@ class NodeUsers(UsersOfNode):
         return [entry for entry in self.current().routed_accounts() if settings.accepts(entry["account"])]
 
     def check_linked_admin(self, linked_account: Any) -> None:
-        """A7: the relay starts only when the node's linked account is an admin of the set and every other admin was
+        """The relay starts only when the node's linked account is an admin of the set and every other admin was
         added by that one (``lib.mcp_users.check_admins``) - :class:`McpUsersError` saying why not."""
         check_admins(self.current(), linked_account)
 
@@ -219,9 +219,9 @@ class NodeUsers(UsersOfNode):
 
     def redeem_invite(self, token_sha256: str, email: str, pass_: dict[str, Any] | None = None) -> dict[str, Any]:
         """Tie ``email`` (the one the person signed in with, from the signed pass) to the user of the invite holding
-        ``token_sha256`` - once. The set as it would be after the tie is held first. An admin's invite ties nobody
-        (T21): it is taken only from the email that admin is tied to, its tie stays as it is, and dbabrain.dev makes
-        the route a redeemed invite gives. Answers ``{ok, why, user?, tunnel_key_seconds?, allowed_apps?}`` and never
+        ``token_sha256`` - once. The set as it would be after the tie is held first. An admin's invite ties nobody:
+        it is taken only from the email that admin is tied to, its tie stays as it is, and dbabrain.dev makes the
+        route a redeemed invite gives. Answers ``{ok, why, user?, tunnel_key_seconds?, allowed_apps?}`` and never
         raises."""
         try:
             account = normalise_account(email)
@@ -265,7 +265,7 @@ class NodeUsers(UsersOfNode):
     def notice(self, text_of: Any) -> R.Notice:
         """The Telegram notice a change is written with (``db.mcp_requests.Notice``), to the chat of the node's
         ``notice_level``. :class:`NoticeRouteMissing`, naming the setting, when there is no such chat: the change is
-        then not made (the operator, 2026-12-17: no fallback) - never said in another level's chat instead."""
+        then not made (no fallback) - never said in another level's chat instead."""
         level = self.settings().notice_level
         chat, why = _operator_chat(level)
         if not chat:

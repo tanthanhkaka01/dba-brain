@@ -8,9 +8,9 @@
 # Runs ON the Windows host, reached over WinRM (dbabrain.common.hostcmd with access=winrm). There is
 # no container here: the instance is local to the machine the script runs on.
 #
-# The oldest PowerShell it is written for (ORD 518: a Windows Server 2012 host runs 3.0). dbabrain reads
-# this same line against the host's cmd_access.shell_version and refuses below it before shipping; the
-# host's PowerShell refuses it too. Raise it only with every host that runs this script.
+# The oldest PowerShell it is written for (a Windows Server 2012 host runs 3.0). dbabrain reads this
+# same line against the host's cmd_access.shell_version and refuses below it before shipping; the host's
+# PowerShell refuses it too. Raise it only with every host that runs this script.
 #Requires -Version 3.0
 #
 # THIS SCRIPT OWNS THE BACKUP CHAIN. It writes ordinary FULL/DIFF/LOG backups, not COPY_ONLY, so a
@@ -41,13 +41,14 @@
 #      MSSQL_SERVER (default '.'; a named instance or FCI network name goes here),
 #      MSSQL_USER + MSSQL_PASSWORD (optional; omitted = Windows auth as the WinRM account),
 #      MSSQL_DATABASES (optional comma list; default = every online user database),
+#      MSSQL_TAKEN_ALREADY (optional, one name a line: databases a retry leaves out),
 #      BACKUP_ENCRYPTION_PASSWORD (optional, from env_secrets; absent = unencrypted),
 #      BACKUP_CERT_NAME (default dbabrain_backup_cert), RETENTION_DAYS (default 14),
 #      RETENTION_SECONDS (optional; a window under a day, which wins over RETENTION_DAYS).
 #      RETENTION_FULL_SECONDS, RETENTION_DIFF_SECONDS, RETENTION_LOG_SECONDS (optional, all three or
 #      none; seconds or keep): each folder by its own window, instead of the one above (0.35.0).
 # Exit: 0 on success, non-zero on failure. Prints {"result":{"status":"ok",...}} only on a completed run.
-# Receipt (0.34.0; JSON lines since 2.2, 1.620 - output_script_line), as the Linux script prints it: one
+# Receipt (0.34.0; JSON lines since 2.2 - output_script_line), as the Linux script prints it: one
 # {"backup_file": ...} line per backup file written, then {"result": ...} as the last line. Its start (0.35.0)
 # is when the BACKUP statement for that file began, UTC 'yyyy-MM-ddTHH:mm:ssZ'.
 
@@ -61,18 +62,18 @@ $ErrorActionPreference = 'Stop'
 #
 # Over WinRM there is no console: the run is a remoting pipeline (pypsrp, no client host), where
 # $Host.UI.WriteErrorLine goes nowhere and `exit 1` reaches the caller as 0. A failed database
-# vanished there - a production server's DIFF of one database, 2026-12-10, retried every 30 minutes as
-# "exited 0 without printing its receipt" with nothing said. So off the console the line is a
-# NON-terminating error record (-ErrorAction Continue overrides the Stop above for this one call):
-# the pipeline's error stream carries it to the caller as stderr, marks the run as failed, and the
-# loop still goes on to the next database. Never written to stdout: Die may be reached inside a
-# function whose output is captured into a variable, and the line would be lost with it.
+# vanished there - a production server's DIFF of one database, retried every 30 minutes as "exited 0
+# without printing its receipt" with nothing said. So off the console the line is a NON-terminating
+# error record (-ErrorAction Continue overrides the Stop above for this one call): the pipeline's
+# error stream carries it to the caller as stderr, marks the run as failed, and the loop still goes on
+# to the next database. Never written to stdout: Die may be reached inside a function whose output is
+# captured into a variable, and the line would be lost with it.
 function Write-Stderr($text) {
     if ($Host.Name -eq 'ConsoleHost') { $Host.UI.WriteErrorLine($text) }
     else { Write-Error -Message $text -ErrorAction Continue }
 }
 
-# The receipt is JSON, one compact object per line (2.2, 1.620; dbabrain.lib.script_receipt). ConvertTo-Json
+# The receipt is JSON, one compact object per line (2.2; dbabrain.lib.script_receipt). ConvertTo-Json
 # arrived in PowerShell 3.0 and 2008 R2 hosts ship 2.0, so these print its pieces: a text quoted and escaped
 # (a quote, a backslash, every control character), a whole number or null.
 function Get-JsonText([string]$text) {
@@ -96,11 +97,11 @@ function Die($reason) {
     exit 1
 }
 
-# Where a stop finds this run (0.34.0, 1.238): this process's id, under the run's tag - the WinRM host
-# of the run (wsmprovhost) or powershell over SSH. backup-stop ends its tree, sqlcmd included: killing
-# the engine session alone left this script to start the next database a second later (192.0.2.245,
-# 2026-10-29). Removed on every exit below; a file left behind is harmless, since the stop only ends a
-# process that started before the file was written.
+# Where a stop finds this run (0.34.0): this process's id, under the run's tag - the WinRM host of the
+# run (wsmprovhost) or powershell over SSH. backup-stop ends its tree, sqlcmd included: killing the
+# engine session alone left this script to start the next database a second later. Removed on every
+# exit below; a file left behind is harmless, since the stop only ends a process that started before
+# the file was written.
 $runFile = $null
 if ($env:DBABRAIN_RUN_TAG) {
     $runDir = Join-Path ([IO.Path]::GetTempPath()) 'dbabrain_runs'
@@ -130,8 +131,8 @@ $retentionDays = [int]$retentionDays
 # A window under a day arrives in seconds, because days cannot say it - the Linux script's rule.
 $retentionSeconds = $env:RETENTION_SECONDS
 if ($retentionSeconds -and $retentionSeconds -notmatch '^\d+$') { Die "RETENTION_SECONDS must be a whole number of seconds: '$retentionSeconds'." }
-# Per file type (0.35.0, 1.228) - the Linux script's rule: FULL, DIFF and LOG each by its own window,
-# all three or none, seconds (at least 60) or keep.
+# Per file type (0.35.0) - the Linux script's rule: FULL, DIFF and LOG each by its own window, all
+# three or none, seconds (at least 60) or keep.
 $perType = @{}
 foreach ($kind in @('FULL', 'DIFF', 'LOG')) {
     $value = [Environment]::GetEnvironmentVariable("RETENTION_${kind}_SECONDS")
@@ -146,8 +147,8 @@ if ($perType.Count -gt 0) {
         }
     }
 }
-# Only the files written before a moment are the age window's (0.39.0, 1.373) - the Linux script's
-# rule: an entry whose files are released by the repository copy hands RETENTION_ONLY_BEFORE (epoch
+# Only the files written before a moment are the age window's (0.39.0) - the Linux script's rule:
+# an entry whose files are released by the repository copy hands RETENTION_ONLY_BEFORE (epoch
 # seconds, UTC), the moment from which its files go there; a file written since is deleted only
 # after its copy is proven, never here.
 $onlyBefore = $null
@@ -172,8 +173,8 @@ $backupDir = $backupDir.TrimEnd('\', '/')
 # sqlcmd.exe rather than Invoke-Sqlcmd: the cmdlet lives in the SqlServer/SQLPS module, which is
 # not installed on every SQL Server host, and discovering that on a backup night is not the moment.
 # sqlcmd ships with the engine.
-# The first one on PATH, as a single object: a host can hold several (ORD 518, 2026-12-09: ODBC 130 x64,
-# ODBC 130 x86 and SQL 2008's 100), and Get-Command then answers an array whose path is no command.
+# The first one on PATH, as a single object: a host can hold several (ODBC 130 x64, ODBC 130 x86 and SQL
+# 2008's 100), and Get-Command then answers an array whose path is no command.
 $sqlcmd = @(Get-Command sqlcmd.exe -CommandType Application -ErrorAction SilentlyContinue)[0]
 if (-not $sqlcmd) {
     foreach ($candidate in @(
@@ -186,9 +187,9 @@ if (-not $sqlcmd) {
 if (-not $sqlcmd) { Die 'sqlcmd.exe not found on this host.' }
 # Not `??`: null-coalescing is PowerShell 7+, a parser error that kills the whole script before a single
 # line of it runs. And not `.Source` alone: the hosts run Windows PowerShell 3.0 to 5.1, and on 3.0 an
-# ApplicationInfo has `.Path` but neither `.Source` nor `.FullName` (ORD 518, a Windows Server 2012 host:
-# "The expression after '&' ... produced a object that was not valid"). A file found by
-# Test-Path is a FileInfo, which has `.FullName`.
+# ApplicationInfo has `.Path` but neither `.Source` nor `.FullName` (a Windows Server 2012 host: "The
+# expression after '&' ... produced a object that was not valid"). A file found by Test-Path is a
+# FileInfo, which has `.FullName`.
 $sqlcmdPath = $null
 foreach ($name in @('Path', 'Source', 'FullName')) {
     $property = $sqlcmd.PSObject.Properties[$name]
@@ -202,6 +203,10 @@ if (-not $sqlcmdPath) { Die 'sqlcmd.exe was found but its path could not be read
 # statement with a message about encryption that reads like a server problem.
 $script:trustFlag = $null
 function Get-TrustFlag {
+    # sqlcmd's errors are read from its exit code. A line of it on stderr, merged as below, is a terminating error
+    # under the Stop above: it ended the whole run at the first database whose backup wrote one. In each function
+    # that starts sqlcmd, for that function alone.
+    $ErrorActionPreference = 'Continue'
     if ($null -ne $script:trustFlag) { return $script:trustFlag }
     foreach ($attempt in @(@('-C'), @())) {
         $sqlArgs = @('-S', $server, '-b', '-h', '-1', '-W', '-Q', 'SET NOCOUNT ON; SELECT 1') + $attempt
@@ -212,21 +217,25 @@ function Get-TrustFlag {
     Die "cannot log in to '$server' (tried with and without -C)."
 }
 
+# -x: sqlcmd takes the text as it is. Without it a `$(NAME)` in a database's name is a variable of
+# sqlcmd's own, put in from the environment - where the login's password is.
 function Invoke-Sql($query) {
-    $sqlArgs = @('-S', $server, '-b', '-Q', $query) + (Get-TrustFlag) + $runHost
+    $ErrorActionPreference = 'Continue'
+    $sqlArgs = @('-S', $server, '-b', '-x', '-Q', $query) + (Get-TrustFlag) + $runHost
     if ($mssqlUser) { $sqlArgs += @('-U', $mssqlUser) } else { $sqlArgs += '-E' }
     $output = & $sqlcmdPath @sqlArgs 2>&1
     return @{ ok = ($LASTEXITCODE -eq 0); output = ($output -join "`n") }
 }
 
 # A batch that carries a secret (the encryption password) is read from a file only this account can
-# read, deleted at once - never `-Q`, which is sqlcmd's command line (review 0.25.0, F10.4).
+# read, deleted at once - never `-Q`, which is sqlcmd's command line.
 function Invoke-SqlSecret($query) {
-    # Not New-TemporaryFile: that cmdlet is PowerShell 5.0 and up (ORD 518 - a 3.0 host).
+    $ErrorActionPreference = 'Continue'
+    # Not New-TemporaryFile: that cmdlet is PowerShell 5.0 and up (a 3.0 host).
     $file = Get-Item -LiteralPath ([System.IO.Path]::GetTempFileName())
     try {
         Set-Content -LiteralPath $file.FullName -Value $query -Encoding UTF8
-        $sqlArgs = @('-S', $server, '-b', '-i', $file.FullName) + (Get-TrustFlag) + $runHost
+        $sqlArgs = @('-S', $server, '-b', '-x', '-i', $file.FullName) + (Get-TrustFlag) + $runHost
         if ($mssqlUser) { $sqlArgs += @('-U', $mssqlUser) } else { $sqlArgs += '-E' }
         $output = & $sqlcmdPath @sqlArgs 2>&1
         return @{ ok = ($LASTEXITCODE -eq 0); output = ($output -join "`n") }
@@ -236,19 +245,22 @@ function Invoke-SqlSecret($query) {
 }
 
 function Get-SqlRows($query) {
-    $sqlArgs = @('-S', $server, '-b', '-h', '-1', '-W', '-Q', "SET NOCOUNT ON; $query") + (Get-TrustFlag) + $runHost
+    $ErrorActionPreference = 'Continue'
+    $sqlArgs = @('-S', $server, '-b', '-x', '-h', '-1', '-W', '-Q', "SET NOCOUNT ON; $query") + (Get-TrustFlag) + $runHost
     if ($mssqlUser) { $sqlArgs += @('-U', $mssqlUser) } else { $sqlArgs += '-E' }
     $output = & $sqlcmdPath @sqlArgs 2>&1
     if ($LASTEXITCODE -ne 0) { Die "query failed: $($output -join ' ')" }
-    # Rows are what sqlcmd wrote to stdout (2.2, 1.615). Under 2>&1 a line on stderr is an ErrorRecord, and it
-    # was read as a row: a warning printed first became the edition, or the count of FULL backups that
-    # decides the weekly full.
+    # Rows are what sqlcmd wrote to stdout (2.2). Under 2>&1 a line on stderr is an ErrorRecord, and it was
+    # read as a row: a warning printed first became the edition, or the count of FULL backups that decides the
+    # weekly full.
     return @($output | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } |
              ForEach-Object { "$_".Trim() } |
              Where-Object { $_ -and $_ -notmatch '^\(\d+ rows affected\)$' })
 }
 
 function Get-SqlEscaped($value) { return "$value".Replace("'", "''") }
+# A name inside [brackets]: `]` is what ends it there, so `]` is what is doubled.
+function Get-SqlName($value) { return "$value".Replace(']', ']]') }
 
 # --------------------------------------------------------------------------- #
 # Encryption material: a master key + certificate, created once and exported so the
@@ -305,10 +317,10 @@ BACKUP CERTIFICATE [$certName]
         "exported backup certificate: $certDir\$certName.cer"
     }
     # The engine writes the pair readable by its own service account only, so a restore that reads
-    # the backups through the share was refused the certificate sitting beside them (2026-09-27:
-    # the source's share login read every .bak and .trn and got "access denied" on _cert). Given the
-    # folder's own permissions - the backups' - on every run, so a pair exported by an older
-    # version is opened too. The .pvk stays encrypted by the backup passphrase either way.
+    # the backups through the share was refused the certificate sitting beside them (the source's
+    # share login read every .bak and .trn and got "access denied" on _cert). Given the folder's own
+    # permissions - the backups' - on every run, so a pair exported by an older version is opened
+    # too. The .pvk stays encrypted by the backup passphrase either way.
     $certParts = @()
     if (-not $heldByVault) { $certParts = @("$certDir\$certName.cer", "$certDir\$certName.pvk") }
     foreach ($part in $certParts) {
@@ -325,21 +337,44 @@ BACKUP CERTIFICATE [$certName]
 # Which databases.
 # --------------------------------------------------------------------------- #
 if ($databasesCsv) {
-    $databases = @($databasesCsv -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    $names = @($databasesCsv -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 } else {
     # Online user databases only. tempdb is never backed up; model/msdb/master are excluded
     # because restoring them onto a different instance is a different operation entirely.
     # A LOG backup additionally needs FULL recovery - a SIMPLE database has no log chain and
     # BACKUP LOG on it fails, so it is filtered out rather than allowed to fail the job.
     $recoveryFilter = if ($level -eq 'log') { "AND recovery_model_desc <> 'SIMPLE'" } else { '' }
-    $databases = Get-SqlRows @"
-SELECT name FROM sys.databases
+    # In brackets, so nothing that trims or filters a line takes a part of a name or a whole one. A line
+    # break inside a name becomes a control character: one name, refused, and not two others.
+    $listed = Get-SqlRows @"
+SELECT N'[' + RTRIM(REPLACE(REPLACE(name, NCHAR(13), NCHAR(1)), NCHAR(10), NCHAR(1))) + N']' FROM sys.databases
  WHERE database_id > 4 AND state_desc = 'ONLINE' AND is_read_only = 0
    $recoveryFilter
  ORDER BY name;
 "@
+    $names = @(foreach ($line in @($listed)) {
+        if ($line -notmatch '^\[.*\]$') { Die "cannot read which databases this instance has: $line" }
+        $line.Substring(1, $line.Length - 2)
+    })
 }
-if (-not $databases -or $databases.Count -eq 0) {
+# A name is whatever a login that may create a database typed. Its files lie in a folder of that name, so
+# one that is no folder of its own is refused by name; the run goes on to the next database and ends
+# failed. On Windows that is also a character no folder takes - a double quote among them, which would end
+# the argument it stands in on sqlcmd's command line - and a dot at the end, which Windows drops: `HR.`
+# would write into the folder of `HR`. A space in front the engine drops from the file it writes, so the
+# backup is not where its name says.
+$databases = @()
+$refused = @()
+# What the job backed up already before it failed, one name a line: its retry leaves those out, the listed
+# and the found alike, and takes the rest.
+$takenAlready = @("$env:MSSQL_TAKEN_ALREADY" -split "\r?\n" | Where-Object { $_ })
+foreach ($name in $names) {
+    if ($takenAlready -ccontains $name) { "-- left out, backed up already before this retry: $name"; continue }
+    if ($name -and $name -notmatch '[\x00-\x1f\x7f"*/:<>?\\|]' -and $name -notmatch '^ |[. ]$') { $databases += $name; continue }
+    $refused += "'" + ($name -replace '[\x00-\x1f\x7f]', '?') + "'"
+    Write-Stderr "ERROR not backed up, its name cannot be a folder: $($refused[-1])"
+}
+if ($databases.Count -eq 0 -and $refused.Count -eq 0) {
     '{"result":{"status":"ok","level":' + (Get-JsonText $level) + ',"databases":[],"note":' + `
         (Get-JsonText "no database to back up at level $level") + '}}'
     Remove-RunFile
@@ -347,13 +382,20 @@ if (-not $databases -or $databases.Count -eq 0) {
 }
 
 # A DIFF with no FULL behind it cannot be restored; SQL Server would silently promote it to a full
-# ("base backup not found" only appears at restore time on some paths). Refuse instead.
+# ("base backup not found" only appears at restore time on some paths). Refuse instead - that database
+# alone: one created since the last full stopped the DIFF of every other. The run ends failed.
+$baseless = @()
 if ($level -eq 'diff') {
+    $withFull = @()
     foreach ($db in $databases) {
         $count = @(Get-SqlRows "SELECT COUNT(*) FROM msdb.dbo.backupset WHERE database_name = '$(Get-SqlEscaped $db)' AND type = 'D';")[0]
-        if ($count -notmatch '^\d+$') { Die "cannot read backup history for $db." }
-        if ([int]$count -eq 0) { Die "no FULL backup exists for $db; a DIFF would have nothing to restore onto. Run the full job first." }
+        if ("$count" -match '^\d+$' -and [int]$count -gt 0) { $withFull += $db; continue }
+        $baseless += "'$db'"
+        if ("$count" -match '^\d+$') {
+            Write-Stderr "ERROR not backed up, no FULL backup exists for $db; a DIFF would have nothing to restore onto"
+        } else { Write-Stderr "ERROR not backed up, cannot read the backup history of $db" }
     }
+    $databases = $withFull
 }
 
 # One receipt line per file written (0.34.0), the Linux script's line: the sha256 taken here, where
@@ -385,17 +427,17 @@ function Write-FileReceipt([string]$db, [string]$type, [string]$path, [string]$v
 # --------------------------------------------------------------------------- #
 # Back up.
 # --------------------------------------------------------------------------- #
-# Express has no backup compression (0.38.0, 1.346): `WITH COMPRESSION` is refused there (error 1844),
-# so the first Express instance given to this script would have failed every backup of every level.
-# Asked of the instance itself - EngineEdition 4 is Express, whatever its year - never assumed from
-# the instance's name: an instance named SQLEXPRESS can be a Developer edition.
+# Express has no backup compression (0.38.0): `WITH COMPRESSION` is refused there (error 1844), so the
+# first Express instance given to this script would have failed every backup of every level. Asked of
+# the instance itself - EngineEdition 4 is Express, whatever its year - never assumed from the
+# instance's name: an instance named SQLEXPRESS can be a Developer edition.
 $engineEdition = "$(@(Get-SqlRows "SELECT CAST(SERVERPROPERTY('EngineEdition') AS int);")[0])".Trim()
 $compressClause = if ($engineEdition -eq '4') { '' } else { ', COMPRESSION' }
 if (-not $compressClause) { "-- Express edition: backups are written without compression" }
 
 # UTC, and marked: without the Z the name read as local time on a node that runs on +07.
 $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMdd_HHmmss') + 'Z'
-$failed = 0
+$failed = if ($refused.Count -gt 0 -or $baseless.Count -gt 0) { 1 } else { 0 }
 foreach ($db in $databases) {
     switch ($level) {
         'full' { $sub = 'FULL'; $ext = 'bak'; $clause = '' }
@@ -413,14 +455,15 @@ foreach ($db in $databases) {
     }
 
     $escFile = Get-SqlEscaped $targetFile
+    $escName = Get-SqlName $db
     if ($level -eq 'log') {
-        $statement = "BACKUP LOG [$db] TO DISK = '$escFile' WITH INIT, CHECKSUM$compressClause$encryptClause;"
+        $statement = "BACKUP LOG [$escName] TO DISK = '$escFile' WITH INIT, CHECKSUM$compressClause$encryptClause;"
     } else {
-        $statement = "BACKUP DATABASE [$db] TO DISK = '$escFile' WITH INIT, CHECKSUM$compressClause$clause$encryptClause;"
+        $statement = "BACKUP DATABASE [$escName] TO DISK = '$escFile' WITH INIT, CHECKSUM$compressClause$clause$encryptClause;"
     }
 
     "-- $db $level -> $targetFile"
-    # When this file's backup began (1.254): the run's start is the first database's, not this one's.
+    # When this file's backup began: the run's start is the first database's, not this one's.
     $started = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
     $result = Invoke-Sql $statement
     if ($result.ok) {
@@ -455,7 +498,7 @@ foreach ($db in $databases) {
     $newestFull = Get-ChildItem -LiteralPath "$dbDir\FULL" -Filter '*.bak' -File -ErrorAction SilentlyContinue |
                   Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if (-not $newestFull) { continue }   # nothing to anchor retention to; keep everything
-    # >>> retention per type (1.228)
+    # >>> retention per type
     if ($perType.Count -gt 0) {
         foreach ($kind in @('FULL', 'DIFF', 'LOG')) {
             if ($perType[$kind] -eq 'keep') {
@@ -482,7 +525,7 @@ foreach ($db in $databases) {
         Where-Object { $_.LastWriteTime -lt $cutoff -and $_.LastWriteTime -lt $newestFull.LastWriteTime -and
                        (-not $onlyBefore -or $_.LastWriteTimeUtc -lt $onlyBefore) })
     # Counted as they go, so the run says what the window removed - the Linux script's line
-    # (0.27.0 item 1.91). A file that could not be removed is not counted.
+    # (0.27.0). A file that could not be removed is not counted.
     $removed = 0
     foreach ($file in $aged) {
         Remove-Item -LiteralPath $file.FullName -Force -ErrorAction SilentlyContinue
@@ -491,7 +534,18 @@ foreach ($db in $databases) {
     "retention: $db removed $removed file(s) past the window ($retentionWindow), below its newest full $($newestFull.Name)$onlyBeforeSaid"
 }
 
-if ($failed -ne 0) { Die "one or more $level backups failed." }
+if ($failed -ne 0) {
+    $why = "one or more $level backups failed."
+    if ($baseless.Count -gt 0) {
+        $why += " Not backed up, no FULL backup of it is known to the server, which a DIFF is restored onto: " +
+                "$($baseless -join ', '). Run the full job first."
+    }
+    if ($refused.Count -gt 0) {
+        $why += " Not backed up, a name that cannot be a folder (a control character, one of \ / : * ? `"" +
+                " < > |, a space in front, or a dot at its end): $($refused -join ', '). Rename it."
+    }
+    Die $why
+}
 $encrypted = if ($encPassword) { 'true' } else { 'false' }
 $databasesJson = @($databases | ForEach-Object { Get-JsonText ([string]$_) }) -join ','
 '{"result":{"status":"ok","level":' + (Get-JsonText $level) + ',"databases":[' + $databasesJson + '],"encrypted":' + `

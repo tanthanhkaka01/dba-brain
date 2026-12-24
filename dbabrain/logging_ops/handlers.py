@@ -32,7 +32,7 @@ def one_line(text: str) -> str:
     A record is one line, ``DATE|LOGTYPE|APP|HOST|FUNCTION|TEXT``. A message carrying a newline - a
     remote command's stderr, a driver error, a traceback appended by the formatter - became extra
     lines with none of those fields, which `lib/log_tail` and every parser then filed under whatever
-    record came before (review 0.25.0, F2.3). Only some callers flattened their own values.
+    record came before. Only some callers flattened their own values.
     """
     return text.replace("\r\n", NEWLINE_IN_A_RECORD).replace("\n", NEWLINE_IN_A_RECORD).replace(
         "\r", NEWLINE_IN_A_RECORD)
@@ -41,7 +41,7 @@ def one_line(text: str) -> str:
 class DailyArchiveFileHandler(logging.FileHandler):
     #: Windows cannot rename a file that another process holds open, and the daemon held its logs
     #: open for its whole life: the nightly rename failed - silently, by design, as a race - every
-    #: night, and `errors.log` grew without bound on a Windows master (review 0.25.0, F2.2). There a
+    #: night, and `errors.log` grew without bound on a Windows master. There a
     #: record opens, appends and closes, as `TeeStdout` does, so no handle outlives one write, and
     #: the archive check runs before each record: a rename that lost a race to another writer is
     #: retried on the next line, not the next day. POSIX renames an open file, and keeps the stream.
@@ -96,8 +96,7 @@ def archive_yesterday_if_missing(path: Path, *, today=None) -> Path | None:
     # The day the file was LAST WRITTEN, on the operator's clock - not "yesterday". Named after
     # yesterday whatever it held, the first process of a new root filed that root's first lines
     # (written today) under yesterday's date, and a node back from three days down filed its
-    # last day under the wrong one (found 2026-09-23). A file last written today is today's log
-    # and is left alone.
+    # last day under the wrong one. A file last written today is today's log and is left alone.
     written_on = to_display(datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)).date()
     if written_on >= reference_date:
         return None

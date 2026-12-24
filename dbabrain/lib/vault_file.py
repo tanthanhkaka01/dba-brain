@@ -1,10 +1,9 @@
 """A certificate vault row as a file, sealed with ``age`` for dbabrain AND an offline recovery key (0.37.0).
 
-The operator, 2026-11-10 (translated): *keep the certificate as a physical file as well as in the
-vault*; and asked *what if the secret store's passphrase is lost?* The vault row is encrypted with
-that passphrase, and so is the ``.pvk`` password in the secret store - lose the passphrase and every
-encrypted backup is lost with it. So each proven vault row is also written as ONE file that stands
-on its own:
+The rule: *keep the certificate as a physical file as well as in the vault*; and asked *what if the
+secret store's passphrase is lost?* The vault row is encrypted with that passphrase, and so is the
+``.pvk`` password in the secret store - lose the passphrase and every encrypted backup is lost with
+it. So each proven vault row is also written as ONE file that stands on its own:
 
 * **Everything a restore needs is inside**: the ``.cer`` and the ``.pvk`` bytes, the ``.pvk``
   password, the thumbprint, and each file's bytes and sha256 - nothing has to be looked up in the

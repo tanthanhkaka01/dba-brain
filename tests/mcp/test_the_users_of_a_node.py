@@ -232,14 +232,33 @@ def test_a_selector_compares_without_case():
 # --------------------------------------------------------------------------- #
 # Grants and the level (T23)
 # --------------------------------------------------------------------------- #
-def test_a_role_above_its_users_level_is_refused():
-    refused(users_file([ADMIN, user("ana", 50, roles=["cmd_every_os"])], roles=[CMD_ROLE]),
-            "users[1] (ana)", "role cmd_every_os names run-cmd, which needs level 80", "level is 50")
+def test_a_tool_above_its_users_level_gives_them_nothing_and_stops_nobody_else():
+    """A version raised the level of one tool, and a user of level 50 held it by a role. The set was refused whole: no
+    call of anybody's was answered, the admin's neither."""
+    users = parse(users_file([ADMIN, user("ana", 50, roles=["cmd_every_os"]),
+                              user("cam", 80, roles=["cmd_every_os"])], roles=[CMD_ROLE]))
+
+    said = {who: A.decide(users, users.user_by_id(who), tool="run-cmd", operation="", server_ids=["WIN-HOST"],
+                          inventory_document=INVENTORY, levels=LEVELS, app="claude.ai").verdict for who in ("ana", "cam", "boss")}
+    assert said["ana"] == A.REFUSED_LEVEL and said["cam"] == said["boss"] == A.ALLOWED
+    assert "run-cmd" not in A.tools_reachable(users.user_by_id("ana"), levels=LEVELS)
+    named = [(item.user_id, item.origin, item.tool) for item in users.beyond_level]
+    assert ("ana", "role cmd_every_os", "run-cmd") in named and all(who == "ana" for who, _origin, _tool in named)
+    assert "role cmd_every_os names run-cmd, which needs level 80; the user's level is 50" in " ".join(
+        item.said for item in users.beyond_level)
+
+
+def test_a_grant_of_nothing_within_the_level_opens_no_server_by_name_neither():
+    users = parse(users_file([ADMIN, user("ana", 50, grants=[grant(["run-cmd"], server_id=["WIN-HOST"]),
+                                                             grant(["run-select"], server_id=["SQL-A"])])]))
+
+    assert A.reachable_server_ids(users.user_by_id("ana"), inventory_document=INVENTORY, levels=LEVELS) == {"SQL-A"}
 
 
 def test_a_whole_tool_grant_needs_the_level_of_its_lowest_operation():
-    refused(users_file([ADMIN, user("ana", 1, grants=[grant(["read-instance"], server_id=["SQL-A"])])]),
-            "own grant names read-instance, which needs level 10")
+    users = parse(users_file([ADMIN, user("ana", 1, grants=[grant(["read-instance"], server_id=["SQL-A"])])]))
+
+    assert "own grant names read-instance, which needs level 10" in users.beyond_level[0].said
 
 
 def test_a_level_10_user_may_hold_read_instance_whole_and_reaches_its_level_only():

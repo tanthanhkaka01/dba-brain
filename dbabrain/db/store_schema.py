@@ -52,8 +52,8 @@ CREATE INDEX IF NOT EXISTS ix_job_runs_created_at
 CREATE INDEX IF NOT EXISTS ix_job_runs_job_code_created_at
     ON job_runs (job_code, created_at DESC);
 
--- The same reads for jobs (ORD 559): the newest row of each job_code (every daemon cycle), "did a run
--- start since" before every claim, and every row still running - that one asks lower(status), which no
+-- The same reads for jobs: the newest row of each job_code (every daemon cycle), "did a run start
+-- since" before every claim, and every row still running - that one asks lower(status), which no
 -- (status, ...) index answers, so each call read all 1.2 M rows (4.2 M sequential scans). The running
 -- rows are a handful, so their index is a few entries. Built first on a live store, as above.
 CREATE INDEX IF NOT EXISTS ix_job_runs_job_code_log_id
@@ -66,8 +66,8 @@ CREATE INDEX IF NOT EXISTS ix_job_runs_running
     ON job_runs (log_id) WHERE lower(status) = 'running';
 
 -- The same claim for app commands, backup jobs and restores. A second restore started 47 minutes
--- into the first on 2026-09-14 because the check that should have stopped it was a read taken
--- before the decision rather than the decision itself.
+-- into the first because the check that should have stopped it was a read taken before the
+-- decision rather than the decision itself.
 CREATE UNIQUE INDEX IF NOT EXISTS ux_job_runs_claim
     ON job_runs (claim_key, COALESCE(host_name, ''))
     WHERE claim_key IS NOT NULL AND lower(status) = 'running';
@@ -81,8 +81,8 @@ CREATE INDEX IF NOT EXISTS ix_job_runs_status_created_at
 -- Rows aged out of job_runs. Same shape plus archived_at, and deliberately *without* job_runs'
 -- indexes: this table is written by the archive sweep and read by hand, so the indexes would
 -- cost write time on every sweep and earn nothing. (metric_results_archive was the same trade -
--- 1.1 GB, 27 index scans in its lifetime - until 2.88.13: agents trace a past day in it, so it now
--- has the live table's (server_id, metric_code, collected_at) index; see metric_store.py.)
+-- 1.1 GB, 27 index scans in its lifetime - once; agents trace a past day in it, so it now has the
+-- live table's (server_id, metric_code, collected_at) index; see metric_store.py.)
 --
 -- job_runs is the busiest table in the store - the daemon appends to it on every app-command
 -- start and finish - and nothing pruned it, so it reached ~1M rows / 965 MB with the oldest row
@@ -142,8 +142,8 @@ CREATE TABLE IF NOT EXISTS sql_runs
 CREATE INDEX IF NOT EXISTS ix_sql_runs_run_key_created_at
     ON sql_runs (run_key, created_at DESC);
 
--- The scan's reads by task-and-target (ORD 559, 2026-12-16): the newest run of each key, walked key by
--- key (store_base.latest_row_per_key_sql), and "did a run start since" (sql_run_started_since). On
+-- The scan's reads by task-and-target: the newest run of each key, walked key by key
+-- (store_base.latest_row_per_key_sql), and "did a run start since" (sql_run_started_since). On
 -- (run_key, created_at) alone the first read every whole table and the second every row of its key:
 -- 1.56 M sequential scans of a 10 GB table by the day the worker's CPUs were found saturated. On a live
 -- store build them first with `db.cli build-index --name <index> --apply` (CONCURRENTLY).
@@ -158,10 +158,10 @@ CREATE INDEX IF NOT EXISTS ix_sql_runs_run_key_started_at
 -- task. Before this, "is it already running?" was a SELECT followed by an INSERT, which is safe
 -- only while exactly one scan process exists - and the moment a scan is allowed to overlap another
 -- (a long task, a scan past its app-command timeout), both read "not running" and both start.
--- Eight duplicate production SQL runs on 2026-09-08 are what that costs.
+-- Eight duplicate production SQL runs are what that costs.
 --
 -- Keyed WITH the host: two nodes sharing one schema are governed by node_role and R9, not by this
--- index, and a crashed node must not be able to block a healthy one forever The predicate is
+-- index, and a crashed node must not be able to block a healthy one forever. The predicate is
 -- lower(status) because this store holds both spellings - the daemon writes 'running' and
 -- backup_restore writes 'RUNNING' - and an index that saw only one of them would guard only half
 -- the rows while looking complete.
@@ -388,13 +388,13 @@ CREATE TABLE IF NOT EXISTS runtime_nodes
 CREATE INDEX IF NOT EXISTS ix_runtime_nodes_updated_at
     ON runtime_nodes (updated_at DESC);
 
--- Schema 15 (2.7.0.20 - the operator, 2026-12-19: one node down and the other goes on; one node upgraded while the
--- other works). Which node schedules: ONE row, taken and renewed by one conditional UPDATE each (db.scheduler_lease).
--- expires_at is the store's clock, written and compared here by every node - a node's own clock decides nothing (the
--- worker's is set back a minute a day). lease_number goes up when the holder changes and never comes down: a run is
--- written only while the lease still names its node and number, so a pass an earlier holder left can claim nothing.
--- holder_node '' is "nobody yet"; a release keeps the holder and ends expires_at, so the same node takes it again
--- under the same number. The handover_* columns are an ask: the node named takes the lease though it has not ended.
+-- Schema 15 (one node down and the other goes on; one node upgraded while the other works). Which node schedules: ONE
+-- row, taken and renewed by one conditional UPDATE each (db.scheduler_lease). expires_at is the store's clock,
+-- written and compared here by every node - a node's own clock decides nothing (the worker's is set back a minute a
+-- day). lease_number goes up when the holder changes and never comes down: a run is written only while the lease
+-- still names its node and number, so a pass an earlier holder left can claim nothing. holder_node '' is "nobody
+-- yet"; a release keeps the holder and ends expires_at, so the same node takes it again under the same number. The
+-- handover_* columns are an ask: the node named takes the lease though it has not ended.
 CREATE TABLE IF NOT EXISTS scheduler_lease
 (
     one_row INTEGER NOT NULL PRIMARY KEY CHECK (one_row = 1),
@@ -489,9 +489,8 @@ def prepare_run_claims(conn) -> dict[str, int]:
     * ``sql_runs`` needs its ``host_name`` column. ``CREATE TABLE IF NOT EXISTS`` will not add a
       column to a table that already exists, and the index names it.
     * There must be no key already holding **two** ``running`` rows. Every node that was killed
-      mid-run left one behind, and this estate's shared schema has them from three soak cycles;
-      a unique index over that data does not fail loudly at the right person, it fails at whoever
-      next runs ``init``.
+      mid-run left one behind, and a shared schema can hold several; a unique index over that
+      data does not fail loudly at the right person, it fails at whoever next runs ``init``.
 
     The duplicates are closed, not deleted — the newest row of each key keeps running and the older
     ones become ``timeout``, which is what they always were in fact. Returns what it closed, so the
@@ -615,19 +614,19 @@ def ensure_metric_results_table(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS ix_metric_results_server_metric_time
             ON metric_results(server_id, metric_code, collected_at);
         -- The newest row of each (target, metric): without it a metric that has no row yet costs
-        -- a scan of the whole table on PostgreSQL (see metric_store.py, 2026-12-05).
+        -- a scan of the whole table on PostgreSQL (see metric_store.py).
         CREATE INDEX IF NOT EXISTS ix_metric_results_target_metric_time
             ON metric_results(target_id, metric_code, collected_at);
         -- SLA counts each target's minutes over its window from these columns alone (sla_store.minute_counts and
         -- minute_details), so with all of them in the index PostgreSQL reads it without the table: through the
         -- three-column one it fetched every row from the heap - 280 thousand rows over 23 GB for one 30-day policy,
-        -- 22.6 s, and SLA ran every five minutes for 211 s on average (ORD 559, 2026-12-16). Key columns, not
-        -- INCLUDE: SQLite reads the same statement.
+        -- 22.6 s, and SLA ran every five minutes for 211 s on average. Key columns, not INCLUDE: SQLite reads the
+        -- same statement.
         CREATE INDEX IF NOT EXISTS ix_metric_results_server_metric_time_status
             ON metric_results(server_id, metric_code, collected_at, target_id, status, error_type);
         CREATE INDEX IF NOT EXISTS ix_metric_results_status ON metric_results(status);
-        -- ix_metric_results_importance is retired (index_check.RETIRED, ORD 559).
-        -- ix_metric_results_daily_report_created is retired (index_check.RETIRED, ORD 559).
+        -- ix_metric_results_importance is retired (index_check.RETIRED).
+        -- ix_metric_results_daily_report_created is retired (index_check.RETIRED).
         """
     )
     ensure_sqlite_column(
@@ -775,10 +774,10 @@ class StoreTableNotAsBuilt(errors.Refused):
 
 # Until 2.3 these three checks rebuilt their table when they thought it old: a copy into `<table>_new`, then DROP TABLE
 # and a rename. On PostgreSQL `PRAGMA foreign_key_list` answered nothing, so every schema bump rebuilt two of them, and
-# when 2.89.91 bumped the schema the drop was refused only because another table's foreign key pointed at it - the
-# daemon could not start (the worker, 2026-12-17 09:23Z). The operator, that day: *never drop anything, and the code
-# must never drop or delete on its own.* So a table that lacks what it is built with stops the start with what is
-# missing; the operator decides what is done to it. Every store since the PostgreSQL cutover is built whole.
+# at one such bump the drop was refused only because another table's foreign key pointed at it - the daemon could not
+# start (the worker). The operator, that day: *never drop anything, and the code must never drop or delete on its own.*
+# So a table that lacks what it is built with stops the start with what is missing; the operator decides what is done
+# to it. Every store since the PostgreSQL cutover is built whole.
 def _not_as_built(table: str, missing: str) -> StoreTableNotAsBuilt:
     return StoreTableNotAsBuilt(
         f"store table {table} lacks {missing}; dbabrain does not rebuild or drop a table itself - "
@@ -842,12 +841,12 @@ def _redacted_raw_json(raw: Any, replacement: str) -> str:
 
 
 # --------------------------------------------------------------------------- #
-# MCP users and every MCP request (schema 8, 2.3.0.1 - audits/20261217_plan_mcp_users_levels_grants.md 2.4, 2.5);
-# the node's registration with dbabrain.dev (schema 9, 2.3 - the same plan, 0b.15)
+# MCP users and every MCP request (schema 8, 2.3); the node's registration with dbabrain.dev
+# (schema 9, 2.3)
 # --------------------------------------------------------------------------- #
-#: The operator, 2026-12-17: *each time dbabrain receives an MCP request it must store the whole request ... after it
-#: runs, store its result too; each request with a primary key entirely its own, a foreign key to the users table* -
-#: and *never delete: these requests are much needed*. Nothing in dbabrain deletes from any of these tables (held by
+#: The rule: *each time dbabrain receives an MCP request it must store the whole request ... after it runs, store its
+#: result too; each request with a primary key entirely its own, a foreign key to the users table* - and *never
+#: delete: these requests are much needed*. Nothing in dbabrain deletes from any of these tables (held by
 #: tests/db/test_the_mcp_users_table.py); a user or role taken away is a soft delete, a tie undone keeps its row.
 #:
 #: ``mcp_requests.job_run_id`` has no foreign key on purpose: a ``job_runs`` row ages into ``job_runs_history``
@@ -858,9 +857,9 @@ def _redacted_raw_json(raw: Any, replacement: str) -> str:
 #: :func:`mcp_schema_sql` puts the right one in. SQLite's reads the two moments as Julian days, a float: it holds the
 #: line to within a millisecond; ``db.mcp_requests.key_seen`` holds it exactly before any key is written.
 MCP_SCHEMA_SQL = """
--- This dbabrain's node_id (the operator, 2026-12-17: *one node_id, shared by the master and the worker*): one row, made
--- once by whichever process asks first; the master and the worker share this store, so they share the id - nothing
--- copies it. dbabrain.dev binds it to the node token at `mcp register`, so a copy of the store impersonates nobody.
+-- This dbabrain's node_id (*one node_id, shared by the master and the worker*): one row, made once by whichever process
+-- asks first; the master and the worker share this store, so they share the id - nothing copies it. dbabrain.dev binds
+-- it to the node token at `mcp register`, so a copy of the store impersonates nobody.
 CREATE TABLE IF NOT EXISTS mcp_node_identity
 (
     one_row INTEGER NOT NULL PRIMARY KEY CHECK (one_row = 1),
@@ -869,15 +868,15 @@ CREATE TABLE IF NOT EXISTS mcp_node_identity
     created_on_host VARCHAR(4000) NOT NULL
 );
 
--- What this node holds from dbabrain.dev (schema 9, 2.3 - the operator, 2026-12-17: *one place, not two*): the node
--- token, the linked account, the server record (dbabrain.dev's signed address), the registration certificate, the
--- signed status and the contact window N - until then five refs of the secret FILE while the node_id was here. A table
--- of its own rather than columns of mcp_node_identity: that row is made once and never changes, and these are sealed
--- with the store's passphrase, so a passphrase change copies them into a new row and retires the old one, as it does
--- repository_keys and backup_certificates (db.envelope_generations) - one ACTIVE row per node_id, the retired ones
--- kept. ONE envelope holds all six: one key derivation per read (the gate reads it at every premium call), and
--- state_version - raised by each write, written only over the version it read - keeps two writers (the scheduler's
--- status, the admin's register) from losing one another's change.
+-- What this node holds from dbabrain.dev (schema 9, 2.3 - *one place, not two*): the node token, the linked account,
+-- the server record (dbabrain.dev's signed address), the registration certificate, the signed status and the contact
+-- window N - until then five refs of the secret FILE while the node_id was here. A table of its own rather than
+-- columns of mcp_node_identity: that row is made once and never changes, and these are sealed with the store's
+-- passphrase, so a passphrase change copies them into a new row and retires the old one, as it does repository_keys
+-- and backup_certificates (db.envelope_generations) - one ACTIVE row per node_id, the retired ones kept. ONE envelope
+-- holds all six: one key derivation per read (the gate reads it at every premium call), and state_version - raised by
+-- each write, written only over the version it read - keeps two writers (the scheduler's status, the admin's register)
+-- from losing one another's change.
 CREATE TABLE IF NOT EXISTS mcp_node_registration
 (
     registration_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -899,13 +898,13 @@ CREATE TABLE IF NOT EXISTS mcp_node_registration
 CREATE UNIQUE INDEX IF NOT EXISTS ux_mcp_node_registration_active
     ON mcp_node_registration (node_id) WHERE retired_at IS NULL;
 
--- Schema 11 (2.4.0.1, layer 2 - the operator, 2026-12-18: *every registered node gets its data key*, wrapped with
--- age). The node's data identity: an age X25519 key pair made once by `mcp register`, shared by the master and the
--- worker through this store, kept across a relink. dbabrain.dev wraps each certificate's data key to its recipient;
--- only this identity opens it. Its private half is sealed with the store's passphrase as mcp_node_registration's
--- envelope is, so a passphrase change re-seals it into a new row and retires the old (db.envelope_generations).
--- Tables of their own: db.node_certificate refuses a field it does not know, so a new field in its envelope would
--- stop an older node that shares the store.
+-- Schema 11 (layer 2 - *every registered node gets its data key*, wrapped with age). The node's data identity: an
+-- age X25519 key pair made once by `mcp register`, shared by the master and the worker through this store, kept
+-- across a relink. dbabrain.dev wraps each certificate's data key to its recipient; only this identity opens it.
+-- Its private half is sealed with the store's passphrase as mcp_node_registration's envelope is, so a passphrase
+-- change re-seals it into a new row and retires the old (db.envelope_generations). Tables of their own:
+-- db.node_certificate refuses a field it does not know, so a new field in its envelope would stop an older node
+-- that shares the store.
 CREATE TABLE IF NOT EXISTS mcp_node_data_identity
 (
     identity_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -944,10 +943,10 @@ CREATE TABLE IF NOT EXISTS mcp_node_data_keys
 CREATE INDEX IF NOT EXISTS ix_mcp_node_data_keys_node
     ON mcp_node_data_keys (node_id, received_at);
 
--- What dbabrain.dev recorded of this node's builds (schema 11, 2.4.0.1, layer 3 - the operator, 2026-12-18: *record
--- the build only*): its answer to a status ask that stated the build this process runs - release, changed (and the
--- files that differ), unknown_version, or no verdict and why - as received. A row when the answer changes, not one per
--- ask. Nothing is decided by it: `node-status` and `mcp register` say it.
+-- What dbabrain.dev recorded of this node's builds (schema 11: recorded only): its answer to a status ask that stated
+-- the build this process runs - release, changed (and the files that differ), unknown_version, or no verdict and why -
+-- as received. A row when the answer changes, not one per ask. Nothing is decided by it: `node-status` and `mcp
+-- register` say it.
 CREATE TABLE IF NOT EXISTS mcp_node_builds
 (
     build_record_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -967,8 +966,8 @@ CREATE TABLE IF NOT EXISTS mcp_node_builds
 CREATE INDEX IF NOT EXISTS ix_mcp_node_builds_node
     ON mcp_node_builds (node_id, build_digest, received_at);
 
--- The users and roles live here, not in a file (the operator, 2026-12-17): written only by the admin's commands,
--- each write with its mcp_user_changes row. A role or user taken away is soft-deleted.
+-- The users and roles live here, not in a file: written only by the admin's commands, each write with its
+-- mcp_user_changes row. A role or user taken away is soft-deleted.
 CREATE TABLE IF NOT EXISTS mcp_roles
 (
     role_id VARCHAR(4000) NOT NULL PRIMARY KEY,
@@ -1039,17 +1038,17 @@ CREATE TABLE IF NOT EXISTS mcp_user_accounts
     CHECK (unbound_at IS NULL OR unbound_at >= bound_at)
 );
 
--- One user is tied to one email at a time, and the reverse (the operator, 2026-12-17). Untied and tied again is a
--- new row; the old one keeps its moments.
+-- One user is tied to one email at a time, and the reverse. Untied and tied again is a new row; the old one keeps
+-- its moments.
 CREATE UNIQUE INDEX IF NOT EXISTS ux_mcp_user_accounts_live_account
     ON mcp_user_accounts (account) WHERE unbound_at IS NULL;
 
 CREATE UNIQUE INDEX IF NOT EXISTS ux_mcp_user_accounts_live_user
     ON mcp_user_accounts (user_id) WHERE unbound_at IS NULL;
 
--- An email tied by an invite instead of the users file (the operator, 2026-12-17): an admin makes one for a user, a
--- person opens its URL and signs in at Access with their own email, and the node ties that email. Only the token's
--- SHA-256 is kept; an invite is redeemed once, and kept for ever.
+-- An email tied by an invite instead of the users file: an admin makes one for a user, a person opens its URL and
+-- signs in at Access with their own email, and the node ties that email. Only the token's SHA-256 is kept; an
+-- invite is redeemed once, and kept for ever.
 CREATE TABLE IF NOT EXISTS mcp_user_invites
 (
     invite_id VARCHAR(36) NOT NULL PRIMARY KEY,
@@ -1080,10 +1079,10 @@ CREATE TABLE IF NOT EXISTS mcp_user_invites
 CREATE INDEX IF NOT EXISTS ix_mcp_user_invites_user
     ON mcp_user_invites (user_id, created_at);
 
--- The apps a tie may call from (2.90.07, ORD 568 - the operator, 2026-12-19: *pin the client_id*): a key is taken only
--- from an app (OAuth client_id, which dbabrain.dev's Worker assigns at registration and signs into each pass) listed
--- here for the tie. The first app a tie's keys come from is listed by the node itself; any other app waits for the
--- admin (`dbabrain mcp client-allow`). The app's name is the one it gave itself - kept to be read, never judged.
+-- The apps a tie may call from (*pin the client_id*): a key is taken only from an app (OAuth client_id, which
+-- dbabrain.dev's Worker assigns at registration and signs into each pass) listed here for the tie. The first app a
+-- tie's keys come from is listed by the node itself; any other app waits for the admin (`dbabrain mcp client-allow`).
+-- The app's name is the one it gave itself - kept to be read, never judged.
 CREATE TABLE IF NOT EXISTS mcp_user_clients
 (
     binding_id VARCHAR(36) NOT NULL,
@@ -1109,7 +1108,7 @@ CREATE TABLE IF NOT EXISTS mcp_user_keys
     first_seen_at TIMESTAMPTZ NOT NULL,
     ended_at TIMESTAMPTZ NULL,
     ended_why VARCHAR(4000) NULL,
-    -- Named (2.6.0.3), so its list can grow by the operator's widen-catalog-check: a column CHECK's could not.
+    -- Named, so its list can grow by the operator's widen-catalog-check: a column CHECK's could not.
     CONSTRAINT ck_mcp_user_keys_ended_why CHECK (__KEY_END_REASONS__),
     CONSTRAINT fk_mcp_user_keys_binding FOREIGN KEY (binding_id) REFERENCES mcp_user_accounts (binding_id),
     CHECK ((ended_at IS NULL) = (ended_why IS NULL)),
@@ -1122,12 +1121,12 @@ CREATE TABLE IF NOT EXISTS mcp_user_keys
 CREATE UNIQUE INDEX IF NOT EXISTS ux_mcp_user_keys_live
     ON mcp_user_keys (binding_id, oauth_client_id) WHERE ended_at IS NULL;
 
--- The public halves of the keys people sign their changing calls with (schema 14, 2.7.0.31 - the operator, 2026-12-14:
--- *the node keeps the public key, the AI's side the private one*; the plan's 7.3). Added at the node by its admin, never
--- by dbabrain.dev: a key it handed over unseen would be its own. The key is the user's, not the email's - an untie or a
--- new tie leaves it - and it ends with the user (db.mcp_requests.user_remove).
--- No row is ever deleted (the operator, 2026-12-22: *never deleted from, only updated - a key expired or rotated: update
--- its status and insert the new key*): an ended key keeps its row and its last nonce, and never goes live again.
+-- The public halves of the keys people sign their changing calls with (schema 14: *the node keeps the public key, the
+-- AI's side the private one*). Added at the node by its admin, never by dbabrain.dev: a key it handed over unseen
+-- would be its own. The key is the user's, not the email's - an untie or a new tie leaves it - and it ends with the
+-- user (db.mcp_requests.user_remove).
+-- No row is ever deleted (*never deleted from, only updated - a key expired or rotated: update its status and insert
+-- the new key*): an ended key keeps its row and its last nonce, and never goes live again.
 CREATE TABLE IF NOT EXISTS mcp_signing_keys
 (
     signing_key_id VARCHAR(36) NOT NULL,
@@ -1241,9 +1240,9 @@ CREATE INDEX IF NOT EXISTS ix_mcp_requests_frame
 CREATE INDEX IF NOT EXISTS ix_mcp_requests_open
     ON mcp_requests (host_name) WHERE status IN ('received', 'running');
 
--- What a call that changes something was signed with (schema 14, 2.7.0.31): one row per call whose signature, key and
--- nonce this node took, written in the transaction that spends the nonce. With the request's own row it proves the
--- person's machine sent that very call, long after.
+-- What a call that changes something was signed with (schema 14): one row per call whose signature, key and nonce
+-- this node took, written in the transaction that spends the nonce. With the request's own row it proves the person's
+-- machine sent that very call, long after.
 CREATE TABLE IF NOT EXISTS mcp_request_signatures
 (
     request_id VARCHAR(36) NOT NULL,
@@ -1288,14 +1287,14 @@ CREATE INDEX IF NOT EXISTS ix_mcp_unknown_account_frames_account
     ON mcp_unknown_account_frames (account, received_at);
 """
 
-#: Why a tunnel key ended (``mcp_user_keys.ended_why``). ``before_tie`` (2.6.0.3): issued before the tie it would open
+#: Why a tunnel key ended (``mcp_user_keys.ended_why``). ``before_tie``: issued before the tie it would open
 #: was made - recorded ended at its first sight, never live (``mcp_requests.key_seen``).
 KEY_END_REASONS = ("expired", "rotated", "revoked", "too_long", "before_tie")
 
 #: The store's list CHECKs by a name of ours, ``(table, column, allowed)`` - ``ck_<table>_<column>``, held and widened as
 #: the backup catalog's (:data:`dbabrain.db.backup_catalog.WIDENED_CHECKS`): a PostgreSQL store still holding the column
 #: CHECK ``<table>_<column>_check`` stops the start, and ``db widen-catalog-check --name <it> --apply`` replaces it in one
-#: transaction (``deploy-code`` reads it first as a store step). 2.6.0.3: ``mcp_user_keys.ended_why`` takes ``before_tie``.
+#: transaction (``deploy-code`` reads it first as a store step). Since 2.6 ``mcp_user_keys.ended_why`` takes ``before_tie``.
 #: A SQLite store made before keeps its column CHECK and refuses such a key by that constraint's name: the call is
 #: refused, the key unrecorded.
 STORE_WIDENED_CHECKS = (("mcp_user_keys", "ended_why", KEY_END_REASONS),)
@@ -1313,12 +1312,12 @@ _KEY_WITHIN_LIFETIME = {
 }
 
 
-#: Schema 10 (2.3, oracle/0005 - the operator, 2026-12-17: *store both ids in both places*): dbabrain.dev's request id of
-#: a relayed call, from the verified pass (``lib.frame_pass``), on the node's two rows of a frame. Added to a store that
-#: has the tables - ALTER TABLE ... ADD COLUMN, nullable, on SQLite and PostgreSQL alike; nothing is rebuilt or copied,
-#: every row before keeps NULL - and made the same way on a new store, so the column has one definition. NULL is also a
-#: local call's (stdio): it came through no dbabrain.dev request. dbabrain.dev keeps the other way round: the frame's id
-#: and the node's ``request_id`` on its ``DBB_REQUESTS`` row.
+#: Schema 10 (2.3, oracle/0005 - *store both ids in both places*): dbabrain.dev's request id of a relayed call, from the
+#: verified pass (``lib.frame_pass``), on the node's two rows of a frame. Added to a store that has the tables - ALTER
+#: TABLE ... ADD COLUMN, nullable, on SQLite and PostgreSQL alike; nothing is rebuilt or copied, every row before keeps
+#: NULL - and made the same way on a new store, so the column has one definition. NULL is also a local call's (stdio):
+#: it came through no dbabrain.dev request. dbabrain.dev keeps the other way round: the frame's id and the node's
+#: ``request_id`` on its ``DBB_REQUESTS`` row.
 RELAY_REQUEST_COLUMNS = (
     ("mcp_requests", "relay_request_id",
      "relay_request_id VARCHAR(36) NULL CHECK (relay_request_id IS NULL OR length(relay_request_id) = 36)"),
@@ -1342,9 +1341,9 @@ def add_relay_request_columns(conn) -> None:
         conn.execute(statement)
 
 
-#: Schema 14 (2.7.0.36 - the operator, 2026-12-22): the email an invite was made for, when its admin knew it - only a
-#: person signed in with it redeems the invite. NULL: the admin named none, and whoever opens it first is tied. Added as
-#: the columns above are: ADD COLUMN on a store that has the table, the same way on a new one.
+#: Schema 14: the email an invite was made for, when its admin knew it - only a person signed in with it redeems the
+#: invite. NULL: the admin named none, and whoever opens it first is tied. Added as the columns above are: ADD COLUMN on
+#: a store that has the table, the same way on a new one.
 INVITE_COLUMNS = (
     ("mcp_user_invites", "expected_account",
      "expected_account VARCHAR(4000) NULL CHECK (expected_account IS NULL OR expected_account = lower(expected_account))"),

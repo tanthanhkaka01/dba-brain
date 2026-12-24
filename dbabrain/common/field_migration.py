@@ -1,7 +1,7 @@
 """``standardize-field-names`` — stage C of one name per concept: move the files themselves.
 
-Stages A and B (0.22.0 section 1.4) declared the standard names and taught every reader both
-spellings, and left the files speaking the old ones. This rewrites them. The rename table is
+0.22.0 declared the standard names and taught every reader both spellings, and left the files
+speaking the old ones. This rewrites them. The rename table is
 :data:`dbabrain.lib.field_names.RENAMES` plus ``MOVED_ONLY``, and *where* each object lives is the
 reference's own ``used_in`` list — the same paths ``check-objects`` walks — so a record this reaches
 is exactly a record ``check-objects`` reports as ``deprecated``, and nothing else.
@@ -189,7 +189,7 @@ def _migrate_catalogue(path: Path, sites: dict[str, list[tuple[str, str]]], *,
     catalogue a node was given before that still labelled them by ``sql_name``: every record's label
     read empty on that node while the master's catalogue gave the display name, so each sync from one
     side rewrote all 30 records the other had written - content unchanged - and every worker upgrade
-    reported "30 updated" for a drift that was never there (0.27.0 item 1.95).
+    reported "30 updated" for a drift that was never there (0.27.0).
     """
     raw = path.read_bytes().decode("utf-8-sig")
     document = json.loads(raw)

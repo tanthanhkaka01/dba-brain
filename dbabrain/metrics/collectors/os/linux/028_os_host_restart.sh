@@ -2,9 +2,9 @@
 # HOST_RESTART (Linux): every start of the host in the last OS_RESTART_LOOKBACK_HOURS (24), each one an
 # event row - when it went down, when it came back, who or what asked - the Windows script's rows.
 #
-# The operator, 2026-12-11: a host that restarted showed as "Connection failed" on metric after metric,
-# and nothing said "the host restarted, from when to when, by whom". Every restart is CRITICAL: whether
-# it was planned cannot be read.
+# A host that restarted once showed as "Connection failed" on metric after metric, and nothing said
+# "the host restarted, from when to when, by whom". Every restart is CRITICAL: whether it was planned
+# cannot be read.
 #
 # What is read, and only that (nothing guessed):
 # - the boots: journalctl --list-boots (UTC) - each boot's first entry is when it came up, the boot

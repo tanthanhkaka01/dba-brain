@@ -1,5 +1,5 @@
 -- ORACLE_SERVER_ALERTS (Oracle 10g+): the alerts the database raised itself and has not cleared.
--- Gap 6 of audits/20261211_audit_metrics_oracle_gap.md (2.1.0).
+-- Since 2.1.
 --
 -- From 10g Oracle runs its own threshold engine (MMON): tablespace full, recovery area, snapshot too
 -- old, a resumable session suspended, a segment that cannot extend, a blocked session or a stuck

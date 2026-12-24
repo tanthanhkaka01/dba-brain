@@ -1,16 +1,16 @@
-"""Each MCP tool operation's own request, held before anything runs (2.7.0.27) - pure: no process, no file, no store.
+"""Each MCP tool operation's own request, held before anything runs - pure: no process, no file, no store.
 
 A tool offered its command's whole request entry, narrowed by lists kept in ``lib.mcp_tools`` - what the confirmation
 gate reads, what the node fills, what a field's purpose said was another command's - and a call was checked only by
 the command, after the node had completed it. An agent was offered, and could send, what the code never reads:
 ``window`` to ``read-host facts``, ``log_number`` to ``read-object table`` (traced 2026-12-21). The operator, the same
-day: *no hard-coding, a clear pydantic model in and out* - run-select first (2.7.0.25), then the other 48.
+day: *no hard-coding, a clear pydantic model in and out* - run-select first, then the other 48.
 
 So every operation has its own entry in the reference (``mcp_tools``: its :func:`lib.mcp_tools.operation_key`), naming
 the fields of its command's entry it takes (``narrows`` / ``takes``) and adding its own - the choosing field, the
 server it names - rendered as a model in ``lib.models`` like every other. The request is held to it as the agent sent
 it: a field it does not declare is refused by name, a value of the wrong type, a field it requires left out - at
-every depth since 2.7.0.38, when the objects and lists inside a request stated their own fields: a key misspelt in a
+every depth since 2.7, when the objects and lists inside a request stated their own fields: a key misspelt in a
 ``source`` or a ``time_window`` was carried along unread, or failed inside the command's process.
 """
 
@@ -88,7 +88,7 @@ def checked(key: str, request: Any) -> dict[str, Any]:
 def for_its_command(filled: dict[str, Any], sent: dict[str, Any], command_entry: dict[str, Any]) -> dict[str, Any]:
     """The completed request without what only the node read: a field the agent sent (``sent``) that the command's
     own entry does not declare - the server it named, say - which the command's check would refuse by name. No request
-    names a login (2.7.0.76): it is the server's default one."""
+    names a login: it is the server's default one."""
     commands = {str(field.get("field")) for field in command_entry.get("fields") or []}
     nodes = set(sent) - commands
     return {key: value for key, value in filled.items() if key not in nodes}

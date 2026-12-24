@@ -4,11 +4,11 @@ they replace, refused.
 Plumbing only: :mod:`dbabrain.common.backup_copy` does the work, :mod:`dbabrain.lib.response` shapes
 the answer. Until 0.23.0 the copy between hosts and the cleanup of the target's staging folder ran
 inside the backup_restore app, over sessions the app opened itself: a restore was one long call
-with two steps nobody could run, test or watch on their own (the operator, 2026-09-25: "not one
-long command - split it: common cli copy, common cli verify, common cli metadata ..."). The app
-now resolves the logins and decides; these do.
+with two steps nobody could run, test or watch on their own ("not one long command - split it:
+common cli copy, common cli verify, common cli metadata ..."). The app now resolves the logins and
+decides; these do.
 
-**0.38.0 (1.329): no command here copies a byte or deletes a file.** There were three -
+**0.38.0: no command here copies a byte or deletes a file.** There were three -
 ``backup-chain`` (which parts of a backup directory a restore needs), ``copy-backup-dir`` (choose
 the files, stream them as one tar, mirror the source by removing what it no longer had) and
 ``prune-staged-backups`` (``find -delete`` by age, ``rm -rf`` of an emptied set). A backup file is
@@ -158,7 +158,7 @@ The request it took is still read and held to its model, so a malformed one is s
 """,
 }
 
-#: What a refused command says (0.38.0, 1.329): its request is read, and no host is reached.
+#: What a refused command says (0.38.0): its request is read, and no host is reached.
 REFUSED = {
     "backup-chain": (
         "backup-chain is refused (0.38.0): which parts of a backup directory a restore needs is "
@@ -197,7 +197,7 @@ def _open(login: Any, *, role: str):
     except filecopy.FileCopyError as exc:
         raise ValueError(str(exc)) from None
     if method == "winrm":
-        # A Windows host reached by WinRM alone (1.510): its staging is made, marked and timed over
+        # A Windows host reached by WinRM alone: its staging is made, marked and timed over
         # PowerShell remoting (remote_exec.WinrmFiles); the files themselves arrive by
         # fetch-decrypted-file, streamed. It can be a restore's target only, never a copy's source.
         if role != "target":
@@ -257,12 +257,12 @@ def make_readable_command(source_dir: str) -> str:
     """Shell that opens ``source_dir`` to its reader - only when something there is not readable, and
     never by asking for a password.
 
-    It was a bare ``sudo chmod -R a+rX`` before every copy (0.39.0, 1.369). On a host whose sudo
+    It was a bare ``sudo chmod -R a+rX`` before every copy (0.39.0). On a host whose sudo
     wants a password there is nobody to type one: sudo's PAM conversation failed, and the host's
     journal took two error lines per restore - ``pam_unix(sudo:auth): conversation failed`` and
     ``auth could not identify password for [<login>]`` - which ``OS_EVENTLOG_CRITICAL`` then reported
     as that host's own errors (the repository VM: twenty in a day, each pair at the minute a restore
-    started, 2026-11-13). And where every file was readable already, it changed modes for nothing.
+    started). And where every file was readable already, it changed modes for nothing.
 
     So: ask the folder first (``find ! -readable``); ``sudo -n`` when something is not - it refuses at
     once where a password is needed, with no conversation and nothing in the journal (read on that
@@ -361,7 +361,7 @@ def _prepare_staging(request: dict[str, Any]) -> dict[str, Any]:
 
 
 def _prepare_target(request: dict[str, Any]) -> dict[str, Any]:
-    """``incoming`` (0.39.0, 1.355): the target half alone, for files the caller names."""
+    """``incoming`` (0.39.0): the target half alone, for files the caller names."""
     from dbabrain.common import backup_copy
     from dbabrain.lib import restore_space
 
@@ -395,7 +395,7 @@ def _prepare_target(request: dict[str, Any]) -> dict[str, Any]:
     target = _open(request.get("target"), role="target")
     try:
         if dry_run:
-            # Read only (0.39.0, 1.356): a restore's dry run on a target nothing was restored to yet.
+            # Read only (0.39.0): a restore's dry run on a target nothing was restored to yet.
             return {**backup_copy.measure_target(
                 target_session=target, target_dir=target_dir, incoming=files,
                 space_check=space_check, marker=marker), "dry_run": True}
@@ -488,7 +488,7 @@ def run(command: str, argv: list[str], *, read_request: Any) -> int:
     try:
         # stdout is the answer and nothing else: opening a session prints "Connecting to ..." there,
         # and the first lab run's answer arrived behind it, unreadable ("exited 0 without a JSON
-        # response", 2026-09-25). Everything said while working goes to stderr, as progress.
+        # response"). Everything said while working goes to stderr, as progress.
         with contextlib.redirect_stdout(sys.stderr):
             data = _WORK[command](request)
     except (ValueError, SshError, OSError, CopySpaceError) as exc:

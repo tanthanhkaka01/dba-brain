@@ -200,8 +200,8 @@ def resolve_ref_target(
         if str(instance.get("default_credential_name") or "") in credential_names
     ]
     if not matches:
-        # No guess from the ref's name (owner decision G3.4): the name is a label, and a password
-        # changed on the host a label points at is a password changed on whoever holds that IP now.
+        # No guess from the ref's name: the name is a label, and a password changed on the host a
+        # label points at is a password changed on whoever holds that IP now.
         reason = (
             "is not referenced by any credential in users.json"
             if not credential_names
@@ -254,7 +254,7 @@ def rotate_ref(
 
     ``persist(ref, value)`` stores the new value as soon as it is verified, before the next ref is
     touched. If storing fails the change is rolled back, so the database and the store never
-    disagree about a password (review 0.25.0, F11.1).
+    disagree about a password.
 
     ``new_password`` lets an operator supply a value that has to match an external policy; omit it
     and one is generated. On success the value is under ``_new_password`` for the caller to persist —
@@ -311,7 +311,7 @@ def rotate_ref(
         cursor.execute(statement)
         # Committed on every engine. connect_target opens without autocommit, so SQL Server ran the
         # ALTER LOGIN inside an implicit transaction that closing the connection rolled back: the
-        # verify then met the old password and the rotation failed (ORD 518, 2026-12-09).
+        # verify then met the old password and the rotation failed.
         # Oracle commits its DDL itself, where commit() is a no-op.
         connection.commit()
     except Exception as exc:  # noqa: BLE001
@@ -469,7 +469,7 @@ def rotate(request: dict[str, Any], *, data_dir: str | Path | None = None,
     for ref in selected:
         if stopped:
             # Storing an earlier password failed: the store is not to be trusted with another
-            # change until somebody has looked (review 0.25.0, F11.1).
+            # change until somebody has looked.
             results.append({"password_ref": ref, "status": "SKIPPED",
                             "detail": f"not started - storing {stopped}'s new password failed"})
             continue

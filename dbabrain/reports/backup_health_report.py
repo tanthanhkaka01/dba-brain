@@ -1,10 +1,10 @@
-"""The daily backup report's text: what is true of every server's backups and restores now (2.7.0.49).
+"""The daily backup report's text: what is true of every server's backups and restores now.
 
 Until then the message was a count of events over seven days. *FULL events: 641/641 OK* is 100 % on any day, because only
 a backup that happened is an event; each database's line showed the worst grade and the largest age of the week as if
 they were today's; a database never backed up printed *age=unknown*, the mildest line of the list; and it read SQL Server
-alone, and only ``msdb``. On 2026-12-22 that was 12,646 characters in four messages, and none of them said that one
-server's nightly job had failed four nights running.
+alone, and only ``msdb``. One day that was 12,646 characters in four messages, and none of them said that one server's
+nightly job had failed four nights running.
 
 It says what the pages say, from the same two judgements - ``lib.backup_policy`` and ``db.restore_drill``, through
 ``backup_catalog_sections.build_instances``, which the Backups page is drawn from: one line for each server that is not
@@ -37,7 +37,7 @@ def _worst(levels: set[str]) -> str:
 
 def backups_said(instances: list[dict[str, Any]]) -> tuple[str, str]:
     """``(level, "14 policy violated, 3 aging, 5 compliant")``: the servers of the Backups page by the policy's status - on
-    this message, and on the landing page's card (2.7.0.54, X-1)."""
+    this message, and on the landing page's card."""
     states = [_status(one) for one in instances if one["current"]]
     return _worst(set(states)), ", ".join(f"{states.count(state)} {word}" for state, word in _POLICY_WORDS if state in states)
 

@@ -199,7 +199,7 @@ def send_message(
     parts = split_telegram_message(text)
     first_result: dict[str, Any] | None = None
     for index, part in enumerate(parts):
-        # Parts an earlier attempt delivered before a rate limit stopped it (review 0.25.0, B1.2).
+        # Parts an earlier attempt delivered before a rate limit stopped it.
         if index < start_part:
             continue
         # Paced, because the limit this hits is Telegram's own: roughly 20 messages a minute to
@@ -220,7 +220,7 @@ def send_message(
         # `allow_sending_without_reply`: the message quoted may be gone - the bot deletes a typed
         # password from the chat, a member deletes their own command - and Telegram then refused
         # the whole reply (*400: message to be replied not found*), so the next question or the
-        # result never arrived. 64 replies were lost that way on the soak store (2026-10-03).
+        # result never arrived. 64 replies were lost that way on one store.
         if reply_to_message_id is not None and index == 0:
             payload["reply_to_message_id"] = reply_to_message_id
             payload["allow_sending_without_reply"] = "true"
@@ -240,7 +240,7 @@ def send_message(
             )
         except (TelegramRateLimited, TelegramUnreachable) as exc:
             # Telegram has parts 1..index. Saying so lets the queue resume at this part: a pass
-            # that started again from part 1 showed the chat the delivered parts twice (B1.2).
+            # that started again from part 1 showed the chat the delivered parts twice.
             exc.parts_delivered = index
             raise
         # The first part's id is the one recorded against the queue row: it is where the output
@@ -440,11 +440,11 @@ def get_file_bytes(
     Two steps per the Bot API: ``getFile`` returns a ``file_path``, then the file
     is fetched from ``<api_url>/file/bot<token>/<file_path>``.
 
-    **No size limit of our own by default** (2026-08-15). There used to be a 1 MB cap, which
-    refused the ordinary case this exists for — a 5 MB leave-list workbook — with a number that
-    corresponded to nothing. What remains is Telegram's own 20 MB ceiling on bot downloads, which
-    no setting here can lift; :data:`TELEGRAM_BOT_DOWNLOAD_LIMIT` is only used to explain it. A
-    caller that wants a smaller bound for its own reasons passes ``max_bytes``.
+    **No size limit of our own by default**. There used to be a 1 MB cap, which refused the
+    ordinary case this exists for — a 5 MB leave-list workbook — with a number that corresponded
+    to nothing. What remains is Telegram's own 20 MB ceiling on bot downloads, which no setting
+    here can lift; :data:`TELEGRAM_BOT_DOWNLOAD_LIMIT` is only used to explain it. A caller that
+    wants a smaller bound for its own reasons passes ``max_bytes``.
 
     ``timeout_seconds`` defaults high because it now covers a multi-megabyte body over whatever
     link the worker has, not just a JSON reply.
@@ -503,8 +503,8 @@ def bot_info(
 
     Two facts a new install needs and had no way to get. `data/bot_telegram.json` asks for
     `telegram_bot_id` and `telegram_bot_username`, and until this existed the only way to learn
-    them was to call `getMe` by hand with the raw token — measured on 2026-09-10, standing up a
-    node from the scaffold.
+    them was to call `getMe` by hand with the raw token — measured, standing up a node from the
+    scaffold.
 
     The second fact is the one that bites later. Telegram bots default to **privacy mode on**,
     where a bot in a group sees only slash-commands aimed at it and replies to its own messages.

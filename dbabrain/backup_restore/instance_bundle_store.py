@@ -1,8 +1,8 @@
-"""Where a restore reads an instance's metadata bundle, and how a backup carries it to the repository (0.40.0, 1.376).
+"""Where a restore reads an instance's metadata bundle, and how a backup carries it to the repository (0.40.0).
 
-The operator, 2026-11-15: *restoring metadata must be a field of its own, required, to choose whether
-to restore metadata or not; and when yes, from the repository or from a server_id, and from which path
-- it can be another folder than the one holding the backup files.* Decided 2026-11-16: three sources -
+Restoring metadata is a field of its own, required: whether to restore metadata or not; and when yes,
+from the repository or from a server_id, and from which path
+- it can be another folder than the one holding the backup files. Three sources -
 the dbabrain node (``runtime/instance_bundles/<server_id>``, where the export writes it), a ``server_id``
 and a path, or the repository and a path - and the backup's offload carries the bundle there.
 
@@ -12,6 +12,13 @@ repository key (its public half - the repository can never decrypt it), and push
 manifest of the facts that prove it (sizes, sha256, the key) - each push proven on arrival. A restore
 pulls them back to the node, decrypts with the key's identity from dbabrain's vault, holds the tar to
 the manifest, unpacks it into a folder of its own, replays from there, and deletes that folder.
+
+**A bundle is signed where it is exported** (:func:`sign_bundle`, the node's data key, as every catalog fact a restore
+acts on is - rules R61) **and one that comes from outside the node is held to that signature** (:func:`signed_when`)
+before a line of it is replayed. The replay runs its logins, roles and jobs as the target's administrator; the manifest
+above lies beside the sealed file, and the file is sealed with the key's public half, which the encrypting hosts hold -
+so whoever could write the repository's folder, or the server's a restore reads from, could put a login of theirs in it.
+The node's own copy (``source: node``) is not held: who can write there has the node.
 
 Plumbing for the workflow and the restore steps: nothing here says a step.
 """
@@ -37,6 +44,9 @@ from dbabrain.transport import common_cli
 SEALED_NAME = "instance_bundle.tar.age"
 MANIFEST_NAME = "instance_bundle.json"
 FORMAT = "dbabrain-instance-bundle/1"
+#: The signature, a file of the bundle itself: it goes wherever the folder goes, sealed or plain.
+SIGNATURE_NAME = "bundle_signature.json"
+SIGNATURE_FORMAT = "dbabrain-instance-bundle-signature/1"
 
 SOURCES = ("node", "server", "repository")
 
@@ -79,6 +89,63 @@ def _facts(data: bytes) -> dict[str, Any]:
     return {"size_bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
 
 
+# --------------------------------------------------------------------------- #
+# Signed at the export, held at the restore
+# --------------------------------------------------------------------------- #
+def _signed_fields(bundle_dir: Path, *, server_id: str, signed_at: str) -> dict[str, str | None]:
+    """What the signature covers: whose bundle it is, when it was exported, and every file in it but the signature."""
+    files = {path.relative_to(bundle_dir).as_posix(): _facts(path.read_bytes())
+             for path in bundle_dir.rglob("*") if path.is_file()}
+    files.pop(SIGNATURE_NAME, None)
+    return {"server_id": server_id, "signed_at": signed_at, "files": json.dumps(files, sort_keys=True)}
+
+
+def sign_bundle(bundle_dir: Path, *, server_id: str, signer: Any = None) -> None:
+    """The bundle just exported, signed with this node's data key. Raises ``data_signing.NoDataKey`` on a node
+    that has none - a bundle nobody could tell from a made-up one is not a bundle to carry."""
+    from dbabrain.db import data_signing
+    from dbabrain.lib.json_io import atomic_write_text
+
+    signed_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    signature = (signer or data_signing.signer_here()).sign(
+        "instance_bundle", _signed_fields(bundle_dir, server_id=server_id, signed_at=signed_at))
+    atomic_write_text(bundle_dir / SIGNATURE_NAME, json.dumps(
+        {"format": SIGNATURE_FORMAT, "server_id": server_id, "signed_at": signed_at, "signature": signature},
+        indent=2, sort_keys=True) + "\n")
+
+
+def signed_when(bundle_dir: Path, *, server_id: str, signer: Any = None, data_dir: Any = None,
+                passphrase: str = "") -> str:
+    """When this node signed the bundle, once every file in it is what it signed for ``server_id`` -
+    :class:`BundleError` naming why it is not, and how to have one that is."""
+    from dbabrain.db import data_signing
+
+    def refuse(why: str) -> BundleError:
+        return BundleError(
+            f"{why} - nothing of it was replayed. backup_restore export-instance-bundle --backup-id <an entry of "
+            f"{server_id}> exports and carries a signed one, as the entry's next full backup does; a server that is gone "
+            'is replayed from the export the node holds (server_metadata.source "node")')
+
+    path = bundle_dir / SIGNATURE_NAME
+    if not path.is_file():
+        raise refuse("this instance bundle carries no signature: it was exported before bundles were signed, or not by "
+                     "dbabrain")
+    try:
+        stated = json.loads(path.read_text(encoding="utf-8"))
+        whose, signed_at, signature = (str(stated[name]) for name in ("server_id", "signed_at", "signature"))
+    except (ValueError, KeyError, TypeError) as exc:
+        raise refuse(f"this instance bundle's {SIGNATURE_NAME} is not one ({type(exc).__name__})") from None
+    if stated.get("format") != SIGNATURE_FORMAT:
+        raise refuse(f"this instance bundle's signature is not {SIGNATURE_FORMAT}: {stated.get('format')!r}")
+    if whose != server_id:
+        raise refuse(f"this instance bundle was signed as {whose}'s, not {server_id}'s")
+    verdict = (signer or data_signing.signer_here(data_dir, key=passphrase or None)).verdict(
+        "instance_bundle", _signed_fields(bundle_dir, server_id=whose, signed_at=signed_at), signature)
+    if not verdict.ok:
+        raise refuse(f"this instance bundle does not verify ({verdict.state}): {verdict.reason}")
+    return signed_at
+
+
 def seal(data: bytes, recipient: str) -> bytes:
     pyrage, x25519 = K.age()
     return pyrage.encrypt(data, [x25519.Recipient.from_str(recipient.strip())])
@@ -101,6 +168,7 @@ def carry_to_repository(entry: Any, *, bundle_dir: Path, repository_path: str, r
 
     if not (bundle_dir / "server").is_dir():
         raise BundleError(f"no bundle at {bundle_dir}: the export wrote none for this run")
+    signed_when(bundle_dir, server_id=entry.server_id, passphrase=passphrase)
     plain = pack(bundle_dir)
     store = RepositoryEncryptionStore.from_config(app_config)
     key, _identity = key_for(entry, app_config=app_config, store=store, secrets=secrets, passphrase=passphrase,
@@ -154,7 +222,10 @@ def open_for_restore(plan: Any, *, source_server_id: str, data_dir: Any = None, 
             host = _host_of(str(plan.server_id), secrets=secrets or {}, data_dir=data_dir)
             _pull_folder(host, str(plan.path), into=temporary / "bundle",
                          timeout=int(getattr(plan, "listing_timeout_seconds", 0) or 0))
-            return OpenedBundle(temporary / "bundle", said=f"{plan.server_id}:{plan.path}", temporary=temporary)
+            when = signed_when(temporary / "bundle", server_id=source_server_id, data_dir=data_dir,
+                               passphrase=passphrase)
+            return OpenedBundle(temporary / "bundle", said=f"{plan.server_id}:{plan.path} (exported {when})",
+                                temporary=temporary)
         if source == "repository":
             if not repository_server_id:
                 raise BundleError(f"no repository is stated for {source_server_id}: its backup entries offload "
@@ -162,7 +233,9 @@ def open_for_restore(plan: Any, *, source_server_id: str, data_dir: Any = None, 
             host = _host_of(repository_server_id, secrets=secrets or {}, data_dir=data_dir)
             files = _pull_sealed(host, str(plan.path), into=temporary)
             _decrypt_into(files, into=temporary / "bundle", app_config=app_config, passphrase=passphrase)
-            return OpenedBundle(temporary / "bundle", said=f"{repository_server_id}:{plan.path} (decrypted)",
+            when = signed_when(temporary / "bundle", server_id=source_server_id, data_dir=data_dir,
+                               passphrase=passphrase)
+            return OpenedBundle(temporary / "bundle", said=f"{repository_server_id}:{plan.path} (decrypted, exported {when})",
                                 temporary=temporary)
         raise BundleError(f"server_metadata.source {source!r} - one of {', '.join(SOURCES)}")
     except Exception:
@@ -179,7 +252,7 @@ def _host_of(server_id: str, *, secrets: dict[str, str], data_dir: Any) -> dict[
 
 
 def _pull_folder(host: dict[str, Any], folder: str, *, into: Path, timeout: int) -> None:
-    # The entry's server_metadata.listing_timeout_seconds (1.518 phase 4); 600 was written here.
+    # The entry's server_metadata.listing_timeout_seconds; 600 was written here.
     if timeout < 10:
         raise BundleError(f"{folder}: server_metadata states no listing_timeout_seconds - how long listing the "
                           "bundle folder may take (common.cli upgrade-config writes 600, the value it ran on)")
@@ -191,7 +264,7 @@ def _pull_folder(host: dict[str, Any], folder: str, *, into: Path, timeout: int)
     root = folder.rstrip("/\\")
     for item in files:
         # What the host says it holds is the host's word: a path that is not under the folder asked for, or leaves it by
-        # `..`, would be written wherever it pointed on this machine (the review of 2026-12-22, R-06).
+        # `..`, would be written wherever it pointed on this machine.
         stated = str(item["path"])
         relative = stated[len(root):].lstrip("/\\").replace("\\", "/")
         local = into / PurePosixPath(relative)

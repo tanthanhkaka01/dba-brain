@@ -31,7 +31,7 @@ cut of this module left three things to the caller and each of them bit on the f
 * **The target need not be running.** Into a container, every step runs in a throwaway container
   from the target's image that shares its volumes, while the target is stopped. A drill that failed
   once used to leave its target crash-looping, and every later restore then died on
-  "Container ... is restarting" before touching anything (2026-09-24).
+  "Container ... is restarting" before touching anything.
 
 None of that is new knowledge - ``assets/restore/postgresql/pg_restore_basebackup.sh`` has done it
 correctly for months, and this module was worse than the script it was meant to generalise. These
@@ -47,7 +47,7 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from dbabrain.common.hostcmd import DOCKER, Host, HostCommandError, parse_host, run
-from dbabrain.lib import container_state, pg_recovery
+from dbabrain.lib import container_state, pg_names, pg_recovery
 from dbabrain.lib.shell import docker_cli
 from dbabrain.common.restorestep import DIFF, FULL, LOG, RestoreStepError, stated_seconds
 
@@ -140,7 +140,7 @@ def _stage_into_container(on_host: Host, host: Host, paths: list[str],
                           mounts: list[dict[str, Any]], *, timeout: int) -> list[str]:
     """Make every path readable inside the container. Returns the ones that had to be copied.
 
-    Each copy runs under the step's stated ``timeout_seconds`` (1.518 phase 4): an hour of this module's
+    Each copy runs under the step's stated ``timeout_seconds``: an hour of this module's
     own cut a large WAL archive's copy short whatever the entry's restore limit said."""
     staged: list[str] = []
     for path in paths:
@@ -168,11 +168,12 @@ def _host_of(host: Host) -> Host:
 
 
 def _native_port(directory: str, port: str) -> str:
-    """The port a cluster on the host itself listens on, appended to ``postgresql.auto.conf`` (2.2.0, 1.592).
+    """The port a cluster on the host itself listens on, appended to ``postgresql.auto.conf`` (2.2.0).
 
     The data directory is the SOURCE's, configuration and all: a container's cluster listens on 5432 inside it,
     and on a host that already serves 5432 (a container's mapped port, another cluster) the restored one could
-    not start - or would answer for the other one. The target instance's ``port`` (db_instances.json, 1.604) is what it listens on."""
+    not start - or would answer for the other one. The target instance's ``port`` (db_instances.json) is what it
+    listens on."""
     conf = f"{directory.rstrip('/')}/postgresql.auto.conf"
     return f"printf '%s\\n' {shlex.quote(f'port = {int(port)}')} >> {shlex.quote(conf)}"
 
@@ -189,7 +190,7 @@ def _pg_ctl(bin_dir: str) -> str:
 
 def native_commands(data_dir: str, staging: str, build: str, *, wal_dir: str, target_time: str, port: str,
                     bin_dir: str) -> dict[str, str]:
-    """A cluster running on the host itself (2.2.0, 1.592) - stopped, rebuilt, configured, started.
+    """A cluster running on the host itself (2.2.0) - stopped, rebuilt, configured, started.
 
     Until 2.2.0 this path only rebuilt and swapped: it replaced the data directory of a cluster that was still
     running, wrote no recovery configuration before the first start (the lesson the container path learnt on
@@ -211,7 +212,7 @@ def native_commands(data_dir: str, staging: str, build: str, *, wal_dir: str, ta
                 "-t 300 stop; fi",
         # The data directory is made before the build, not found missing after it: a target that holds none yet is
         # an empty target (``target_holds``: absent), and the swap's ``mv`` into a directory that is not there failed
-        # once the whole chain had been copied and combined (ORD 531: the lab's was removed after a drill).
+        # once the whole chain had been copied and combined (the lab's was removed after a drill).
         "build": f"mkdir -p -m 700 {data_q} && {{ {build}; }}" + (" && " + " && ".join(configure) if configure else ""),
         "swap": (f"shopt -s dotglob nullglob 2>/dev/null; rm -rf {data_q}/* && mv {staging_q}/* {data_q}/ && "
                  f"rmdir {staging_q} && chmod 700 {data_q}"),
@@ -228,9 +229,9 @@ def _asked(host: Host, command: str) -> dict[str, Any]:
     """One read-only question of the recovery wait. A host that did not answer it gave no answer - it is asked again
     until the wait's own deadline, whose error names what the last question met.
 
-    Restore run 25956 (2026-12-22): PostgreSQL was replaying its WAL and went on to the moment asked, but the lab VM
-    was busy and one ``docker exec psql`` took over 60 s; that one question ended the whole run, 25 minutes before
-    the cluster opened exactly where it should. The server recovers whether or not it is watched."""
+    The case: PostgreSQL was replaying its WAL and went on to the moment asked, but the lab VM was busy and one
+    ``docker exec psql`` took over 60 s; that one question ended the whole run, 25 minutes before the cluster opened
+    exactly where it should. The server recovers whether or not it is watched."""
     try:
         return run(host, command, timeout=_QUESTION_SECONDS)
     except HostCommandError as exc:
@@ -243,7 +244,7 @@ def _wait_for_native_recovery(host: Host, *, port: str, timeout: int) -> dict[st
     deadline = time.monotonic() + timeout
     answer = ""
     while time.monotonic() < deadline:
-        result = _asked(host, f"psql -U postgres {port_option}-tAXqc {shlex.quote(pg_recovery.SQL)}")
+        result = _asked(host, f"{pg_names.PSQL} -U postgres {port_option}-tAXqc {shlex.quote(pg_recovery.SQL)}")
         recovery = pg_recovery.answered(result)
         answer = json.dumps(recovery) if recovery is not None else pg_recovery.unread(result)
         if recovery is not None and recovery["in_recovery"] is False:
@@ -270,7 +271,7 @@ def _recovery_config(directory: str, wal_dir: str, target_time: str = "") -> str
         # Promote, not the default `pause`: paused at the target the server stays in recovery,
         # read-only, waiting for a pg_wal_replay_resume() nobody sends - the restore then waited
         # its full thirty minutes for recovery to end and reported failure, for data that was
-        # right (the point-in-time drill, 2026-09-25).
+        # right (the point-in-time drill).
         lines.append("recovery_target_action = 'promote'")
     conf = f"{directory.rstrip('/')}/postgresql.auto.conf"
     return (f"printf '%s\\n' {' '.join(shlex.quote(line) for line in lines)} > {shlex.quote(conf)} && "
@@ -286,7 +287,7 @@ def _wait_for_recovery(on_host: Host, host: Host, *, run_as: str, timeout: int) 
     import time
 
     probe = (f"{docker_cli(host.sudo)} exec -u {shlex.quote(run_as)} {shlex.quote(host.container)} "
-             f"psql -tAXqc {shlex.quote(pg_recovery.SQL)}")
+             f"{pg_names.PSQL} -tAXqc {shlex.quote(pg_recovery.SQL)}")
     state = (f"{docker_cli(host.sudo)} inspect -f {shlex.quote(container_state.FORMAT)} "
              f"{shlex.quote(host.container)}")
     deadline = time.monotonic() + timeout
@@ -296,7 +297,7 @@ def _wait_for_recovery(on_host: Host, host: Host, *, run_as: str, timeout: int) 
         # A cluster that cannot recover exits, and `restart: unless-stopped` brings it back to
         # fail again - which looked like a long recovery for 30 minutes on 2026-09-24. A restart
         # or a stopped container ends the wait, with the server's own last words. Docker's own JSON
-        # (2.2, 1.615): an inspect that answered nothing is no state, never a restart count of "".
+        # (2.2): an inspect that answered nothing is no state, never a restart count of "".
         container = container_state.read(_asked(on_host, state)["stdout"])
         if container is not None:
             if first_restarts is None:
@@ -357,8 +358,8 @@ def _is_tar(path: str) -> str:
 def _cleared_when_it_fails(*folders: str) -> str:
     """The start of a build: whatever stops it, the folders it was making go with it.
 
-    Restore run 26467 (2026-12-23) ran out of disk while it combined and left 139 GB of unpacked, plain backups
-    on the target. Only the next restore would have removed them - of a disk with no room for one."""
+    A restore once ran out of disk while it combined and left 139 GB of unpacked, plain backups on the
+    target. Only the next restore would have removed them - of a disk with no room for one."""
     named = "; ".join(f"left{number}={shlex.quote(folder)}" for number, folder in enumerate(folders))
     removed = " ".join(f'"$left{number}"' for number in range(len(folders)))
     return f"{named}; trap 'ended=$?; [ $ended -eq 0 ] || rm -rf {removed}; exit $ended' EXIT; "
@@ -382,9 +383,9 @@ def _combine_command(paths: list[str], staging: str, bin_dir: str) -> str:
     #
     # The combined cluster takes the files no incremental changed by hard link (--link, PostgreSQL 18) instead of
     # copying them: the store's chain of four was 139 GB unpacked and its 90 GB cluster was written again beside
-    # it (run 26467, 2026-12-23: the disk filled). Only when every member was unpacked here: those files are this
-    # step's own and go with the work folder, while a plain member IS the staged backup, and a cluster started
-    # on its files would write into the copy.
+    # it (the disk filled). Only when every member was unpacked here: those files are this step's own and go with
+    # the work folder, while a plain member IS the staged backup, and a cluster started on its files would write
+    # into the copy.
     work = staging.rstrip("/") + "_unpacked"
     work_q = shlex.quote(work)
     members = []
@@ -407,7 +408,7 @@ def _target_holds(ask: Any, data_dir: str, *, overwrite: bool) -> dict[str, Any]
     ``ask(command)`` runs the shell where the directory is and answers as ``run`` does. With
     ``overwrite`` the reading is only said (the entry stated that this target is replaced); without
     it a directory holding user data, or one that cannot be read, stops the restore here - before
-    the target is stopped, before a file is moved (0.39.0, 1.362; :mod:`.target_holds`).
+    the target is stopped, before a file is moved (0.39.0; :mod:`.target_holds`).
     """
     from dbabrain.common.restorestep import target_holds
 
@@ -481,7 +482,7 @@ def apply(level: str, request: dict[str, Any], paths: list[str]) -> dict[str, An
     # recovery at the backup and taken writes: no WAL was ever replayed - every PostgreSQL drill
     # stopped at its last base or incremental backup and reported verified - and the
     # recovery.signal left behind would replay the source's WAL onto that diverged cluster at its
-    # next restart (the lab drill, 2026-09-24).
+    # next restart (the lab drill).
     wal_dir = str(request.get("wal_dir") or "").strip()
     target_time = str(request.get("stopat") or "").strip()
 
@@ -492,7 +493,7 @@ def apply(level: str, request: dict[str, Any], paths: list[str]) -> dict[str, An
             f"rmdir {shlex.quote(staging)} && chmod 700 {shlex.quote(data_dir.rstrip('/'))}")
 
     # Whether this restore may replace what the target's data directory holds - the entry's word,
-    # true or nothing (0.39.0, 1.362). Until then the step never read it: the contents were removed
+    # true or nothing (0.39.0). Until then the step never read it: the contents were removed
     # and the base backup moved in, whatever was there.
     overwrite = request.get("overwrite_existing") is True
 
@@ -527,8 +528,8 @@ def apply(level: str, request: dict[str, Any], paths: list[str]) -> dict[str, An
     # as the database user - never `docker exec` into the target. The target used to have to be
     # RUNNING for the combine and the staging, so a drill that failed once and left it
     # crash-looping (a bad data directory restarting under `restart: unless-stopped`) made every
-    # later drill fail too - "Container ... is restarting" - until someone repaired it by hand
-    # (2026-09-24). A drill target's downtime is not worth that; it is down for the whole restore.
+    # later drill fail too - "Container ... is restarting" - until someone repaired it by hand. A
+    # drill target's downtime is not worth that; it is down for the whole restore.
     on_host = _host_of(host)
     docker = docker_cli(host.sudo)
     container_q = shlex.quote(host.container)
@@ -561,9 +562,9 @@ def apply(level: str, request: dict[str, Any], paths: list[str]) -> dict[str, An
     wal_q = shlex.quote(wal_copy)
     rebuild = build
     if wal_dir:
-        # A cluster with no WAL archive (archive_command off - the store's, 2026-11-10) has no wal/ to
-        # copy: the copy is then empty and recovery replays only the WAL the base backup carries
-        # (-X stream). It used to fail the whole restore after a 65 GB unpack: "cp: cannot stat".
+        # A cluster with no WAL archive (archive_command off - the store's) has no wal/ to copy: the
+        # copy is then empty and recovery replays only the WAL the base backup carries (-X stream). It
+        # used to fail the whole restore after a 65 GB unpack: "cp: cannot stat".
         src_q = shlex.quote(wal_dir.rstrip('/'))
         rebuild += (f" && rm -rf {wal_q} && mkdir -p {wal_q} && if [ -d {src_q} ]; then cp -a {src_q}/. {wal_q}/; "
                     f"else echo 'no WAL archive at '{src_q}' - recovery replays the WAL inside the base backup' >&2; fi"
@@ -599,7 +600,7 @@ def apply(level: str, request: dict[str, Any], paths: list[str]) -> dict[str, An
             raise RestoreStepError(
                 f"{action} failed (exit {combined['exit_code']}): "
                 f"{(combined['stderr'] or combined['stdout']).strip()[-400:]}")
-        # The swap moves the combined cluster into place - under the step's stated limit (1.518 phase 4),
+        # The swap moves the combined cluster into place - under the step's stated limit,
         # not half an hour of this module's own.
         swapped = run(on_host, plan["swap"], timeout=stated_seconds(request, "timeout_seconds",
                                                                     what="how long the swap may run"))
@@ -618,8 +619,8 @@ def apply(level: str, request: dict[str, Any], paths: list[str]) -> dict[str, An
     if wal_dir:
         # Recovery has ended: nothing reads the copy again, and it is the WAL in the clear. It stayed until
         # the target's next restore - 6.9 GB of the store's changes on a lab host, under a run whose last step
-        # said every plain file was gone (2026-12-23, run 26414, ORD 531). A recovery that did not end keeps
-        # it: the server is still reading it.
+        # said every plain file was gone. A recovery that did not end keeps it: the server is still reading
+        # it.
         cleared = run(on_host, helper + shlex.quote(f"rm -rf {wal_q}"), timeout=300)
         if cleared["exit_code"] != 0:
             raise RestoreStepError(

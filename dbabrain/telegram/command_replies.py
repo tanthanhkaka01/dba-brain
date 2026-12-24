@@ -1,8 +1,7 @@
 """The Telegram support commands: the replies a command sends - its result, an unknown command, the placeholders a reply text fills.
 
-Split out of ``telegram/command_processor.py`` on 2026-10-03 (Q11,
-``audits/20261002_audit_typed_requests_and_errors.md`` section 5). ``command_processor`` re-exports every
-name, so no import changes.
+Split out of ``telegram/command_processor.py`` on 2026-10-03; ``command_processor``
+re-exports every name, so no import changes.
 """
 
 from __future__ import annotations
@@ -71,20 +70,20 @@ def queue_command_reply(
     }, fallback_store=store)
 
 
-def _close_interrupted_command(store: DbaBrainStore, row: Any) -> None:
+def _close_interrupted_command(store: DbaBrainStore, row: Any, *, text: str) -> None:
     """Close a command whose run was interrupted, and tell its sender - never run it again.
 
     A stale claim used to re-open the message, and fifteen minutes later the next pass ran the
     action a second time with nobody asking: `/spbot_kill_spid`, `/spbot_shrink_log`,
     `/spbot_start_job` and `/spbot_restart_server` included, while the first run's reply had
-    perhaps never been sent, so the operator did not know it had run at all (review 0.25.0, B3.1).
-    Whether it took effect is a question only the person who asked can answer.
+    perhaps never been sent, so the operator did not know it had run at all.
+    Whether it took effect is a question only the person who asked can answer. ``text`` is their line as it may be
+    said back: with no secret answer in it.
     """
-    text = str(row["text"] or "").strip()
     store.update_telegram_command_message_status(
         telegram_command_message_id=int(row["telegram_command_message_id"]),
         command_status=COMMAND_STATUS_SKIPPED,
-        process_note="Interrupted before it finished; not run again (review 0.25.0, B3.1).",
+        process_note="Interrupted before it finished; not run again.",
     )
     queue_message({
         "store": store_block_from(store),

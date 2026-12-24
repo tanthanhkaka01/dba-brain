@@ -4,8 +4,8 @@ top_n=${OS_TOP_N:-5}
 logical=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)
 # ps's %cpu is CPU time over the process's lifetime, so a process milliseconds old reads 50 - 100 %:
 # this very ps, and the docker exec / runc the other collectors start, ranked first and paged WARNING
-# on an idle .251 lab (2026-10-15). A process younger than this is left out; a load that lasts is
-# still there on the next run. A ps without etimes (procps before 3.3) lists every process, as before.
+# on an idle .251 lab. A process younger than this is left out; a load that lasts is still there on
+# the next run. A ps without etimes (procps before 3.3) lists every process, as before.
 min_age_seconds=${OS_TOP_MIN_AGE_SECONDS:-10}
 processes() {
   if ps -o etimes= -p $$ >/dev/null 2>&1; then

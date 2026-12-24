@@ -1,13 +1,13 @@
 -- BACKUP_AGE (SQL Server): the newest FULL or DIFF of each database.
 --
--- master, model and msdb are aged too (2.1.0, the 2026-12-11 SQL Server audit, gap 4): this read
--- database_id > 4, so master (logins, linked servers, configuration), msdb (Agent jobs and the backup
--- history itself) and model were never aged - and BACKUP_LAST_RESULT, which the SLA's backup_rpo
--- judges, leaves them out the same way, so nothing graded them. sp_Blitz check 1 leaves out only
--- tempdb. They are graded on their own, looser, number: none within @system_warning_hours (7 days,
--- sp_Blitz's) or none at all is WARNING, never CRITICAL - they change seldom, and a weekly backup is
--- the usual plan. @include_system_databases = 0 (sql_settings) leaves them out again on a node whose
--- system databases are deliberately not backed up.
+-- master, model and msdb are aged too (2.1.0): this read database_id > 4, so master (logins, linked
+-- servers, configuration), msdb (Agent jobs and the backup history itself) and model were never aged
+-- - and BACKUP_LAST_RESULT, which the SLA's backup_rpo judges, leaves them out the same way, so
+-- nothing graded them. sp_Blitz check 1 leaves out only tempdb. They are graded on their own, looser,
+-- number: none within @system_warning_hours (7 days, sp_Blitz's) or none at all is WARNING, never
+-- CRITICAL - they change seldom, and a weekly backup is the usual plan. @include_system_databases = 0
+-- (sql_settings) leaves them out again on a node whose system databases are deliberately not backed
+-- up.
 DECLARE @warning_hours int = 24;
 DECLARE @critical_hours int = 48;
 DECLARE @system_warning_hours int = 168;

@@ -8,10 +8,10 @@
 -- warning rather than partial data.
 --
 -- Oracle-maintained accounts are left out by dba_users.oracle_maintained (12c+), not by name. The
--- name list the 9i - 11g variant keeps misses every account Oracle added since: on the .251 26ai
--- lab on 2026-10-15 (1.146) GGSHAREDCAP (23ai) and SYSBACKUP (12c) read as WARNING findings -
--- accounts Oracle creates, locks and owns, which no DBA granted anything. The flag is Oracle's
--- own answer, and it moves with each release where a list does not.
+-- name list the 9i - 11g variant keeps misses every account Oracle added since: on a 26ai lab
+-- GGSHAREDCAP (23ai) and SYSBACKUP (12c) read as WARNING findings - accounts Oracle creates,
+-- locks and owns, which no DBA granted anything. The flag is Oracle's own answer, and it moves
+-- with each release where a list does not.
 SELECT metric_item, metric_value, metric_unit, status, message
 FROM (
     SELECT

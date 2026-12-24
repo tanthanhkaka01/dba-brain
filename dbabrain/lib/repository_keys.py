@@ -1,8 +1,7 @@
 """The repository's age keys: one ring per server_id, each key with a lifetime (0.37.0).
 
-The operator, 2026-11-10 (translated): *the key has a lifetime, 90 days by default; past it the old
-key is no longer used to encrypt, only to decrypt - test it thoroughly*; and *the old keys are never
-deleted*.
+The rule: *the key has a lifetime, 90 days by default; past it the old key is no longer used to
+encrypt, only to decrypt - test it thoroughly*; and *the old keys are never deleted*.
 
 The rules, pure:
 

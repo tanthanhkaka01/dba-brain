@@ -1,10 +1,10 @@
-"""Which metric answers which health area of a server's page: ``reports_config.json`` ``health_areas`` (2.5.0.7).
+"""Which metric answers which health area of a server's page: ``reports_config.json`` ``health_areas``.
 
 It was a table in ``reports/server_health.py``: a disk logging bad blocks sat under *Disk latency*, and moving it to
-the disk's own tile was a code change (the operator, 2026-12-19: *move the table of which metric belongs to which
-card out of the code into reports_config.json*; *later I add, change or remove a card with no code, and the report draws
-it*). What an area is called and says is ``page_texts.areas`` in the same file; nothing in the code knows an area by its
-key, so a card added, changed or removed here is the page's at its next build.
+the disk's own tile was a code change (*move the table of which metric belongs to which card out of the code into
+reports_config.json*; *later I add, change or remove a card with no code, and the report draws it*). What an area is
+called and says is ``page_texts.areas`` in the same file; nothing in the code knows an area by its key, so a card added,
+changed or removed here is the page's at its next build.
 
 An area is ``{"key", "selectors", ...}``, the list in the order the page draws it:
 

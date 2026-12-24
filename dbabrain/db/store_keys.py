@@ -1,14 +1,14 @@
 """The foreign keys a PostgreSQL store's tables carry beyond the ones each ``CREATE TABLE`` was born with.
 
-The operator, 2026-12-10: *every table of the store has a primary key, and a foreign key between the
-tables that belong together (run -> result, job -> run ...); see whether that is so.* Every table had
-its primary key already (2.0.0, ``archive_keys``); these sixteen links did not, though each column only
-ever held an id of its parent. On 2026-12-10 the thirteen outside the metric tables were counted on
-the live store - from 8 to 102,254 ids each, none pointing at nothing - and the metric results of the
-last 14,164 runs all had their run. Without the key the store did not say so: a reader could not
-tell a result's run was its run, and a writer that wrote a wrong id was never stopped.
+The rule: *every table of the store has a primary key, and a foreign key between the tables that belong
+together (run -> result, job -> run ...); see whether that is so.* Every table had its primary key
+already (2.0.0, ``archive_keys``); these sixteen links did not, though each column only ever held an id
+of its parent. On 2026-12-10 the thirteen outside the metric tables were counted on the live store -
+from 8 to 102,254 ids each, none pointing at nothing - and the metric results of the last 14,164 runs
+all had their run. Without the key the store did not say so: a reader could not tell a result's run was
+its run, and a writer that wrote a wrong id was never stopped.
 
-A seventeenth, read again on 2026-12-11 over every ``*_id`` column with neither key (1.537): a backup
+A seventeenth, read again on 2026-12-11 over every ``*_id`` column with neither key: a backup
 certificate sealed again under a new passphrase names the row that replaced it (``replaced_by``), as a
 repository key does. The rest of those columns are left without a key on purpose: an id of the
 configuration (``server_id``, ``backup_id``, ``sql_id``, ``policy_id``), of Telegram or Anthropic, one
@@ -96,7 +96,7 @@ FOREIGN_KEYS: tuple[ForeignKey, ...] = (
                "telegram_send_messages", "send_tlgmsg_id"),
     ForeignKey("fk_telegram_workflow_steps_answer", "telegram_workflow_steps", "answer_telegram_message_id",
                "telegram_messages", "telegram_message_id"),
-    # A backup certificate sealed again under a new passphrase and the row that replaced it (1.537).
+    # A backup certificate sealed again under a new passphrase and the row that replaced it.
     ForeignKey("fk_backup_certificates_replaced_by", "backup_certificates", "replaced_by",
                "backup_certificates", "certificate_id"),
     # An assistant request and the Telegram message it answers.
@@ -157,7 +157,7 @@ def hold_foreign_keys(conn: Any, tables: Iterable[str]) -> bool:
 
 def not_valid(conn: Any) -> list[dict[str, str]]:
     """Every constraint of the store's schema still ``NOT VALID`` - its name, table, the table's size and its
-    definition, smallest table first: what ``db validate-constraints`` offers to prove (1.534)."""
+    definition, smallest table first: what ``db validate-constraints`` offers to prove."""
     rows = conn.execute(
         "SELECT k.conname AS name, c.relname AS table_name, pg_get_constraintdef(k.oid) AS definition, "
         "pg_size_pretty(pg_total_relation_size(c.oid)) AS size FROM pg_constraint k "
@@ -197,7 +197,7 @@ def _closing_paren(sql: str, start: int) -> int:
 
 
 def with_sqlite_keys(sql: str, existing_tables: Iterable[str] = ()) -> str:
-    """Each ``CREATE TABLE`` of a child table in ``sql`` with its keys as table constraints (1.536).
+    """Each ``CREATE TABLE`` of a child table in ``sql`` with its keys as table constraints.
 
     SQLite cannot add a constraint to a table once made, so a SQLite store carries a key only from the
     statement that makes the table - and that statement is shared with PostgreSQL, which refuses a
@@ -205,7 +205,7 @@ def with_sqlite_keys(sql: str, existing_tables: Iterable[str] = ()) -> str:
     tables in another store's script). SQLite takes the reference whatever the order, so the keys are
     added here, as the store's SQLite connection renders its DDL (``backend.render_sqlite_ddl``), from
     this one list: a new SQLite store holds every key a PostgreSQL store does, and a table rebuilt by a
-    migration keeps them. A table made before 1.536 keeps its shape. A statement that already names a
+    migration keeps them. A table made before 2.1.0 keeps its shape. A statement that already names a
     key (a copy of this rendering) is left as it is.
 
     As on PostgreSQL, a key is added only where its parent is there - made by the same script or already

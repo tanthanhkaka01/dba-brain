@@ -36,11 +36,11 @@ try {
         # Every physical disk instance, not just "_Total": the per-disk queue lengths are what
         # make the total interpretable, and their count is what the queue threshold scales by.
         # Bounded: the first read after the WMI performance provider has gone idle loads it again,
-        # and on one host (2026-10-23) that took 41 s - past the metric's 30 s, so the whole script
-        # was killed and the volume rows above, read in 8 ms, were lost with it on every run. Each
-        # read gets what is left of the budget rather than a fixed share of it, so a host whose
-        # provider loads in 20 s still gets its throughput, and one that takes longer loses only
-        # that. A local CIM read that runs out fails with "Timed out".
+        # and on one host that took 41 s - past the metric's 30 s, so the whole script was killed
+        # and the volume rows above, read in 8 ms, were lost with it on every run. Each read gets
+        # what is left of the budget rather than a fixed share of it, so a host whose provider
+        # loads in 20 s still gets its throughput, and one that takes longer loses only that. A
+        # local CIM read that runs out fails with "Timed out".
         $before = Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk -OperationTimeoutSec (Get-PerfTimeout)
         $watch = [System.Diagnostics.Stopwatch]::StartNew()
         Start-Sleep -Seconds 1
@@ -72,9 +72,9 @@ try {
         # "queue = 16" tells an operator nothing without the disk count it was summed over.
         $warnAt = 2 * $diskCount
         $criticalAt = 4 * $diskCount
-        # Reported, not graded (2.1.0, audit 20261211 Windows (d) 2): no source grades one
-        # instantaneous queue sample, let alone CRITICAL - Microsoft's SQL Server method grades
-        # latency, and OS_DISK_LATENCY carries the alert. Above warn_at it is LOGGING: shown, never paged.
+        # Reported, not graded (2.1.0): no source grades one instantaneous queue sample, let alone
+        # CRITICAL - Microsoft's SQL Server method grades latency, and OS_DISK_LATENCY carries the alert.
+        # Above warn_at it is LOGGING: shown, never paged.
         $queueStatus = if ($queue -ge $warnAt) { 'LOGGING' } else { 'OK' }
 
         $breakdown = if ($perDisk.Count -gt 0) {

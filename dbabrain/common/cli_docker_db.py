@@ -43,6 +43,7 @@ create-db-docker - build one lab database instance, here or on an Ubuntu host ov
    "password_ref": "LAB01_PASSWORD",        // the secret REF the connection record names
    "password": "...",                       // its RESOLVED value; a dry run may omit it
    "backup_mount": "/opt/db_ops/backup",    // "" for none; SQL Server must state one or ""
+   "own_backup_folder": false,              // true: the lab sees <backup_mount>/<name> alone
    "network_subnet": "",                    // omit for the /24 derived from the name
    "containers_dir": "/opt/db_ops/containers",   // REQUIRED - the command assumes no folder
    "worker_host": "192.0.2.10",             // the address recorded when built locally
@@ -63,7 +64,7 @@ move-db-docker - move an existing instance, data included, from one host to anot
    "destination": {"label": "LAB-B", "host": "192.0.2.250", ...},
    "containers_dir": "/opt/db_ops/containers",   // REQUIRED: the lab is found under it
    "dest_containers_dir": "",                    // "" = the same folder on the destination
-   "stage_dir": "/tmp/dbabrain_move", "include_volumes": true, "commit_container": false,
+   "stage_dir": "/tmp", "include_volumes": true, "commit_container": false,
    "stop_source": false, "keep_stage": false, "force": false, "health_timeout": 0,
    "dry_run": false}
 
@@ -124,6 +125,7 @@ def _create(request: dict[str, Any]) -> dict[str, Any]:
         host_port=int(request.get("host_port") or 0) or (meta.container_port if meta else 0),
         password_env=str(request.get("password_ref") or f"{name.upper()}_PASSWORD").strip(),
         backup_mount=None if backup_mount is None else str(backup_mount).strip(),
+        own_backup_folder=_flag(request, "own_backup_folder"),
         network_subnet=str(request.get("network_subnet") or "").strip(),
         data_host_dir=str(request.get("data_host_dir") or "").strip(),
         run_as=str(request.get("run_as") or "").strip(),
@@ -236,7 +238,7 @@ def run(operation: str, argv: list[str], *, read_request: Any) -> int:
         return response.emit(response.fail(operation, str(exc)))
     except Exception as exc:  # noqa: BLE001 - the caller parses an answer; a traceback is none
         # A wrong SSH password used to end here as a RemoteAuthError traceback, and the caller
-        # read "exited 1 without a JSON response" instead of the reason (1.37, on the labs).
+        # read "exited 1 without a JSON response" instead of the reason (on the labs).
         return response.emit(response.fail(operation, f"{type(exc).__name__}: {exc}"))
     name = data.get("name") or (data.get("instance") or {}).get("name") or request.get("name")
     message = (f"{name}: {data.get('status') or ('moved' if operation == 'move-db-docker' else 'done')}"

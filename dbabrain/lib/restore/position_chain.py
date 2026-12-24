@@ -1,10 +1,9 @@
-"""Which files a PostgreSQL, Oracle or SQL Server restore copies, chosen by their place in the log - LSN / SCN (2.2.0,
-1.592).
+"""Which files a PostgreSQL, Oracle or SQL Server restore copies, chosen by their place in the log - LSN / SCN (2.2.0).
 
-The operator, 2026-12-12: *carry it into 2.2, for Oracle and PostgreSQL both*; 2026-12-14: *and it must run by
-LSN, not by the time of the backup*. Found by the December restore drill (ORD 531, drill #2): a point-in-time
-restore of the store from the repository chose the right bases and then ``wal/`` whole - 17,058 segments, 286 GB,
-three days past the moment - where about sixty are replayed; the space check refused it and nothing moved.
+The rule: *carry it into 2.2, for Oracle and PostgreSQL both*; 2026-12-14: *and it must run by LSN, not by the
+time of the backup*. Found by a restore drill: a point-in-time restore of the store from the repository chose
+the right bases and then ``wal/`` whole - 17,058 segments, 286 GB, three days past the moment - where about
+sixty are replayed; the space check refused it and nothing moved.
 
 What the catalog states, per file (:mod:`dbabrain.lib.chain_coordinates`): a base backup's start, end and
 timeline and the start of the backup an incremental builds on; a WAL segment's range from its name; an RMAN
@@ -21,19 +20,19 @@ are joined by SCN (each one's incremental SCN at or after the checkpoint of the 
 the archivelog sets are walked from the checkpoint of the last of them, each from the ``next_change#`` of the one
 before. The controlfile and spfile backups carry no SCN: the ones of the newest run of the chain that had ended by
 the point (the newest run, restoring to the newest) travel with the pieces - DUPLICATE restores one control file
-written at or before its UNTIL TIME, and catalogs every other piece from the BACKUP LOCATION itself (2.2.0.9).
+written at or before its UNTIL TIME, and catalogs every other piece from the BACKUP LOCATION itself.
 
 **SQL Server.** Per database the restore takes: the full is the newest one, by its checkpoint LSN, that had ended by
 the moment; its differential the newest one whose ``DifferentialBaseLSN`` is that checkpoint; the logs walked from
 the last of them by LSN - each beginning where the one before ended, a log that holds nothing past the point left
 out - up to the first log that ended at or after the moment (its header's end; the moment is in it, or in one
-before; one ending AT the moment ends the line with no STOPAT, 2.7.0.11).
-Not the names: the layout ``<database>/FULL|DIFF|LOG/<name>_<stamp>Z`` is whatever wrote the file - drill 5 of ORD
-531 (2026-12-13) copied a log named after the differential whose LSNs ended where the differential ended, and the
-run counted it as restored. The paths copied are each file's recorded host path under the entry's backup folder.
-Such a log is never applied, but it shows the database wrote nothing after the point until it was taken
-(``chain_coordinates.still``, 2.3): a moment before it restores the base alone (or the logs walked before it), the
-window reaches its time, and the plan says why no log is applied.
+before; one ending AT the moment ends the line with no STOPAT).
+Not the names: the layout ``<database>/FULL|DIFF|LOG/<name>_<stamp>Z`` is whatever wrote the file - a drill copied
+a log named after the differential whose LSNs ended where the differential ended, and the run counted it as
+restored. The paths copied are each file's recorded host path under the entry's backup folder. Such a log is never
+applied, but it shows the database wrote nothing after the point until it was taken (``chain_coordinates.still``,
+2.3): a moment before it restores the base alone (or the logs walked before it), the window reaches its time, and
+the plan says why no log is applied.
 
 **Where the logs end.** A moment is a time, and the catalog holds no archive time per segment or per log: the
 sweep that copied it is all it knows. A sweep copies what was archived before it began, so a log first copied by
@@ -42,31 +41,30 @@ before it, holds the moment. The logs are walked up to the first such log and st
 later, never earlier. To the newest, the walk goes to the end of what the catalog holds, and a hole refuses the
 restore (recovery would stop there and open on an older state).
 
-**Nothing falls back** (the operator, 2026-12-14: *never a fallback in dbabrain*). A backup that carries no position -
-a base catalogued before 2.1.0 whose coordinates were not filled, an RMAN run with no SCN, a SQL Server file with no
-LSN - is never placed by its name or its time. Until 2.2 (1.605) one such file anywhere in what was kept refused
-every restore, including one whose chain could not hold it; the operator, 2026-12-15: *only the backups with their
-position count, and the point in time is chosen from the valid files*. So a chain is built from placed backups only,
-proven by its positions (an incremental joins by its parent's position, the logs follow one another), and every
-backup left out is named in what the plan says, with ``catalog-chain-coordinates`` to fill it. None placed at all
-raises :class:`ChainNotPlaced`. The same for a log since 2.5.0.1 (the operator, 2026-12-18: *read by LSN only*): a
-WAL segment, an archivelog piece or a log backup with no range is never walked by its time - the logs stop where
-the numbers stop, and the plan names it.
+**Nothing falls back** (*never a fallback in dbabrain*). A backup that carries no position - a base catalogued before
+2.1.0 whose coordinates were not filled, an RMAN run with no SCN, a SQL Server file with no LSN - is never placed by
+its name or its time. Until 2.2 one such file anywhere in what was kept refused every restore, including one whose
+chain could not hold it; *only the backups with their position count, and the point in time is chosen from the valid
+files*. So a chain is built from placed backups only, proven by its positions (an incremental joins by its parent's
+position, the logs follow one another), and every backup left out is named in what the plan says, with
+``catalog-chain-coordinates`` to fill it. None placed at all raises :class:`ChainNotPlaced`. The same for a log since
+2.5 (*read by LSN only*): a WAL segment, an archivelog piece or a log backup with no range is never walked by its time
+- the logs stop where the numbers stop, and the plan names it.
 
-**The line** (2.7.0.11). Every answer carries each database's :class:`Line` - one for a PostgreSQL cluster or an
+**The line**. Every answer carries each database's :class:`Line` - one for a PostgreSQL cluster or an
 Oracle database, one per SQL Server database: its files in the order they apply, whether the last carries the stop
 (STOPAT, the recovery target, UNTIL TIME - only the last, and on SQL Server only when it ends past the moment), the
 still logs, what travels beside it, what was left out and why, and :meth:`Line.after` - the files after any one of
 them, where a resumed run goes on. The copy takes these files; every planner applies this line and only confirms that
-the staged copies are these backups. Restore run 23953 (2026-12-19) is why: the copy chose by LSN here and the SQL
-Server planner chose again from the staged headers by time - eight databases opened five days short and the run said
-it passed (the operator, 2026-12-21: *the choice of the chain and of the next file is ONE procedure*).
+the staged copies are these backups. One restore is why: the copy chose by LSN here and the SQL Server planner chose
+again from the staged headers by time - eight databases opened five days short and the run said it passed (*the
+choice of the chain and of the next file is ONE procedure*).
 
-**The window** (1.605). The valid backups restore to one range of moments, said in every plan: from the end of the
+**The window**. The valid backups restore to one range of moments, said in every plan: from the end of the
 earliest placed full whose logs reach past it, to the latest moment a log of a chain certainly passes (a SQL Server
 database with no log backup: to its newest full or differential). A moment outside it - a point in time in 2000, or
 one the logs have not reached yet - is refused, and the refusal says the range, *from* and *to*: the same rule for
-PostgreSQL, Oracle and SQL Server (the operator, 2026-12-15).
+PostgreSQL, Oracle and SQL Server.
 """
 
 from __future__ import annotations
@@ -102,7 +100,7 @@ class ChainRefused(errors.RequestError):
 @dataclass(frozen=True)
 class LineFile:
     """One file of a :class:`Line`, as the catalog states it: what a planner applies, and what the staged copy's own
-    header is held to (2.7.0.11)."""
+    header is held to."""
 
     #: Relative to the backup folder, as the copy names it (a PostgreSQL base: ``base/<folder>``).
     path: str
@@ -121,13 +119,13 @@ class LineFile:
 
 @dataclass(frozen=True)
 class Line:
-    """One database's restore, as the one choice reads it (2.7.0.11; the operator, 2026-12-21: *the choice of the
-    chain, and of the next file, is ONE procedure for PostgreSQL, Oracle and SQL Server*): its files in the order
-    they apply, which one carries the stop, and the file after any one of them.
+    """One database's restore, as the one choice reads it (*the choice of the chain, and of the next file, is ONE
+    procedure for PostgreSQL, Oracle and SQL Server*): its files in the order they apply, which one carries the
+    stop, and the file after any one of them.
 
-    Restore run 23953 (2026-12-19) is why it is one: the copy chose each SQL Server database's chain here by LSN and
-    the planner chose it again from the staged headers by time - eight databases opened five days short and the run
-    said it passed. A planner applies a line; it never chooses one."""
+    One restore is why it is one: the copy chose each SQL Server database's chain here by LSN and the planner chose
+    it again from the staged headers by time - eight databases opened five days short and the run said it passed. A
+    planner applies a line; it never chooses one."""
 
     #: The database the backup names (SQL Server); ``""`` for a PostgreSQL cluster or an Oracle database.
     database: str
@@ -196,7 +194,7 @@ class Chosen:
     #: The moment was met: the last log is the first one certainly past it.
     reached: bool
     said: str
-    #: The moments the valid backups restore to, ``<from> .. <to> UTC`` (1.605) - in every plan, asked or not.
+    #: The moments the valid backups restore to, ``<from> .. <to> UTC`` - in every plan, asked or not.
     window: str = ""
     #: Each database's :class:`Line` (one for a PostgreSQL cluster or an Oracle database): what every planner applies.
     lines: tuple[Line, ...] = ()
@@ -289,8 +287,8 @@ def _until(run_ids: Iterable[int], previous: dict[int, datetime]) -> datetime | 
 def _reach(engine: str, tip: coords.Coordinates, logs: list[tuple[Any, coords.Coordinates, bool]]
            ) -> tuple[coords.ThreadEnd, ...]:
     """Where each redo thread's logs walked from ``tip`` stop - a hole or the end - never refusing: the window's
-    reading, by the one walk every reader takes a chain's reach from (``chain_coordinates.thread_ends``, 2.6.0.4).
-    One thread per instance on an Oracle RAC database (2.2, 1.608); every other source one."""
+    reading, by the one walk every reader takes a chain's reach from (``chain_coordinates.thread_ends``).
+    One thread per instance on an Oracle RAC database (2.2); every other source one."""
     point = coords.roll_from(engine, tip)
     if point is None:
         return (coords.ThreadEnd(1),)
@@ -299,15 +297,15 @@ def _reach(engine: str, tip: coords.Coordinates, logs: list[tuple[Any, coords.Co
 
 def _until_all(ends: tuple[coords.ThreadEnd, ...], run_of: Callable[[Any], int | None],
                previous: dict[int, datetime], closed: dict[int, datetime] | None = None) -> datetime | None:
-    """The latest moment every thread's walked logs certainly pass - the earliest of the threads' (1.608), each
+    """The latest moment every thread's walked logs certainly pass - the earliest of the threads', each
     thread's the sweep that certainly passed its last log (``chain_coordinates.least_reach``); a thread closed and
-    walked to its last log, the moment its state was read, if later (2.6.0.4)."""
+    walked to its last log, the moment its state was read, if later."""
     return coords.least_reach(ends, lambda item: previous.get(run) if (run := run_of(item)) is not None else None,
                               closed)
 
 
 def _redo_records(runs: Iterable[dict[str, Any]]) -> list[tuple[datetime, list[dict[str, Any]]]]:
-    """Each run's recorded redo threads (2.6.0.4, ``chain_coordinates.redo_records``), its moment as this module
+    """Each run's recorded redo threads (``chain_coordinates.redo_records``), its moment as this module
     reads one."""
     return [(at, threads) for text, threads in coords.redo_records(list(runs)) if (at := _at(text)) is not None]
 
@@ -348,10 +346,10 @@ def _walk_logs(engine: str, tip: coords.Coordinates, logs: list[tuple[Any, coord
     """The logs from ``tip`` on, by position, up to the first one ``cut_run`` names (included) - and whether
     one was met. A hole or a log not valid before that refuses the restore when it must reach the newest; for a
     moment, only when the moment has not been passed yet. An Oracle RAC database's threads are walked each on its
-    own (2.2, 1.608): every thread from the checkpoint on, the moment met only when every thread passes it."""
+    own (2.2): every thread from the checkpoint on, the moment met only when every thread passes it."""
     groups = coords.threads(engine, logs)
     if len(groups) > 1:
-        # A thread closed when a run read it, and walked to its last log, passes every moment up to then (2.6.0.4).
+        # A thread closed when a run read it, and walked to its last log, passes every moment up to then.
         point = coords.roll_from(engine, tip)
         closed = (coords.closed_until(engine, coords.thread_ends(engine, point, tip, logs), logs, records or [])
                   if point is not None and moment is not None else {})
@@ -451,7 +449,7 @@ def _unplaced_note(unplaced: list[str], what: str) -> str:
 def _pg_chain(full: _Base, placed: list[_Base], moment: datetime | None) -> tuple[list[_Base], list[str]]:
     """The full and the incrementals joined onto it by position (ended by ``moment``), and what was left out. An
     incremental that names no base (no ``INCREMENTAL FROM LSN`` in the catalog) is left out and named like an
-    unplaced base (2.5.0.1) - never joined by its time: the WAL rolls on from the last one joined by position."""
+    unplaced base - never joined by its time: the WAL rolls on from the last one joined by position."""
     candidates = sorted((b for b in placed if b.kind == "INCR_BASE" and coords.same_line(full.coords, b.coords)
                          and b.coords.first > full.coords.first
                          and (moment is None or (b.ended is not None and b.ended <= moment))),
@@ -485,7 +483,7 @@ def choose_postgresql(rows: list[dict[str, Any]], runs: list[dict[str, Any]], *,
     who = server_id or "the source"
     engine = "postgresql"
     every = _bases(rows, where)
-    # Only the bases with their position (1.605): one without is left out and named, never placed by its name or
+    # Only the bases with their position: one without is left out and named, never placed by its name or
     # time - the chain is proven by the positions of the ones it takes, the WAL walked on from the last of them.
     placed = [b for b in every if b.placed]
     unplaced = sorted(b.folder for b in every if not b.placed)
@@ -494,7 +492,7 @@ def choose_postgresql(rows: list[dict[str, Any]], runs: list[dict[str, Any]], *,
     wal_runs = [run for run in runs if int(run["backup_run_id"]) in wal_run_ids]
     segments = [(row, coords.of(row), True) for row in wal_rows
                 if _held(row, where) and coords.of(row).is_log and not coords.no_place("WAL", _base_name(row))]
-    # A segment with no range in the catalog has no place (2.5.0.1): never walked by its name's order - the walk
+    # A segment with no range in the catalog has no place: never walked by its name's order - the walk
     # stops where the ranges stop, and the plan names it.
     blank_wal = sorted(_base_name(row) for row in wal_rows if _held(row, where) and not coords.of(row).is_log
                        and not coords.no_place("WAL", _base_name(row)))
@@ -566,7 +564,7 @@ _AUTOBACKUPS = ("CONTROLFILE", "SPFILE")
 
 def _control_of(who: str, rows: list[dict[str, Any]], ends: dict[int, datetime], moment: datetime | None, where: str,
                 asked: str) -> tuple[list[dict[str, Any]], int]:
-    """The controlfile and spfile pieces a duplicate of the chain starts from, and the run that wrote them (2.2.0.9):
+    """The controlfile and spfile pieces a duplicate of the chain starts from, and the run that wrote them:
     those of the newest run of the chain that had ended by ``moment`` - the newest run when restoring to the newest.
 
     A control file carries no SCN: DUPLICATE ... UNTIL TIME restores one written at or before its point (a newer one
@@ -618,7 +616,7 @@ def _oracle_levels(rows: list[dict[str, Any]], runs: dict[int, dict[str, Any]], 
             raise ChainNotPlaced(f"backup run {run_id}: its pieces say {sorted(kinds)} - one run is one level.")
         kind = kinds.pop()
         ended = _at(runs[run_id].get("ended_at"))
-        # The run's pieces are one backup (2.6.0.4): the same reading the restore page and the backup page take.
+        # The run's pieces are one backup: the same reading the restore page and the backup page take.
         backup = coords.backup_of("oracle", [coords.of(row) for row in members])
         if backup.checkpoint is None:
             unplaced.append(_Level(run_id, kind, members, ended, coords.NONE))
@@ -637,7 +635,7 @@ def _oracle_chain(base: _Level, usable: list[_Level]) -> tuple[list[_Level], lis
     notes = []
     for lv in level1s:
         # A level 1 holds the blocks changed after its incremental SCN: it applies when that SCN is at or after the
-        # level 0's checkpoint and not past where the chain has reached (1.605) - a differential one onto the level 1
+        # level 0's checkpoint and not past where the chain has reached - a differential one onto the level 1
         # before it, a cumulative one onto the level 0. One whose incremental SCN lies past the chain's last
         # checkpoint follows a level 1 that is not here (left out for having no SCN, not held): applying it would
         # skip the blocks changed in between, so it is left out too and the archived logs roll on from the last.
@@ -657,12 +655,12 @@ def choose_oracle(rows: list[dict[str, Any]], runs: list[dict[str, Any]], *, mom
     engine = "oracle"
     asked = "the newest" if moment is None else f"{moment:%Y-%m-%d %H:%M:%S} UTC"
     by_id = {int(run["backup_run_id"]): run for run in runs}
-    # Only the runs with their SCN (1.605): one without is left out and named, never placed by its time.
+    # Only the runs with their SCN: one without is left out and named, never placed by its time.
     placed, unplaced = _oracle_levels(rows, by_id, where)
     # One log item per archivelog SET: its pieces share the set's range, and all of them travel together.
     sets: dict[tuple[int, int, int, int | None, int], list[dict[str, Any]]] = {}
-    # An archivelog piece with no range (a set of two redo threads, written before 2.2) or no sequence (2.6.0.4) has
-    # no place (2.5.0.1): never walked by its time nor joined by SCN - the walk stops there, and the plan names it.
+    # An archivelog piece with no range (a set of two redo threads, written before 2.2) or no sequence has
+    # no place: never walked by its time nor joined by SCN - the walk stops there, and the plan names it.
     blank_logs: list[str] = []
     for row in rows:
         if str(row.get("file_type") or "").upper() != "ARCHIVELOG" or not _held(row, where):
@@ -841,9 +839,9 @@ def choose_sqlserver(rows: list[dict[str, Any]], runs: list[dict[str, Any]], *, 
     for key in keys:
         name = names[key]
         every = by_db[key]
-        # Only the backups with their LSN (1.605): one without is left out and named - a log left out leaves a hole
+        # Only the backups with their LSN: one without is left out and named - a log left out leaves a hole
         # the walk refuses, a full or differential left out is one the chain is built without. "With its LSN" is
-        # the place its kind needs (``chain_coordinates.placed``, 2.5.0.1): a log its whole range - one with a last
+        # the place its kind needs (``chain_coordinates.placed``): a log its whole range - one with a last
         # LSN but no first was kept here and then dropped by the walk unnamed - a differential the base it names;
         # a full or differential its first LSN too, which orders it.
         files = {kind: [row for row in every[kind] if coords.placed(kind, coords.of(row))
@@ -870,14 +868,14 @@ def choose_sqlserver(rows: list[dict[str, Any]], runs: list[dict[str, Any]], *, 
         found = chain(files, full, moment)
         if found.unplaced:
             # Never met: ``files`` holds placed backups only. Were one handed, it would have no place - refused by
-            # name, never applied by its time (2.5.0.1).
+            # name, never applied by its time.
             raise ChainNotPlaced(f"{who}: {name}: "
                                  + _unplaced_note(sorted(_name(row) for row in found.unplaced), "backup(s)")
                                  + ". Nothing was copied.")
         applied = [full, *found.diffs]
         tip = coords.of(applied[-1])
         logs = [(row, coords.of(row), True) for row in files["LOG"]]
-        # A log that ends AT the moment reaches it too (2.7.0.11): the window says its end is a moment the backups
+        # A log that ends AT the moment reaches it too: the window says its end is a moment the backups
         # restore to, and the line then ends with it - no STOPAT, the database as it stood at that log's end. It was
         # refused as outside a window it was inside.
         walked, reached = _walk_logs(engine, tip, logs,
@@ -957,10 +955,10 @@ def choose(engine: str, rows: list[dict[str, Any]], runs: list[dict[str, Any]], 
     """:func:`choose_postgresql`, :func:`choose_oracle` or :func:`choose_sqlserver` - ``ChainNotPlaced`` for any other
     engine.
 
-    A file the scrub found ``damaged`` (2026-12-18: on its server, its bytes could not be read) is never held, so no
-    chain takes it; what the plan or its refusal says names it - the file, the host's words, and for a log the
-    point-in-time window its loss breaks (``integrity.chain_gap``) - so a hole the walk refuses is never a hole
-    nobody can explain."""
+    A file the scrub found ``damaged`` (on its server, its bytes could not be read) is never held, so no chain takes
+    it; what the plan or its refusal says names it - the file, the host's words, and for a log the point-in-time
+    window its loss breaks (``integrity.chain_gap``) - so a hole the walk refuses is never a hole nobody can
+    explain."""
     engine = str(engine or "").strip().lower()
     wanted = {str(name).lower() for name in databases if str(name).strip()}
     note = _damage_note([row for row in rows if str(row.get("state") or "").lower() == "damaged"
@@ -997,11 +995,11 @@ def damage(file_ids: Iterable[int], rows: list[dict[str, Any]], runs: list[dict[
     """What the loss of each of ``file_ids`` breaks, from the same ``rows`` and ``runs`` a restore chooses its chain
     from (``BackupCatalogStore.position_rows``).
 
-    The one procedure for it (2.7.0.57, the operator, 2026-12-22: *it has to come from the command or the procedure that
-    already gets the backup and restore chain*): the restore's plan says it, and the server and fleet pages show it.
-    The pages read the damaged files by a query of their own, which left the chain columns out: a log whose LSNs the
-    catalog holds was said to have none, and stood CRITICAL on both pages while it had broken nothing. A file that is
-    not among ``rows`` is refused - it is never judged from less than its catalog row."""
+    The one procedure for it (*it has to come from the command or the procedure that already gets the backup and
+    restore chain*): the restore's plan says it, and the server and fleet pages show it. The pages read the damaged
+    files by a query of their own, which left the chain columns out: a log whose LSNs the catalog holds was said to
+    have none, and stood CRITICAL on both pages while it had broken nothing. A file that is not among ``rows`` is
+    refused - it is never judged from less than its catalog row."""
     from dbabrain.lib import integrity
 
     started = {run.get("backup_run_id"): run.get("started_at") for run in runs}

@@ -76,12 +76,13 @@ def server_identity(cursor: Any) -> dict[str, Any]:
     ``2026-08-22`` the production and UAT tiers both had a database called ``APPDB_Prod`` — and a
     guard that reads only the database name passes on the wrong machine.
     """
-    return rows(cursor, """
+    row = rows(cursor, """
         SELECT CONVERT(sysname, SERVERPROPERTY('ServerName')) AS server_name,
                DB_NAME() AS database_name,
                CONVERT(nvarchar(128), SERVERPROPERTY('Edition')) AS edition,
                CONVERT(nvarchar(128), SERVERPROPERTY('ProductVersion')) AS product_version
     """)[0]
+    return {key: row[key] for key in ("server_name", "database_name", "edition", "product_version")}
 
 
 def schema_exists(cursor: Any, schema: str) -> bool:
@@ -105,7 +106,8 @@ def list_tables(cursor: Any, schema: str) -> list[str]:
 def table_columns(cursor: Any, schema: str, table: str) -> list[dict[str, Any]]:
     """One table's columns in ordinal order, with everything a ``CREATE TABLE`` line needs."""
     return rows(cursor, f"""
-        SELECT c.name, ty.name AS type_name, c.max_length, c.precision, c.scale,
+        SELECT c.name, ty.name AS type_name, ts.name AS type_schema, ty.is_user_defined,
+               c.max_length, c.precision, c.scale,
                c.is_nullable, c.is_identity, c.is_rowguidcol, c.collation_name,
                cc.definition AS computed_definition, cc.is_persisted,
                CAST(ic.seed_value AS BIGINT) AS seed_value,
@@ -113,6 +115,7 @@ def table_columns(cursor: Any, schema: str, table: str) -> list[dict[str, Any]]:
                dc.name AS default_name, dc.definition AS default_definition
         FROM sys.columns c
         JOIN sys.types ty ON ty.user_type_id = c.user_type_id
+        JOIN sys.schemas ts ON ts.schema_id = ty.schema_id
         LEFT JOIN sys.computed_columns cc
                ON cc.object_id = c.object_id AND cc.column_id = c.column_id
         LEFT JOIN sys.identity_columns ic
@@ -343,14 +346,24 @@ def foreign_keys(cursor: Any, schema: str) -> list[dict[str, Any]]:
 MODULE_TYPE_ORDER = ("FN", "IF", "TF", "V", "P")
 
 
+def _runs_as(principal_id: Any, name: Any) -> str:
+    """Whose rights a module runs with, or ``""`` for its caller's. ``-2`` is ``EXECUTE AS OWNER``; ``SELF`` is kept by
+    SQL Server as the user who wrote it."""
+    if principal_id is None:
+        return ""
+    return "owner's" if int(principal_id) == -2 else f"user {name or principal_id}'s"
+
+
 def modules(cursor: Any, schema: str) -> list[dict[str, Any]]:
     """The schema's programmable objects with their definitions, in creation order."""
-    order = ", ".join(f"WHEN {_s(kind)} THEN {position}"
-                      for position, kind in enumerate(MODULE_TYPE_ORDER))
+    order = " ".join(f"WHEN {_s(kind)} THEN {position}"
+                     for position, kind in enumerate(MODULE_TYPE_ORDER))
     return [{"name": str(row["name"]), "type": str(row["type"]).strip(),
-             "type_desc": str(row["type_desc"]), "definition": str(row["definition"] or "")}
+             "type_desc": str(row["type_desc"]), "definition": str(row["definition"] or ""),
+             "runs_as": _runs_as(row.get("run_as_id"), row.get("run_as_name"))}
             for row in rows(cursor, f"""
-                SELECT o.name, o.type, o.type_desc, m.definition
+                SELECT o.name, o.type, o.type_desc, m.definition,
+                       m.execute_as_principal_id AS run_as_id, USER_NAME(m.execute_as_principal_id) AS run_as_name
                 FROM sys.sql_modules m
                 JOIN sys.objects o ON o.object_id = m.object_id
                 JOIN sys.schemas s ON s.schema_id = o.schema_id
@@ -386,10 +399,12 @@ def partition_function(cursor: Any, name: str) -> dict[str, Any]:
     """One partition function: its parameter type, its direction, and its boundary values."""
     found = rows(cursor, f"""
         SELECT pf.name, pf.boundary_value_on_right, pf.fanout,
-               ty.name AS type_name, pp.max_length, pp.precision, pp.scale
+               ty.name AS type_name, ts.name AS type_schema, ty.is_user_defined,
+               pp.max_length, pp.precision, pp.scale
         FROM sys.partition_functions pf
         JOIN sys.partition_parameters pp ON pp.function_id = pf.function_id
         JOIN sys.types ty ON ty.user_type_id = pp.user_type_id
+        JOIN sys.schemas ts ON ts.schema_id = ty.schema_id
         WHERE pf.name = {_s(name)}
     """)
     if not found:
@@ -537,8 +552,8 @@ UNSUPPORTED_PROBES: tuple[dict[str, str], ...] = (
      "sql": "SELECT sq.name FROM sys.sequences sq "
             "JOIN sys.schemas s ON s.schema_id = sq.schema_id WHERE s.name = {schema}"},
     {"feature": "user_defined_types",
-     "note": "table types and alias types must exist on the destination before the modules that "
-             "declare them.",
+     "note": "table types and alias types are not copied: make them in the destination's schema "
+             "before the tables and modules that use them.",
      "sql": "SELECT ty.name FROM sys.types ty "
             "JOIN sys.schemas s ON s.schema_id = ty.schema_id "
             "WHERE s.name = {schema} AND ty.is_user_defined = 1"},

@@ -139,21 +139,18 @@ def test_a_correction_is_signed_whole(catalog):
     assert _verdict(catalog, "correction", "catalog_corrections", "correction_id", answer["correction_id"]).ok
 
 
-def test_a_restores_plan_is_signed_whole_and_again_when_it_grows(catalog):
+def test_a_restores_plan_is_signed_whole(catalog):
     run = _restore_run(catalog)
     item = dict(source_server_id="S1", target_server_id="T1", step="restore-full", file_name="a.bak",
                 file_path="/t/a.bak", database_name="APPDB")
-    catalog.plan_chain(run, [item])
-    first = _row(catalog, "restore_runs", "restore_run_id", run)["plan_sig"]
-    catalog.append_chain(run, [{**item, "step": "restore-log", "file_name": "b.trn", "file_path": "/t/b.trn"}])
+    catalog.plan_chain(run, [item, {**item, "step": "restore-log", "file_name": "b.trn", "file_path": "/t/b.trn"}])
 
     with catalog.connect() as conn:
         chain = [dict(r) for r in conn.execute(
             f"SELECT {', '.join(data_signing.PLAN_FIELDS)} FROM restore_chain_files WHERE restore_run_id = ?",
             (run,)).fetchall()]
     signature = _row(catalog, "restore_runs", "restore_run_id", run)["plan_sig"]
-    assert suite_signer().verdict("restore_plan", data_signing.plan_fields(run, chain), signature).ok
-    assert signature != first
+    assert len(chain) == 2 and suite_signer().verdict("restore_plan", data_signing.plan_fields(run, chain), signature).ok
 
 
 # --------------------------------------------------------------------------- #
@@ -246,4 +243,4 @@ def test_the_signature_is_made_over_text_whatever_the_backend_hands_back():
 
     assert data_signing.text(datetime(2026, 12, 19, 1, 0, tzinfo=timezone.utc)) == "2026-12-19T01:00:00Z"
     assert data_signing.text(True) == "1" and data_signing.text(0) == "0" and data_signing.text(None) is None
-    assert set(data_signing.COLUMN_OF) == set(ds.KINDS)
+    assert {*data_signing.COLUMN_OF, *data_signing.KEPT_BESIDE_THE_FACT} == set(ds.KINDS)

@@ -1,10 +1,9 @@
-"""One scheduler at a time: the rules of the lease two nodes share (2.7.0.20).
+"""One scheduler at a time: the rules of the lease two nodes share.
 
 Until 2.7 the node that ran the daemon was the scheduler, and a second daemon on the same store
 started everything a second time - the claim indexes are per host, so nothing in the store refused it.
 Every deploy therefore stopped the one scheduler there was (2.5 to 13 minutes, runs cut, rows left
-open). The operator, 2026-12-19: *one node down and the other goes on; upgrade one node while the
-other works*.
+open). The rule: *one node down and the other goes on; upgrade one node while the other works*.
 
 So one row in the store, ``scheduler_lease``, says which node schedules. This module is the part of
 that with no store and no process in it - what the settings are, what a node may believe about its own
@@ -245,8 +244,8 @@ class OwnView:
 # --------------------------------------------------------------------------- #
 #: The lease `init` writes into a new node's ``store_config.json`` and ``upgrade-config`` into one that
 #: states none: 60 s on the store's clock, reported every 10 s, 30 minutes for a node that lost the lease
-#: to let its runs finish (the operator's D2, 2026-12-22). In the node's file they are the node's to
-#: change; nothing that *reads* a lease looks here - a node that states none is refused, not given these.
+#: to let its runs finish. In the node's file they are the node's to change; nothing that *reads* a lease
+#: looks here - a node that states none is refused, not given these.
 SHIPPED_SETTINGS = {LEASE_FIELD: 60, RENEW_FIELD: 10, HANDOVER_WAIT_FIELD: 1800}
 
 #: Where each shipped app command runs on an estate of two nodes is **stated in the shipped

@@ -1,5 +1,5 @@
 -- JOB_FAILED (Oracle 8i and 9i): DBMS_JOB jobs that fail, and jobs Oracle broke after failing.
--- Gap 4 of audits/20261211_audit_metrics_oracle_gap.md (2.1.0).
+-- Since 2.1.
 --
 -- Before 10g there is no DBMS_SCHEDULER, so 010_oracle_scheduler_failed_jobs.sql has nothing to read
 -- and JOB_FAILED had no variant: a DBMS_JOB failing every run (a nightly load, a refresh) paged

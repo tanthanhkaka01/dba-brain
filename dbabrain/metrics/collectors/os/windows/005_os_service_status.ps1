@@ -1,14 +1,13 @@
 $ErrorActionPreference = 'Stop'
 # OS_SERVICE_STATUS (Windows): each service named in OS_SERVICE_NAMES (not Running CRITICAL, not found
-# WARNING), and since 2.1.0 an auto_services row (audit 20261211 Windows gap 4): every service set
-# to start automatically that is not running - WARNING from one, once the host has been up
-# OS_SERVICE_BOOT_GRACE_SECONDS (600; before that LOGGING: services are still starting). Left out as
-# Zabbix's Windows template leaves them out: delayed-start and trigger-start services (they stop by
-# design when there is nothing to do) and the names in OS_AUTO_SERVICES_IGNORE (comma separated, *
-# patterns; Zabbix's defaults: RemoteRegistry, MMCSS, gupdate, SysmonLog, the clr_optimization ones).
-# Read from Win32_Service and the service's registry key, as the login is.
-# OS_SERVICES_FIXTURE (JSON: Name, DisplayName, State, Delayed, Trigger) and OS_UPTIME_SECONDS stand
-# for the host in the tests; nothing sets them on a host.
+# WARNING), and since 2.1.0 an auto_services row: every service set to start automatically that is not
+# running - WARNING from one, once the host has been up OS_SERVICE_BOOT_GRACE_SECONDS (600; before
+# that LOGGING: services are still starting). Left out as Zabbix's Windows template leaves them out:
+# delayed-start and trigger-start services (they stop by design when there is nothing to do) and the
+# names in OS_AUTO_SERVICES_IGNORE (comma separated, * patterns; Zabbix's defaults: RemoteRegistry,
+# MMCSS, gupdate, SysmonLog, the clr_optimization ones). Read from Win32_Service and the service's
+# registry key, as the login is. OS_SERVICES_FIXTURE (JSON: Name, DisplayName, State, Delayed,
+# Trigger) and OS_UPTIME_SECONDS stand for the host in the tests; nothing sets them on a host.
 function Get-Setting($Name, $Default) {
     $value = [Environment]::GetEnvironmentVariable($Name)
     if ($value) { return [double]$value }

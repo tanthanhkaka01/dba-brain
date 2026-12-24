@@ -1,11 +1,10 @@
-"""Is the full a differential stands on lost? Decided from evidence, before the differential runs (2.5.0, item 2.2.0.5
-S6, Q5).
+"""Is the full a differential stands on lost? Decided from evidence, before the differential runs (2.5.0).
 
-The operator, 2026-12-17: *careful - the FULL may still be there and the DIFF not know it, and run a FULL again; if the
-DIFF has established that the FULL is really lost, running FULL + DIFF is fine*. So one failed run never decides it. Two
-records are read and held to each other, per database of the differential: the catalog's fulls, and the engine's own -
-the base its next differential would be taken on (``sys.master_files.differential_base_lsn``, a full's checkpoint LSN)
-and its newest full in ``msdb``. By the numbers only, never by time (2.5.0.1):
+The FULL may still be there and the DIFF not know it, and a second FULL would be taken for nothing; only once the FULL
+is established as really lost does the DIFF run FULL + DIFF. So one failed run never decides it. Two records are read
+and held to each other, per database of the differential: the catalog's fulls, and the engine's own - the base its next
+differential would be taken on (``sys.master_files.differential_base_lsn``, a full's checkpoint LSN) and its newest full
+in ``msdb``. By the numbers only, never by time:
 
 - ``whole`` - the engine's base is a full the catalog holds, proven, at its source or on the repository;
 - ``lost`` - the base is a full the catalog knows and holds nowhere proven, or the engine has no base and neither

@@ -1,12 +1,12 @@
-"""Upgrade the two nodes of one host one after the other, and stop nothing that runs (2.7.0.20).
+"""Upgrade the two nodes of one host one after the other, and stop nothing that runs.
 
-The operator, 2026-12-22: *when code is pushed in HA mode, push one container; the other keeps running
-normally; when the new-version container is OK it takes the work, and then the remaining container is
-deployed; a dbabrain that is running must not be interrupted, and MCP must keep running through the
-whole deploy.* Until then the order was two commands and a sentence in the docs (*deploy the node that
-stands by first, read it, then the other*), and nothing held a person to it: deployed the other way
-round, the lease went to the node still on the old version, and a new container that never came up was
-found by whoever read `worker-status` next.
+The rule: *when code is pushed in HA mode, push one container; the other keeps running normally; when
+the new-version container is OK it takes the work, and then the remaining container is deployed; a
+dbabrain that is running must not be interrupted, and MCP must keep running through the whole deploy.*
+Until then the order was two commands and a sentence in the docs (*deploy the node that stands by
+first, read it, then the other*), and nothing held a person to it: deployed the other way round, the
+lease went to the node still on the old version, and a new container that never came up was found by
+whoever read `worker-status` next.
 
 This module is the order, as rules that read the two containers and decide **one step at a time**:
 

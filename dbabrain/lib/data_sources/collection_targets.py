@@ -59,7 +59,7 @@ def load_metric_targets(
     # One reader for db_instances.json, and it is not this app. Four call sites across metrics,
     # sql_tasks and metric_targets_config each built the path and called json themselves; the
     # file is the estate inventory, so a second parse of it is a second opinion about what the
-    # estate contains. `lib.data_sources` owns the read (2026-08-15).
+    # estate contains. `lib.data_sources` owns the read.
     instances = data_sources.load_db_instances(data_dir)
     # The inventory is now derived from db_instances.json; an explicit
     # inventory_path JSON/YAML file is still honored if provided.
@@ -91,7 +91,7 @@ def load_metric_targets(
         # monitored service/instance label, not an expected user database.
         db_name = service_name or instance_name or server_name or server_id
         resolved_target_id = str(item.get("target_id") or f"{server_id}/{item_db_type}/{db_name}")
-        # G-22 (2.1): the inventory's server_id names the target too - `--target-id ACME-192-0-2-197` matched
+        # Since 2.1 the inventory's server_id names the target too - `--target-id ACME-192-0-2-197` matched
         # nothing while `--target-ip 192.0.2.197` did, because only `<server_id>/<engine>/<service>` was read.
         if target_id and not names_target(target_id, target_id=resolved_target_id, server_id=server_id):
             continue

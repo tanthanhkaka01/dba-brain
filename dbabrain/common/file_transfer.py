@@ -107,7 +107,7 @@ def _absolute_on(target, path: str, field: str) -> None:
     A relative path is resolved by the SSH server against the login's home, so it names *some*
     place and the copy succeeds - which is the failure: on 2026-10-09 Git Bash rewrote `/opt/...` in
     a `send-file` request into `C:/Program Files/Git/opt/...`, a relative path on the Linux host,
-    and the file landed under the login's home with `COPIED` (0.28.0 sheet T2).
+    and the file landed under the login's home with `COPIED`.
     """
     absolute = bool(_WINDOWS_ABSOLUTE.match(path)) if target.is_windows else path.startswith("/")
     if absolute:
@@ -143,7 +143,7 @@ def _result(*, target, status, local_path: Path, remote_path: str, size: int, st
     }
     if replace_mode:
         # Only where a staged file was moved onto its name on the remote host: posix-rename, or
-        # remove+rename where the server lacks it - said, not assumed (G4).
+        # remove+rename where the server lacks it - said, not assumed.
         result["replace_mode"] = replace_mode
     return result
 
@@ -386,7 +386,7 @@ def _fetch_over_winrm(target, session, *, remote_path: str, local_path: Path, ov
 # but not a corrupted one.
 
 #: Hashing runs on the host that holds the file. Streaming it here to hash it would move exactly
-#: the bytes that packing exists to avoid moving. The command is `file-checksum`'s (R43, 1.210).
+#: the bytes that packing exists to avoid moving. The command is `file-checksum`'s (R43).
 _SHELLS = ("bash", "powershell")
 
 
@@ -446,8 +446,8 @@ def pack_files(request: dict[str, Any], *, data_dir=None, secrets=None) -> dict[
     files = [str(item) for item in (request.get("files") or []) if str(item).strip()]
     folder = str(request.get("folder") or "").strip()
     if bool(files) == bool(folder):
-        # G-07 (2.1): after ORD 504's 58 decrypted files the old sentence did not say which to drop, nor that
-        # "files" are whole paths and "folder" a directory a glob may narrow.
+        # The sentence before 2.1 did not say which to drop, nor that "files" are whole paths and
+        # "folder" a directory a glob may narrow.
         raise FileTransferError(
             'give exactly one of "files" or "folder"' + (" - this request gives both" if files else " - it gives neither")
             + ': "files" is an array of whole paths, each file named; "folder" is one directory, every file under it'
@@ -490,8 +490,8 @@ def _pack_remote(request, *, archive_path, fmt, files, folder, include, overwrit
 
         if folder:
             quoted_folder = shlex.quote(folder)
-            # The glob is find's to read, never the shell's: until 2.7.0.59 the zip branch put it into the line as it
-            # came, so `x; <command>` ran the command as the host's login (ORD 572, N-02).
+            # The glob is find's to read, never the shell's: until 2.7 the zip branch put it into the line as it
+            # came, so `x; <command>` ran the command as the host's login.
             chosen = f"find . -maxdepth 1 -type f -name {shlex.quote(include)}" if include else ""
             if fmt == "zip":
                 # cd first so the archive holds paths relative to the folder: unpacking elsewhere
@@ -694,7 +694,7 @@ def relay_file(request: dict[str, Any], *, data_dir=None, secrets=None) -> dict[
             "size_bytes": streamed["size_bytes"],
             "sha256": streamed["sha256"],
             "verified": streamed["verified"],
-            # posix-rename, or remove+rename where the server lacks it - said, not assumed (G4).
+            # posix-rename, or remove+rename where the server lacks it - said, not assumed.
             "replace_mode": str(streamed.get("replace_mode") or ""),
             "duration_ms": int((time.monotonic() - started) * 1000),
         }

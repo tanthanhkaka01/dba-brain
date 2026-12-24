@@ -1,13 +1,13 @@
 -- INSTANCE_CONNECTIONS (PostgreSQL 10+): client sessions against the slots an ordinary login can use.
 --
--- It counted every pg_stat_activity row against max_connections (audit 2026-12-11, D4). Since 10
--- that view lists the background processes too - checkpointer, WAL writer, autovacuum launcher and
--- workers, WAL senders, parallel and logical workers - which have slots of their own and never take
--- one of max_connections; and the reserved slots (superuser_reserved_connections, and from 16
--- reserved_connections for pg_use_reserved_connections) are not usable by an ordinary login: the
--- application is refused "remaining connection slots are reserved" before the count reaches
--- max_connections. So the count is the client backends, and the limit is what is left to them
--- (awesome-prometheus-alerts subtracts the reserved slots the same way). 75 / 90 % (Crunchy pgMonitor).
+-- It counted every pg_stat_activity row against max_connections. Since 10 that view lists the
+-- background processes too - checkpointer, WAL writer, autovacuum launcher and workers, WAL senders,
+-- parallel and logical workers - which have slots of their own and never take one of max_connections;
+-- and the reserved slots (superuser_reserved_connections, and from 16 reserved_connections for
+-- pg_use_reserved_connections) are not usable by an ordinary login: the application is refused
+-- "remaining connection slots are reserved" before the count reaches max_connections. So the count is
+-- the client backends, and the limit is what is left to them (awesome-prometheus-alerts subtracts the
+-- reserved slots the same way). 75 / 90 % (Crunchy pgMonitor).
 --
 -- reserved_connections is read with current_setting(name, true): NULL before 16, read as 0.
 -- A session of another role is hidden from a login without pg_read_all_stats (pg_monitor): such a

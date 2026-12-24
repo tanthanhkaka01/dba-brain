@@ -1,7 +1,7 @@
 """The report-judged metrics, judged again over 15 minutes, an hour and a day of stored rows.
 
 One metric is graded by the report and not by the collector (``page_rules.judged_metrics``, those with a ``warning``):
-``PAGE_LIFE_EXPECTANCY``. ``PERFORMANCE_IO_LATENCY``'s figure is read the same way and was graded here too until 2.7.0.39;
+``PAGE_LIFE_EXPECTANCY``. ``PERFORMANCE_IO_LATENCY``'s figure is read the same way and was graded here too until 2.7;
 the interval metrics (``*_READ_LATENCY_INTERVAL``, ``PERFORMANCE_LOG_WRITE_INTERVAL``) grade the same counters, on enough
 I/Os and only when it lasts, and a page that graded them again by its own rule called one 15-minute burst CRITICAL beside
 their OK. The page now shows their verdict, and here the figures. Until 2026-10-26 the report graded the one
@@ -16,15 +16,15 @@ row of each metric's newest collection, and for both that row is the wrong quest
   drops it to near zero for a few minutes, and a page that grades that instant calls a server
   short of memory on the strength of one query.
 
-The operator's rule (2026-10-26) draws the line this module sits on: **the collector and the alert
-reports alert on the instant and never read the store; the report pages (the inventory and the
-server page) read only the store, and may judge a metric differently from the alert.** So nothing
-here changes what a collector grades or what an alert says. It takes the rows a report page has
-already loaded and reads them over the windows of ``page_rules`` (``reports_config.json``, :mod:`dbabrain.lib.page_rules`
+One rule draws the line this module sits on: **the collector and the alert reports alert on the instant and never read
+the store; the report pages (the inventory and the server page) read only the store, and may judge a metric differently
+from the alert.** So nothing here changes what a collector grades or what an alert says. It takes the rows a report page
+has already loaded and reads them over the windows of ``page_rules`` (``reports_config.json``,
+:mod:`dbabrain.lib.page_rules`
 - the same the Workload section uses) and **grades on its ``graded_window``**. As shipped: the latest interval, the last
 hour and the last 24 hours, graded on the hour - long enough that one checkpoint or one scan does not decide it, short
 enough to be about today. The others are printed beside it, so a spike that is over and a slow day that is not both show.
-Which metrics, by what thresholds and over what spans is that object's; nothing here states one (2.5.0.11).
+Which metrics, by what thresholds and over what spans is that object's; nothing here states one.
 
 The arithmetic is :mod:`dbabrain.lib.interval_rates`, with its rules: a pair across a restart is
 refused, a window that could not be filled is labelled with the span it covered, and **no pair
@@ -290,7 +290,7 @@ def ple_window_line(windows: dict[str, Any] | None, rules: dict[str, Any]) -> st
 def held_severity(statuses: list[Any], held: dict[str, Any]) -> str:
     """The highest severity at least ``held['share']`` of ``statuses`` reached - ``OK`` when none did.
 
-    The statuses are the collector's own, as stored: the grade since 2.4.0.3 (a ``severity_map`` lowers the alert
+    The statuses are the collector's own, as stored: the grade since 2.4 (a ``severity_map`` lowers the alert
     and the page marks it, ``server_health.mark_silenced``); a sample stored lowered before then stays lowered here.
     """
     severities = [health_model.severity_of(str(status or "")) for status in statuses]
@@ -298,7 +298,7 @@ def held_severity(statuses: list[Any], held: dict[str, Any]) -> str:
         return "OK"
     # A share, and never one sample of several (``min_samples``): CPU is read once an hour, so "the last hour" holds two
     # readings a few seconds under 60 minutes apart, and one 1-second 90 % from an hour ago made the
-    # host CRITICAL beside a newest reading of 74 % OK (2026-11-06). A lone sample still decides.
+    # host CRITICAL beside a newest reading of 74 % OK. A lone sample still decides.
     need = max(math.ceil(len(severities) * held["share"]), min(int(held["min_samples"]), len(severities)))
     for severity in ("CRITICAL", "WARNING"):
         rank = health_model.SEVERITY_RANK[severity]

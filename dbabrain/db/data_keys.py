@@ -1,10 +1,10 @@
 """This node's data identity, the data keys its certificates handed it, and what dbabrain.dev recorded of its build
-(2.4.0.1, store schema 11).
+(store schema 11).
 
-The operator, 2026-12-18: *every registered node gets its data key*, wrapped with ``age``. Layer 2 of item 2.4.0.1:
-the catalog facts a restore acts on are signed (``lib.data_signature``) with a key only dbabrain.dev hands out - with
-each registration certificate, so a copy of dbabrain that never registers holds none, and what it writes does not
-verify on a registered node.
+The rule: *every registered node gets its data key*, wrapped with ``age`` (2.4): the catalog facts a restore acts
+on are signed (``lib.data_signature``) with a key only dbabrain.dev hands out - with each registration
+certificate, so a copy of dbabrain that never registers holds none, and what it writes does not verify on a
+registered node.
 
 * **The identity** (``mcp_node_data_identity``): an age X25519 key pair, made once - by :func:`recipient`, which
   ``mcp register`` asks before it registers - and shared by the master and the worker through the store; kept across a
@@ -15,9 +15,9 @@ verify on a registered node.
   key must be the one its dkid names; any failure refuses the whole registration (nothing stored). The key itself is
   never written: it is opened from its certificate into a process's memory (:class:`DataKeys`). Never deleted.
 * **The build record** (``mcp_node_builds``): dbabrain.dev's answer about the build this process runs, as received
-  at a status ask - a row when it changes. Recorded only (the operator: *record the build only*). ``stated`` until the
-  operator's master has compared it with the published release; its ``state`` column holds a verdict only, so a
-  stated build is kept there as no verdict, with its why, and the answer whole in ``answer_json``.
+  at a status ask - a row when it changes. Recorded only (*record the build only*). ``stated`` until the operator's
+  master has compared it with the published release; its ``state`` column holds a verdict only, so a stated build is
+  kept there as no verdict, with its why, and the answer whole in ``answer_json``.
 """
 
 from __future__ import annotations
@@ -285,7 +285,7 @@ def last_build_answer(store: Any, digest: str) -> dict[str, Any] | None:
 
 
 def build_report(store: Any, *, key: str | None = None, public_keys: Mapping[str, str] | None = None) -> dict[str, Any]:
-    """What ``db.cli node-status`` says of the build (2.4.0.1): the build this process measures, the one the
+    """What ``db.cli node-status`` says of the build: the build this process measures, the one the
     certificate held states, and what dbabrain.dev recorded of the measured one - each part, or why it is not known.
     A report: it reads, and refuses nothing."""
     from dbabrain.db import node_certificate
@@ -303,7 +303,7 @@ def build_report(store: Any, *, key: str | None = None, public_keys: Mapping[str
         if certificate:
             out["certificate"] = nr.signed_payload(certificate, public_keys=public_keys).get("build")
             if out["certificate"] is None:
-                out["certificate_why"] = "the certificate states no build (issued before 2.4.0.1)"
+                out["certificate_why"] = "the certificate states no build (issued before 2.4.0)"
         else:
             out["certificate"], out["certificate_why"] = None, "this node holds no registration certificate"
     except (errors.DbaBrainError, ValueError) as exc:

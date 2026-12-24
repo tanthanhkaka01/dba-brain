@@ -1,5 +1,5 @@
 -- SQL Server on Linux sees the machine through SQLPAL, and two of its readings are of SQLPAL,
--- not of the host (0.31.0 sheet 1.190, 1.191; measured on two Linux instances on 2026-10-23):
+-- not of the host (0.31.0; measured on two Linux instances):
 --   * the scheduler monitor's SystemIdle read 0 on 4,047 of 4,047 samples on a host /proc/stat
 --     read 83 % idle, so 100 - SystemIdle printed a saturated CPU that was not there;
 --   * dm_os_process_memory.physical_memory_in_use_kb read 4.1 GB on both instances while Total
@@ -9,19 +9,19 @@
 -- committed_kb and grade the low-memory flags only, and every row says which basis it used.
 -- @@VERSION rather than dm_os_host_info: this file runs from 2012, the view exists from 2017.
 --
--- CPU is graded on the scheduler monitor's own history, not on its newest minute (2.1.0, the
--- 2026-12-11 SQL Server audit, gap 1): RING_BUFFER_SCHEDULER_MONITOR keeps one record a minute,
--- 256 of them, and this reads the last @cpu_window_minutes of them in this one collection. The row
--- is graded on their AVERAGE - Azure's recommended alert is an average above 90 % over 10 minutes,
--- Redgate's above 90 % for 600 s, Microsoft's word is "consistently" - so a one-minute burst at
--- collection time no longer pages, and saturated minutes between two collections are no longer
--- unseen. The newest minute, the lowest and the highest of the window are in the message.
+-- CPU is graded on the scheduler monitor's own history, not on its newest minute (2.1.0):
+-- RING_BUFFER_SCHEDULER_MONITOR keeps one record a minute, 256 of them, and this reads the last
+-- @cpu_window_minutes of them in this one collection. The row is graded on their AVERAGE - Azure's
+-- recommended alert is an average above 90 % over 10 minutes, Redgate's above 90 % for 600 s,
+-- Microsoft's word is "consistently" - so a one-minute burst at collection time no longer pages,
+-- and saturated minutes between two collections are no longer unseen. The newest minute, the
+-- lowest and the highest of the window are in the message.
 --
 -- sql_memory: SQL Server takes memory up to max server memory by design and gives it back only under
--- pressure, and Microsoft's own starting point for that maximum is about 75 % of the RAM (audit (d) 1:
--- the old WARNING at 75 % fired on a server set as Microsoft recommends, and on one SQL_MEMORY_CONFIG
--- passes). A share at or above @sql_memory_logging_pct is LOGGING - recorded, not a warning. Pressure
--- is what pages: the low-memory flags here (CRITICAL), MEMORY_GRANTS_PENDING, MEMORY_PRESSURE_HISTORY.
+-- pressure, and Microsoft's own starting point for that maximum is about 75 % of the RAM (the old
+-- WARNING at 75 % fired on a server set as Microsoft recommends, and on one SQL_MEMORY_CONFIG passes).
+-- A share at or above @sql_memory_logging_pct is LOGGING - recorded, not a warning. Pressure is what
+-- pages: the low-memory flags here (CRITICAL), MEMORY_GRANTS_PENDING, MEMORY_PRESSURE_HISTORY.
 DECLARE @cpu_window_minutes int = 10;
 DECLARE @cpu_warning_pct int = 90;
 DECLARE @cpu_critical_pct int = 95;

@@ -45,9 +45,8 @@ def run_metadata_command(command: str, request: dict[str, Any]) -> dict[str, Any
     expect, and they expect it of every phase alike.
 
     The subprocess itself is ``transport.common_cli.run_allowing_failure``. This module carried its own copy of that
-    twenty lines until 2026-08-15 — the second copy in the tree of "spawn the `common` CLI and
-    read JSON back" — and the two had already grown different answers for a command that printed
-    nothing.
+    twenty lines — the second copy in the tree of "spawn the `common` CLI and read JSON back" — and the two had
+    already grown different answers for a command that printed nothing.
 
     **These commands answer in the response envelope**, so the gate report is one level down in
     ``data``. Unwrapped here rather than at each reader: `status`, `blockers` and

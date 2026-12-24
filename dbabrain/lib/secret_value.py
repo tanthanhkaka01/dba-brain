@@ -11,12 +11,11 @@ guard could only see that by naming this module. The store is read by
 :func:`dbabrain.lib.data_sources.resolve_secret_value`, the same rule with the node's store behind it,
 for the apps; ``common`` is handed its secrets.
 
-**No environment lookup** (owner decision G3.5, 2026-10-01). A request named an environment variable
-to read its password from (``password_env``), and a ref missing from the secrets was looked up in the
-environment under its own name: the node's environment answered for whatever a request asked, which
-is how ``password_env: DBABRAIN_SECRET_KEY`` sent the passphrase to a host the caller chose (F12.2).
-``password_env`` is read as everywhere else in the tool - the old spelling of ``password_ref``, a
-key in the secret store.
+**No environment lookup**. A request named an environment variable to read its password from
+(``password_env``), and a ref missing from the secrets was looked up in the environment under its own
+name: the node's environment answered for whatever a request asked, which is how ``password_env:
+DBABRAIN_SECRET_KEY`` sent the passphrase to a host the caller chose. ``password_env`` is read as
+everywhere else in the tool - the old spelling of ``password_ref``, a key in the secret store.
 """
 
 from __future__ import annotations
@@ -31,13 +30,14 @@ class SecretValueError(errors.NotConfigured):
 
 #: Variables a request may never name as "the password": the node's own keys. A request
 #: `{"host": "evil.example", "password_env": "DBABRAIN_SECRET_KEY"}` sent the passphrase to every
-#: credential to a server the caller chose, as an SSH password (review 0.25.0, F12.2).
+#: credential to a server the caller chose, as an SSH password.
 _NODE_SECRETS = frozenset({"DBABRAIN_SECRET_KEY", "DBABRAIN_KEY_BASE64", "TELEGRAM_BOT_TOKEN"})
 
 
-def _readable_env(name: str) -> bool:
+def is_node_key(name: str) -> bool:
+    """Whether ``name`` is one of this node's own keys - never a password, whoever names it."""
     upper = name.upper()
-    return not (upper in _NODE_SECRETS or upper.endswith("BOT_TOKEN"))
+    return upper in _NODE_SECRETS or upper.endswith("BOT_TOKEN")
 
 
 def resolve_secret_value(
@@ -66,7 +66,7 @@ def resolve_secret_value(
     ref = ref or old_spelling
     if not ref:
         return ""
-    if not _readable_env(ref):
+    if is_node_key(ref):
         raise SecretValueError(
             f"{ref!r} is one of this node's own keys - it is never a password.")
     if secrets and str(secrets.get(ref) or "").strip():

@@ -3,7 +3,7 @@
 The shared-objects reference named one concept several ways across its entries - a record switched
 off was ``active`` on eight of them and ``enabled`` on the inventory, a sort position was ``app_ord``,
 ``ord`` and ``menu_order`` - and a reader had to know which file it was in to know what to ask for.
-``audits/TEST_VERSION_BEFORE_RELEASE_DETAIL_0_22_0.md`` section 1.4 set one standard per concept and
+0.22.0 set one standard per concept and
 three stages to reach it:
 
 * **A** - the reference declares the standard name, and the old one as a legacy spelling that
@@ -14,8 +14,8 @@ three stages to reach it:
 
 C was planned to wait until every node ran a build with B, because a parser drops a name it does not
 know without a word: ``active: false`` reaching a node that reads only ``enabled`` switches the
-instance ON there. The operator took C on the master first (2026-09-23): a worker still on 0.21.0
-keeps its own ``data/`` and is not deployed to until it runs 0.22.0.
+instance ON there. C was taken on the master first: a worker still on 0.21.0 keeps its own ``data/``
+and is not deployed to until it runs 0.22.0.
 
 The renames are listed once, here. The reference's ``legacy_fields`` are held to this table by the
 suite, so the two cannot disagree about what a name means.
@@ -27,7 +27,7 @@ import json
 from typing import Any
 
 #: object -> {legacy name: standard name}. Only renames every reader was checked for belong here;
-#: the ones 0.22.0 section 1.0 considered and did not make are listed there with the reason.
+#: the ones 0.22.0 considered and did not make are listed there with the reason.
 RENAMES: dict[str, dict[str, str]] = {
     "db_instance": {
         "enabled": "active",

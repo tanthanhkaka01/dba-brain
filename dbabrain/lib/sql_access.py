@@ -60,9 +60,8 @@ KNOWN_DB_TYPES = ("sqlserver", "mysql", "postgresql", "oracle")
 #: It exists as a constant, next to the wider set, because the two were related only by a literal.
 #: On 2026-09-21 ``sql-command-add`` accepted ``db_type: "postgresql"``, ``check-references`` passed
 #: it, and the scheduler carried it for nine hours before the first run errored with
-#: ``Unsupported db_type: postgresql`` at 16:00:00Z — on a soak node, where a wasted run costs
-#: clock. The registrar now refuses at registration; the dispatch reads the same tuple, so widening
-#: it is one edit and cannot half-apply.
+#: ``Unsupported db_type: postgresql`` at 16:00:00Z. The registrar now refuses at registration; the
+#: dispatch reads the same tuple, so widening it is one edit and cannot half-apply.
 #:
 #: PostgreSQL joined on 2026-09-25: its tasks run through ``run-sql`` like the others, which now
 #: runs a PostgreSQL script one statement at a time (``lib.sql_text.split_postgresql_statements``).

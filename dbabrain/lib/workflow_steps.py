@@ -8,8 +8,8 @@ shape of a keyboard object.
 
 **Why this module exists at all.** The alternative was `if message.text == "back"` inside each
 command's handler, which is how a workflow ends up with fourteen slightly different ideas of what
-Back does. The operator asked for the opposite and was right to: Back is a state transition, and
-the state it moves through is the same for every command.
+Back does. Here it is the opposite: Back is a state transition, and the state it moves through is
+the same for every command.
 
 **Back walks the ask history, never ``position - 1``.** With branching, some positions are never
 asked — answer ``worker`` to ``deploy_target`` and the three SSH questions do not happen — so
@@ -134,6 +134,28 @@ def option_list(step: dict[str, Any]) -> list[dict[str, str]]:
 def is_secret(step: dict[str, Any]) -> bool:
     """Must this answer stay out of the chat transcript and out of any echo?"""
     return bool(step.get("secret")) or str(step.get("input_type") or "") == _SECRET_INPUT_TYPE
+
+
+#: What is kept of a secret answer once nothing asks for it any more.
+SECRET_MASK = "***"
+
+
+def secret_positions(steps: list[dict[str, Any]]) -> list[int]:
+    """The positions of the steps whose answer is a secret, as a run's state states them (``secret_positions``)."""
+    return sorted({int(step.get("position", 1)) for step in steps if is_secret(step)})
+
+
+def without_secrets(state_data: dict[str, Any], mask: str = SECRET_MASK) -> dict[str, Any]:
+    """A run's state with each secret answer replaced by ``mask``; a step skipped or not answered stays as it is.
+
+    The state says itself which positions are secret, so whoever closes it needs no command file to know."""
+    args = state_data.get("args")
+    positions = {int(position) for position in state_data.get("secret_positions") or []}
+    if not positions or not isinstance(args, list):
+        return state_data
+    kept = [mask if index in positions and str(value or "").strip() not in ("", DEFAULT_SKIP_VALUE) else value
+            for index, value in enumerate(args, start=1)]
+    return {**state_data, "args": kept}
 
 
 def is_skippable(step: dict[str, Any]) -> bool:

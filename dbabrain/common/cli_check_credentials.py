@@ -82,11 +82,11 @@ def run(argv: list[str], *, read_request: Any = None) -> int:
         return response.emit(response.fail("check-credentials", str(exc)))
     checked, problems = audit["checked"], audit["problems"]
 
-    # The answer, in the one response shape (2026-08-16). This command used to put its *finding*
-    # in the exit code and its detail on **stderr** — the precise split `lib/response.py`'s own
-    # docstring forbids, and it made this one of two commands in the tree a program could not
-    # consume at all. `success` is now "the check ran"; whether anything is wrong is
-    # `data.problems`, which is a fact about the estate rather than about this process.
+    # The answer, in the one response shape. This command used to put its *finding* in the exit
+    # code and its detail on **stderr** — the precise split `lib/response.py`'s own docstring
+    # forbids, and it made this one of two commands in the tree a program could not consume at
+    # all. `success` is now "the check ran"; whether anything is wrong is `data.problems`, which
+    # is a fact about the estate rather than about this process.
     summary = f"checked {checked} target(s); {len(problems)} without a resolvable credential"
     if str((request or {}).get("format") or "json").strip().lower() == "txt":
         for problem in problems:

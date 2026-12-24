@@ -1,10 +1,10 @@
-"""An MCP call signed by the caller's own key, in the shape of a NEAR signed intent (2.7.0.31, item 1.598).
+"""An MCP call signed by the caller's own key, in the shape of a NEAR signed intent.
 
-The operator, 2026-12-14 (translated): *when a key is issued a private + public pair is made; the node keeps the public
-key, the AI's side keeps the private one; a call gets an increasing nonce and is signed; Cloudflare never knows the key;
-the node checks the request against the public key and refuses it otherwise, like a blockchain.* And 2026-12-22: *only
-the tools that modify*. The frame's pass (``lib.frame_pass``) proves dbabrain.dev sent a call; it is signed with
-dbabrain.dev's key, so whoever takes dbabrain.dev can make one. This signature proves the **person's machine** sent it.
+The rule: *when a key is issued a private + public pair is made; the node keeps the public key, the AI's side keeps the
+private one; a call gets an increasing nonce and is signed; Cloudflare never knows the key; the node checks the request
+against the public key and refuses it otherwise, like a blockchain.* And 2026-12-22: *only the tools that modify*. The
+frame's pass (``lib.frame_pass``) proves dbabrain.dev sent a call; it is signed with dbabrain.dev's key, so whoever
+takes dbabrain.dev can make one. This signature proves the **person's machine** sent it.
 
 What travels is NEAR Intents' ``raw_ed25519`` object, under :data:`META_KEY` of the ``tools/call`` request's ``_meta``::
 

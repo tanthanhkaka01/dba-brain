@@ -1,11 +1,10 @@
-"""What an MCP tool is listed with: the JSON schema of the pydantic model that holds its call (2.7.0.38) - pure.
+"""What an MCP tool is listed with: the JSON schema of the pydantic model that holds its call - pure.
 
 Two builders said what a tool takes. One wrote the ``inputSchema`` from the reference's entries, one level deep; the
-other rendered the same entries as the models a call is held to (``lib.models``, 2.7.0.27). Three times the operator
-asked whether every tool was clear and exported from its model, and three times the first builder was corrected: a
-nested object still reached an agent as ``{"type": "object"}``, while the model beside it knew - or did not know
-either, and let any key through. Now there is one: a tool's request is a model made of its operations' own models
-(:func:`request_model`), and what a client is sent is that model's ``model_json_schema()``.
+other rendered the same entries as the models a call is held to (``lib.models``). Three times the first builder was
+corrected: a nested object still reached an agent as ``{"type": "object"}``, while the model beside it knew - or did
+not know either, and let any key through. Now there is one: a tool's request is a model made of its operations' own
+models (:func:`request_model`), and what a client is sent is that model's ``model_json_schema()``.
 
 Its shape is the one clients take today: one object at the root, the choosing field first, each other field once. A
 field two operations read differently is any of its forms. What only one operation requires is said on the field; the
@@ -126,8 +125,8 @@ def _bounds(metadata: tuple[Any, ...]) -> list[Any]:
 
 def _said(uses: list[tuple[str, FieldInfo]], values: tuple[str, ...], needed_by: list[str]) -> str:
     """A field's purpose where several operations take it. One meaning: said once, led by its operations when not all
-    take the field. Several: each on its own line, led by the operations it is for (2.7.0.23). What one operation
-    alone requires is said on the field itself, where an agent filling it looks (ORD 526): ``required`` is one list
+    take the field. Several: each on its own line, led by the operations it is for. What one operation
+    alone requires is said on the field itself, where an agent filling it looks: ``required`` is one list
     for the whole request."""
     meanings: dict[str, list[str]] = {}
     for value, field in uses:

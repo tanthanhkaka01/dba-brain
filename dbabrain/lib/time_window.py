@@ -340,11 +340,11 @@ def window_of(record: Any, *, context: str = "time_window") -> TimeWindow | None
 
 def longest_gap_seconds(windows: list[TimeWindow | None]) -> int | None:
     """The longest stretch these schedules together allow between two runs - a database's RPO as its backup jobs
-    are configured (2.1, 1.568; the operator, 2026-12-11: *RPO is the log backup's config, 900s for one database*). Each job
-    is run as the scheduler runs it - due once ``repeat_interval`` has passed since its last start, and then at the
-    first moment its window is open - over three weeks of a calendar (a weekly full, a diff on the other six days, a
-    dump every 331,200s in a 02-04 window), the runs of all of them merged, the longest gap of the last two weeks
-    taken. ``None`` when none has an interval (manual only)."""
+    are configured (2.1: *RPO is the log backup's config, 900s for one database*). Each job is run as the scheduler
+    runs it - due once ``repeat_interval`` has passed since its last start, and then at the first moment its window
+    is open - over three weeks of a calendar (a weekly full, a diff on the other six days, a dump every 331,200s in a
+    02-04 window), the runs of all of them merged, the longest gap of the last two weeks taken. ``None`` when none
+    has an interval (manual only)."""
     scheduled = [w for w in windows if w is not None and w.repeat_interval and w.repeat_interval > 0]
     if not scheduled:
         return None
@@ -561,7 +561,7 @@ class DueVerdict:
     computations — the rule in :func:`job_due` and a message built beside each caller — and they
     disagreed: the daemon printed ``last_run + timeout`` as the next attempt for a ``running`` row
     while the rule was still reading the interval, which is the disagreement that let a second
-    restore start 47 minutes into the first (2026-09-14).
+    restore start 47 minutes into the first.
     """
 
     due: bool
@@ -641,7 +641,7 @@ def explain_due(
     # unreachable for every repeating command whose run outlives its own repeat interval: the
     # interval elapses while the job is still working, `repeat_due` returns True, and a second copy
     # starts. In-process the daemon catches that with `running_commands`, so it only shows when a
-    # daemon starts while a job is in flight - measured 2026-09-14, where a restart began a second
+    # daemon starts while a job is in flight - measured, where a restart began a second
     # `backup_restore workflow` 47 minutes into a restore of the same database onto the same
     # target, having logged `startup.running_within_timeout` about that very row one second before.
     # The daemon's own not-due diagnostic already printed `last_run + timeout` as the next attempt
@@ -750,9 +750,8 @@ def due_from_row(
     ``this_node`` is the caller's node identity, given by a caller whose unit touches a database (a
     backup, a restore). A run of that unit still ``running`` on **another node** is then never due -
     not after its timeout either: the stale rule below would start a second copy of a backup whose
-    first is still writing on a machine this one cannot see (2.7.0.20, the operator's D3: *never start
-    the same entry twice*). It is due again when that node closes its row, or the operator says the
-    node is gone.
+    first is still writing on a machine this one cannot see (*never start the same entry twice*). It
+    is due again when that node closes its row, or the operator says the node is gone.
     """
     if local_now is not None:
         closed = time_window_closed_reason(time_window, local_now)

@@ -101,7 +101,7 @@ def load_registry(path: str | Path) -> dict:
 
 def save_registry(path: str | Path, data: dict) -> None:
     # Atomic: this truncated first, so a crash mid-write left an empty registry and every lab
-    # database it described forgotten (review 0.25.0, B9.2).
+    # database it described forgotten.
     atomic_write_text(Path(path), json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
 
@@ -167,6 +167,43 @@ def registered_engine(name: str, *, data_dir: str | Path | None) -> str:
     return ""
 
 
+def record_of(name: str, *, data_dir: str | Path) -> dict | None:
+    """The record of the lab ``name``, or None. A registry that does not read is an error, never "no such lab"."""
+    return next((entry for entry in load_registry(default_registry_path(data_dir))[REGISTRY_ROOT_KEY]
+                 if isinstance(entry, dict) and entry.get("id") == connection_id(name)), None)
+
+
+def refuse_what_is_not_the_labs(name: str, ref: str, *, host: str, data_dir: str | Path, held: bool, typed: bool,
+                                recreate: bool) -> None:
+    """For a lab asked for in a chat: a password this node holds is used, sent and replaced for the lab whose own it is.
+
+    ``create-db-docker`` writes the password under ``ref`` into the lab's ``.env`` on the host it is told, right for an
+    operator at a shell, who holds the store anyway. In a chat it is asked by anybody at the command's level: the name of
+    any stored login and a machine of their own, and that login was theirs; with *recreate*, any stored login was
+    replaced by what they typed, and any lab of the node could be taken down and built anew.
+
+    ``host`` is where the lab is built, ``held`` whether the store holds ``ref``, ``typed`` whether a password was given.
+    A new lab with a password typed for it is asked nothing. *Recreate* takes the folder of that name down with its data
+    volumes, so it is answered for a lab this node's own record says is there and for nothing else: a stack somebody
+    made by hand has a folder too, and so has a lab whose record is on another node."""
+    own = record_of(name, data_dir=data_dir)
+    here = own is not None and str(host or "").strip().lower() in {
+        str(own.get(field) or "").strip().lower() for field in ("host", "worker_host")} - {""}
+    if recreate and not here:
+        raise DockerDbRequestError(
+            f"{name} is a lab on another host - it is recreated where it runs, from a shell on the master." if own is not None
+            else f"this node has no record of a lab {name} on {host}, so nothing there is recreated from a chat. For a new "
+                 "lab answer no to recreate; what is there already is taken down from a shell on the master.")
+    if here and str(own.get("password_ref") or "") == ref:
+        return
+    if held:
+        raise DockerDbRequestError(f"{ref} is a password this node already holds, and not {name}'s own there: it is neither "
+                                   "sent nor replaced for a lab asked for in a chat. Name another ref, or run this on the "
+                                   "master.")
+    if not typed:
+        raise DockerDbRequestError(f"no password is stored under {ref}: type one for this lab.")
+
+
 # --------------------------------------------------------------------------- #
 # The password
 # --------------------------------------------------------------------------- #
@@ -184,7 +221,13 @@ def resolve_password_value(
     (ref == ``password_env``) if a key is available. Returns
     ``(value, source_label)``. With ``allow_missing`` a missing password yields
     ``(None, ...)`` (used by dry-run so nothing sensitive is required to preview).
+    One of the node's own keys is refused by its name: it stands in this process's environment, and a lab's
+    ``.env`` with it in would open the whole secret store.
     """
+    from dbabrain.lib.secret_value import is_node_key
+
+    if is_node_key(password_env):
+        raise DockerDbRequestError(f"{password_env} is one of this node's own keys - it is never a database's password.")
     env_value = os.environ.get(password_env, "").strip()
     if env_value:
         return env_value, f"env:{password_env}"
@@ -235,8 +278,7 @@ def assert_password_can_be_stored(ref: str, value: str, *, data_dir: str | Path,
     value already under this ref without ``overwrite``, or no passphrase to store with.
 
     Checked before building, stored only once the lab exists: a build that failed - a wrong image
-    tag - used to leave its password in the store under a ref no lab uses (the official test,
-    2026-09-24).
+    tag - used to leave its password in the store under a ref no lab uses (the official test).
     """
     from dbabrain.lib import data_sources
 

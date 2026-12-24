@@ -1,10 +1,10 @@
 """``host-updates`` - the operating system updates a host is waiting for: list them, install them, say what is left.
 
-On 2026-12-11 the operator asked to bring a SQL Server host up to date once its databases were stopped. Nothing in
-dbabrain did it: a session searched Windows Update over ``run-cmd-adhoc``, found the install refused over WinRM
-(the Windows Update Agent will not install from a network logon: ``E_ACCESSDENIED``), wrote an install script
-into a scheduled task running as SYSTEM, polled its log by hand, removed the task, and restarted the host with a
-hand-made request. Five scripts for one routine job; this is the command.
+A SQL Server host is brought up to date once its databases are stopped. Nothing in dbabrain did it: a session
+searched Windows Update over ``run-cmd-adhoc``, found the install refused over WinRM (the Windows Update Agent
+will not install from a network logon: ``E_ACCESSDENIED``), wrote an install script into a scheduled task running
+as SYSTEM, polled its log by hand, removed the task, and restarted the host with a hand-made request. Five scripts
+for one routine job; this is the command.
 
 ``operation: "list"`` (the default) reads only: the pending software updates, each with its size and whether it
 asks for a reboot. ``operation: "install"`` is gated like ``host-restart`` (``confirm``, ``reason``, the typed yes,

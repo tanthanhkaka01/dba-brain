@@ -26,9 +26,9 @@ restore_id="${RESTORE_ID:-oracle-restore}"
 oracle_sid="${ORACLE_SID:-FREE}"
 wallet_dir="${WALLET_DIR:-}"
 
-# Compact JSON, one object per line (2.2, 1.625; dbabrain.lib.script_receipt): a text quoted and escaped,
-# a whole number or null, true / false / null. Each phase is a {"restore_phase": ...} line, the end one
-# {"result": ...} line - RESULT= / PHASE= text until 1.625.
+# Compact JSON, one object per line (2.2; dbabrain.lib.script_receipt): a text quoted and escaped, a
+# whole number or null, true / false / null. Each phase is a {"restore_phase": ...} line, the end one
+# {"result": ...} line - RESULT= / PHASE= text until 2.2.
 json_text() {
     local s="$1"
     s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\t'/\\t}"; s="${s//$'\r'/}"; s="${s//$'\n'/\\n}"
@@ -213,11 +213,11 @@ phase restore-data "RMAN DUPLICATE into ${target_container}"
 #
 # ABORT, not IMMEDIATE. The next statement rebuilds this database from the backup set, so there is
 # nothing here worth closing cleanly - and IMMEDIATE is not bounded: it waits for the PDBs to close,
-# which on 2026-08-05 stopped at `alter pluggable database all close immediate` and never returned.
-# The `|| true` below does not help, because it handles a shutdown that FAILS, not one that HANGS:
-# the script simply sat there. Nothing else bounds it either - the entry's time_window.timeout marks
-# the job_runs row, it does not kill the shell - so the drill hung until an operator noticed, which
-# for a 02:00 schedule means the whole night. A restore target is the one instance where a graceful
+# which once stopped at `alter pluggable database all close immediate` and never returned. The `||
+# true` below does not help, because it handles a shutdown that FAILS, not one that HANGS: the
+# script simply sat there. Nothing else bounds it either - the entry's time_window.timeout marks the
+# job_runs row, it does not kill the shell - so the drill hung until an operator noticed, which for
+# a 02:00 schedule means the whole night. A restore target is the one instance where a graceful
 # shutdown buys nothing at all, so this trades it for a shutdown that always terminates.
 printf 'shutting the target instance down to NOMOUNT (abort - it is about to be overwritten)\n'
 sql_target "shutdown abort;" >/dev/null 2>&1 || true

@@ -116,14 +116,23 @@ def load_metric_definition_records(
     ``path`` wins over ``data_dir`` so a caller with an explicit file (tests, a one-off run
     against another checkout) still gets exactly that file.
     """
+    return load_metric_catalog(path, data_dir=data_dir)[0]
+
+
+def load_metric_catalog(
+    path: str | Path | None = None, *, data_dir: str | Path | None = None
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """``(records, collection)`` of ``metric_definitions.json`` in one read: :func:`load_metric_definition_records`
+    and the file's ``collection`` block (``{}`` where it states none), for a reader that needs both."""
     source = Path(path) if path else metric_definitions_path(data_dir)
     if not source.exists():
-        return []
+        return [], {}
     data = load_json_file(source)
     records = data.get("metrics")
     if not isinstance(records, list):
         raise errors.InvalidConfig(f"metric_definitions.json must contain a 'metrics' list: {source}")
-    return [item for item in records if isinstance(item, dict)]
+    collection = data.get("collection")
+    return [item for item in records if isinstance(item, dict)], collection if isinstance(collection, dict) else {}
 
 
 def telegram_groups_path(data_dir: str | Path | None = None) -> Path:
@@ -150,7 +159,7 @@ def load_telegram_groups(
     2026-08-15 the answer was a fourth copy of the parse living in ``common/cli.py``.
 
     Writes stay with the owner (``telegram/updates.py``): one reader, one writer, and they are
-    not the same rule. The writer reads ``raw`` (2.2, P4): a record a reader leaves out for breaking its model
+    not the same rule. The writer reads ``raw`` (2.2): a record a reader leaves out for breaking its model
     is still the file's, and a rewrite must keep it.
     """
     return _telegram_records(
@@ -209,8 +218,8 @@ def load_restore_entries(
     """``data/restore_config.json``'s restore entries (``backup_restore.restores``), as written.
 
     For a reader that must know which drills are configured - the backup & restore page lists a
-    tiered drill with no run in its window as OVERDUE instead of leaving it out (audit 2026-11-05,
-    C3). ``[]`` when there is no file: an install with no restores has no drill to be late.
+    tiered drill with no run in its window as OVERDUE instead of leaving it out. ``[]`` when
+    there is no file: an install with no restores has no drill to be late.
     """
     source = Path(path) if path else _resolve_data_dir(data_dir) / RESTORE_CONFIG_FILENAME
     if not source.exists():
@@ -263,8 +272,8 @@ def _policy_document(path: str | Path, *, root_key: str) -> dict[str, Any]:
     """The policy object under ``root_key``, or ``{}`` when there is no such file.
 
     A file that is not there is "no policy configured", and a report renders with that said. A file that **is**
-    there and cannot be used - not JSON, a required field missing, one nobody declared - raises, naming the field
-    (2.7.0.39): it was read as ``{}`` too, so a policy with one misspelt name said "no policy configured" over the
+    there and cannot be used - not JSON, a required field missing, one nobody declared - raises, naming the field:
+    it was read as ``{}`` too, so a policy with one misspelt name said "no policy configured" over the
     whole estate and every backup went ungraded. The unwrapping matters as much as the read — the file wraps
     its content in a single named key, and a caller handed the outer document sees every rule as
     absent, which looks exactly like a policy that requires nothing.
@@ -343,10 +352,10 @@ def find_database_credential(
         )
 
     # On SQL Server `service_name` is a label, not something a login belongs to - the rule the task
-    # target lookup follows since 0.23.0 (§1.1). Filtering credential groups on it hid a credential
-    # that was right there: three worker targets saying SALES-PROD against the server's SALES-DEV
-    # group failed "Credential not found" on 2026-09-24. Oracle connects by service, so there it
-    # still narrows.
+    # target lookup follows since 0.23.0. Filtering credential groups on it hid a credential that
+    # was right there: three worker targets saying SALES-PROD against the server's SALES-DEV group
+    # failed "Credential not found" on 2026-09-24. Oracle connects by service, so there it still
+    # narrows.
     service_narrows = bool(service_name) and str(db_type or "").strip().lower() not in ("sqlserver", "mssql")
     available: list[str] = []
     passed_over: list[str] = []
@@ -422,7 +431,7 @@ def resolve_secret_value(
     """:func:`dbabrain.lib.secret_value.resolve_secret_value` with this node's store behind it.
 
     The rule is ``lib.secret_value``'s - the explicit value, else the ref (``password_env`` being
-    its old spelling) in ``secrets``, never the environment (G3.5); the encrypted store is opened
+    its old spelling) in ``secrets``, never the environment; the encrypted store is opened
     only for a ref ``secrets`` does not hold, and only here, because
     this package is the one reader of ``data/`` (0.24.0: until then the rule itself opened it, so
     every ``common`` transport that asked it read the store one import away).
@@ -463,11 +472,11 @@ def load_remote_credentials(data_dir: str | Path | None = None) -> list[dict[str
 def load_db_instances(data_dir: str | Path | None = None) -> list[dict[str, Any]]:
     """Load the db instance records from ``db_instances.json``, each under both field spellings.
 
-    ``lib.field_names.with_both_names`` gives every renamed field (0.22.0 section 1.0: ``enabled``/
-    ``active``, ``env``/``environment``, ``ord``/``sort_order``, ``database``/``database_name``) both
-    names on the copy returned here, so every reader downstream finds the value whichever spelling
-    the file uses. This is a read path only: the writers read the file themselves and keep its own
-    spelling, so nothing here is written back.
+    ``lib.field_names.with_both_names`` gives every renamed field (0.22.0: ``enabled``/ ``active``,
+    ``env``/``environment``, ``ord``/``sort_order``, ``database``/``database_name``) both names on
+    the copy returned here, so every reader downstream finds the value whichever spelling the file
+    uses. This is a read path only: the writers read the file themselves and keep its own spelling,
+    so nothing here is written back.
     """
     path = db_instances_path(data_dir)
     if not path.exists():
@@ -571,9 +580,9 @@ def report_base_url(data_dir: str | Path | None = None) -> str:
     # `worker-status` connect to - and the webhost command already states the port and mount. Both
     # move when the estate moves, so a derived answer follows it and a literal does not.
     #
-    # This exists because the literal was wrong three times in one day (2026-09-10): a retired VM,
-    # then a PC, then the worker again. Every one of those was a value somebody had to remember to
-    # change, in a file nothing reminds you about.
+    # This exists because the literal was wrong three times in one day: a retired VM, then a PC,
+    # then the worker again. Every one of those was a value somebody had to remember to change, in
+    # a file nothing reminds you about.
     derived = derived_report_base_url(data_dir)
     # An empty answer stays empty: appending "/" to nothing would turn "not configured" into a
     # root-relative URL, which is a different claim and a wrong one.
@@ -744,7 +753,7 @@ def webhost_endpoints(data_dir: str | Path | None = None, *,
 
 
 def console_href(data_dir: str | Path | None = None) -> str:
-    """The console as a report page links to it - ``../<console mount>/`` - or ``""`` (2.1, 1.523).
+    """The console as a report page links to it - ``../<console mount>/`` - or ``""`` (2.1).
 
     Only when this node's own web host serves the pages (its ``webhost serve`` command, active): the console and
     the reports are two mounts on one listener, so the relative link resolves wherever the page is served. A node
@@ -785,7 +794,7 @@ def inventory_exclude_ip_prefixes(data_dir: str | Path | None = None) -> tuple[s
 
 
 def repository_capacity_settings(data_dir: str | Path | None = None) -> Any:
-    """``data/reports_config.json`` ``repository_capacity`` as written (2.1, 1.564) - the backup repositories'
+    """``data/reports_config.json`` ``repository_capacity`` as written (2.1) - the backup repositories'
     levels and forecast on the backup and restore pages; ``lib.repository_capacity.stated_settings`` holds it
     to its rules. ``None`` when the file or the object is not there: the pages then say it is not stated."""
     import json
@@ -798,14 +807,22 @@ def repository_capacity_settings(data_dir: str | Path | None = None) -> Any:
     return data.get("repository_capacity") if isinstance(data, dict) else None
 
 
+def dated_pages_retention_seconds(data_dir: str | Path | None = None) -> int | None:
+    """How long the dated files of the report folder are kept, from ``data/reports_config.json``
+    ``dated_pages_retention_seconds``. ``None``, nothing stated, is every one of them, for good. A file that cannot be read,
+    or a number its model refuses, is raised and never read as "nothing stated": this number decides what is deleted."""
+    path = Path(_resolve_data_dir(data_dir)) / "reports_config.json"
+    return load_json_file(path).get("dated_pages_retention_seconds") if path.exists() else None
+
+
 def restart_notice_hours(data_dir: str | Path | None = None) -> float:
     """How many hours back a restart is still news, from ``data/reports_config.json``
-    ``restart_notice_hours`` (1.557): the red block every report page leads with lists the hosts and
+    ``restart_notice_hours``: the red block every report page leads with lists the hosts and
     instances that restarted in it, and a restart message counts the server's restarts in it.
 
-    The operator, 2026-12-11: by a period, 24 hours or so - and in config json, never in code. Nothing
-    stated, or 0, is no block and a message about its own restarts only; a negative number is refused with the
-    file (2.2, P4: the reader holds it to its model).
+    By a period, 24 hours or so - and in config json, never in code. Nothing stated, or 0, is no block and a
+    message about its own restarts only; a negative number is refused with the file (2.2: the reader holds it
+    to its model).
     """
     import json
 
@@ -821,7 +838,7 @@ def restart_notice_hours(data_dir: str | Path | None = None) -> float:
 
 def restart_notice_quiet_environments(data_dir: str | Path | None = None) -> tuple[str, ...]:
     """``reports_config.json`` ``restart_notice_quiet_environments``: the ``environment`` values, lower case, of the servers
-    whose restarts are no red block when each was clean and asked for (2.7.0.53). None stated: every restart is one."""
+    whose restarts are no red block when each was clean and asked for. None stated: every restart is one."""
     path = Path(_resolve_data_dir(data_dir)) / "reports_config.json"
     if not path.exists():
         return ()
@@ -833,7 +850,7 @@ def backup_schedules(data_dir: str | Path | None = None) -> dict[str, list[dict[
     """``{server_id lowercased: [{"backup_id", "job", "databases": a lowercased set or None for all,
     "window": TimeWindow}, ...]}`` - every active job of every active backup entry in
     ``restore_config.json``, with the schedule it runs on: what the restore page reads a database's RPO from as it
-    is configured (2.1, 1.568; the operator, 2026-12-11: *RPO is the log backup's config, 900s for one database*)."""
+    is configured (2.1: *RPO is the log backup's config, 900s for one database*)."""
     from dbabrain.lib import time_window
 
     found: dict[str, list[dict[str, Any]]] = {}

@@ -22,10 +22,10 @@
 # rebuilt from the chain. The source is never connected to.
 #
 # Env: TARGET_CONTAINER (required), BACKUP_DIR (required, as seen inside the target),
-#      MSSQL_USER (required: the SQL login, no default - 1.518), MSSQL_PASSWORD (required, from env_secrets),
-#      BACKUP_ENCRYPTION_PASSWORD (from env_secrets; needed for encrypted backups),
-#      BACKUP_CERT_NAME (default dbabrain_backup_cert), RESTORE_ID,
-#      MSSQL_DATABASES (optional comma list; default = every database found in the backup set).
+#      MSSQL_USER (required: the SQL login, no default), MSSQL_PASSWORD (required, from env_secrets),
+#      BACKUP_ENCRYPTION_PASSWORD (from env_secrets; needed for encrypted backups), BACKUP_CERT_NAME (default
+#      dbabrain_backup_cert), RESTORE_ID, MSSQL_DATABASES (optional comma list; default = every database
+#      found in the backup set).
 # Exit: 0 on success. Prints its {"result": {"status": "ok"}} line only after every restored database answers a query.
 set -u
 
@@ -40,9 +40,9 @@ cert_name="${BACKUP_CERT_NAME:-dbabrain_backup_cert}"
 databases_csv="${MSSQL_DATABASES:-}"
 target_mode="${TARGET_MODE:-docker}"
 
-# Compact JSON, one object per line (2.2, 1.625; dbabrain.lib.script_receipt): a text quoted and escaped,
-# a whole number or null, true / false / null. Each phase is a {"restore_phase": ...} line, the end one
-# {"result": ...} line - RESULT= / PHASE= text until 1.625.
+# Compact JSON, one object per line (2.2; dbabrain.lib.script_receipt): a text quoted and escaped, a
+# whole number or null, true / false / null. Each phase is a {"restore_phase": ...} line, the end one
+# {"result": ...} line - RESULT= / PHASE= text until 2.2.
 json_text() {
     local s="$1"
     s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\t'/\\t}"; s="${s//$'\r'/}"; s="${s//$'\n'/\\n}"
@@ -125,7 +125,7 @@ done
 [ -n "$sqlcmd_bin" ] || die "no sqlcmd found in '${target_container}'."
 
 # The login's password is never an argument: sqlcmd reads SQLCMDPASSWORD, handed to the container
-# by name (`-e SQLCMDPASSWORD`). As `-P` it was in `ps` for every statement (review 0.25.0, F10.4).
+# by name (`-e SQLCMDPASSWORD`). As `-P` it was in `ps` for every statement.
 run_sql() {
     $DOCKER exec -i -e SQLCMDPASSWORD "$target_container" "$sqlcmd_bin" -C -b -S localhost \
         -U "$mssql_user" -Q "$1" </dev/null

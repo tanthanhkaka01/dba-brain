@@ -1,8 +1,8 @@
-"""A catalogued file's chain coordinates, read from its source (2.1.0, 1.570).
+"""A catalogued file's chain coordinates, read from its source (2.1.0).
 
-The operator, 2026-12-11: *store first_lsn, last_lsn, checkpoint_lsn, database_backup_lsn, differential_base_lsn
-when a backup file is catalogued, and compute the log chain by LSN instead of by date; for PostgreSQL and Oracle
-too*. What each column means per engine, and the rules a chain is read by: :mod:`dbabrain.lib.chain_coordinates`.
+first_lsn, last_lsn, checkpoint_lsn, database_backup_lsn and differential_base_lsn are stored when a backup file
+is catalogued, and the log chain is computed by LSN, not by date - for PostgreSQL and Oracle too. What each
+column means per engine, and the rules a chain is read by: :mod:`dbabrain.lib.chain_coordinates`.
 
 Where each comes from:
 
@@ -18,15 +18,15 @@ the instance - the way ``source_clock`` reads its offset: right after a backup r
 ``catalog-chain-coordinates`` (:func:`backfill`, a dry run unless asked to write). A source that no longer
 knows a file - msdb's history cleaned, a piece aged out of the controlfile - leaves it NULL: a row with no
 coordinates has no place in a chain, and a chain that needs it stops there and names it until
-``catalog-chain-coordinates`` fills it (2.5.0.1 - never read by the order the backups ended in). A coordinate once
-written is never rewritten.
+``catalog-chain-coordinates`` fills it (never read by the order the backups ended in). A coordinate once written
+is never rewritten.
 
-**A file's start and end come with them** (2.5.0.3). Two LOG runs on 100.250 cut by deploys (2026-12-17 03:47Z and
-15:35Z) left ten ``.trn`` files that ``catalog-backfill`` took in with no ``backup_started_at`` / ``backup_ended_at``,
-and every page placed them at the day they were catalogued. msdb knew: ``backup_start_date`` / ``backup_finish_date``
-in the instance's local time and ``time_zone``, that backup's own offset (``lib.chain_coordinates.msdb_moment_to_utc``).
-A file about to be catalogued from what was found on its server is asked first and written with them
-(:func:`given_before_recording`); a row written without them is given them by :func:`fill` as a recorded correction
+**A file's start and end come with them**. Two LOG runs cut by deploys once left ten ``.trn`` files that
+``catalog-backfill`` took in with no ``backup_started_at`` / ``backup_ended_at``, and every page placed them at the day
+they were catalogued. msdb knew: ``backup_start_date`` / ``backup_finish_date`` in the instance's local time and
+``time_zone``, that backup's own offset (``lib.chain_coordinates.msdb_moment_to_utc``). A file about to be catalogued
+from what was found on its server is asked first and written with them (:func:`given_before_recording`); a row written
+without them is given them by :func:`fill` as a recorded correction
 - the two moments are under the row's hash. Oracle's piece times carry no offset and are never turned into UTC.
 """
 
@@ -149,8 +149,8 @@ def read(engine: str, server_id: str, files: list[dict[str, Any]], *, data_dir: 
          ) -> tuple[dict[int, dict[str, str]], dict[int, dict[str, Any]], list[str]]:
     """``({file_id: coordinates}, {file_id: times}, notes)`` for catalog rows ``files`` (``file_id``, ``file_type``,
     ``file_name``, ``file_path``, ``size_bytes``) of one server. A file nothing is known of is left out; a note says
-    why a whole batch could not be read. ``times`` (2.5.0.3): ``lib.chain_coordinates.source_times``' answer for each
-    file the source knows, on an engine whose source records them in UTC."""
+    why a whole batch could not be read. ``times``: ``lib.chain_coordinates.source_times``' answer for each file the
+    source knows, on an engine whose source records them in UTC."""
     found, times, notes = _ask(engine, server_id, files, data_dir=data_dir, secrets=secrets, run=run,
                                connection=connection)
     return ({int(files[i]["file_id"]): values for i, values in found.items()},
@@ -174,9 +174,9 @@ def fill(catalog: Any, files: list[dict[str, Any]], *, engine: str, server_id: s
          corrected_by: str = "catalog-chain-coordinates") -> dict[str, Any]:
     """Read ``files``' coordinates and - ``apply`` - write each where the row has none. The answer counts them.
 
-    And their start and end (2.5.0.3): a row holding no ``backup_started_at`` / ``backup_ended_at`` is given the
-    source's, each as a recorded correction (``BackupCatalogStore.correct_backup_times``) - by ``corrected_by``,
-    the reason naming the record and its ``time_zone``. A moment the row holds is never changed (``times_kept``)."""
+    And their start and end: a row holding no ``backup_started_at`` / ``backup_ended_at`` is given the source's,
+    each as a recorded correction (``BackupCatalogStore.correct_backup_times``) - by ``corrected_by``, the reason
+    naming the record and its ``time_zone``. A moment the row holds is never changed (``times_kept``)."""
     from dbabrain.lib.version import __version__
 
     found, times, notes = read(engine, server_id, files, data_dir=data_dir, secrets=secrets, run=run,
@@ -237,8 +237,7 @@ def after_run(catalog: Any, *, backup_run_id: int, engine: str, server_id: str, 
               run: Callable[..., dict[str, Any]] | None = None) -> dict[str, Any]:
     """The coordinates of what one run wrote that its receipt did not give - asked of the source as soon as the
     run is catalogued, while it still knows them - and, where its source records them (SQL Server), a start or end
-    the receipt did not give (2.5.0.3), as a recorded correction. Never raises: the backup stands whatever this
-    answers."""
+    the receipt did not give, as a recorded correction. Never raises: the backup stands whatever this answers."""
     try:
         files = catalog.files_without_coordinates(backup_run_id=int(backup_run_id),
                                                   missing_times=str(engine or "").strip().lower() in coords.TIMED)
@@ -247,14 +246,14 @@ def after_run(catalog: Any, *, backup_run_id: int, engine: str, server_id: str, 
         return fill(catalog, files, engine=engine, server_id=server_id, apply=True, data_dir=data_dir,
                     secrets=secrets, run=run, corrected_by="backup")
     except Exception as exc:  # noqa: BLE001 - said on the run's summary, the backup stands
-        # One shape (2.2, 1.629): the counts of a fill that wrote nothing, and why - not a lone `error`.
+        # One shape (2.2): the counts of a fill that wrote nothing, and why - not a lone `error`.
         return {**nothing_filled(), "error": " ".join(f"{type(exc).__name__}: {exc}".split())[:300]}
 
 
 def redo_threads_after_run(catalog: Any, *, backup_run_id: int, engine: str, server_id: str, data_dir: Any = None,
                            secrets: dict[str, str] | None = None, run: Callable[..., dict[str, Any]] | None = None,
                            connection: dict[str, Any] | None = None) -> dict[str, Any] | None:
-    """Each redo thread's state as an Oracle source states it right after a backup run (2.6.0.4), kept on the run
+    """Each redo thread's state as an Oracle source states it right after a backup run, kept on the run
     (``BackupCatalogStore.record_redo_threads``, the declared ``output_redo_threads_record``) - ``None`` for another
     engine. Asked through ``run-sql``, read only, with the login the inventory names, as the coordinates are. A
     thread CLOSED then holds back no moment of a chain up to it (``lib.chain_coordinates.closed_until``): with one
@@ -289,9 +288,9 @@ def redo_threads_after_run(catalog: Any, *, backup_run_id: int, engine: str, ser
 def given_before_recording(rows: list[dict[str, Any]], *, engine: str, server_id: str, data_dir: Any = None,
                            secrets: dict[str, str] | None = None, run: Callable[..., dict[str, Any]] | None = None,
                            connection: dict[str, Any] | None = None) -> tuple[list[dict[str, bool]], dict[str, Any]]:
-    """Files about to be catalogued - ``catalog-backfill``'s, a dead run's adopted by the next run (2.5.0.3) - asked
-    of their source for their coordinates and their start and end BEFORE they are recorded, so each row is written,
-    and hashed, with them: no correction is needed for what was known when it was written. Puts on each row what it
+    """Files about to be catalogued - ``catalog-backfill``'s, a dead run's adopted by the next run - asked of their
+    source for their coordinates and their start and end BEFORE they are recorded, so each row is written, and
+    hashed, with them: no correction is needed for what was known when it was written. Puts on each row what it
     lacks; a file the source does not know, or gives no exact UTC for, keeps NULL and the notes say why.
 
     ``(given, summary)``: ``given[i]`` ``{"coordinates", "times"}`` - what row ``i`` took from the source;
@@ -335,12 +334,12 @@ def backfill(*, catalog: Any, job: Any, apply: bool, data_dir: Any = None, secre
              limit: int | None = None, run: Callable[..., dict[str, Any]] | None = None,
              connection: dict[str, Any] | None = None) -> dict[str, Any]:
     """``catalog-chain-coordinates``: an entry's catalogued fulls, diffs and logs that have no coordinate yet -
-    and, where the source records them (SQL Server), no start or end (2.5.0.3) - read from its source and -
-    ``apply`` - written, each moment as a recorded correction. A dry run answers what would be written.
+    and, where the source records them (SQL Server), no start or end - read from its source and - ``apply`` -
+    written, each moment as a recorded correction. A dry run answers what would be written.
 
     All of them, 200 paths a question to the source; ``limit`` is the caller's own cap, and ``left`` the files it left
-    out. Until 2.5.0.14 the first 5000 were read and no more: an entry whose oldest 5000 its source had forgotten
-    would have read the same ones at every run."""
+    out. Until 2.5 the first 5000 were read and no more: an entry whose oldest 5000 its source had forgotten would
+    have read the same ones at every run."""
     engine = str(job.db_type or "").strip().lower()
     lacking = catalog.files_without_coordinates(backup_id=job.backup_id, missing_times=engine in coords.TIMED)
     files = lacking if limit is None else lacking[:int(limit)]

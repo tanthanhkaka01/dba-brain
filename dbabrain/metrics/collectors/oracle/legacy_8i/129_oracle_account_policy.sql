@@ -38,7 +38,7 @@ FROM (
     GROUP BY p.profile
 ) x,
 -- The open accounts per profile in their own grouped view: 8i refuses a correlated scalar subquery
--- inside a GROUP BY (ORA-00979, the first run on 1.235 / 1.236, 2026-12-11).
+-- inside a GROUP BY (ORA-00979, seen on the first run).
 (SELECT profile, COUNT(*) AS open_accounts FROM dba_users WHERE account_status = 'OPEN' GROUP BY profile) u
 WHERE u.profile = x.profile
 UNION ALL

@@ -1,7 +1,6 @@
 """The runtime store: ``DbaBrainStore``, composed of its table families.
 
-Until 2026-10-03 this was one 3,400-line module. The 0.26.0 refactor (Q11,
-``audits/20261002_audit_typed_requests_and_errors.md`` section 5) split it by table family -
+Until 2026-10-03 this was one 3,400-line module. 0.26.0 split it by table family -
 ``store_job_runs``, ``store_telegram``, ``store_reports``, ``store_sql_runs`` (one mixin each) - with
 what they share in ``store_base`` and the schema and migrations in ``store_schema``. ``DbaBrainStore``
 keeps its name, its constructor, ``initialize`` and ``connect`` here, and every name the module
@@ -180,19 +179,19 @@ class DbaBrainStore(JobRunsMixin, TelegramMixin, ReportsMixin, SqlRunsMixin, Sch
                     ON telegram_command_messages (command_id);
                 """
             )
-            # Schema 8 (2.3.0.1): the MCP users and every MCP request; 9 (2.3): the node's registration. New tables
+            # Schema 8: the MCP users and every MCP request; 9 (2.3): the node's registration. New tables
             # only, so an existing store gets them from the same IF NOT EXISTS script the next time its version is
             # read as older.
             conn.executescript(mcp_schema_sql(self.target.store.backend))
             # 10 (2.3): dbabrain.dev's request id of a relayed call - a column added, never a table rebuilt.
             add_relay_request_columns(conn)
             add_invite_columns(conn)
-            # 12 (2.6.0.3): the store's own list CHECKs by a name of ours, held as the catalog's - never dropped here.
+            # 12: the store's own list CHECKs by a name of ours, held as the catalog's - never dropped here.
             if not self.target.is_sqlite:
                 from dbabrain.db.backup_catalog import hold_store_checks
 
                 hold_store_checks(conn)
-            # The same marker rule as every owner (G-09): the date moves with the version, never lowered.
+            # The same marker rule as every owner: the date moves with the version, never lowered.
             backend_mod.record_schema_version(conn, SCHEMA_ROW, SCHEMA_VERSION)
             # Rows copied in with their ids (the rebuilds before 2.3, a migration tool) do not advance a
             # PostgreSQL identity sequence. Re-base them before anything inserts.
@@ -202,7 +201,7 @@ class DbaBrainStore(JobRunsMixin, TelegramMixin, ReportsMixin, SqlRunsMixin, Sch
                 from dbabrain.db.archive_keys import require_keyed_sqlite_archives
 
                 require_keyed_sqlite_archives(conn)
-            # 1.531: a key not had in its lock wait leaves the version where it was - the next process tries again.
+            # A key not had in its lock wait leaves the version where it was - the next process tries again.
             if self.target.is_sqlite or store_keys.hold_foreign_keys(conn, store_keys.MAIN_TABLES):
                 backend_mod.record_schema_version(conn, SCHEMA_OWNER, SCHEMA_VERSION)
         backend_mod.mark_schema_ready(SCHEMA_OWNER, self.target)

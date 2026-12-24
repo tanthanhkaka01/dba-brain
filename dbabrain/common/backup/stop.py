@@ -1,11 +1,11 @@
-"""Stop one running backup on its host - ``common.cli backup-stop`` (0.34.0, 1.238).
+"""Stop one running backup on its host - ``common.cli backup-stop`` (0.34.0).
 
-Why a command: on a production SQL Server (2026-10-29) a manual FULL was "stopped" by killing its engine
-session. The script driving it went through its database list, reconnected a second later and
-backed up the next database - 548 GB from and onto the drive holding the data file - for another
-hour, slowing the application's bulk inserts. It was finally stopped by ending the WinRM host of the
-run and its sqlcmd, by pid and parent, then checking that no BACKUP session was left. This is that,
-in the right order, as one call:
+Why a command: on a production SQL Server a manual FULL was "stopped" by killing its engine session. The
+script driving it went through its database list, reconnected a second later and backed up the next
+database - 548 GB from and onto the drive holding the data file - for another hour, slowing the
+application's bulk inserts. It was finally stopped by ending the WinRM host of the run and its sqlcmd,
+by pid and parent, then checking that no BACKUP session was left. This is that, in the right order, as
+one call:
 
 1. **the run's process tree on the host**, under the pid its script wrote to
    ``<temp>/dbabrain_runs/<run_tag>.pid`` - nothing is left to start the next database;
@@ -42,7 +42,7 @@ class BackupStopError(errors.InvalidConfig):
 
 def parse_stop_lines(text: str) -> dict[str, Any]:
     """The script's ``{"stop_step": ...}`` lines (``output_receipt_stop_step``) as one answer. They were
-    ``STOP<TAB>key=value`` text split back here until 2.2 (1.624); each is now a declared JSON line, checked
+    ``STOP<TAB>key=value`` text split back here until 2.2; each is now a declared JSON line, checked
     by ``lib.script_receipt`` - a line that breaks it is a ``problem`` and the stop is not ``stopped``."""
     found = script_receipt.read(text, where="backup stop")
     answer: dict[str, Any] = {"pid": None, "pid_file": "found", "process_alive": False, "killed": [],
@@ -79,8 +79,8 @@ def stop_backup(request: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(raw_env, dict):
         raise BackupStopError("env must be an object of resolved values.")
     if "timeout" in request:
-        raise BackupStopError("timeout is timeout_seconds since 2.1 (1.518): one spelling.")
-    # The request states it (1.518 phase 4) - the backup entry's stop_timeout_seconds; 120 was this code's.
+        raise BackupStopError("timeout is timeout_seconds since 2.1: one spelling.")
+    # The request states it - the backup entry's stop_timeout_seconds; 120 was this code's.
     timeout_seconds = request.get("timeout_seconds")
     if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, int) or not 10 <= timeout_seconds <= 3600:
         raise BackupStopError("timeout_seconds is required: how long the stop may take, a whole number of seconds "
@@ -94,7 +94,7 @@ def stop_backup(request: dict[str, Any]) -> dict[str, Any]:
     result = run_script(host, script, env=env, timeout=timeout_seconds)
     stdout = str(result.get("stdout") or "")
     answer = parse_stop_lines(stdout)
-    # The script's last {"result": ...} line, and every line its declared object (2.2, 1.624) - it was
+    # The script's last {"result": ...} line, and every line its declared object (2.2) - it was
     # "RESULT=ok" anywhere in stdout.
     finished = script_receipt.ended_ok(stdout, where="backup stop")
     stderr = str(result.get("stderr") or "")

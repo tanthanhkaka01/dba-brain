@@ -54,9 +54,9 @@ def execute_sql_support_command(*, command: Any, args: list[str]) -> dict[str, A
     database_name = str(config.get("database_name") or database.get("database_name")
                         or database.get("service_name") or "master")
 
-    # Through `common.cli run-sql`, not a connection opened here (2026-08-15). This app does not
-    # get its own opinion on driver choice, the ODBC->pymssql fallback or the timeouts, and since
-    # the boundary became the CLI it does not import the engine to borrow them either.
+    # Through `common.cli run-sql`, not a connection opened here. This app does not get its own
+    # opinion on driver choice, the ODBC->pymssql fallback or the timeouts, and since the
+    # boundary became the CLI it does not import the engine to borrow them either.
     #
     # **`commit` is not optional here and the default would be wrong.** These commands WRITE —
     # `/spbot_update_allow_re_inspect` sets a flag on a production row — while `run-sql` rolls back

@@ -1,10 +1,10 @@
-"""The catalog facts a restore, a prune or a release acts on, signed with the node's data key (2.4.0.1, layer 2).
+"""The catalog facts a restore, a prune or a release acts on, signed with the node's data key (layer 2).
 
-The operator, 2026-12-18: *this is only to stop others changing the code and using it without registering with
-dbabrain.dev*. Every registered node gets a data key from dbabrain.dev, wrapped to it in its certificate
-(``db.data_keys``); the catalog's writers sign each fact with it as they write it, and the readers refuse one that does
-not verify. Remove the gate's ``if`` from a copy of the code and a restore still refuses: the catalog carries no
-signature from a key only dbabrain.dev hands out.
+The rule: *this is only to stop others changing the code and using it without registering with dbabrain.dev*. Every
+registered node gets a data key from dbabrain.dev, wrapped to it in its certificate (``db.data_keys``); the catalog's
+writers sign each fact with it as they write it, and the readers refuse one that does not verify. Remove the gate's
+``if`` from a copy of the code and a restore still refuses: the catalog carries no signature from a key only
+dbabrain.dev hands out.
 
 What is signed - one ``lib.data_signature`` kind each, its fields read back from the store in the transaction that
 wrote them (as the row hash is), so the reader renders them as the writer did:
@@ -71,6 +71,9 @@ COLUMN_OF: dict[str, tuple[str, str]] = {
     "correction": ("catalog_corrections", "sig"),
     "restore_plan": ("restore_runs", "plan_sig"),
 }
+#: The signed fact that is no row: an instance's metadata bundle, whose signature travels inside it
+#: (``backup_restore.instance_bundle_store``).
+KEPT_BESIDE_THE_FACT = ("instance_bundle",)
 #: The signature columns the catalog adds (schema 26), each ``VARCHAR(200) NULL``.
 SIGNATURE_COLUMNS = tuple(COLUMN_OF.values())
 #: How long one process keeps the signer it opened before it reads the store again - a certificate renewed while a
@@ -94,7 +97,7 @@ def require_signed(open_catalog: Any) -> None:
     catalog = open_catalog()
     if catalog is not None and catalog.signing_run() is None:
         raise NotSignedYet(
-            "the backup catalog's rows written before it signed have not been signed on this node (2.4.0.1) - a "
+            "the backup catalog's rows written before it signed have not been signed on this node - a "
             "restore refuses a row that does not verify. Sign them once: backup_restore catalog-sign-existing "
             "'{\"by\": \"<admin>\", \"apply\": true}' (a dry run without apply says what it would sign and "
             "refuse). Nothing was run.")
@@ -146,7 +149,7 @@ class Signer:
 
 
 def no_key_sentence(why: str) -> str:
-    return (f"{why} - a backup or restore fact is signed with the node's data key (2.4.0.1), and this node has none to "
+    return (f"{why} - a backup or restore fact is signed with the node's data key, and this node has none to "
             "sign with. Register the node again (dbabrain mcp register) so dbabrain.dev issues its certificate with "
             "one. Nothing was written.")
 

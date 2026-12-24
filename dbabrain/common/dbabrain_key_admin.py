@@ -1,4 +1,4 @@
-"""``key-request`` / ``key-renew`` / ``key-status`` - this node's dbabrain key (1.0.0, plan K3).
+"""``key-request`` / ``key-renew`` / ``key-status`` - this node's dbabrain key (1.0.0).
 
 A key comes from dbabrain.dev through a device sign-in (the one way a key is asked for; since 2.3
 ``dbabrain mcp connect`` itself links only by the key it holds): a code and a link are printed, the person opens the link, signs in with their email and approves, and
@@ -15,9 +15,9 @@ The order is the point of this module:
    know) is refused with what to do, never stored to fail every gate later;
 3. **stored, read back, compared** - nothing is said done until the store gives it back.
 
-**dbabrain.dev's address** (2.3, the operator 2026-12-17: *a signed record, not a constant*): ``key-request`` has no
-address to start from, so its request states ``server`` (an https origin; refused when missing - there is no
-default), and the key it receives must name that very origin as its signed ``srv`` or nothing is stored.
+**dbabrain.dev's address** (2.3: *a signed record, not a constant*): ``key-request`` has no address to start from,
+so its request states ``server`` (an https origin; refused when missing - there is no default), and the key it
+receives must name that very origin as its signed ``srv`` or nothing is stored.
 
 ``key-status`` reads the key offline (signature, term) and, when the node holds one, asks
 dbabrain.dev about it (``GET /key/status``) at the address the key itself names (its ``srv``). The answer is this
@@ -52,8 +52,8 @@ from dbabrain.lib import secret_text as _secret_text
 #: How long the person has to approve - dbabrain.dev's own expiry of a pending sign-in.
 LINK_SECONDS = 600
 #: What a node does with no dbabrain key (the daemon skips the rest, said once): key-status says it
-#: beside "none", so a reader who skips the key knows the monitoring still runs (1.5.0, 1.456).
-#: 2.7.0.30: the MCP tools that only read left the list - a local call runs as mcp_tools.json's local_user_id, null as
+#: beside "none", so a reader who skips the key knows the monitoring still runs (1.5.0).
+#: The MCP tools that only read left the list - a local call runs as mcp_tools.json's local_user_id, null as
 #: shipped (every local call refused), and the key has nothing to do with it; the metric alerts are reports and wait for
 #: the certificate (jobs.key_gate).
 RUNS_WITHOUT_A_KEY = "metrics, SLA checks, SQL tasks and the web console"
@@ -129,8 +129,8 @@ def request_key(
             raise errors.OperationFailed(f"{server} answered a node link, not a key - it does not issue keys yet")
         if status not in (202, 428):
             if str(answer.get("error") or "") == "expired_token":
-                # dbabrain.dev ends the code itself, often before the local deadline: said as what it is
-                # (ORD 535 P04), not as a refusal.
+                # dbabrain.dev ends the code itself, often before the local deadline: said as what it is,
+                # not as a refusal.
                 break
             raise errors.Refused(f"the sign-in was not approved ({status}): {answer.get('error') or answer}")
     if not token:
@@ -149,11 +149,11 @@ def request_key(
             "refused; nothing was stored")
     if _plaintext_is_a_source(plaintext_store):
         # The master keeps its secrets in secrets/secret_text.json and its deploy regenerates the encrypted
-        # store from it: a key only in the encrypted copy would be dropped there (the operator, 2026-12-15:
-        # *the master still uses secrets/secret_text.json*).
+        # store from it: a key only in the encrypted copy would be dropped there (*the master still uses
+        # secrets/secret_text.json*).
         _secret_text.set_secret_everywhere(data_dir, dk.KEY_REF, token, key=key, plaintext_store=plaintext_store)
     else:
-        # Never put into init's empty file (ORD 535 P05): `init` writes secrets/secret_text.json on every
+        # Never put into init's empty file: `init` writes secrets/secret_text.json on every
         # install, and the key went into it - against AGENTS.md rule 4 and _passphrase()'s own sentence.
         _secret_text.set_secret_text(data_dir, dk.KEY_REF, token, key=key, overwrite=True)
     if _held(data_dir, key) != token:  # 3. read back

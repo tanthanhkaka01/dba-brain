@@ -1,19 +1,19 @@
 """A backup file's place in its engine's log sequence - its chain coordinates (2.1.0).
 
-The operator, 2026-12-11 (translated): *store first_lsn, last_lsn, checkpoint_lsn, database_backup_lsn,
-differential_base_lsn when a backup file is catalogued, and compute the log chain by LSN instead of by date;
-for PostgreSQL and Oracle too*. The case that asked for it: SQL Server, full A 7 days ago, full B 2 days ago,
-full C 1 day ago, no log backup for 7 days, then log L. A full never breaks or truncates the log chain, so L
-restores after A, after B and after C - read by the catalog's order, A's and B's days had "no log chain".
+The rule: *store first_lsn, last_lsn, checkpoint_lsn, database_backup_lsn, differential_base_lsn when a
+backup file is catalogued, and compute the log chain by LSN instead of by date; for PostgreSQL and Oracle
+too*. The case that asked for it: SQL Server, full A 7 days ago, full B 2 days ago, full C 1 day ago, no log
+backup for 7 days, then log L. A full never breaks or truncates the log chain, so L restores after A, after B
+and after C - read by the catalog's order, A's and B's days had "no log chain".
 
-**By the numbers only - never by the order the backups ended in, on any engine** (2.5.0.1; the operator, 2026-12-18:
-*never fall back, read by LSN only, for Oracle, PostgreSQL and SQL Server; remove the reading by time entirely* - and
-*dbabrain never falls back*). Until then a row with no coordinates sent the whole chain back to the catalog's order:
-one LOG run cut by a deploy (ACME-192-0-2-53, 2026-12-18 02:34Z) left twelve rows with none, and every base before
-them was read by order - each one's reach stopped at the next base, and every night's five minutes before the
-differential were drawn as uncovered on all twelve databases. Now a file with no coordinates is never placed by its
-time: a chain that needs it stops where the numbers stop and names it (:attr:`RestoreSet.unplaced`, ``why``
-``"unplaced"``); ``catalog-chain-coordinates`` fills the numbers from the source.
+**By the numbers only - never by the order the backups ended in, on any engine** (*never fall back, read by LSN only,
+for Oracle, PostgreSQL and SQL Server; remove the reading by time entirely* - and *dbabrain never falls back*). Until
+then a row with no coordinates sent the whole chain back to the catalog's order: one LOG run cut by a deploy
+(ACME-192-0-2-53) left twelve rows with none, and every base before them was read by order - each one's reach stopped
+at the next base, and every night's five minutes before the differential were drawn as uncovered on all twelve
+databases. Now a file with no coordinates is never placed by its time: a chain that needs it stops where the numbers
+stop and names it (:attr:`RestoreSet.unplaced`, ``why`` ``"unplaced"``); ``catalog-chain-coordinates`` fills the
+numbers from the source.
 
 **Six columns, one meaning per engine** (``backup_files``, all nullable - a row catalogued before 2.1.0, or a
 file its engine gave none for, has NULL: it has no place in a chain until they are filled):
@@ -30,16 +30,16 @@ chain_last        last_lsn                    base: its latest End-LSN (STOP   a
 chain_checkpoint  checkpoint_lsn              base: = chain_first, the point   level 0/1: min datafile
                                               an incremental names              checkpoint_change#
 chain_base        database_backup_lsn         -                                archivelog set: its redo
-                                                                               thread# (2.2, 1.608)
+                                                                               thread# (2.2)
 chain_diff_base   differential_base_lsn       incremental: its parent's        level 1: max datafile
                                               earliest Start-LSN (INCREMENTAL  incremental_change#
                                               FROM LSN)
 chain_timeline    -                           base: its last WAL-Ranges        resetlogs_change# (the
                                               Timeline; WAL: the name's        incarnation)
 chain_sequence_   -                           -                                archivelog set: min sequence#
-first                                                                          (2.6.0.4)
+first
 chain_sequence_   -                           -                                archivelog set: max sequence#
-last                                                                           (2.6.0.4)
+last
 ================  ==========================  ===============================  ==============================
 
 **Stored as decimal digits, compared as integers here.** SQL Server's LSN is ``numeric(25,0)`` - wider than a
@@ -67,20 +67,21 @@ compared as text: ``as_int`` reads each.
 * Oracle (``V$BACKUP_DATAFILE``, ``V$BACKUP_REDOLOG``; RMAN *Incremental Backups*): an archivelog applies from a
   level 0/1 on when its range holds the backup's checkpoint SCN (``first_change# <= scn < next_change#``), then
   each next log of its thread by sequence - ``sequence#`` one past the one before's, in one incarnation
-  (``resetlogs_change#``) - **never by SCN** (2.6.0.4; the operator, 2026-12-19). A thread's next log may begin at a
-  later SCN than the one before ended, which Oracle allows: on the RAC source on 2026-12-19 sequence 248 ended at
-  SCN 16616774 and 249 began at 16617634, both threads whole by sequence (1-252, 1-213), and joined by SCN eleven
-  such logs read as missing. SCN only finds the first log after the base. An archivelog set with no sequence in the
-  catalog has no place in a chain (:func:`placed_log`), as one with no range: it is never joined by SCN. A level 1
-  holds the blocks changed after its ``incremental_change#``: it restores onto the newest level 0 or 1 whose
-  checkpoint is at or before that SCN. A RAC database writes one redo stream per instance (thread#): since 2.2
-  (1.608) the backup writes one archived log per set (``FILESPERSET 1``), each set's thread in ``chain_base``, and
-  a chain is walked thread by thread (``lib.restore.position_chain``) - every thread's logs from the checkpoint on.
-  A set of two threads, as written before, carries no coordinates and is left out. A read-only datafile - PDB$SEED, a READ ONLY tablespace - gives no checkpoint (2.2, 1.610): its own
+  (``resetlogs_change#``) - **never by SCN**. A thread's next log may begin at a later SCN than the one before
+  ended, which Oracle allows: on the RAC source on 2026-12-19 sequence 248 ended at SCN 16616774 and 249 began at
+  16617634, both threads whole by sequence (1-252, 1-213), and joined by SCN eleven such logs read as missing. SCN
+  only finds the first log after the base. An archivelog set with no sequence in the catalog has no place in a
+  chain (:func:`placed_log`), as one with no range: it is never joined by SCN. A level 1 holds the blocks changed
+  after its ``incremental_change#``: it restores onto the newest level 0 or 1 whose checkpoint is at or before that
+  SCN. A RAC database writes one redo stream per instance (thread#): since 2.2 the backup writes one archived log
+  per set (``FILESPERSET 1``), each set's thread in ``chain_base``, and a chain is walked thread by thread
+  (``lib.restore.position_chain``) - every thread's logs from the checkpoint on.
+  A set of two threads, as written before, carries no coordinates and is left out. A read-only datafile - PDB$SEED, a READ ONLY tablespace - gives no checkpoint (2.2): its own
   stays where it went read only, recovery applies no redo to it, and taken as the smallest it put a level 0's
-  roll-forward point where no archived log is (rac01's seed, SCN 2084622 beside 4406371). Data Pump and ``exp`` dumps are logical - no archivelog applies to them, and they carry none.
+  roll-forward point where no archived log is (one seed: SCN 2084622 beside 4406371). Data Pump and ``exp`` dumps are
+  logical - no archivelog applies to them, and they carry none.
 
-Pure: values in, values out. ``reports.restore_calendar`` reads the chains with it, and since 1.571 the
+Pure: values in, values out. ``reports.restore_calendar`` reads the chains with it, and since 2.1 the
 backup page's file chains (``reports.backup_catalog_sections.build_chains``) and the SQL Server restore planner
 (``backup_restore.restore_by_id``) read a restore's set with :func:`restore_set`, and so does the copy of a chain to
 another machine (``lib.restore.position_chain``) - one rule, four readers;
@@ -103,7 +104,7 @@ from dbabrain.lib import errors
 COLUMNS = ("chain_first", "chain_last", "chain_checkpoint", "chain_base", "chain_diff_base", "chain_timeline",
            "chain_sequence_first", "chain_sequence_last")
 
-#: When a file's backup began and ended (``backup_files``), asked of the source beside its coordinates (2.5.0.3) for
+#: When a file's backup began and ended (``backup_files``), asked of the source beside its coordinates for
 #: a file catalogued without them - ``catalog-backfill``, a dead run's file adopted by the next run. Unlike the
 #: coordinates they are under the row's hash (``db.backup_catalog.CHAIN_FIELDS``): a row is written with them, and a
 #: row written without them is given them as a recorded correction, never a silent fill.
@@ -150,8 +151,8 @@ def utc_text(moment: datetime) -> str:
 def msdb_moment_to_utc(local: Any, zone: Any) -> str | None:
     """A ``msdb.dbo.backupset`` moment in UTC - exact, the engine's own record: ``backup_start_date`` and
     ``backup_finish_date`` are the instance's local time, ``time_zone`` that backup's own offset from UTC in
-    15-minute units, so UTC = local - 15 x ``time_zone`` minutes (100.250, 2026-12-17: ``time_zone`` 28, 10:47:04
-    local = 03:47:04Z). ``None`` when either is not known - no moment, ``time_zone`` 127 - never a guessed offset."""
+    15-minute units, so UTC = local - 15 x ``time_zone`` minutes (read on a server: ``time_zone`` 28, 10:47:04 local
+    = 03:47:04Z). ``None`` when either is not known - no moment, ``time_zone`` 127 - never a guessed offset."""
     offset = time_zone(zone)
     text = str(local or "").strip()
     if offset is None or not text:
@@ -285,7 +286,7 @@ def from_receipt(fields: dict[str, Any], *, file_type: str = "", file_name: str 
     """The coordinates a backup script's receipt gives (``lib.integrity.parse_file_lines``):
 
     * ``chain`` - the declared ``output_receipt_chain``, each of :data:`COLUMNS` digits as text or null (SQL
-      Server, Oracle). It was six comma-separated numbers in a ``chain=`` field until 2.2 (1.620);
+      Server, Oracle). It was six comma-separated numbers in a ``chain=`` field until 2.2;
     * ``wal_ranges`` / ``parent_wal_ranges`` - a base backup's manifest ``WAL-Ranges`` and its parent's
       (PostgreSQL);
     * a WAL segment's from its name and size, which the line already carries."""
@@ -313,15 +314,17 @@ class Coordinates:
     base: int | None = None
     diff_base: int | None = None
     timeline: int | None = None
-    seq_first: int | None = None   # an Oracle archivelog set's first and last sequence# (2.6.0.4)
+    seq_first: int | None = None   # an Oracle archivelog set's first and last sequence#
     seq_last: int | None = None
 
-    @property
+    # Worked out once for a row's numbers (:func:`_of_values` keeps one object for them): a page asks it of the same few
+    # thousand logs thirty million times.
+    @functools.cached_property
     def is_log(self) -> bool:
         """A log's range is known: it can be placed in a chain."""
         return self.first is not None and self.last is not None and self.last >= self.first
 
-    @property
+    @functools.cached_property
     def has_sequence(self) -> bool:
         """An Oracle archivelog set's sequences are known: it can follow, and be followed by, its thread's logs."""
         return self.seq_first is not None and self.seq_last is not None and self.seq_last >= self.seq_first
@@ -332,7 +335,7 @@ NONE = Coordinates()
 
 def of(row: dict[str, Any]) -> Coordinates:
     """A catalog row's coordinates. A row read without the columns is refused: read as empty ones, a query that forgot
-    them said *has no LSN in the catalog* of a file whose LSNs the catalog holds (2026-12-22)."""
+    them said *has no LSN in the catalog* of a file whose LSNs the catalog holds."""
     if not any(column in row for column in COLUMNS):
         raise errors.OperationFailed(f"backup file {row.get('file_name') or row.get('file_id') or '?'} was read without "
                                      f"its chain columns ({', '.join(COLUMNS)}): its place in the log is not known here.")
@@ -340,7 +343,7 @@ def of(row: dict[str, Any]) -> Coordinates:
 
 
 # A page reads every log's chain, and a chain reads every log before it: the same few thousand rows were parsed 6.7
-# million times in one build of the backup page (2026-12-19). ``typed``: ``True`` and ``1`` are equal and not one answer.
+# million times in one build of the backup page. ``typed``: ``True`` and ``1`` are equal and not one answer.
 @functools.lru_cache(maxsize=1 << 18, typed=True)
 def _of_values(*values: Any) -> Coordinates:
     return Coordinates(*(as_int(value) for value in values))
@@ -367,8 +370,8 @@ def same_line(a: Coordinates, b: Coordinates) -> bool:
 def holds(engine: str, log: Coordinates, point: int) -> bool:
     """``log`` is the first a base whose roll-forward starts at ``point`` needs: it begins at or before the point and
     ends after it. A WAL segment's and an archivelog's end is the next one's start. A SQL Server log whose last LSN
-    IS the point holds nothing the base does not (2.2.0, 1.592): SQL Server refuses it as "too early to apply" -
-    drill 5 of ORD 531, 2026-12-13, where APP's log ended at its differential's last LSN, was copied by its name
+    IS the point holds nothing the base does not (2.2.0): SQL Server refuses it as "too early to apply" -
+    seen in a drill, 2026-12-13, where APP's log ended at its differential's last LSN, was copied by its name
     and counted as restored. It is no longer a holder; the log after it, which begins at the point, is. What such a
     log does show - nothing written after the point until it was taken - is :func:`still_at`'s (2.3)."""
     if not log.is_log:
@@ -408,7 +411,7 @@ def still(engine: str, point: int, line: Coordinates, logs: list[tuple[Any, Coor
 
 def follows(previous: Coordinates, log: Coordinates, engine: str = "") -> bool:
     """``log`` comes right after ``previous``, on the same timeline / incarnation: an Oracle archivelog set its
-    thread's next sequence (2.6.0.4 - never by SCN), every other engine's log beginning exactly where the one
+    thread's next sequence (never by SCN), every other engine's log beginning exactly where the one
     before ends."""
     if not (log.is_log and previous.is_log and same_line(previous, log)):
         return False
@@ -419,7 +422,7 @@ def follows(previous: Coordinates, log: Coordinates, engine: str = "") -> bool:
 
 
 def placed_log(engine: str, log: Coordinates) -> bool:
-    """A log the catalog states its place for: its range, and on Oracle its sequences too (2.6.0.4) - an archivelog
+    """A log the catalog states its place for: its range, and on Oracle its sequences too - an archivelog
     set with no sequence is never joined to its thread by SCN."""
     return log.is_log and (str(engine or "").lower() != "oracle" or log.has_sequence)
 
@@ -433,7 +436,7 @@ def parent_of(engine: str, diff: Coordinates, bases: list[tuple[Any, Coordinates
         return None
     engine = str(engine or "").lower()
     if engine == "oracle":
-        # The newest by SCN, not by its place in the list (2.5.0.1): the list's order is the time each backup ended.
+        # The newest by SCN, not by its place in the list: the list's order is the time each backup ended.
         fits = [(coords.checkpoint, index, item) for index, (item, coords) in enumerate(bases)
                 if coords.checkpoint is not None and coords.checkpoint <= diff.diff_base and same_line(coords, diff)
                 and (diff.checkpoint is None or coords.checkpoint < diff.checkpoint)]
@@ -443,13 +446,15 @@ def parent_of(engine: str, diff: Coordinates, bases: list[tuple[Any, Coordinates
 
 
 def thread_of(engine: str, log: Coordinates) -> int:
-    """The redo thread a log belongs to: an Oracle archivelog set's ``chain_base`` (RAC, 2.2, 1.608), 1 when it
+    """The redo thread a log belongs to: an Oracle archivelog set's ``chain_base`` (RAC, 2.2), 1 when it
     states none (one instance, or a set catalogued before); every other engine has one stream, 1."""
     return (log.base or 1) if str(engine or "").lower() == "oracle" else 1
 
 
 def threads(engine: str, logs: list[tuple[Any, Coordinates, bool]]) -> dict[int, list[tuple[Any, Coordinates, bool]]]:
     """``logs`` by their redo thread (:func:`thread_of`), each in the order given - one group unless Oracle RAC."""
+    if str(engine or "").lower() != "oracle":
+        return {1: list(logs)}
     found: dict[int, list[tuple[Any, Coordinates, bool]]] = {}
     for entry in logs:
         found.setdefault(thread_of(engine, entry[1]), []).append(entry)
@@ -457,8 +462,8 @@ def threads(engine: str, logs: list[tuple[Any, Coordinates, bool]]) -> dict[int,
 
 
 def backup_of(engine: str, pieces: list[Coordinates]) -> Coordinates:
-    """One backup's coordinates from its pieces' (2.6.0.4): an RMAN level 0 or 1 is every piece one run wrote - its
-    roll-forward point the smallest checkpoint any piece gives (a read-only datafile's piece gives none, 2.2, 1.610),
+    """One backup's coordinates from its pieces': an RMAN level 0 or 1 is every piece one run wrote - its
+    roll-forward point the smallest checkpoint any piece gives (a read-only datafile's piece gives none, 2.2),
     its incremental SCN the smallest a level 1 piece gives, its incarnation the largest. Taken from one piece, a
     level 0 was read from the piece with no SCN and the backup page's chain said no log could be placed after it.
     Every other engine's pieces state one backup's numbers alike (a striped SQL Server backup, a base backup's
@@ -486,7 +491,7 @@ class ThreadEnd:
 
 def thread_ends(engine: str, point: int, line: Coordinates, logs: list[tuple[Any, Coordinates, bool]]
                 ) -> tuple[ThreadEnd, ...]:
-    """:func:`walk_one` on each redo thread, by thread number (2.6.0.4): what every reader of a chain takes a
+    """:func:`walk_one` on each redo thread, by thread number: what every reader of a chain takes a
     chain's reach from. A restore reaches a moment only when EVERY thread's logs pass it - the thread that reaches
     least is where the chain ends. The restore page took the thread that reached furthest, the planner the least:
     with a log missing in one thread the page would still be green. One thread on every engine but Oracle RAC."""
@@ -513,7 +518,7 @@ def least_reach(ends: tuple[ThreadEnd, ...] | list[ThreadEnd], moment_of: Any, c
 
 
 # --------------------------------------------------------------------------- #
-# A redo thread's state when a backup ran (2.6.0.4)
+# A redo thread's state when a backup ran
 # --------------------------------------------------------------------------- #
 #: What the source says of each redo thread, asked right after an Oracle backup run (``V$THREAD``): its state, and
 #: the sequence and SCN of its last redo. Read only; numbers turned to text by the engine itself.
@@ -559,9 +564,9 @@ def redo_records(runs: list[dict[str, Any]]) -> list[tuple[str, list[dict[str, A
 def closed_until(engine: str, ends: tuple[ThreadEnd, ...] | list[ThreadEnd],
                  logs: list[tuple[Any, Coordinates, bool]], records: list[tuple[Any, list[dict[str, Any]]]]
                  ) -> dict[int, Any]:
-    """``{thread: moment}`` - each redo thread that holds back no moment up to ``moment`` because it was closed then
-    (2.6.0.4; the operator, 2026-12-19). With one RAC node off, its thread is CLOSED and writes no more redo: every
-    later moment was refused, for as long as that node stayed off, though recovery needs nothing more of it.
+    """``{thread: moment}`` - each redo thread that holds back no moment up to ``moment`` because it was closed
+    then. With one RAC node off, its thread is CLOSED and writes no more redo: every later moment was refused, for
+    as long as that node stayed off, though recovery needs nothing more of it.
 
     ``records``: ``(when the state was read, the declared ``output_redo_thread`` list)`` - one per backup run, read
     from the source when it ran (``backup_runs.redo_threads_json``). A thread counts as closed until the latest moment
@@ -595,10 +600,10 @@ def closed_until(engine: str, ends: tuple[ThreadEnd, ...] | list[ThreadEnd],
 
 def walk(engine: str, point: int, line: Coordinates, logs: list[tuple[Any, Coordinates, bool]]
          ) -> tuple[list[Any], Any, str]:
-    """:func:`walk_one` on each redo thread (2.2, 1.608): a RAC database recovers from every thread's logs, each
+    """:func:`walk_one` on each redo thread (2.2): a RAC database recovers from every thread's logs, each
     from the log holding ``point`` on. The walked logs of every thread together; the first thread that stops
     short says why (``invalid``, ``gap``, ``none`` - in that order of weight), and its walked logs come last, so the
-    last of ``walked`` is where that thread stopped (2.6.0.4)."""
+    last of ``walked`` is where that thread stopped."""
     return merged(thread_ends(engine, point, line, logs))
 
 
@@ -623,15 +628,17 @@ def walk_one(engine: str, point: int, line: Coordinates, logs: list[tuple[Any, C
     (the one reaching furthest when two do), then each valid log beginning where the one before ends. It stops at
     the end of what the catalog holds (``why`` ""), at a log that is not valid (``stopped_at`` that log, ``why``
     "invalid"), or at a gap - no log begins where the last one ends while a later one does (``why`` "gap",
-    ``stopped_at`` the first log beyond it, since 2.6.0.4).
-    A log with no range is never in the walk (2.5.0.1): it has no place, whatever its time.
+    ``stopped_at`` the first log beyond it, since 2.6).
+    A log with no range is never in the walk: it has no place, whatever its time.
     ``walked`` empty: no log holds the point (``why`` "none").
 
-    On Oracle (2.6.0.4) the first log is still the one holding the point by SCN, and each next one is its thread's
+    On Oracle the first log is still the one holding the point by SCN, and each next one is its thread's
     next sequence (:func:`follows`); a gap is a sequence missing while a later one of the thread is there. A set
     with no sequence is never walked (:func:`placed_log`)."""
-    usable = [(item, coords, valid) for item, coords, valid in logs if placed_log(engine, coords)
-              and same_line(line, coords)]
+    by_sequence = str(engine or "").lower() == "oracle"
+    # :func:`placed_log` and :func:`same_line`, the engine and the line asked once and not for every log.
+    usable = [entry for entry in logs if entry[1].is_log and (not by_sequence or entry[1].has_sequence)
+              and (line.timeline is None or entry[1].timeline is None or entry[1].timeline == line.timeline)]
     holders = [entry for entry in usable if holds(engine, entry[1], point)]
     if not holders:
         return [], None, "none"
@@ -640,14 +647,13 @@ def walk_one(engine: str, point: int, line: Coordinates, logs: list[tuple[Any, C
         return [], holders[0][0], "invalid"
     current = max(valid_holders, key=lambda entry: entry[1].last)
     walked = [current[0]]
-    by_sequence = str(engine or "").lower() == "oracle"
     starts: dict[int, list[tuple[Any, Coordinates, bool]]] = {}
     for entry in usable:
         starts.setdefault(entry[1].seq_first if by_sequence else entry[1].first, []).append(entry)
     seen = {id(current[0])}
     while True:
         # A log that begins and ends at the same place holds nothing (a log backup of an idle database): SQL
-        # Server refuses it as too early, and the walk goes on from the same place (2.2.0, 1.592).
+        # Server refuses it as too early, and the walk goes on from the same place (2.2.0).
         nxt = current[1].seq_last + 1 if by_sequence else current[1].last
         after = [entry for entry in starts.get(nxt, []) if follows(current[1], entry[1], engine)
                  and id(entry[0]) not in seen and entry[1].last > entry[1].first]
@@ -682,7 +688,7 @@ def no_place(file_type: Any, file_name: Any) -> bool:
 def named_parent(engine: str, diff: Coordinates, candidates: list[tuple[Any, Coordinates]]) -> tuple[Any, str]:
     """``(the base, why not)`` of a diff among ``candidates`` (``(item, coordinates)``, oldest first, each taken
     before it) - :func:`parent_of`, held to what the catalog can prove; ``why`` is "" when the base is found. By the
-    numbers only (2.5.0.1): a diff that names no base, or whose base is not among the candidates that carry their
+    numbers only: a diff that names no base, or whose base is not among the candidates that carry their
     checkpoint, has none - never the newest before it by time. ``why`` says which, the numbers named."""
     word = WORD.get(str(engine or "").lower(), "position")
     if diff.diff_base is None:
@@ -712,10 +718,10 @@ class RestoreSet:
     end: int | None = None  # where the next log had to begin ("gap") or what it had to hold ("none")
     still: tuple = ()      # the logs that show nothing was written where ``logs`` end (:func:`still`) - never
     #                        applied; ``reached`` by one of them: the moment is in that unchanged span
-    unplaced: tuple = ()   # every file handed that carries none of the numbers its place needs (2.5.0.1): the
+    unplaced: tuple = ()   # every file handed that carries none of the numbers its place needs: the
     #                        base with no roll-forward point, a diff naming no base, a log with no range - never
     #                        placed by its time. ``why`` is "unplaced" when the chain stops for one of them
-    threads: tuple = ()    # :class:`ThreadEnd` of each redo thread from the last base (2.6.0.4): the chain reaches
+    threads: tuple = ()    # :class:`ThreadEnd` of each redo thread from the last base: the chain reaches
     #                        what every thread passes (:func:`least_reach`)
 
 
@@ -723,9 +729,9 @@ def restore_set(engine: str, full: tuple[Any, Coordinates], diffs: list[tuple[An
                 logs: list[tuple[Any, Coordinates, bool]], *, cumulative: bool, through: Any = None
                 ) -> RestoreSet:
     """The diffs and the logs a restore from ``full`` applies, read by the engine's numbers only - never by the
-    order the files ended in (2.5.0.1): a file that carries none of the numbers its place needs is in ``unplaced``,
+    order the files ended in: a file that carries none of the numbers its place needs is in ``unplaced``,
     and a chain that needs it stops there (``why`` "unplaced"). The one reading of a restore's set the backup
-    page's file chains and the restore planner share (2.1.0; the operator, 2026-12-11).
+    page's file chains and the restore planner share (2.1.0).
 
     ``full`` is ``(item, coordinates)``; ``diffs`` every diff taken after it that the restore may use (oldest
     first); ``logs`` every log after it, ``(item, coordinates, valid)``; ``through(item)`` the first log that is
@@ -767,7 +773,7 @@ def restore_set(engine: str, full: tuple[Any, Coordinates], diffs: list[tuple[An
     tip_item, tip_c = applied[-1] if applied else (full_item, full_c)
     point = roll_from(engine, tip_c)
     if point is None:
-        # The base carries no roll-forward point: no log can be placed after it (2.5.0.1) - never one by its time.
+        # The base carries no roll-forward point: no log can be placed after it - never one by its time.
         return RestoreSet(diffs=tuple(i for i, _c in applied), passed=tuple(passed), why="unplaced",
                           stopped=tip_item, unplaced=(tip_item, *blank_diffs, *blank_logs))
     unplaced = (*blank_diffs, *blank_logs)
@@ -790,7 +796,7 @@ def restore_set(engine: str, full: tuple[Any, Coordinates], diffs: list[tuple[An
                           reached=True, still=tuple(at_end), unplaced=unplaced, threads=ends)
     end = None
     on_line = [(item, log_c) for item, log_c, _valid in logs if log_c.is_log and same_line(tip_c, log_c)]
-    # Two logs beginning at the same number: the first of them as ``logs`` lists them (2.7.0.40). The tie was broken
+    # Two logs beginning at the same number: the first of them as ``logs`` lists them. The tie was broken
     # by the row's address in memory, so two builds of the same catalog named different files after the same gap.
     if why == "none":
         if not any(log_c.last > point for _item, log_c in on_line):
@@ -804,7 +810,7 @@ def restore_set(engine: str, full: tuple[Any, Coordinates], diffs: list[tuple[An
         by_item = {id(item): log_c for item, log_c, _valid in logs}
         end = by_item[id(walked[-1])].last
         if str(engine or "").lower() == "oracle":
-            # The log beyond a gap is the thread's next sequence there is (2.6.0.4), not the next SCN.
+            # The log beyond a gap is the thread's next sequence there is, not the next SCN.
             tip_log = by_item[id(walked[-1])]
             beyond = sorted((log_c.seq_first, index, item) for index, (item, log_c) in enumerate(on_line)
                             if log_c.has_sequence and thread_of(engine, log_c) == thread_of(engine, tip_log)
@@ -815,7 +821,7 @@ def restore_set(engine: str, full: tuple[Any, Coordinates], diffs: list[tuple[An
         stopped = beyond[0][2] if beyond else None
     if blank_logs and why in ("", "gap", "none"):
         # A log with no range may be the one that continues the chain: where the numbers stop, the chain stops, and
-        # the files that carry none are named (2.5.0.1) - never placed by their time.
+        # the files that carry none are named - never placed by their time.
         if why == "" and end is None:
             end = _walked_end(logs, walked) if walked else point
         why = "unplaced"
@@ -852,11 +858,11 @@ def source_sql(engine: str, paths: list[str]) -> str:
     * SQL Server: ``msdb.dbo.backupset`` by ``backupmediafamily.physical_device_name`` - the path the engine
       wrote, the catalog's ``file_path``; the newest backup set of a path last. After the five LSNs, the set's
       ``backup_start_date`` and ``backup_finish_date`` (local time, ISO 8601) and its ``time_zone`` - read by
-      :func:`source_times` (2.5.0.3).
+      :func:`source_times`.
     * Oracle: ``V$BACKUP_PIECE`` by ``handle``, its set's datafiles (``V$BACKUP_DATAFILE``, file# 0 is the
       controlfile) and archived logs (``V$BACKUP_REDOLOG``). A level 1's base is its datafiles' smallest
       ``incremental_change#``, a datafile created since its parent (whose incremental SCN is its creation) left
-      out. An archivelog set's first and last ``sequence#`` last (2.6.0.4): they join it to its thread."""
+      out. An archivelog set's first and last ``sequence#`` last: they join it to its thread."""
     engine = str(engine or "").lower()
     if engine == "sqlserver":
         return (
@@ -869,7 +875,7 @@ def source_sql(engine: str, paths: list[str]) -> str:
             f"WHERE mf.physical_device_name IN ({_in_list(paths, national=True)}) ORDER BY bs.backup_set_id")
     if engine == "oracle":
         same_set = "x.set_stamp = p.set_stamp AND x.set_count = p.set_count"
-        # A read-only datafile - PDB$SEED (con_id 2), a READ ONLY tablespace - is left out (2.2, 1.610): its
+        # A read-only datafile - PDB$SEED (con_id 2), a READ ONLY tablespace - is left out (2.2): its
         # checkpoint stays where it went read only, and recovery applies no redo to it.
         written = ("x.file# > 0 AND x.file# NOT IN (SELECT d.file# FROM v$datafile d "
                    "WHERE d.enabled = 'READ ONLY' OR d.con_id = 2)")
@@ -932,7 +938,7 @@ def source_rows(engine: str, rows: list[Any]) -> dict[str, dict[str, str]]:
 
 
 def source_times(engine: str, rows: list[Any]) -> dict[str, dict[str, Any]]:
-    """``{path: {"backup_started_at", "backup_ended_at", "time_zone"}}`` from :func:`source_sql`'s rows (2.5.0.3) -
+    """``{path: {"backup_started_at", "backup_ended_at", "time_zone"}}`` from :func:`source_sql`'s rows -
     each moment in UTC (:func:`msdb_moment_to_utc`), ``None`` where the source states no offset; ``time_zone`` as
     msdb gave it. Every path the source answered is in it, so a file it knows with no offset is told from one it does
     not know. Empty for an engine not :data:`TIMED`: its source gives no exact UTC."""
@@ -976,7 +982,7 @@ def placed(kind: str, coords: Coordinates) -> bool:
 def still_needed(kept: list[tuple[Any, str, Coordinates]], going: list[tuple[Any, str, Coordinates]], *,
                  name: Any = str) -> list[tuple[Any, str]]:
     """Of ``going`` - one SQL Server database's files a retention would remove - the ones a ``kept`` file's chain
-    still needs, read by LSN: ``[(item, why)]`` (2.2.0, 1.597; the operator, 2026-12-14: *SQL Server by LSN too*).
+    still needs, read by LSN: ``[(item, why)]`` (2.2.0: *SQL Server by LSN too*).
 
     Each file is ``(item, kind, coordinates)``, ``kind`` FULL / DIFF / LOG. A file stays when what stays needs it,
     until nothing more is needed:

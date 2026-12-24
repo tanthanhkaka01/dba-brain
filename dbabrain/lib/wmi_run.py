@@ -1,13 +1,13 @@
 """How a command runs on a Windows host over WMI alone - the rules, not the connection.
 
-Windows Server 2003 is still in the estate (the Oracle 8i hosts, 2026-12-07): it has no WinRM in its
-base install, no OpenSSH server and no PowerShell, so neither ``ssh`` nor ``winrm`` reaches it. What
-it does answer is DCOM on port 135 - WMI. ``cmd_access.method: "wmi"`` is that way in.
+Windows Server 2003 is still in the estate (the Oracle 8i hosts): it has no WinRM in its base
+install, no OpenSSH server and no PowerShell, so neither ``ssh`` nor ``winrm`` reaches it. What it
+does answer is DCOM on port 135 - WMI. ``cmd_access.method: "wmi"`` is that way in.
 
 WMI can start a process (``Win32_Process.Create``) but hands nothing back: no stdout, no exit code.
 The usual answer reads a file the command wrote over SMB, and that is closed twice here - Windows
 2003 speaks only SMB1, and the master (Windows 11) has the SMB1 client switched off ("The specified
-network name is no longer available", measured 2026-12-07). So the round trip stays inside WMI:
+network name is no longer available", measured). So the round trip stays inside WMI:
 
 1. the script goes into a registry value under :data:`RUN_KEY_ROOT` (``StdRegProv.SetStringValue``);
 2. one ``Win32_Process.Create`` writes a small VBScript runner to ``%SystemRoot%\\Temp`` with ``echo``
@@ -46,13 +46,13 @@ __all__ = [
 
 #: A script that is VBScript rather than cmd (``WmiSession.run_script(shell=...)``): the OS metrics of
 #: a Windows Server 2003 host are VBScript, run by ``cscript`` - 2003 has no PowerShell, and VBScript
-#: reads WMI there the way the PowerShell scripts read it everywhere else (2026-12-07).
+#: reads WMI there the way the PowerShell scripts read it everywhere else.
 SCRIPT_VBSCRIPT = "vbscript"
 
 def admin_share(path: str) -> tuple[str, str]:
     """``D:\\a\\b.dmp`` as ``("D$", "a\\b.dmp")``: a local path on a Windows host, read over SMB through
-    the drive's administrative share - which needs no share made on the host (the operator's rule: no
-    change to a database host). A path that is not ``<drive>:\\...`` is refused by name."""
+    the drive's administrative share - which needs no share made on the host (no change to a database
+    host). A path that is not ``<drive>:\\...`` is refused by name."""
     text = str(path or "").replace("/", "\\")
     if len(text) < 4 or text[1:3] != ":\\" or not text[0].isalpha():
         raise ValueError(f"not a local Windows path with a drive letter: {path!r}")
@@ -93,7 +93,7 @@ def split_login(username: str) -> WmiLogin:
 
     A local account on a host in a domain must be named with the host's *name* in front: on
     192.0.2.35 (machine ORACLE) ``ORACLE\\administrator`` logs in and ``192.0.2.35\\administrator``
-    or ``.\\administrator`` is refused with "Access is denied" - the same password (2026-12-07).
+    or ``.\\administrator`` is refused with "Access is denied" - the same password.
     """
     text = str(username or "").strip()
     if "\\" in text:
@@ -157,9 +157,9 @@ def runner_vbscript(*, key: str, base: str, max_output_chars: int = MAX_OUTPUT_C
         "f.Write v",
         "f.Close",
         "End If",
-        # Out of the registry as soon as they are files (2026-12-07): HKLM\SOFTWARE is readable by
-        # every local user on NT 5, and the script carries its environment - a backup's password
-        # among it - while the file sits in %SystemRoot%\Temp, where only its owner reads it.
+        # Out of the registry as soon as they are files: HKLM\SOFTWARE is readable by every local
+        # user on NT 5, and the script carries its environment - a backup's password among it -
+        # while the file sits in %SystemRoot%\Temp, where only its owner reads it.
         'sh.RegDelete k + "script"',
         'sh.RegDelete k + "vbs"',
         'rc = sh.Run("cmd.exe /Q /c " + d + ".cmd 1" + Chr(62) + d + ".out 2" + Chr(62) + Chr(38) + "1", 0, True)',

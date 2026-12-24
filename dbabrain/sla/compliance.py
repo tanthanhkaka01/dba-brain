@@ -44,9 +44,9 @@ def validate_sla_policies(
     # No policies is not a pass. With an empty list nothing is evaluated, `required_failure` is
     # False because there is nothing to fail, and the summary fell out of that as **PASSED** - a
     # green SLA page over an estate nobody has written a single objective for. A missing policy
-    # file must never make a page say something false (audit of 2026-09-14): "no rule required this" and
-    # "no rule exists" must never produce the same sentence, and the most dangerous configuration
-    # state a monitoring tool can be in must not render as its healthiest answer.
+    # file must never make a page say something false: "no rule required this" and "no rule exists" must
+    # never produce the same sentence, and the most dangerous configuration state a monitoring tool can
+    # be in must not render as its healthiest answer.
     if not policies:
         return SlaValidationSummary(
             status="NOT_CONFIGURED", policy_count=0, result_count=0, passed_count=0,
@@ -74,8 +74,8 @@ def validate_sla_policies(
     # rule this project already has: "not configured" is a state, not a failure, and a default
     # schedule that errors every cycle on a correct install teaches its reader to ignore the log.
     #
-    # Measured on 2026-09-10, on a root that had only ever run `init`: five required policies, all
-    # NO_DATA because nothing has ever been collected, summary FAILED, `sla validate` exit 1 - and
+    # Measured on a root that had only ever run `init`: five required policies, all NO_DATA
+    # because nothing has ever been collected, summary FAILED, `sla validate` exit 1 - and
     # `APP-SLA-VALIDATE` is in the shipped schedule, so a new user's first day is a failing app
     # command every cycle.
     #
@@ -223,7 +223,7 @@ def _without_nothing_to_judge(rows: list, *, policy: SlaPolicy) -> tuple[list, d
     (``not_applicable_values``), and ``{target_id: that value}``.
 
     ``BACKUP_JOB_STATUS`` answers ``NOT_FOUND`` where no Agent job backs anything up. Read as a good sample, the backup
-    job SLO passed 688 of 688 on four servers with no backup job at all (2.7.0.54, SL-5)."""
+    job SLO passed 688 of 688 on four servers with no backup job at all."""
     values = {value.upper() for value in policy.not_applicable_values}
     if not values:
         return rows, {}
@@ -248,10 +248,9 @@ def _nothing_there(result: SlaPolicyResult, value: str) -> SlaPolicyResult:
 def _without_unasked(rows: list, *, data_dir: str | Path | None = None) -> tuple[list, set[str]]:
     """``rows`` without the backup ages and results of databases no backup is asked of, and the targets that had any.
 
-    The collector grades a backup's age by its own hours and knows no policy, so on 2026-12-22 ALL_BACKUP_HEALTH_7D
-    failed a server whose five databases were backed up every 15 minutes: 504 of its 521 bad samples were master, model
-    and msdb, which ``backup_policy.json`` asks no backup of - while its page and ALL_BACKUP_RPO_24H said within policy
-    (2.7.0.46).
+    The collector grades a backup's age by its own hours and knows no policy, so ALL_BACKUP_HEALTH_7D once failed a
+    server whose five databases were backed up every 15 minutes: 504 of its 521 bad samples were master, model and
+    msdb, which ``backup_policy.json`` asks no backup of - while its page and ALL_BACKUP_RPO_24H said within policy.
     """
     from dbabrain.lib import backup_policy, data_sources
 
@@ -337,9 +336,9 @@ def _policy_is_switched_off_for(policy: SlaPolicy, raw_config) -> bool:
 
     Not collected means `metric_overrides.<CODE>.enabled: false`, or a collector class off. Only that:
     `report_policy.disabled_metric_codes` (`["*"]` included) is not read here. It keeps a metric out of the
-    alerts, and the metric is still collected, so it is still graded - the operator, 2026-12-21 (ORD 552):
-    a cluster whose Telegram alerts are switched off keeps its SLA. Until then a target listing every code a
-    policy read was out of that policy, so silencing a machine's alerts took it out of the SLA too.
+    alerts, and the metric is still collected, so it is still graded: a cluster whose Telegram alerts are
+    switched off keeps its SLA. Until then a target listing every code a policy read was out of that
+    policy, so silencing a machine's alerts took it out of the SLA too.
 
     A target that is not measured on purpose is out of scope, not a gap. Emitting NO_DATA for it
     would be worse than the disappearance this population fix replaces: the fleet verdict counts
@@ -381,9 +380,9 @@ COLLECTION_FAILURE_TYPES = frozenset({
 })
 
 
-# `_row_field` is `dbabrain.lib.rows.row_text` since 2026-08-16. Coverage must never be the
-# thing that kills an SLA run: a stored sample from before a column existed would otherwise
-# raise mid-evaluation and lose every policy in the run.
+# `_row_field` is `dbabrain.lib.rows.row_text`. Coverage must never be the thing that kills
+# an SLA run: a stored sample from before a column existed would otherwise raise
+# mid-evaluation and lose every policy in the run.
 
 
 def _is_collection_failure(row) -> bool:
@@ -409,12 +408,11 @@ def _latest_cycle(rows: list[sqlite3.Row]) -> list[sqlite3.Row]:
     otherwise lose the slower one entirely the moment the faster one ran.
     """
     newest: dict[str, str] = {}
-    for row in rows:
-        code = row_text(row, "metric_code")
-        collected = row_text(row, "collected_at")
+    read = [(row, row_text(row, "metric_code"), row_text(row, "collected_at")) for row in rows]
+    for _row, code, collected in read:
         if collected > newest.get(code, ""):
             newest[code] = collected
-    return [row for row in rows if row_text(row, "collected_at") == newest.get(row_text(row, "metric_code"))]
+    return [row for row, code, collected in read if collected == newest.get(code)]
 
 
 def _window_label(minutes: int) -> str:
@@ -654,11 +652,13 @@ def _build_result(
     #
     # The rows are not discarded: they drive the data-quality verdict and the coverage figure, so
     # a target nobody can reach reads as unmeasured rather than as compliant OR as failing.
-    collection_rows = [row for row in rows if _is_collection_failure(row)]
-    measured_rows = [row for row in rows if not _is_collection_failure(row)]
-    # A "user"-scoped policy counts the instance's own databases (1.525): master, model and msdb read
-    # as LOGGING - good - had made a server's five stale CHECKDBs read 3 / 8. They leave the count
-    # and the coverage alike, and the newest cycle's are named on a line of their own.
+    collection_rows: list[sqlite3.Row] = []
+    measured_rows: list[sqlite3.Row] = []
+    for row in rows:
+        (collection_rows if _is_collection_failure(row) else measured_rows).append(row)
+    # A "user"-scoped policy counts the instance's own databases: master, model and msdb read as
+    # LOGGING - good - had made a server's five stale CHECKDBs read 3 / 8. They leave the count and
+    # the coverage alike, and the newest cycle's are named on a line of their own.
     not_counted = ""
     if policy.database_scope == "user":
         system_rows = [row for row in measured_rows
@@ -706,7 +706,7 @@ def _build_result(
         # one host pending a reboot out of thirty is not 96.7% compliant with a reboot policy, it
         # is non-compliant with one host to fix — and affected_objects says how many.
         # None when nothing was measured: "no bad row" over no rows is not compliant, it is unknown,
-        # and the pages printed it "ok / compliant" (audit 2026-11-05, D2).
+        # and the pages printed it "ok / compliant".
         actual_value = None if not latest_rows else (0.0 if bad_rows else 100.0)
     if policy.policy_model == "finding_inventory":
         # The answer is a count of open findings, not a share of rows. Comparing it against a
@@ -742,11 +742,11 @@ def _build_result(
 
     # Freshness is the age of the newest MEASUREMENT. Counted over every row, a stream of failed
     # attempts kept it young while the last good cycle grew old - and that old cycle was then
-    # reported as the present ("OK now", D2). With nothing measured it falls back to the attempts.
+    # reported as the present ("OK now"). With nothing measured it falls back to the attempts.
     freshness = None
     fresh_rows = window_rows or rows
     if fresh_rows:
-        freshness = max(0.0, (_parse_time(window_end) - max(_parse_time(str(row["collected_at"])) for row in fresh_rows)).total_seconds())
+        freshness = max(0.0, (_parse_time(window_end) - max(map(_parse_time, {str(row["collected_at"]) for row in fresh_rows}))).total_seconds())
 
     samples_for_sufficiency = len(window_rows)
     failures_by_status = _count_by_status(bad_rows)
@@ -1025,7 +1025,7 @@ def _evaluate_backup_rpo_policy(
     window_end: datetime,
     data_dir: str | Path | None = None,
 ) -> list[SlaPolicyResult]:
-    """Operator decision (2026-10-15): backup RPO compliance is evaluated in the SLA app against
+    """Backup RPO compliance is evaluated in the SLA app against
     data/backup_policy.json.
 
     The metrics app only collects and reports raw ages without judging them. Reuses
@@ -1074,8 +1074,8 @@ def _recovery_reach_by_server(store: SlaStore) -> dict[str, list[str]]:
     backup catalog (``retention_rows``: each entry's newest run) - ``{server_id: ["<entry>: <reach>"]}``.
 
     The backup policy judges how old the newest backup is; it never said how far back one could go,
-    which is what the retention the catalog records answers (1.233). ``{}`` where the catalog was
-    never created: an install without the backup app has nothing to say here, and that is no failure.
+    which is what the retention the catalog records answers. ``{}`` where the catalog was never
+    created: an install without the backup app has nothing to say here, and that is no failure.
     """
     from dbabrain.db.backup_catalog import retention_rows
     from dbabrain.lib import cleanup_retention, store_outage
@@ -1219,10 +1219,10 @@ def _build_backup_rpo_result(
     # The window's end on the operator's wall clock, naive - the clock a backup's
     # `backup_finish_date` is written in, and the one backup_policy reads it against (its
     # `collect_evidence` default). It was naive UTC here, so on a +07 estate an age taken from the
-    # finish date read seven hours young (audit 2026-11-05, D4).
+    # finish date read seven hours young.
     now_naive = timezone_lib.to_display(window_end_dt).replace(tzinfo=None)
     # Ages as of the window's end, not frozen at collection: a backup row collected 20 h before
-    # still says the LOG was 1 h old (audit 2026-11-05, D1).
+    # still says the LOG was 1 h old.
     evaluation = backup_policy.evaluate_backup_policy(
         latest_rows, server_id=server_id, policy=policy_doc, now=now_naive,
         as_of_utc=window_end_dt.astimezone(timezone.utc),
@@ -1268,8 +1268,8 @@ def _build_backup_rpo_result(
     # The counts are of databases, the reasons of (database, type) pairs. A row of the cycle is one
     # type of one database and a type never backed up has no row at all, so counting breaches
     # against rows gave a good_count of -14 on a server whose databases each missed two or three
-    # types (2026-10-19, 0.30.0's soak). They are the policy's own - *12 of 20* here, on the server
-    # page, the fleet page and the backup page (2.7.0.46).
+    # types. They are the policy's own - *12 of 20* here, on the server page, the fleet page and
+    # the backup page.
     breach_dbs: set[str] = set()
     warning_dbs: set[str] = set()
     for db_entry in databases:
@@ -1313,7 +1313,7 @@ def _build_backup_rpo_result(
         target_id=target_id,
         status=status,
         objective_percent=policy.objective_percent,
-        # Of the databases a backup is asked of, the ones within policy: a server with 12 of 20 stored 0 (2.7.0.54, SL-7).
+        # Of the databases a backup is asked of, the ones within policy: a server with 12 of 20 stored 0.
         actual_percent=_share(evaluation["summary"]["compliant"], evaluation["summary"]["eligible"]),
         error_budget_percent=0.0,
         budget_consumed_percent=100.0 if breaches else 0.0,
@@ -1357,10 +1357,10 @@ def _evaluate_restore_drill_policy(
 ) -> list[SlaPolicyResult]:
     """Is every database a backup of is held proven by a restore, in time and fast enough?
 
-    Judged by :mod:`dbabrain.db.restore_drill` alone, whose answer the backup and the restore page print too
-    (2.7.0.44): this only counts what it says. With ``objective_from_tier`` (2.1.0) each database is held to its server's
-    tier - drill age and RTO - and else to ``restore_drill_policy.json``'s age and the policy's ``rto_target_seconds``.
-    A database whose server has no tier is named as not judged, and counted in neither the good nor the bad.
+    Judged by :mod:`dbabrain.db.restore_drill` alone, whose answer the backup and the restore page print too: this only
+    counts what it says. With ``objective_from_tier`` (2.1.0) each database is held to its server's tier - drill age and
+    RTO - and else to ``restore_drill_policy.json``'s age and the policy's ``rto_target_seconds``. A database whose
+    server has no tier is named as not judged, and counted in neither the good nor the bad.
     """
     from dbabrain.db import restore_drill
     from dbabrain.lib import data_sources, store_outage, target_flags

@@ -1,4 +1,4 @@
-"""A container's state as Docker itself answers it, in one declared JSON object (2.2, 1.615).
+"""A container's state as Docker itself answers it, in one declared JSON object (2.2).
 
 A PostgreSQL restore watches the container while the server recovers: one that exits, or that its restart
 policy brings back to fail again, ends the wait at once. That was read from ``{{.State.Status}}

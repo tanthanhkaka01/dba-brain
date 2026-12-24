@@ -12,14 +12,12 @@
 -- Pack's, and not it. It exists from 10g; 9i has no variant.
 --
 -- Thresholds are check_oracle_health's published defaults (ConSol, the Nagios / Icinga Oracle
--- plugin) - the operator asked for what other monitors do (2026-10-15, item 1.150) - one params
--- CTE each, so changing one is one number. Before this file a 9i+ database had no variant at all,
--- and ORACLE_PERFORMANCE_24H measured nothing there.
--- 2.1.0 (audits/20261211_audit_metrics_oracle_gap.md, section 4): never CRITICAL, at most WARNING.
--- A busy shared pool runs near empty by design - it caches until it must age something out - and
--- Enterprise Manager ships Shared Pool Free (%) with no default threshold. The failure is ORA-04031,
--- which LOG_RECENT_CRITICAL pages CRITICAL. Below logging_below_pct LOGGING, below
--- warning_below_pct WARNING; both are sql_settings, one a line.
+-- plugin), what other monitors do - one params CTE each, so changing one is one number. Before this
+-- file a 9i+ database had no variant at all, and ORACLE_PERFORMANCE_24H measured nothing there.
+-- Since 2.1 never CRITICAL, at most WARNING. A busy shared pool runs near empty by design - it
+-- caches until it must age something out - and Enterprise Manager ships Shared Pool Free (%) with
+-- no default threshold. The failure is ORA-04031, which LOG_RECENT_CRITICAL pages CRITICAL. Below
+-- logging_below_pct LOGGING, below warning_below_pct WARNING; both are sql_settings, one a line.
 WITH params AS (
     SELECT
         10 AS logging_below_pct,
@@ -49,7 +47,7 @@ FROM m CROSS JOIN params p
 UNION ALL
 -- Inside a PDB v$sysmetric answers no rows (seen on the .251 26ai lab): this figure is the
 -- instance's, shared by every container, and is read from the CDB root or a non-CDB. Not there
--- is not a failure (the operator, 2026-10-15) - one LOGGING row says where it is.
+-- is not a failure - one LOGGING row says where it is.
 SELECT
     CAST('shared_pool_free' AS varchar2(256)),
     CAST(NULL AS varchar2(64)),

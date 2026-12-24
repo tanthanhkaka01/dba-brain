@@ -11,7 +11,7 @@ So the offset is required to be explicit when it matters, converted once, and th
 what reaches a statement or a comparison. In ``lib`` since 0.23.0: it was the SQL Server engine
 path's alone, and the restore primitives - ``restore-log`` for SQL Server, the Oracle duplicate,
 the listing's time window - each passed the operator's text through as it came, offset and all
-(found by the point-in-time drill, 2026-09-25).
+(found by the point-in-time drill).
 """
 
 from __future__ import annotations
@@ -74,11 +74,11 @@ def server_clock_text(text: str, *, server_utc_offset_hours: float | None = None
 def utc_moment_text(text: str) -> str:
     """The moment a restore is asked for, as ``YYYY-MM-DD HH:MM:SS +00:00`` - or refused (every engine).
 
-    It must state its offset (the operator, 2026-12-23: *strict - UTC+0, always*). One without was taken in the
-    source's clock for Oracle and PostgreSQL and as UTC for SQL Server: asked for 14:00 by somebody on +07, that
-    restore landed at 21:00 and said it had stopped at the moment. Nothing can tell afterwards which clock was
-    meant, so nothing is guessed: the restore does not start. From here on the moment is in UTC; what an engine
-    reads in the source's clock (STOPAT, ``UNTIL TIME``) is turned into it where the statement is written.
+    It must state its offset (*strict - UTC+0, always*). One without was taken in the source's clock for Oracle
+    and PostgreSQL and as UTC for SQL Server: asked for 14:00 by somebody on +07, that restore landed at 21:00
+    and said it had stopped at the moment. Nothing can tell afterwards which clock was meant, so nothing is
+    guessed: the restore does not start. From here on the moment is in UTC; what an engine reads in the source's
+    clock (STOPAT, ``UNTIL TIME``) is turned into it where the statement is written.
     """
     raw = str(text or "").strip()
     if not raw:
@@ -98,11 +98,11 @@ def utc_moment_text(text: str) -> str:
 
 
 def stored_moment(text: str) -> str:
-    """``text`` as the store holds a moment: UTC ``YYYY-MM-DDTHH:MM:SSZ`` (2.0.0, 1.504).
+    """``text`` as the store holds a moment: UTC ``YYYY-MM-DDTHH:MM:SSZ`` (2.0.0).
 
-    The store keeps one clock (the operator, 2026-12-03: *all +0, for consistency*). A moment must state
-    its offset - ``Z`` or ``+HH:MM`` - to be stored: one without is in some server's clock, and is
-    refused rather than taken for UTC."""
+    The store keeps one clock (*all +0, for consistency*). A moment must state its offset - ``Z`` or
+    ``+HH:MM`` - to be stored: one without is in some server's clock, and is refused rather than taken
+    for UTC."""
     from datetime import timezone
 
     raw = str(text or "").strip()
@@ -120,7 +120,7 @@ def source_moment_to_utc(text: str, offset_minutes: int | None) -> str | None:
 
     One with an offset is converted as it says; one without is in that server's clock, so it takes the
     server's offset (minutes east of UTC). ``None`` when it states none and the offset is not known:
-    never guessed (1.504)."""
+    never guessed."""
     from datetime import timedelta
 
     raw = str(text or "").strip()

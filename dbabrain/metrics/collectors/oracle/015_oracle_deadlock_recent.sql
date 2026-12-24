@@ -1,5 +1,4 @@
--- LOCK_DEADLOCK_RECENT (Oracle 11g+): deadlocks in the last 24 hours, from the alert log (1.149's
--- port, 2026-10-16).
+-- LOCK_DEADLOCK_RECENT (Oracle 11g+): deadlocks in the last 24 hours, from the alert log.
 --
 -- Oracle breaks a deadlock by failing one statement with ORA-00060 and writes the line to the alert
 -- log, with the trace file that holds the graph. v$diag_alert_ext reads that log from SQL (11g and
@@ -7,7 +6,7 @@
 -- SQL Server's rule, ported as it is so the two engines mean the same thing: the value is the count
 -- of 24 hours; the status is judged on the deadlocks of the variant's own interval (an hour) - any
 -- WARNING, CRITICAL when the day holds five or more, none OK; one row, item 'deadlock'. Judged on
--- the 24 hours, one deadlock kept a day of collections bad (1.525, SQL Server's file says more).
+-- the 24 hours, one deadlock kept a day of collections bad (SQL Server's file says more).
 --
 -- The line is matched by its text and at any message level: ORA-00060 is written at level 16, an
 -- ordinary message, which is why LOG_RECENT_CRITICAL - levels 1 and 2 - never counted it.

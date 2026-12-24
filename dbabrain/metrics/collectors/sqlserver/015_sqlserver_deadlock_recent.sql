@@ -2,19 +2,18 @@
 --
 -- Read from system_health's event_file target, and from its ring_buffer only where the session has no
 -- file. The ring buffer alone missed them: on a busy instance its few MB are taken by other events,
--- and on 2026-12-03 a production server answered deadlocks_24h=0 at every collection of three days
--- while its system_health files held 211 xml_deadlock_report events (and a deadlock of 2026-10-15
--- the operator traced by hand was never counted). The file is what Management Studio and
--- db-activity's deadlocks view read.
+-- and a production server once answered deadlocks_24h=0 at every collection of three days while its
+-- system_health files held 211 xml_deadlock_report events (and a deadlock traced by hand was never
+-- counted). The file is what Management Studio and db-activity's deadlocks view read.
 --
 -- The event's own timestamp is UTC (event_data, not timestamp_utc: that column is 2017+), compared
 -- with SYSUTCDATETIME() - no offset arithmetic, so a server in any zone counts the same 24 hours.
 --
 -- The STATUS is judged on the deadlocks of the last collection interval, the 24-hour count stays the
--- value and the message (1.525). Judged on the 24 hours, one deadlock kept every collection of the
--- next day CRITICAL: a production server's 40 deadlocks of a day were 586 bad samples, and its
--- blocking SLO read 48 % for the 20 samples of real blocking beside them. A deadlock is now bad in
--- the collections that first see it. @deadlock_status_window_seconds is the metric's interval and
+-- value and the message. Judged on the 24 hours, one deadlock kept every collection of the next day
+-- CRITICAL: a production server's 40 deadlocks of a day were 586 bad samples, and its blocking SLO
+-- read 48 % for the 20 samples of real blocking beside them. A deadlock is now bad in the
+-- collections that first see it. @deadlock_status_window_seconds is the metric's interval and
 -- @deadlock_critical_24h the day's count that makes a new deadlock CRITICAL; both are stated in
 -- metric_definitions.json (sql_settings), the numbers here the defaults when this file runs by hand.
 SET NOCOUNT ON;

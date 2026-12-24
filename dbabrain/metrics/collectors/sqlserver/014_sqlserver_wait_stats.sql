@@ -2,27 +2,28 @@
 --
 -- `sys.dm_os_wait_stats` is cumulative since the engine started, and reading it directly answers
 -- "what has this instance waited on since it booted" — a question nobody asks. Measured on
--- 192.0.2.115 on 2026-08-25, 22 days of uptime: the top wait was `SOS_WORK_DISPATCHER` at
--- 361,631,036 seconds on all 350 samples, status OK on every one, while users sat on `LCK_M_U`
--- for up to 30 minutes. An idle-scheduler counter that accrues a second per scheduler per second
--- out-ranks every real wait forever, and no threshold on a since-start total can ever move.
+-- a busy instance, 22 days of uptime: the top wait was `SOS_WORK_DISPATCHER` at 361,631,036
+-- seconds on all 350 samples, status OK on every one, while users sat on `LCK_M_U` for up to 30
+-- minutes. An idle-scheduler counter that accrues a second per scheduler per second out-ranks
+-- every real wait forever, and no threshold on a since-start total can ever move.
 --
 -- So both samples are taken **inside one execution**: read the DMV, wait, read it again, report
 -- the difference. Nothing is stored anywhere — not on the target, not in the runtime store — so
 -- the metric still grades itself in its own SQL. That is the contract in `docs/04_metrics_engine.md`
 -- ("Cumulative counters are not current performance"), and it is why the store-backed interval
--- version of `PERFORMANCE_IO_LATENCY` was withdrawn on 2026-08-11: it needed a policy module, a
--- config file, a store lookup and a per-metric branch in the collector. This needs none of them.
+-- version of `PERFORMANCE_IO_LATENCY` was withdrawn: it needed a policy module, a config file, a
+-- store lookup and a per-metric branch in the collector. This needs none of them.
 --
 -- The exclusion list below is the other half of the fix. On a cumulative reading an idle wait is
 -- merely a big number; on an interval it is the *whole* interval, so anything a sleeping scheduler
 -- accrues would win every sample. `SOS_WORK_DISPATCHER` and the Query Store / HADR / parallel-redo
--- Tempdb allocation contention (Item 1.161):
--- Contention on tempdb allocation tracking pages (PFS, GAM, SGAM) throttles every concurrent query
--- that creates or destroys temporary objects (#tables, table variables, spool worktables). The standard
--- remedy is adding more equally sized tempdb data files (up to the logical core count, typically 8).
--- Note that on SQL Server 2019+, metadata contention on system tables (addressed by Memory-Optimized
--- TempDB Metadata) presents on different pages and is not this allocation contention row.
+-- idle waits are on it: while they were missing, this metric reported an idle counter as the top wait
+-- of a busy instance. Tempdb allocation contention: contention on tempdb allocation tracking pages
+-- (PFS, GAM, SGAM) throttles every concurrent query that creates or destroys temporary objects
+-- (#tables, table variables, spool worktables). The standard remedy is adding more equally sized tempdb
+-- data files (up to the logical core count, typically 8). Note that on SQL Server 2019+, metadata
+-- contention on system tables (addressed by Memory-Optimized TempDB Metadata) presents on different
+-- pages and is not this allocation contention row.
 --
 -- Following Netdata's SQL Server guide, PAGELATCH_UP/EX wait time sustained above 5% of non-benign
 -- wait time alongside active allocation waiters raises WARNING, as does observing allocation-page
@@ -43,11 +44,11 @@ DECLARE @idle_floor_seconds decimal(19,4) = 1.0;
 DECLARE @busy_share_pct decimal(10,2) = 50.0;   -- a wait type has to dominate before it is a verdict
 DECLARE @signal_pct_warn decimal(10,2) = 25.0;  -- runnable-queue pressure: waiting for a CPU, not for a resource
 
--- Worker starvation (THREADPOOL) has its own row, graded at any rank (1.142): a task queued for a
--- worker is a session that cannot run, and the next symptom is logins refused. Any THREADPOOL wait
--- in the sample, or a task in a scheduler's work queue at either read, is WARNING; it is CRITICAL
--- when it lasts - waiters or a work queue at both reads, or THREADPOOL time adding up to this share
--- of the sample (100 = on average one task waited for a worker the whole time).
+-- Worker starvation (THREADPOOL) has its own row, graded at any rank: a task queued for a worker is
+-- a session that cannot run, and the next symptom is logins refused. Any THREADPOOL wait in the
+-- sample, or a task in a scheduler's work queue at either read, is WARNING; it is CRITICAL when it
+-- lasts - waiters or a work queue at both reads, or THREADPOOL time adding up to this share of the
+-- sample (100 = on average one task waited for a worker the whole time).
 DECLARE @threadpool_sustained_pct decimal(10,2) = 100.0;
 
 DECLARE @tempdb_pagelatch_share_pct decimal(10,2) = 5.0;
@@ -55,9 +56,9 @@ DECLARE @tempdb_pagelatch_share_pct decimal(10,2) = 5.0;
 -- The second gate, and the one that keeps this metric quiet. Total wait divided by the sample
 -- length is the average number of tasks waiting at any instant, and that only means something
 -- against the number of schedulers: 0.96 tasks waiting on a 60-core instance is idle, the same
--- number on a 2-core VM is not. Measured on 192.0.2.115 at 2026-08-25, an instance users were
--- complaining about: 4.79 s of total wait over a 5 s sample, signal wait 49% — a ratio that would
--- have raised WARNING on a box doing almost nothing, every 150 seconds, forever.
+-- number on a 2-core VM is not. Measured on an instance users were complaining about: 4.79 s of
+-- total wait over a 5 s sample, signal wait 49% — a ratio that would have raised WARNING on a box
+-- doing almost nothing, every 150 seconds, forever.
 DECLARE @cpu_count int = (SELECT cpu_count FROM sys.dm_os_sys_info);
 DECLARE @busy_floor_tasks decimal(19,4) =
     CASE WHEN @cpu_count * 0.10 < 2.0 THEN 2.0 ELSE @cpu_count * 0.10 END;
@@ -110,12 +111,12 @@ INSERT INTO @pressure (wait_type, reason) VALUES
 
 -- Each sample is materialised before it is aggregated, and that is not tidiness. Aggregating
 -- straight out of `sys.dm_os_wait_stats` returns split groups on some builds: measured on a 2008
--- instance (major version 10) at 2026-08-25, where the DMV holds 490 rows and 490 distinct
--- wait_types under either collation, and `INSERT ... SELECT ... GROUP BY wait_type` still failed
--- with "Violation of PRIMARY KEY constraint ... Cannot insert duplicate key in object '@first'".
--- The DMV reports an order the aggregate trusts and does not actually have. Copying the rows into
--- a table variable first gives the aggregate a well-behaved input, and it works on every build in
--- the estate (major versions 10, 11, 15, 16, 17).
+-- instance (major version 10), where the DMV holds 490 rows and 490 distinct wait_types under
+-- either collation, and `INSERT ... SELECT ... GROUP BY wait_type` still failed with "Violation
+-- of PRIMARY KEY constraint ... Cannot insert duplicate key in object '@first'". The DMV reports
+-- an order the aggregate trusts and does not actually have. Copying the rows into a table
+-- variable first gives the aggregate a well-behaved input, and it works on every build in the
+-- estate (major versions 10, 11, 15, 16, 17).
 DECLARE @raw_before TABLE (wait_type nvarchar(60), wait_time_ms bigint,
                            signal_wait_time_ms bigint, waiting_tasks_count bigint);
 DECLARE @raw_after TABLE (wait_type nvarchar(60), wait_time_ms bigint,

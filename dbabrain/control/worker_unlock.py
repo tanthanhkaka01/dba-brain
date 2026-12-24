@@ -1,23 +1,23 @@
-"""Hand the worker's daemon its passphrase without leaving it anywhere (1.0.0, item 1.409).
+"""Hand the worker's daemon its passphrase without leaving it anywhere (1.0.0).
 
 The worker's container used to be started with ``DBABRAIN_SECRET_KEY`` in its environment, and
 Docker keeps that in the container's configuration: ``docker inspect`` showed it to the ``docker``
-group, and ``config.v2.json`` held it in clear on the host's disk (plan
-``audits/20261120_plan_worker_secret_exposure.md``, F1/F2). Now the container names an unlock file
-(``DBABRAIN_UNLOCK_FILE``) on a ``tmpfs`` and its daemon starts locked (``dbabrain.jobs.unlock``);
-this module is the master's half:
+group, and ``config.v2.json`` held it in clear on the host's disk. Now the container names an unlock
+file (``DBABRAIN_UNLOCK_FILE``) on a ``tmpfs`` and its daemon starts locked
+(``dbabrain.jobs.unlock``); this module is the master's half:
 
 - :func:`unlock_worker` - writes the passphrase into that file through ``docker exec -i``, from a
   script on stdin, and waits for the daemon to take it, check it and say ``unlocked``. A file the
   daemon does not take in time is removed again: a passphrase at rest is what this replaces.
 - :func:`keyed_exec_script` - one command in the container with the passphrase in *its*
-  environment only, handed over on stdin (the broker of plan step S2 removes even that). ``docker exec`` no longer finds the key in the
-  container's configuration, and ``worker-status`` used to put it on the host's argv
-  (``--key_base64 <value>``), where ``ps`` showed it to every login.
+  environment only, handed over on stdin (the daemon's broker, ``jobs.secret_broker``, removes even
+  that). ``docker exec`` no longer finds the key in the container's configuration, and
+  ``worker-status`` used to put it on the host's argv (``--key_base64 <value>``), where ``ps``
+  showed it to every login.
 
 The passphrase is **not in the script**. Over SSH a script is a file in the login's home for as long
 as it runs (``remote_exec.run_script``): 0600 and removed after, but on the host's disk, in its
-blocks once deleted, and left behind by a session that drops (2.0.0, item 1.501, E7). So each
+blocks once deleted, and left behind by a session that drops (2.0.0). So each
 script here starts by reading one line from its stdin - :func:`key_stdin`, the passphrase
 base64-encoded - into an unexported shell variable, and hands it on with ``printf``, a builtin: on
 no argv, in no file but the unlock file, in no environment on the host.
@@ -59,19 +59,19 @@ READ_KEY_LINE = f'IFS= read -r {KEY_VARIABLE} && [ -n "${KEY_VARIABLE}" ] || exi
 
 _PASS_KEY = f"printf '%s\\n' \"${KEY_VARIABLE}\""
 
-#: The variable a node's compose file reads its pinned address through (2.7.0.20, ``control.node_compose``:
+#: The variable a node's compose file reads its pinned address through (``control.node_compose``:
 #: ``ipv4_address: ${DBABRAIN_NODE_ADDRESS-<address>}``). Unset - every ``up`` - the address is the node's
 #: own. Every one-off run of the service sets it to nothing and takes an address of the network's
 #: choosing: run beside the node's container with the node's address, Docker refuses to start it
-#: (*Address already in use* - found on two real containers, 2026-12-22), and the checks a deploy makes
-#: before it stops anything could never run on a node behind the proxy.
+#: (*Address already in use* - found on two real containers), and the checks a deploy makes before it
+#: stops anything could never run on a node behind the proxy.
 NODE_ADDRESS_VARIABLE = "DBABRAIN_NODE_ADDRESS"
 
 
 def named_exactly(container: str) -> str:
     """``docker ps``'s filter for one container, quoted for the shell. Docker takes ``name=`` as a pattern found
     anywhere: ``name=dbabrain`` is also ``dbabrain_b`` and ``dbabrain_proxy`` beside it, so a node whose container
-    was gone would have been said to run (the estate's two nodes, 2026-12-22)."""
+    was gone would have been said to run (the estate's two nodes)."""
     return "--filter " + shlex.quote(f"name=^/?{re.escape(container)}$")
 
 

@@ -1,17 +1,16 @@
 """Run one script with the engine's own client where the database is: here, on a Linux host over SSH,
 or on a Windows host over WinRM - ``sqlcmd`` for SQL Server; ``psql``, ``mysql`` and ``sqlplus`` for
-PostgreSQL, MySQL and Oracle (ORD 516, E9: the MCP tool ``run-sql-script``).
+PostgreSQL, MySQL and Oracle (the MCP tool ``run-sql-script``).
 
 The SMB restore - the nightly SQL Server restore from a backup share onto another instance - built
-this command in the ``backup_restore`` app and ran it there too. The operator's rule for 0.23.0 is
-that a restore runs through ``common.cli`` (1.38). The app still decides everything a restore
-decides - which files, which statements, what an interruption means, when to retry - and this runs
-what it decided, with every value in the request: the instance, the SQL login, the host login, the
-timeouts. It reads nothing.
+this command in the ``backup_restore`` app and ran it there too. Since 0.23.0 a restore runs
+through ``common.cli``. The app still decides everything a restore decides - which files, which
+statements, what an interruption means, when to retry - and this runs what it decided, with every
+value in the request: the instance, the SQL login, the host login, the timeouts. It reads nothing.
 
 **It builds the command; :mod:`remote_exec` runs it** (0.25.0). Until then this module had three
 executors of its own - a local ``Popen``, its own SSH channel, a local PowerShell ``Invoke-Command``
-- beside the one every other command uses. The operator's rule: one way to run anything on a host.
+- beside the one every other command uses. The rule: one way to run anything on a host.
 The command line is unchanged: the same PATH for the Linux tools, the same ``-C -b`` and timeouts.
 
 **Every stdout line is echoed to stderr as it arrives** (over WinRM, when the batch ends). A restore
@@ -66,7 +65,7 @@ def _echo(line: str) -> None:
 
 #: sqlcmd reads the SQL login's password from this variable when there is no ``-P``. The password
 #: was ``-P <password>`` on the command line - readable by every user on the host (``ps``,
-#: /proc/<pid>/cmdline), and with ``container`` in ``docker exec``'s argv too (review 0.25.0, F11.2).
+#: /proc/<pid>/cmdline), and with ``container`` in ``docker exec``'s argv too.
 PASSWORD_ENV = "SQLCMDPASSWORD"
 
 
@@ -75,7 +74,7 @@ def _password(request: dict[str, Any]) -> str:
 
 
 def engine_of(request: dict[str, Any]) -> str:
-    """The request's ``db_type``: SQL Server when it names none, as every request before E9 did."""
+    """The request's ``db_type``: SQL Server when it names none, as every request did when this was SQL Server's alone."""
     value = str(request.get("db_type") or "sqlserver").strip().lower()
     value = _ALIASES.get(value, value)
     if value not in ENGINES:
@@ -214,7 +213,7 @@ def ssh_command(request: dict[str, Any]) -> str:
     """The command a Linux host runs - character for character what the app's SSH channel ran.
 
     With a password it first reads it from stdin into :data:`PASSWORD_ENV` - the command string
-    is the remote shell's argv, so the value cannot be written into it (F11.2).
+    is the remote shell's argv, so the value cannot be written into it.
     """
     reads = (f"IFS= read -r {PASSWORD_ENV}; export {PASSWORD_ENV}; "
              if _password(request) else "")
@@ -243,7 +242,11 @@ def ssh_access(host: dict[str, Any]) -> dict[str, Any]:
 
 
 def winrm_script(request: dict[str, Any]) -> str:
-    """The PowerShell a Windows host runs: sqlcmd with the request's values, then its exit code."""
+    """The PowerShell a Windows host runs: sqlcmd with the request's values, then its exit code.
+
+    The batch is a file in the login's own temp folder, gone when it ends, and no ``-Q`` argument: Windows PowerShell
+    starts a program with the double quotes of an argument bare, so ``AS "one"`` lost them, and what followed
+    ``"a name"`` became options of ``sqlcmd``'s. No escaping mends it - 5.1 counts those quotes its own way."""
     from dbabrain.lib.powershell import quote_powershell
 
     def array(values: list[str]) -> str:
@@ -253,12 +256,16 @@ def winrm_script(request: dict[str, Any]) -> str:
         f"$SqlcmdPath = {quote_powershell(str(request.get('sqlcmd_path') or 'sqlcmd'))}",
         f"$SqlInstance = {quote_powershell(str(request['instance']))}",
         f"$Sql = {quote_powershell(str(request['sql']))}",
-        # In the script body, not an argument: sqlcmd reads it from the environment (F11.2).
+        # In the script body, not an argument: sqlcmd reads it from the environment.
         *([f"$env:{PASSWORD_ENV} = {quote_powershell(_password(request))}"] if _password(request) else []),
         f"$sqlAuthArgs = @({array(_auth_args(request))})",
         f"$timeoutArgs = @({array(_timeout_args(request))})",
-        "& $SqlcmdPath -S $SqlInstance -C @sqlAuthArgs @timeoutArgs -b -Q $Sql",
-        f'Write-Output "{EXIT_MARKER}$LASTEXITCODE"',
+        "$SqlFile = [System.IO.Path]::GetTempFileName()",
+        "try {",
+        "    [System.IO.File]::WriteAllText($SqlFile, $Sql, [System.Text.Encoding]::Unicode)",
+        "    & $SqlcmdPath -S $SqlInstance -C @sqlAuthArgs @timeoutArgs -b -i $SqlFile",
+        f'    Write-Output "{EXIT_MARKER}$LASTEXITCODE"',
+        "} finally { Remove-Item -LiteralPath $SqlFile -Force -ErrorAction SilentlyContinue }",
     ])
 
 

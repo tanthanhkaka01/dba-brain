@@ -80,16 +80,16 @@ def built(tmp_path):
         _row("BACKUP_LAST_RESULT", "SALESDB / LOG", "2897",
              f"backup_type=L, backup_finish_date={_ago(days=121)}, recovery_model=FULL"),
         # A healthy database, for contrast.
-        _row("DATABASE_STATUS", "OrchestratorData", "ONLINE", "read_only=0"),
-        _row("DATABASE_CONFIG", "OrchestratorData", "FULL",
+        _row("DATABASE_STATUS", "RobotData", "ONLINE", "read_only=0"),
+        _row("DATABASE_CONFIG", "RobotData", "FULL",
              "compatibility_level=150, page_verify=CHECKSUM, is_read_only=0, state=ONLINE"),
-        _row("DATABASE_CHECKDB", "OrchestratorData", _ago(days=2, hours=4)),
-        _row("DATABASE_DATA_SIZE", "OrchestratorData", "0.01", unit="GB"),
-        _row("DATABASE_LOG_SIZE", "OrchestratorData", "0.07", unit="GB"),
-        _row("LOG_FILE_SPACE", "OrchestratorData", "14.29", unit="pct"),
-        _row("BACKUP_LAST_RESULT", "OrchestratorData / FULL", "7",
+        _row("DATABASE_CHECKDB", "RobotData", _ago(days=2, hours=4)),
+        _row("DATABASE_DATA_SIZE", "RobotData", "0.01", unit="GB"),
+        _row("DATABASE_LOG_SIZE", "RobotData", "0.07", unit="GB"),
+        _row("LOG_FILE_SPACE", "RobotData", "14.29", unit="pct"),
+        _row("BACKUP_LAST_RESULT", "RobotData / FULL", "7",
              f"backup_type=D, backup_finish_date={_ago(hours=9)}, recovery_model=FULL"),
-        _row("BACKUP_LAST_RESULT", "OrchestratorData / LOG", "2",
+        _row("BACKUP_LAST_RESULT", "RobotData / LOG", "2",
              f"backup_type=L, backup_finish_date={_ago(hours=2)}, recovery_model=FULL"),
     ]
     sqlite_path = tmp_path / "dbabrain.sqlite"
@@ -100,7 +100,7 @@ def built(tmp_path):
             {
                 "server_id": "ACME-192-0-2-115", "ip": "192.0.2.115", "company_code": "ACME",
                 "databases": [{"db_type": "sqlserver", "service_name": "SALESDB-PROD",
-                               "server_name": "SALESCLUSTER", "database_names": ["SALESDB", "OrchestratorData"]}],
+                               "server_name": "SALESCLUSTER", "database_names": ["SALESDB", "RobotData"]}],
                 # Stale carry-overs the metrics overlay never refreshes.
                 "backup": {"jobs": [{"job_name": "Backup_Full", "last_status": "SUCCEEDED",
                                      "last_run_datetime": _ago(days=39, hours=9)}]},
@@ -129,7 +129,7 @@ def built(tmp_path):
 def test_every_database_gets_a_row_with_what_it_is_and_how_big(built):
     models, _ = built
     dbs = {d["name"]: d for d in models["192.0.2.115"]["databases"]}
-    assert set(dbs) == {"SALESDB", "OrchestratorData"}
+    assert set(dbs) == {"SALESDB", "RobotData"}
     salesdb = dbs["SALESDB"]
     assert salesdb["state"] == "ONLINE"
     assert salesdb["recovery"] == "FULL"

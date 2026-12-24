@@ -131,7 +131,7 @@ PUBLIC_PATHS: tuple[str, ...] = (
     "README.md",
     "LICENSE",
     "NOTICE",
-    # 1.5.0 (1.461): the licenses of the libraries and of the container image's software, beside NOTICE.
+    # 1.5.0: the licenses of the libraries and of the container image's software, beside NOTICE.
     "THIRD_PARTY_NOTICES.md",
     "SECURITY.md",
     "CONTRIBUTING.md",
@@ -167,12 +167,12 @@ PUBLIC_PATHS: tuple[str, ...] = (
 
 #: Files the export's text rule does not cover and that ship anyway, each with the reason.
 #:
-#: The export copies a file only when its suffix is known to be text (`03-16`): a scanner reads a
+#: The export copies a file only when its suffix is known to be text: a scanner reads a
 #: picture as empty and passes it, so a rule stands in for the reading. That rule had no exception
-#: until 0.28.0, when the README began to show what the tool produces (the operator, 2026-10-09:
-#: the pictures of the project's page ship with the product). Each one is named here rather than
-#: its suffix being trusted, so the next picture is a decision somebody makes in this table, with
-#: where it came from - which is the only thing that can vouch for a file nothing can read.
+#: until 0.28.0, when the README began to show what the tool produces (the pictures of the
+#: project's page ship with the product). Each one is named here rather than its suffix being
+#: trusted, so the next picture is a decision somebody makes in this table, with where it came
+#: from - which is the only thing that can vouch for a file nothing can read.
 #:
 #: The four screenshots are pictures of pages `examples/showcase/` already ships: the scrub that
 #: certified those pages is what certifies these, and a screenshot is retaken from that folder,
@@ -195,14 +195,14 @@ PUBLIC_BINARIES.update({
         f"font of dbabrain.dev's site kit ({font.parent.name}, SIL OFL 1.1)"
     for font in sorted((Path(__file__).resolve().parent / "vendor" / "site_kit" / "fonts").glob("*/*.woff2"))
 })
-#: The kit's Phosphor icons the report pages' app frame uses (2.1, 1.523; MIT, ``icons/LICENSE`` beside them),
+#: The kit's Phosphor icons the report pages' app frame uses (2.1; MIT, ``icons/LICENSE`` beside them),
 #: inlined as symbols by ``lib.page_frame``. By folder, as the fonts: copied from the kit, never drawn here.
 PUBLIC_BINARIES.update({
     f"dbabrain/lib/vendor/site_kit/icons/{icon.name}": "icon of dbabrain.dev's site kit (Phosphor Icons, MIT)"
     for icon in sorted((Path(__file__).resolve().parent / "vendor" / "site_kit" / "icons").glob("*.svg"))
 })
 
-#: Paths that never leave this repository, each with the reason. `G-10` is this table.
+#: Paths that never leave this repository, each with the reason.
 #:
 #: Several are already git-ignored and so cannot be copied anyway; they are named regardless,
 #: because "it is ignored" is a fact about this checkout and this list is a decision about the
@@ -352,14 +352,14 @@ PRIVATE_TESTS: dict[str, str] = {
 #:
 #: **The name.** `pyproject.toml` says `dbabrain` because that is what this repository builds and
 #: what the worker runs. Uploading that to PyPI would claim `dbabrain` and leave `dbabrain` — the
-#: name the roadmap reserves and `G-09` requires — free for somebody else. The *import* package
+#: name the project goes by — free for somebody else. The *import* package
 #: stays `dbabrain` for now: a distribution may be named differently from the module it installs,
-#: and renaming the module is a separate change that D-03 defers because the path is stored as
+#: and renaming the module is a separate change, put off because the path is stored as
 #: text in `data/app_commands.json` and in the Dockerfile.
 #:
-#: **The version.** This repository is at 2.85.x, an internal counter with hundreds of increments
-#: behind it. A first public release at 2.85.88 claims a history that never happened, and **a PyPI
-#: version is immutable** — it cannot be re-uploaded after deletion, so the mistake is permanent.
-#: The public tree starts where a first release starts.
+#: **The version.** The private tree counts its builds with an internal number, hundreds of
+#: increments up. A first public release at that number claims a history that never happened, and
+#: **a PyPI version is immutable** — it cannot be re-uploaded after deletion, so the mistake is
+#: permanent. The public tree starts where a first release starts.
 PUBLIC_DISTRIBUTION_NAME = "dbabrain"
-PUBLIC_VERSION = "2.7.0"
+PUBLIC_VERSION = "2.8.0"

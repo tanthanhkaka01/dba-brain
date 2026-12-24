@@ -1,4 +1,4 @@
-"""Which tables of the store a reader below the admin level reads, and which rows of them (2.6.0.2).
+"""Which tables of the store a reader below the admin level reads, and which rows of them.
 
 The review of the MCP log on 2026-12-19: ``read-store`` took one list for everybody - the tables nobody reads
 (``store_blocked_tables``) - and a level 80 user read ``mcp_requests`` (the email, address, country and app of every
@@ -155,8 +155,8 @@ def refusal(sql: str, store_tables: Iterable[str], reading: StoreReading) -> str
         if table.lower() not in reading.open_tables and _named(table, text):
             return (f"table {table} is the admin's - below the admin level only the tables this node's configuration opens "
                     "are read.")
-    # A comment stands anywhere a space does: `dbabrain./**/job_runs` was the table itself, every row of it (2.7.0.63,
-    # ORD 572 M-06). Taken out only here, where the words around the dot are what is asked - the names above are looked
+    # A comment stands anywhere a space does: `dbabrain./**/job_runs` was the table itself, every row of it.
+    # Taken out only here, where the words around the dot are what is asked - the names above are looked
     # for in the whole text, a comment's included.
     qualified = text
     while _COMMENT.search(qualified):

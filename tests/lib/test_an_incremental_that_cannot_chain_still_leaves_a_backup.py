@@ -71,7 +71,7 @@ def test_the_script_never_creates_the_backup_directory_itself(code: str):
     root, then handed to the engine). This asserted exactly one `mkdir` until that change added two,
     and the count, not the rule, is what went stale."""
     # The run's pid file folder in the host's temp (1.238) is no backup directory: it is left out.
-    made = [line for line in code.splitlines() if "mkdir" in line and "run_file" not in line]
+    made = [line for line in code.splitlines() if "mkdir" in line and "$run_dir" not in line]
 
     assert made, "the script must create base/ itself"
     for line in made:

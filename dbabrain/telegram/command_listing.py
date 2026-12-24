@@ -1,8 +1,7 @@
 """The Telegram support commands: the listing actions - servers, commands, SQL tasks, metrics - and the metric toggle.
 
-Split out of ``telegram/command_processor.py`` on 2026-10-03 (Q11,
-``audits/20261002_audit_typed_requests_and_errors.md`` section 5). ``command_processor`` re-exports every
-name, so no import changes.
+Split out of ``telegram/command_processor.py`` on 2026-10-03; ``command_processor``
+re-exports every name, so no import changes.
 """
 
 from __future__ import annotations
@@ -86,8 +85,8 @@ def menu_order_of(entry: Any) -> float:
     somebody forgot to place should be visible, not first.
     """
     try:
-        # sort_order is the standard name (0.22.0 section 1.0); menu_order is what the file says
-        # until every node reads both.
+        # sort_order is the standard name (0.22.0); menu_order is what the file says until every
+        # node reads both.
         return float(field_names.read(entry, "telegram_support_command", "sort_order"))
     except (TypeError, ValueError):
         return float("inf")

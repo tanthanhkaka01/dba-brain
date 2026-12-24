@@ -3,9 +3,9 @@
 A ``common.cli`` command works from its request alone (rules R09): ``host-restart`` wants the host's
 ``access`` object, ``shrink-log`` the ``connection``, both the ``rules`` of ``emergency_operations.json``.
 The MCP fills them from a ``server_id`` (``lib.data_sources.request_fill``); a terminal had no door that
-did, so on 2026-12-11 a session wrote ``fill_and_run.py`` - import ``fill_request``, pipe the result
-into ``common.cli`` - to restart a SQL Server host after its Windows updates. A script the work needed is
-a missing command; this is it.
+did, so a session once wrote a script of its own - import ``fill_request``, pipe the result into
+``common.cli`` - to restart a SQL Server host after its Windows updates. A script the work needed is a
+missing command; this is it.
 
 **Nothing is decided here.** The request goes to the command as it was written, with only what
 ``request_fill`` adds for its ``target`` / ``server_id``; the command's own gate (``confirm``,
@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from dbabrain.lib import errors, response
+from dbabrain.lib.cmd_access import SECRET_FIELDS
 from dbabrain.lib.json_io import read_json_request_answered
 from dbabrain.transport import common_cli
 
@@ -74,7 +75,7 @@ def filled(command: str, request: dict[str, Any], *, data_dir: Path) -> dict[str
 
 def masked(request: dict[str, Any]) -> dict[str, Any]:
     """``request`` fit to print: every password, key and secret replaced, at any depth."""
-    hidden = {"password", "passphrase", "key_text", "private_key", "secret", "token"}
+    hidden = {*SECRET_FIELDS, "key_text", "private_key", "secret", "token"}
 
     def walk(node: Any, parent: str = "") -> Any:
         if isinstance(node, dict):

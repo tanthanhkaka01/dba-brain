@@ -111,6 +111,10 @@
   /* A table never widens the page: see the same note in inventory_report.html. max-width caps
      the box at the layout's width, overflow-x is the last resort inside it. */
   .tbl-wrap{max-width:100%}
+  /* A closed fold costs no layout - unless something in it is asked for its place, and the browser's own form
+     filling asks for every select's: the filters over the backup files had 2,300 folded rows laid out at each
+     opening of the page. The table is a box of its own while its fold is closed; the search still reads it. */
+  details:not([open]) .tbl-wrap{content-visibility:auto}
   table.rpt{margin:0; font-size:13px}
   table.rpt th{white-space:nowrap}
   table.rpt td{vertical-align:top}
@@ -157,7 +161,7 @@
         overflow:hidden; vertical-align:middle; margin-right:7px}
   .vbar i{display:block; height:100%; border-radius:99px}
   table.rpt .detail{font-family:var(--mono); font-size:11px; color:var(--muted); word-break:break-word}
-  /* A server id breaks at its hyphens, never inside a word (0.41.0, 1.394). */
+  /* A server id breaks at its hyphens, never inside a word (0.41.0). */
   table.rpt .detail.brk, table.rpt td.brk{word-break:normal; overflow-wrap:normal}
   table.rpt td.brk{min-width:16ch}   /* a server id in two lines, not one per hyphen */
   table.rpt details summary{cursor:pointer; color:var(--muted); font-size:11.5px; outline:none}
@@ -234,7 +238,7 @@
   section.recover .st-OVERDUE,section.recover .st-NEVER{color:var(--crit); font-weight:600}
   section.recover .st-incomplete{color:var(--warn); font-weight:600}
   section.recover .st-REMOVED{color:var(--muted)}
-  /* History folded under its table, and a note in a cell (0.41.0, 1.395 / 1.396). */
+  /* History folded under its table, and a note in a cell (0.41.0). */
   section.recover details.rc-gone{margin:4px 0 12px}
   section.recover details.rc-gone summary{cursor:pointer; color:var(--muted); font-size:12px}
   section.recover .rc-note{color:var(--muted); font-size:12px}
@@ -245,14 +249,14 @@
   section.restores .st-planned,section.restores .st-skipped{color:var(--muted)}
   section.restores .rs-run,section.restores .rs-note,section.restores .rs-none{color:var(--muted); font-size:12px; font-weight:400}
   section.restores .rs-db+.rs-db{margin-top:4px}
-  section.restores details.rs-dbs{font-size:12px; color:var(--muted)}   /* the names of one outcome's databases (1.394) */
+  section.restores details.rs-dbs{font-size:12px; color:var(--muted)}   /* the names of one outcome's databases */
   section.restores .rs-why{color:var(--crit); font-size:12px; font-weight:400; max-width:44ch; overflow-wrap:anywhere}
   section.restores .rs-when,section.restores td.rs-route div{white-space:nowrap}
   section.restores tr.has-chain>td{border-bottom:0}
   section.restores tr.chain-row>td{padding-top:0}
   section.restores summary{cursor:pointer; color:var(--muted); font-size:12px}
   /* Never wider than the page: a chain of long file names pushed the table and its Files applied
-     column past a 1366 px screen (looked at in a browser, 2026-11-14). Scrolling is the last resort. */
+     column past a 1366 px screen (looked at in a browser). Scrolling is the last resort. */
   section.restores{max-width:100%; overflow-x:auto}
   section.restores table.chain{font-size:12px; margin:6px 0 2px; width:auto}
   section.restores table.chain td{white-space:nowrap}
@@ -269,7 +273,7 @@ __BANNER_CSS__
 <header class="masthead">
   <div class="wrap">
     __PAGE_BANNER__
-    <!-- The restarts of the server picked (1.562), filled by select(): only this server's. -->
+    <!-- The restarts of the server picked, filled by select(): only this server's. -->
     <div id="restartBlock"></div>
     <h1 class="title" id="hostTitle">Server health</h1>
     <p class="subtitle" id="hostMeta">last __WINDOW_DAYS__ days · snapshot __SNAPSHOT_DATE__</p>
@@ -278,9 +282,9 @@ __BANNER_CSS__
          a server is chosen: a link to a page that has not been published yet is a 404, and a 404
          is worse than no link because it looks like it should work. -->
     <a class="back" id="indexUsageLink" href="#" style="display:none">index usage report →</a>
-    <!-- The server's backup and restore files (1.217), found from the header (the operator,
-         2026-10-30: the section was on the page and nothing at the top said so). Shown only when
-         the server's file holds files; it opens the folded section and goes to it. -->
+    <!-- The server's backup and restore files, found from the header (the section was on the
+         page and nothing at the top said so). Shown only when the server's file holds files; it
+         opens the folded section and goes to it. -->
     <a class="back" id="backupFilesLink" href="#backupFiles" style="display:none">backup &amp; restore files ↓</a>
   </div>
 </header>
@@ -418,15 +422,14 @@ function chartGrid(list){
 }
 
 /* ---------------- sections ---------------- */
-/* The operating system, first on the host line (the operator, 2026-11-13: "it does not say which OS
-   the host is - show the OS at the very top"). What the OS collector read on the host; marked when
+/* The operating system, first on the host line. What the OS collector read on the host; marked when
    it is the inventory's word instead; and said when neither read it - never a guess. */
 function osLine(server){
   if (!server.os) return "OS not read";
   return server.osStatic ? `${server.os} (inventory - not read from the host)` : server.os;
 }
 
-/* G-14 (2.1): a server whose metrics are switched off showed only its inventory fields, and nothing
+/* Since 2.1: a server whose metrics are switched off showed only its inventory fields, and nothing
    said why the page was so empty. Said first, with the date and reason metric-toggle keeps. */
 function collectionNote(c){
   if (!c || (!c.off && !(c.collectorsOff||[]).length)) return "";
@@ -441,9 +444,9 @@ function collectionNote(c){
     lines.map(l => `<div class="vsub">${esc(l)}</div>`).join("")}</div>`;
 }
 
-/* The server's clock as one fact of the verdict's card (1.505; the operator, 2026-12-09: the full-width line under
-   the verdict was too loud and too long - *a small card that stands out*): the offsets read by SQL and by the OS,
-   coloured by the worst status of the clock's checks; the reference, the zone, NTP and when it was read on hover. */
+/* The server's clock as one fact of the verdict's card (the full-width line under the verdict was too loud and too
+   long): the offsets read by SQL and by the OS, coloured by the worst status of the clock's checks; the reference,
+   the zone, NTP and when it was read on hover. */
 function clockFact(c){
   if (!c || !Object.keys(c).length) return "";
   const worst = [c.offsetStatus, c.osOffsetStatus, c.zoneStatus, c.syncStatus].filter(Boolean).map(sev)
@@ -451,7 +454,7 @@ function clockFact(c){
   const zoneText = m => { const n = Number(m); if (!isFinite(n)) return String(m);
     const a = Math.abs(n); return `${n<0?"-":"+"}${String(Math.floor(a/60)).padStart(2,"0")}:${String(a%60).padStart(2,"0")}`; };
   const signed = v => `${v>=0?"+":""}${Number(v).toFixed(3)} s`;
-  /* Read two ways (2026-12-09): through the database, and by the host's own OS. */
+  /* Read two ways: through the database, and by the host's own OS. */
   const values = [];
   if (c.offset != null) values.push(`SQL ${signed(c.offset)}`);
   if (c.osOffset != null) values.push(`OS ${signed(c.osOffset)}`);
@@ -515,9 +518,9 @@ function verdict(h, server, clock){
 
 const silencedOf = n => n ? ` <small class="silenced-n">${n} silenced</small>` : "";
 
-/* What the verdict counts that no metric carries (2.4.0.2): a damaged backup inside its restore window (CRITICAL), the
-   databases outside the backup policy (2.7.0.51) and an OS nobody watches (WARNING) - said where the verdict is, not in a card under it (a server read HEALTHY
-   with a broken LOG chain and its OS collector off). */
+/* What the verdict counts that no metric carries: a damaged backup inside its restore window (CRITICAL), the databases
+   outside the backup policy and an OS nobody watches (WARNING) - said where the verdict is, not in a card under it (a
+   server read HEALTHY with a broken LOG chain and its OS collector off). */
 function verdictFindings(findings){
   if (!findings || !findings.length) return "";
   return findings.map(f => `<div class="vsub" style="margin-top:6px"><span class="sev ${cls(f.severity)}">${
@@ -549,8 +552,8 @@ function areaGrid(areas){
        90.67% reading sit green under a tile that printed "CRITICAL >= 90%". */
     const down = a.downgradedFrom || "";
     const dc = down ? cls(down) : "";
-    /* 2.4.0.3: since the collector stores the grade, a row whose alert a severity_map lowers keeps its colour and
-       says what it is told at - the operator: *a result graded CRITICAL stays CRITICAL; only the alert is lowered*. */
+    /* Since the collector stores the grade, a row whose alert a severity_map lowers keeps its colour and says what it
+       is told at: a result graded CRITICAL stays CRITICAL; only the alert is lowered. */
     const to = a.silencedTo || "";
     return `<div class="area ${c}${down?` sil sil-${dc}`:""}">
       <div class="top"><span class="name">${esc(a.label)}${
@@ -687,9 +690,9 @@ const wlSpan = s => s == null ? "—"
   : Math.round(s/60) + " min";
 
 /* "· 48 of 60 CPUs online" wherever the engine said how many it may use - "· 32 of 32" too, as the
-   CPU tile prints it (0.30.0's 1.185): a bare "· 32 CPUs" could not say whether the engine had been
-   asked at all. The bare "· 60 CPU" before that was the host's count on an instance licensed for 48
-   of them, read by everyone as the engine's. */
+   CPU tile prints it (0.30.0): a bare "· 32 CPUs" could not say whether the engine had been asked
+   at all. The bare "· 60 CPU" before that was the host's count on an instance licensed for 48 of
+   them, read by everyone as the engine's. */
 const wlCpuHead = c => !c || !c.total ? ""
   : c.online ? ` · ${c.online} of ${c.total} CPUs online` : ` · ${c.total} CPUs`;
 function wlCpuFacts(w){
@@ -784,7 +787,7 @@ function workloadBlock(w){
       <thead><tr><th>Wait type</th>${head}</tr></thead><tbody>${waits}</tbody></table></div>` : "";
 
   /* The windows end at the newest sample, not at now: said, so counters that stopped a day ago do
-     not read as the last hour (audit 2026-11-05, B8). */
+     not read as the last hour. */
   return `<details class="fold" open><summary>Workload — what this instance actually did${
       wlCpuHead(w.cpu)}${w.asOf ? ` · to ${when(w.asOf)}` : ""}</summary><div class="in">
     ${wlCpuFacts(w)}
@@ -804,8 +807,8 @@ function workloadBlock(w){
 
 /* Attribution — which database wrote the log, and which statements did the work.
 
-   Asked on 2026-09-11 from this page: WRITELOG was 36% of an instance's waits and the plan cache had
-   run 2.8M executions in 15 minutes, and nothing here said which database or which statement. Both
+   The question, from this page: WRITELOG was 36% of an instance's waits and the plan cache had run
+   2.8M executions in 15 minutes, and nothing here said which database or which statement. Both
    blocks are cumulative totals differenced per database / per query_hash, over the same windows as
    the Workload table. Each window is its own fold because a table per window side by side would be
    thirty columns wide; the newest is open. */
@@ -1741,9 +1744,9 @@ function oracleTopSqlBlock(o){
    Same rows as the fleet page's Server Detail, from the same builder
    (inventory_health.build_database_rows), so the two cannot disagree about one database. */
 /* Everything the inventory says about this one server - and every field of a block where the
-   inventory prints only a few (server_sections.build_server_detail). The operator, 2026-10-23: the
-   page of one instance carries more than the inventory, never less. Until then it had no version,
-   no configuration, no security counts and no host facts; the inventory had them all. */
+   inventory prints only a few (server_sections.build_server_detail). The page of one instance
+   carries more than the inventory, never less. Until then it had no version, no configuration, no
+   security counts and no host facts; the inventory had them all. */
 function serverDetailBlock(s){
   if (!s || !s.facts) return "";
   const kv = rows => `<div class="tbl-wrap"><table class="rpt kv"><tbody>${rows.map(r=>`<tr>
@@ -1762,7 +1765,7 @@ function serverDetailBlock(s){
       n.speed_mbps?` · ${esc(n.speed_mbps)} Mb/s`:""}${n.send_mbps!=null?` · send ${esc(n.send_mbps)} Mb/s`:""}${
       n.receive_mbps!=null?` · receive ${esc(n.receive_mbps)} Mb/s`:""}${n.errors?` · <span class="crit">${esc(n.errors)} errors</span>`:""}${
       n.dropped?` · ${esc(n.dropped)} dropped`:""}</span>`);
-  // Coloured by the row's own status: a signal row is graded (CRITICAL / WARNING / OK), a log row is context (2.5.0.2).
+  // Coloured by the row's own status: a signal row is graded (CRITICAL / WARNING / OK), a log row is context.
   const eventTone = e => { const st = String(e.status||"").toUpperCase();
     return st==="CRITICAL" ? " crit" : st==="WARNING" || (!e.signal && e.count) ? " warn" : ""; };
   const events = (s.events||[]).map(e=>`<span class="chip${eventTone(e)}"><b>${esc(e.log)}</b> ${esc(e.count)} ${
@@ -1797,7 +1800,7 @@ function databasesBlock(d){
     if (r.logGB == null && r.logUsedPct == null) return "—";
     const pct = r.logUsedPct;
     /* LOG_FILE_SPACE's verdict, not a percentage of the page's own: it grades fullness only when
-       the log cannot grow (audit 2026-11-05, B2). */
+       the log cannot grow. */
     const cls = r.logUsedStatus === "CRITICAL" ? "crit" : r.logUsedStatus === "WARNING" ? "warn" : "";
     return `${gb(r.logGB)}${pct == null ? "" :
       ` <span class="${cls}">${pct.toFixed(1)}%</span>`}${files(r.logFiles)}`
@@ -1814,8 +1817,8 @@ function databasesBlock(d){
     return `<span class="mono">${when(r.checkdb)}</span>`;
   };
   /* The backup policy's verdict on this type (data/backup_policy.json), not hours of the page's own:
-     26/48 h painted a weekly FULL red at five days while the policy called it in time (B1). A type
-     the policy does not require says so. */
+     26/48 h painted a weekly FULL red at five days while the policy called it in time. A type the
+     policy does not require says so. */
   const ageCell = (r, type, hours) => {
     const state = (r.typeStates || {})[type];
     if (state === "NOT_REQUIRED") return `<span class="muted" title="Not required by data/backup_policy.json">n/r</span>`;
@@ -1866,7 +1869,7 @@ function databasesBlock(d){
   const head = `${s.count} database${s.count === 1 ? "" : "s"} · ${s.online} online`
     + (s.neverCheckdb ? ` · ${s.neverCheckdb} never CHECKDB'd` : "") + wal
     + (s.backupGraded ? ` · ${s.backupOk}/${s.backupGraded} within backup policy` : "")
-    /* When the table was read: its newest input, and its oldest where they differ (B9). */
+    /* When the table was read: its newest input, and its oldest where they differ. */
     + (s.asOf ? ` · as of ${when(s.asOf)}` + (s.oldestAsOf && s.oldestAsOf !== s.asOf ? ` (oldest input ${when(s.oldestAsOf)})` : "") : "");
   /* Open when something on it needs doing — the same rule the sections around it use. */
   return `<details class="fold"${(s.neverCheckdb || s.online < s.count) ? " open" : ""}>
@@ -2229,7 +2232,7 @@ function volumesBlock(v){
   const failing = s.disk && s.disk.status === "CRITICAL" ? "disk failing" : "disk errors";
   const body = v.volumes.map(r=>{
     const c = cls(sev(r.status));
-    /* The bar and the percentage are about room: their own verdict, never the disk's (2.5.0.6). */
+    /* The bar and the percentage are about room: their own verdict, never the disk's. */
     const room = cls(sev(r.spaceStatus));
     const pct = r.usedPct == null ? null : Math.max(0, Math.min(100, r.usedPct));
     /* The bar is the column that makes the table scannable: 14% of 200 GB and 28% of 2 TB are
@@ -2334,7 +2337,7 @@ function problemList(problems){
     <tbody>${problems.map(p=>{
       const c = cls(p.severity);
       const worst = (p.items||[])[0]||{};
-      /* One finding for every check nobody could read (2.7.0.74): each is named under it, with its own error. */
+      /* One finding for every check nobody could read: each is named under it, with its own error. */
       const more = (p.checks||[]).length
         ? `<div class="detail">${esc(worst.detail)}</div><details><summary>${p.checks.length} check(s) — show all</summary><ul>${
              p.checks.map(k=>`<li>${itemLine({item:k.label, value:k.code, silencedTo:k.silencedTo, severity:p.severity, detail:k.detail})}</li>`).join("")}</ul></details>`
@@ -2540,8 +2543,8 @@ async function select(slug){
     /* The backup verdict says whether the policy is met; this says, file by file, what was
        written, whether it can still be trusted, and which restores used it. */
     + backupFilesBlock(d.backupFiles)
-    /* And the restores of or onto this server, each with the files it applied in order (0.39.0,
-       1.365): the files table says which restores used a file, this says what each restore did. */
+    /* And the restores of or onto this server, each with the files it applied in order (0.39.0):
+       the files table says which restores used a file, this says what each restore did. */
     + restoresBlock(d.restores)
     /* What the storage is, then when it runs out: the forecast's "12 days" is unreadable
        without the size and free space it was projected from. */
@@ -2571,12 +2574,12 @@ async function select(slug){
     + `<details class="fold"><summary>Performance diagnostics (${diag.length})</summary><div class="in">${chartGrid(diag)}</div></details>`
     + `<details class="fold"><summary>Detailed / raw metrics (${detail.length})</summary><div class="in">${chartGrid(detail)}</div></details>`
     + omittedFoot(d.omitted);
-  bindFileFilters();
+  bindFileFilters((d.backupFiles || {}).files);
   showBackupFilesLink(d.backupFiles);
 }
 
-/* Restores (0.39.0, 1.365): the restores that read this server's backups or restored onto it, newest
-   first, each with the files it applied in the order they went in. The table is the fleet page's own
+/* Restores (0.39.0): the restores that read this server's backups or restored onto it, newest first,
+   each with the files it applied in the order they went in. The table is the fleet page's own
    (reports/restores_table.py), carried as HTML with every value escaped there - a second drawing of
    it here would drift from that one. Opens by itself when one of them failed or was refused, as the
    files above do on a problem. Nothing when the catalog holds none. */

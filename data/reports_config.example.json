@@ -1,10 +1,10 @@
 {
   "report_base_url": "",
   "notes": [
-    "'inventory_exclude_ip_prefixes' lists server ip prefixes the inventory pages leave out. It was a constant in dbabrain/lib/inventory_render.py until 2026-08-21, which meant the rendering library itself decided which of this estate's machines nobody gets to see. Empty means show everything.",
+    "'inventory_exclude_ip_prefixes' lists server ip prefixes the inventory pages leave out. It was a constant in dbabrain/lib/inventory_render.py, which meant the rendering library itself decided which machines nobody gets to see. Empty means show everything.",
     "Every 'time_window' hour and day bound is read in the timezone DBA Brain runs in - the 'timezone' field in config.json - on every node, whatever clock the host or container keeps. So 'from_hour': 1 is 01:00 there, not 01:00 UTC and not 01:00 on the machine. There is no per-entry timezone: one declaration decides every window in every file. Changing it moves every schedule that names an hour, so set it before the first scheduled run.",
-    "'restart_notice_hours' is how long a host or instance restart stays news (HOST_RESTART, INSTANCE_RESTART): every report page leads with a red block naming the restarts in it, and a restart's Telegram message counts the server's restarts in it. 0 or absent is no block. The operator, 2026-12-11: by a period, 24 hours or so.",
-    "'restart_notice_quiet_environments' are the values of an instance's environment whose restarts are no red block when each was clean and asked for: such a server is one folded line under it (2.7.0.53). Its Telegram message is as it was. Absent or empty: every restart is in the block.",
+    "'restart_notice_hours' is how long a host or instance restart stays news (HOST_RESTART, INSTANCE_RESTART): every report page leads with a red block naming the restarts in it, and a restart's Telegram message counts the server's restarts in it. 0 or absent is no block.",
+    "'restart_notice_quiet_environments' are the values of an instance's environment whose restarts are no red block when each was clean and asked for: such a server is one folded line under it. Its Telegram message is as it was. Absent or empty: every restart is in the block.",
     "'repository_capacity' sets the backup repositories' line on the backup and restore pages (2.1, 1.564): each repository (an offload_server_id and the mount its offload_folder is on) with its size as the host's OS_DISK_USAGE read it, a level (WARNING from warn_used_percent, CRITICAL from critical_used_percent of the size used), and the forecast: the growth of growth_window_days of the catalog's copies less what each entry's offload_retention deleted, whether it still fits forecast_days from now, the day it is expected full. Nothing stated, no level and no forecast."
   ],
   "inventory_exclude_ip_prefixes": [
@@ -314,7 +314,7 @@
       "cpu": {
         "label": "CPU",
         "threshold": "WARN ≥ 80% · CRITICAL ≥ 90% — the collector's severity, held for {held_share} of the {graded_window}; the value is its average",
-        "note": "Sustained high CPU makes every query slower; check the top process and the heaviest queries. One sample at 95% is a moment, so the tile reads the hour (2026-10-26)."
+        "note": "Sustained high CPU makes every query slower; check the top process and the heaviest queries. One sample at 95% is a moment, so the tile reads the hour."
       },
       "memory": {
         "label": "Memory",
@@ -505,7 +505,7 @@
       },
       "backup_not_graded": {
         "title": "Backup compliance is not being graded on {count} server(s)",
-        "body": "Backup evidence was collected and there is no policy to judge it against — data/backup_policy.json is absent on this node, or carries no rule: {servers}{more}. These read Unverified rather than Compliant, and no RPO or backup-age finding on them can appear anywhere on this page. Until 2026-09-14 they read '15/15 DB within policy' instead.",
+        "body": "Backup evidence was collected and there is no policy to judge it against — data/backup_policy.json is absent on this node, or carries no rule: {servers}{more}. These read Unverified rather than Compliant, and no RPO or backup-age finding on them can appear anywhere on this page. They once read '15/15 DB within policy' instead.",
         "action": "Restore data/backup_policy.json on this node — 'dbabrain init' writes the shipped default, and a node configured from a bundle gets the estate's own copy. Then re-run the inventory workflow and read the Backup column again before trusting any 'OK' on it."
       },
       "backup_aging": {

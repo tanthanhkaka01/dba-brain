@@ -1,9 +1,9 @@
 """Where a backup goes after it is written, and where a restore reads it from (0.34.0).
 
-The operator, 2026-10-30: the backup flow copies each run's files (FULL, DIFF, LOG/WAL) to a shared
-folder or another VM - **the repository** - checks checksum and bytes there as a restore does,
-scans them if asked, and only then deletes the files on the database server. A restore can read
-from the repository instead. *Every field is mandatory: an entry that lacks one gets it added.*
+The backup flow copies each run's files (FULL, DIFF, LOG/WAL) to a shared folder or another VM -
+**the repository** - checks checksum and bytes there as a restore does, scans them if asked, and
+only then deletes the files on the database server. A restore can read from the repository instead.
+*Every field is mandatory: an entry that lacks one gets it added.*
 
 So every backup entry states the ``offload_*`` fields and every restore entry states
 ``restore_from``. ``upgrade-config`` (``stated-integrity``) and the registrars write them into an
@@ -43,50 +43,49 @@ OFFLOAD_FIELDS: dict[str, Any] = {
     "offload_copy_max_retry": 3,
     "offload_scan": "none",
     "offload_delete_source": False,
-    # Whether the source keeps its newest chain once offload_delete_source releases (2026-11-11, the
-    # operator: *a running server never restores - no backup needs to stay on the server_id*). true
-    # (the value written, as it ran): the newest chain of each database stays on the server. false:
-    # every file goes once its repository copy is verified (and encrypted, when the entry encrypts),
-    # but what the next backup reads - the newest base backup's backup_manifest, which an incremental
-    # chains onto.
+    # Whether the source keeps its newest chain once offload_delete_source releases (*a running
+    # server never restores - no backup needs to stay on the server_id*). true (the value written, as
+    # it ran): the newest chain of each database stays on the server. false: every file goes once its
+    # repository copy is verified (and encrypted, when the entry encrypts), but what the next backup
+    # reads - the newest base backup's backup_manifest, which an incremental chains onto.
     "offload_source_keeps_newest_chain": True,
-    # The first backup the repository takes, as a UTC moment (2026-11-11, the operator: *only from the
-    # new FULL - the old backups keep the old behaviour and fade out*): a file the entry wrote before it
-    # is never copied, its server's own retention keeps owning it. "" (the value written) takes every
-    # file still on the server, as an entry switched on has always done.
+    # The first backup the repository takes, as a UTC moment (*only from the new FULL - the old backups
+    # keep the old behaviour and fade out*): a file the entry wrote before it is never copied, its
+    # server's own retention keeps owning it. "" (the value written) takes every file still on the
+    # server, as an entry switched on has always done.
     "offload_files_since": "",
-    # Whether a copy may replace a file already at its name on the repository (0.37.0, the operator
-    # 2026-11-10: *required, and 0 - do not overwrite - is the default*). false leaves it as it is; the
-    # repository's hash still proves it, or the row fails with the reason.
+    # Whether a copy may replace a file already at its name on the repository (0.37.0: *required, and 0
+    # - do not overwrite - is the default*). false leaves it as it is; the repository's hash still
+    # proves it, or the row fails with the reason.
     "offload_copy_overwrite": False,
     # Whether each proven copy is encrypted with age AT the repository, then proven by decrypting it,
-    # before the plain file goes - there and at the source (0.37.0, the operator 2026-11-10: *one
-    # encryption for every database type, at the shared repository; the option required, off by
-    # default*). The key encrypts for offload_encrypt_key_days from when it is made (*90 days by
-    # default; past it the old key only decrypts*), then a new one is made; no key is ever deleted.
+    # before the plain file goes - there and at the source (0.37.0: *one encryption for every
+    # database type, at the shared repository; the option required, off by default*). The key
+    # encrypts for offload_encrypt_key_days from when it is made (*90 days by default; past it the
+    # old key only decrypts*), then a new one is made; no key is ever deleted.
     "offload_encrypt": False,
     "offload_encrypt_key_days": 90,
-    # How the bytes travel over SSH to and from the repository (0.37.0, the operator 2026-11-10:
-    # *standardise SFTP and cat in the common cli, set in the shared config*): "cat" - a plain cat
-    # channel with a large window, read ahead (43 MB/s measured into the repository's NFS folder) -
-    # or "sftp" (25 MB/s there), for a login that allows SFTP and no command.
+    # How the bytes travel over SSH to and from the repository (0.37.0: *standardise SFTP and cat
+    # in the common cli, set in the shared config*): "cat" - a plain cat channel with a large
+    # window, read ahead (43 MB/s measured into the repository's NFS folder) - or "sftp" (25 MB/s
+    # there), for a login that allows SFTP and no command.
     "offload_transfer": "cat",
     # Whether each pass reads the server's repository folder and fails when it holds what the catalog
-    # does not know, lacks a proven copy, or holds one of other bytes (0.37.0, the operator 2026-11-10:
-    # *a stray file in /mnt/nas/<server_id> fails the backup run and is reported to its group*). It
-    # reads and reports only - nothing is deleted - so it is written on (lib.repository_check).
+    # does not know, lacks a proven copy, or holds one of other bytes (0.37.0: *a stray file in
+    # /mnt/nas/<server_id> fails the backup run and is reported to its group*). It reads and reports
+    # only - nothing is deleted - so it is written on (lib.repository_check).
     "offload_repository_check": True,
     "offload_source_share": "",
     "offload_source_username": "",
     "offload_source_password_ref": "",
-    # How long the repository keeps each copy, by its own file type, in seconds (0.37.0, the operator
-    # 2026-11-11: *one array - the file type and how long it is kept*; *dbabrain is seconds
-    # throughout*): {"FULL": 4320000, "LOG": 8640000, "default": "keep"}. A type not named - and
-    # every type without "default" - is kept for good; "keep" says so outright. Written {}: nothing is
-    # ever deleted on the operator's behalf. See parse_repository_retention.
+    # How long the repository keeps each copy, by its own file type, in seconds (0.37.0: *one array -
+    # the file type and how long it is kept*; *dbabrain is seconds throughout*): {"FULL": 4320000,
+    # "LOG": 8640000, "default": "keep"}. A type not named - and every type without "default" - is
+    # kept for good; "keep" says so outright. Written {}: nothing is ever deleted on the operator's
+    # behalf. See parse_repository_retention.
     "offload_retention": {},
-    # How the offload pass runs (0.34.0, the operator 2026-10-31: *every config complete and usable,
-    # dynamic, nothing hard-coded*). Written as the values the pass was first built with.
+    # How the offload pass runs (0.34.0: *every config complete and usable, dynamic, nothing
+    # hard-coded*). Written as the values the pass was first built with.
     "offload_files_per_pass": 100,               # catalog rows one pass takes per entry
     "offload_copy_retry_interval_seconds": 30,   # pause between two copies of one file in a run
     "offload_retry_interval_seconds": 3600,      # a failed copy is tried again by a pass after this
@@ -94,10 +93,10 @@ OFFLOAD_FIELDS: dict[str, Any] = {
     "offload_copy_timeout_seconds": 86400,       # one copy-files call (a round of copies)
     "offload_hash_timeout_seconds": 21600,       # one file-checksum call
     "offload_stall_seconds": 300,                # a read or write that stops moving this long fails its file
-    # How long smbclient waits for each SMB request of a share read (its -t; 20 is smbclient's own). The
-    # operator, 2026-12-10: a large FULL failed every copy with
-    # "parallel_read returned NT_STATUS_IO_TIMEOUT" over a ~3.6 MB/s link - one read request outwaited
-    # smbclient's 20 s, not the copy's own limits. Written 20, what every share read has used so far.
+    # How long smbclient waits for each SMB request of a share read (its -t; 20 is smbclient's own). A
+    # large FULL failed every copy with "parallel_read returned NT_STATUS_IO_TIMEOUT" over a ~3.6 MB/s
+    # link - one read request outwaited smbclient's 20 s, not the copy's own limits. Written 20, what
+    # every share read has used so far.
     "offload_smb_timeout_seconds": 20,
 }
 
@@ -280,8 +279,8 @@ def parse_backup_offload(entry: dict[str, Any] | None, *, label: str = "backup",
                                      "offload_source_password_ref - the login the worker reads the share with.")
     if parsed.delete_source and str(db_type or "").strip().lower() == "oracle" and method not in EXPORT_METHODS:
         # Deleting a piece behind RMAN's back leaves RMAN listing it, and the next RESTORE picks it. An
-        # export's dump (exp / expdp, 2.88.31) has no RMAN record: it is a file, released like any other -
-        # the operator, 2026-12-08: *the plain file must be deleted at the source, nobody may reach it*.
+        # export's dump (exp / expdp) has no RMAN record: it is a file, released like any other - *the
+        # plain file must be deleted at the source, nobody may reach it*.
         raise OffloadConfigError(f"{label}: offload_delete_source cannot be true on an RMAN Oracle entry - RMAN "
                                  "owns its pieces; delete them with RMAN (DELETE OBSOLETE), never by file.")
     if parsed.encrypt and not parsed.enabled:
@@ -304,14 +303,14 @@ AGE_CUT_BOUNDED_ENGINES = ("sqlserver", "mssql")
 
 def source_age_cut_before(parsed: Any, *, db_type: str, keeps_every_type: bool, label: str) -> int | None:
     """Up to which moment (epoch seconds, UTC) the backup script's own age window may delete at the
-    source; ``None`` when it is not bounded (0.39.0, 1.373).
+    source; ``None`` when it is not bounded (0.39.0).
 
-    The operator, 2026-11-14 (translated): *a backup that follows the repository is not cleaned the old
-    way any more - unless it does not go to the repository, and then by a cleanup retention stated at
-    the source backup.* Until then an entry that releases its files once their repository copy is
-    proven (``offload_delete_source``) kept its script's age window as well, and that window asked
-    nothing of the repository: an offload stuck for longer than the window, and the script deleted a
-    file no copy had reached.
+    The rule: *a backup that follows the repository is not cleaned the old way any more - unless it
+    does not go to the repository, and then by a cleanup retention stated at the source backup.* Until
+    then an entry that releases its files once their repository copy is proven
+    (``offload_delete_source``) kept its script's age window as well, and that window asked nothing of
+    the repository: an offload stuck for longer than the window, and the script deleted a file no copy
+    had reached.
 
     - An entry that does not release at the source: its age window is the only deleter - ``None``.
     - One that releases, on SQL Server with ``offload_files_since``: the window cuts only the files

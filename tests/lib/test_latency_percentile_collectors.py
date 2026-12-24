@@ -257,12 +257,12 @@ def test_oracle_072_carries_counters_since_and_bucket_rollup_at_logging_status()
 # PostgreSQL 070 Statement Totals contract
 # --------------------------------------------------------------------------- #
 
-def test_postgresql_070_guards_view_access_with_to_regclass_and_query_to_xml():
+def test_postgresql_070_guards_view_access_with_pg_extension_and_query_to_xml():
     """Missing pg_stat_statements must not cause parse errors; access must be guarded via query_to_xml."""
     raw = POSTGRESQL_070.read_text(encoding="utf-8")
     code = _clean_sql(POSTGRESQL_070)
 
-    assert "to_regclass('pg_stat_statements')" in code
+    assert "FROM pg_extension AS e" in code and "WHERE e.extname = 'pg_stat_statements'" in code
     assert "query_to_xml" in code
     assert "XMLTABLE" in raw
 
@@ -286,7 +286,7 @@ def test_postgresql_070_emits_all_statements_and_top_25_union_when_installed():
 def test_postgresql_070_carries_counters_since_from_stats_reset_or_postmaster_start():
     """Reset baseline must come from pg_stat_statements_info.stats_reset or pg_postmaster_start_time."""
     code = _clean_sql(POSTGRESQL_070)
-    assert "to_regclass('pg_stat_statements_info')" in code
+    assert "to_regclass(ec.ext_schema || '.pg_stat_statements_info')" in code
     assert "pg_postmaster_start_time()" in code
     assert "counters_since=" in code
 

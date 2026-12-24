@@ -4,8 +4,8 @@ SELECT
     CAST('desc' AS varchar(32)) AS metric_unit,
     CASE
         -- An AUTO_CLOSE database is shut after its last connection and recovered again at the next one, so a
-        -- collection that falls into that second reads RECOVERING (2.7.0.74: one test database, 37 CRITICAL readings
-        -- in six days, each gone at the next). Every other state, and RECOVERING without AUTO_CLOSE, is as below.
+        -- collection that falls into that second reads RECOVERING (one test database, 37 CRITICAL readings in six
+        -- days, each gone at the next). Every other state, and RECOVERING without AUTO_CLOSE, is as below.
         WHEN d.state_desc = 'RECOVERING' AND d.is_auto_close_on = 1 THEN 'LOGGING'
 
         WHEN d.state_desc <> 'ONLINE' THEN 'CRITICAL'

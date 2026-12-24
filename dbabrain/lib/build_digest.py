@@ -1,10 +1,9 @@
-"""What build of dbabrain a process runs - the files of the package it imported, measured (2.4.0.1, layer 3).
+"""What build of dbabrain a process runs - the files of the package it imported, measured (layer 3).
 
 dbabrain.dev records which build each registered node runs, and the operator's master compares it with the published
-release of the version the node states (the operator, 2026-12-18: *record the build only* - nothing is refused because
-of it). So
-the node measures what it actually runs, not what an install says it holds: the dist-info ``RECORD`` is a claim -
-editing a file and its line in ``RECORD`` costs nothing - and it lists install-dependent scripts besides.
+release of the version the node states (*record the build only* - nothing is refused because of it). So the node
+measures what it actually runs, not what an install says it holds: the dist-info ``RECORD`` is a claim - editing a
+file and its line in ``RECORD`` costs nothing - and it lists install-dependent scripts besides.
 
 The canonical text, ``dbabrain-build/1`` - built the same way from a published wheel by :func:`wheel_files` (the
 master's ``connector/compare_builds.py``), and held to ``tests/fixtures/build_digest_vector.json``::

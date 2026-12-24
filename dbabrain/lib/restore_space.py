@@ -1,8 +1,8 @@
 """How much room a restore needs before it is allowed to start.
 
-**The run this exists for.** On 2026-09-17 a restore drill copied about 115 GB onto the host that
-also carries the runtime store. ``/`` reached **42 MB free**, PostgreSQL could not write, and the
-daemon went with it. Nothing had asked the obvious question first: *do the files being copied fit?*
+**The run this exists for.** Once a restore drill copied about 115 GB onto the host that also
+carries the runtime store. ``/`` reached **42 MB free**, PostgreSQL could not write, and the daemon
+went with it. Nothing had asked the obvious question first: *do the files being copied fit?*
 
 The rule the operator set on 2026-09-19 is deliberately blunt, because a clever one is a rule nobody
 can check at three in the morning:
@@ -12,23 +12,23 @@ can check at three in the morning:
 The factor is not decoration. The copy is not the only thing that grows during a restore: the
 database engine writes its own data and log files as it restores, a `.bak` expands to more than its
 compressed size, and the host keeps working while all of it happens. It was 1.5 until 0.26.0; the
-operator made it **2.0, for every engine** (2026-10-02): the restored database usually lives on the
-filesystem the staged files are on, which is the shape that emptied the disk, and one number that
-is the same for SQL Server, PostgreSQL and Oracle is a number people remember.
+operator made it **2.0, for every engine**: the restored database usually lives on the filesystem
+the staged files are on, which is the shape that emptied the disk, and one number that is the same
+for SQL Server, PostgreSQL and Oracle is a number people remember.
 
-**What the bytes are** (0.26.0 §1.76). They are the files still to stage (:func:`remaining_bytes`):
-a file already on the target at its size is not copied, so it is not counted - the second run of a
-drill measured its staged chain again and would have been refused by files it was not going to write.
+**What the bytes are** (0.26.0). They are the files still to stage (:func:`remaining_bytes`): a file
+already on the target at its size is not copied, so it is not counted - the second run of a drill
+measured its staged chain again and would have been refused by files it was not going to write.
 
 **The rule does not measure the database a backup holds - unless the entry asks.** A compressed
 backup says little about what it restores to: on 2026-10-01 a 56.8 GiB chain passed at x2 against
-452 GiB free and built one database at **366.6 GB**. The operator's ruling (2026-10-02): the
-engineer who sets up a restore knows the disk has to hold the database; x2 on the copy is the
-default and the whole of it. An entry that wants the restore itself measured says
-``"measure_restore": true``, and then each database is asked, before its first RESTORE, for the
-files it creates less the files it overwrites (:func:`judge_restore`), held to the same factor and
-the same ``on_unknown``. Only a share-driven SQL Server restore can be asked today; a script-driven
-entry (PostgreSQL, Oracle) that sets it is refused when it is read, not left unmeasured.
+452 GiB free and built one database at **366.6 GB**. The operator's ruling: the engineer who sets
+up a restore knows the disk has to hold the database; x2 on the copy is the default and the whole
+of it. An entry that wants the restore itself measured says ``"measure_restore": true``, and then
+each database is asked, before its first RESTORE, for the files it creates less the files it
+overwrites (:func:`judge_restore`), held to the same factor and the same ``on_unknown``. Only a
+share-driven SQL Server restore can be asked today; a script-driven entry (PostgreSQL, Oracle) that
+sets it is refused when it is read, not left unmeasured.
 
 This module is arithmetic and vocabulary only — no filesystem, no SSH — so the rule can be read and
 tested without a host to run it against. Measuring the numbers is the app's job
@@ -72,7 +72,7 @@ class SpaceCheck:
     factor: float = DEFAULT_SAFETY_FACTOR
     on_unknown: str = "refuse"
     #: Also measure the database each restore builds, before its first RESTORE. Off unless the
-    #: entry says so (the operator, 2026-10-02): by default the copy is the only thing measured.
+    #: entry says so: by default the copy is the only thing measured.
     measure_restore: bool = False
 
 
@@ -174,9 +174,8 @@ def free_space_command(target: str) -> str:
     The staging folder is made by the copy, which runs after this check - so on a target that has
     never been restored to, it is not there yet, and ``df`` on it answers "no such file". The local
     measurement already climbed to the nearest existing parent; the Linux one did not, and the
-    first restore onto every rebuilt lab was refused as "could not measure" (the 0.25.0 soak,
-    2026-09-29: the import folder had gone with the rebuild). The filesystem the folder will live
-    on is the one that answers.
+    first restore onto every rebuilt lab was refused as "could not measure" (the import folder had
+    gone with the rebuild). The filesystem the folder will live on is the one that answers.
 
     ``-P`` for the portable one-line-per-filesystem format and ``-k`` for 1024-byte blocks: without
     both, a long device name wraps onto its own line and the column that gets parsed is the wrong

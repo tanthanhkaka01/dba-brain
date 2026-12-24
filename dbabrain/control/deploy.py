@@ -37,7 +37,7 @@ from dbabrain.lib.data_files import local_only_names, required_in_bundle
 from dbabrain.lib.timezone import file_stamp
 from dbabrain.lib.secret_text import resolve_cli_key
 from dbabrain.control.worker_data import merge_worker_config, merge_worker_secrets, pull_sql_tree
-from dbabrain.control.worker_prune import prune_worker
+from dbabrain.control.worker_prune import CLOSED_DIRS, prune_worker
 from dbabrain.control.worker_unlock import named_exactly, unlock_worker
 
 def required_in_bundle_paths() -> tuple[str, ...]:
@@ -253,7 +253,8 @@ def copy_bundle(*, host: str, user: str, password: str, port: int = 22,
         raise SystemExit(f"{bundle / IMAGE_TAR_NAME} not found. Run build-image first.")
     client = worker_connect(host, user, password, port, remote_dir=remote_dir)
     try:
-        if sealed_worker.is_sealed(client):
+        sealed = sealed_worker.is_sealed(client)
+        if sealed:
             # A sealed worker (2.0.0): config.json, data/, assets/ and the inventory go into its tree
             # sealed with its public key (control.sealed_worker), and the compose file the bundle
             # carries is the sealed one - the template's clear binds would put them back on its disk.
@@ -272,11 +273,17 @@ def copy_bundle(*, host: str, user: str, password: str, port: int = 22,
         # `archive_command` failed on every WAL segment from that moment. Nothing alerted on the
         # deploy; the only symptom was archived_count freezing while failed_count climbed into the
         # thousands, i.e. recoverability was gone with the database still healthy.
-        # Every name quoted (review 0.25.0, F6.3): they come from the operator's flags, and a
+        # Every name quoted: they come from the operator's flags, and a
         # directory with a space in it broke the deploy half way rather than at the start.
         directory, owner = shlex.quote(remote_dir), shlex.quote(f"{user}:{user}")
+        # Closed before a file lands, not by the prune at the end of the deploy alone: on a host that never had dbabrain
+        # the upload made these folders with the login's umask, and for the minutes of loading the image any login of the
+        # host could copy the SSH keys and the secret store out of data/. A sealed worker has no clear data/ to make.
+        closed = " ".join(shlex.quote(f"{remote_dir}/{name}") for name in CLOSED_DIRS
+                          if not (sealed and name in sealed_tree.DROPPED_BINDS))
         ssh_run(client,
                 f"mkdir -p {directory} && chown {owner} {directory} && "
+                f"mkdir -p {closed} && chmod 750 {closed} && "
                 f"find {directory} -mindepth 1 -maxdepth 1 ! -name {CONTAINER_DATA_DIR_NAME} "
                 f"-exec chown -R {owner} {{}} +",
                 sudo=True)
@@ -286,8 +293,6 @@ def copy_bundle(*, host: str, user: str, password: str, port: int = 22,
         # After the upload, not before: the comparison is against what was actually shipped, and a
         # transfer that dies half way leaves the worker's old directories where they were.
         prune_superseded_dirs(client, bundle, remote_dir)
-        ssh_run(client, f"mkdir -p {shlex.quote(f'{remote_dir}/logs')} {shlex.quote(f'{remote_dir}/runtime')}",
-                quiet=True)
         ssh_run(client, f"ls -la {directory}")
     finally:
         client.close()
@@ -386,9 +391,9 @@ def daemon_start_script(*, remote_dir: str, node_role: str, container: str) -> s
 
     It used to be `... dbabrain daemon --key_base64 <base64>`: the value sat in the container's
     command for its whole life - `docker inspect`, `ps` on the host - and the daemon then copied it
-    onto every child's command line (review 0.25.0, F6.1 / B2.4). Then `-e DBABRAIN_SECRET_KEY`: off
+    onto every child's command line. Then `-e DBABRAIN_SECRET_KEY`: off
     the argv, but Docker keeps a container's environment in its configuration, so the value was
-    still in `docker inspect` and in clear in `config.v2.json` on the host's disk (1.0.0, 1.409).
+    still in `docker inspect` and in clear in `config.v2.json` on the host's disk (1.0.0).
     Now the compose file names an unlock file, the daemon starts locked, and `start_daemon` hands
     the passphrase over afterwards (`control.worker_unlock`).
     """
@@ -526,7 +531,7 @@ def deploy(*, host: str, user: str, password: str, port: int = 22,
         # Secrets go first, and specifically *after* the caller has refreshed the master's
         # encrypted store from its plaintext source (`cli._refresh_encrypted_secret_store`):
         # that refresh REPLACES the encrypted store with exactly the plaintext content (and refuses
-        # first when that would lose a ref only the encrypted store holds - 2.3, audit 2026-12-17 F1),
+        # first when that would lose a ref only the encrypted store holds, since 2.3),
         # so a merge done before it would be silently thrown away. A ref that differs on both sides
         # raises SecretMergeConflict, which aborts the deploy here — nothing has been built or
         # shipped yet, so stopping costs nothing, and continuing could overwrite a production

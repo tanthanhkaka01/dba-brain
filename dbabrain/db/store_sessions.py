@@ -1,4 +1,4 @@
-"""The store's own sessions, each named by the dbabrain process behind it, and a way to stop one (G-11, 2.1).
+"""The store's own sessions, each named by the dbabrain process behind it, and a way to stop one (2.1).
 
 2026-12-08 04:41-04:56Z four metrics passes hung on the store and every metric stopped. They were stopped by PID
 on the worker, by hand: ``store-query`` refuses ``pg_cancel_backend`` (read-only, rightly), and every session

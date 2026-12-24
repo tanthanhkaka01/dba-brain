@@ -16,6 +16,7 @@ the one-window form a database whose backups stopped for longer than the window 
 from __future__ import annotations
 
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -40,8 +41,8 @@ FILES = {"FULL/f_old.bak": 20 * DAY, "FULL/f_mid.bak": 10 * DAY, "FULL/f_new.bak
          "LOG/l_old.trn": 10 * DAY, "LOG/l_new.trn": 2 * HOUR}
 
 
-def _tree(root: Path, files=FILES) -> Path:
-    db = root / "APPDB"
+def _tree(root: Path, files=FILES, name: str = "APPDB") -> Path:
+    db = root / name
     now = time.time()
     for name, age in files.items():
         path = db / name
@@ -64,14 +65,14 @@ def _between(text: str, start: str, end: str) -> str:
 BASH = shutil.which("bash")
 
 
-def _run_sh(root: Path, env: dict[str, str]) -> subprocess.CompletedProcess:
+def _run_sh(root: Path, env: dict[str, str], name: str = "APPDB") -> subprocess.CompletedProcess:
     text = (SCRIPTS / "mssql_backup_database.sh").read_text(encoding="utf-8")
     harness = "\n".join([
         'exec_here() { "$@"; }', 'die() { echo "die: $*" >&2; exit 3; }',
-        f"backup_dir='{root.as_posix()}'", "databases='APPDB'",
+        f"backup_dir='{root.as_posix()}'", f"databases=({shlex.quote(name)})",
         'age_test="-mmin +1440"', 'retention_window="1d"',
-        _between(text, "# Per file type (0.35.0, 1.228)", "\n# $DOCKER_CONTAINER is optional"),
-        _between(text, 'for db in $databases; do\n    db_dir="${backup_dir%/}/${db}"\n    newest_full=',
+        _between(text, "# Per file type (0.35.0)", "\n# $DOCKER_CONTAINER is optional"),
+        _between(text, 'for db in ${databases[@]+"${databases[@]}"}; do\n    db_dir="${backup_dir%/}/${db}"\n    newest_full=',
                  "\n# Readable by the SSH user"),
     ])
     return subprocess.run([BASH, "-c", harness], env={**os.environ, **env}, capture_output=True, text=True)
@@ -115,6 +116,18 @@ def test_bash_the_newest_full_is_kept_however_old(tmp_path, env):
     assert _left(db) == {"FULL/only.bak"}
 
 
+@needs_bash
+@pytest.mark.parametrize("env", [WINDOWS, {}], ids=["per-type", "one-window"])
+@pytest.mark.parametrize("name", ["APP[1]", "it's", "a b", "x'$(touch${IFS}PWNED)'y"])
+def test_bash_the_newest_full_is_kept_whatever_the_databases_name(tmp_path, env, name):
+    """`find -path` reads its value as a pattern, and `APP[1]` is a pattern that does not match itself: the last full of
+    such a database was the window's. The name was also a part of the text `sh -c` runs."""
+    db = _tree(tmp_path, {"FULL/old.bak": 40 * DAY, "FULL/only.bak": 30 * DAY}, name)
+    done = _run_sh(tmp_path, {**env, **({k: str(DAY) for k in WINDOWS} if env else {})}, name)
+    assert done.returncode == 0 and not done.stderr, done.stderr
+    assert _left(db) == {"FULL/only.bak"} and not list(tmp_path.rglob("PWNED"))
+
+
 # --------------------------------------------------------------------------- Windows (PowerShell)
 POWERSHELL = shutil.which("powershell.exe") if sys.platform == "win32" else None
 
@@ -125,7 +138,7 @@ def _run_ps1(root: Path, env: dict[str, str]) -> subprocess.CompletedProcess:
         'function Die($m) { Write-Output "die: $m"; exit 3 }',
         f"$backupDir = '{root}'", "$databases = @('APPDB')",
         "$cutoff = (Get-Date).AddDays(-1); $retentionWindow = '1d'",
-        _between(text, "# Per file type (0.35.0, 1.228)", "\n# A SQL login needs both halves."),
+        _between(text, "# Per file type (0.35.0)", "\n# A SQL login needs both halves."),
         _between(text, 'foreach ($db in $databases) {\n    $dbDir = "$backupDir\\$db"\n    if (-not (Test-Path',
                  '"retention: $db removed $removed file(s) past the window ($retentionWindow)'),
         "}",

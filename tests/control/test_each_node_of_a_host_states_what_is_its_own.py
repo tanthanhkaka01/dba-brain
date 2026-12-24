@@ -295,30 +295,50 @@ def test_a_command_not_built_for_a_second_node_says_so_instead_of_acting_on_the_
         refusal.value)
 
 
-@pytest.mark.parametrize("node", ["worker-a", "worker-b"])
-def test_the_passphrase_is_not_changed_under_a_node_that_keeps_the_old_one(two_nodes, node):
+@pytest.mark.parametrize("named", [{"node": "worker-a"}, {"node": "worker-b"}, {"host": "192.0.2.115"}, {"port": 2222},
+                                   {"container": "dbabrain_b"}, {"remote_dir": "/opt/dbabrain_b"}])
+def test_the_passphrase_is_never_changed_on_one_node_of_two(two_nodes, named):
     """Until 2.7.0.82 the first node was let through: its store is the other's too, and the other kept the old passphrase."""
     with pytest.raises(SystemExit) as refusal:
-        cli._resolve_host(_args("rotate-passphrase", node=node))
+        cli._nodes_to_rekey(_args("rotate-passphrase", **named))
 
-    assert "2 nodes that read it (worker-a, worker-b)" in str(refusal.value)
-    assert "nothing was changed" in str(refusal.value)
+    assert "every node that reads the runtime store (worker-a, worker-b), or of none: it takes no --" in str(refusal.value)
+    assert "Nothing was changed" in str(refusal.value)
 
 
-def test_nor_when_the_other_node_is_on_another_host(two_nodes, monkeypatch):
+def test_every_node_is_taken_each_with_its_own_place_and_login_on_whatever_host(two_nodes, monkeypatch):
     from dataclasses import replace
 
     first, second = cli.worker_nodes()
-    monkeypatch.setattr(cli, "worker_nodes", lambda: (first, replace(second, host="192.0.2.99")))
-    with pytest.raises(SystemExit, match="2 nodes that read it"):
-        cli._resolve_host(_args("rotate-passphrase", node=first.node_id))
+    monkeypatch.setattr(cli, "worker_nodes", lambda: (
+        replace(first, user="dev", password_ref="SSH_A"),
+        replace(second, host="192.0.2.99", user="ops", password_ref="SSH_B")))
+    monkeypatch.setattr(cli, "worker_port", lambda host: {"192.0.2.99": 2222}.get(host, 22))
+
+    taken = cli._nodes_to_rekey(_args("rotate-passphrase", user=cli._FirstWorkers("dev")))
+
+    assert [(n.node_id, n.host, n.user, n.port, n.remote_dir, n.container, n.password_ref) for n in taken] == [
+        ("worker-a", "192.0.2.115", "dev", 22, "/opt/dbabrain", "dbabrain", "SSH_A"),
+        ("worker-b", "192.0.2.99", "ops", 2222, "/opt/dbabrain_b", "dbabrain_b", "SSH_B")]
+
+
+def test_two_nodes_that_state_one_container_are_refused_before_a_passphrase_is_asked_for(two_nodes, monkeypatch):
+    from dataclasses import replace
+
+    first, second = cli.worker_nodes()
+    monkeypatch.setattr(cli, "worker_nodes", lambda: (first, replace(second, container=first.container)))
+    with pytest.raises(SystemExit, match="config.json"):
+        cli._nodes_to_rekey(_args("rotate-passphrase"))
 
 
 def test_one_worker_node_alone_has_its_passphrase_changed(two_nodes, monkeypatch):
     first, _second = cli.worker_nodes()
     monkeypatch.setattr(cli, "worker_nodes", lambda: (first,))
 
-    assert cli._resolve_host(_args("rotate-passphrase", node=first.node_id)) == first.host
+    taken = cli._nodes_to_rekey(_args("rotate-passphrase", node=first.node_id))
+
+    assert [(n.node_id, n.host, n.container, n.password_ref) for n in taken] == [
+        ("worker-a", first.host, first.container, "REF")]
 
 
 @pytest.mark.parametrize("command", sorted(cli._NODE_AWARE))

@@ -32,8 +32,8 @@ SUPPORTED_PLATFORMS = {PLATFORM_WINDOWS, PLATFORM_LINUX}
 #: ``local`` runs inside the dbabrain container. With a *remote* host that silently reports the
 #: container's own CPU and disk under that host's name, which is why
 #: ``remote_exec.assert_local_host`` refuses the combination — see ``docs/04_metrics_engine.md``.
-#: ``wmi`` (2026-12-07) is for a Windows host with neither SSH nor WinRM - Windows Server 2003;
-#: ``common.wmi`` carries it and runs ``cmd.exe`` there.
+#: ``wmi`` is for a Windows host with neither SSH nor WinRM - Windows Server 2003; ``common.wmi``
+#: carries it and runs ``cmd.exe`` there.
 SUPPORTED_CMD_ACCESS_METHODS = {"local", "ssh", "winrm", "wmi"}
 
 #: Every key a ``cmd_access`` block may carry, declared rather than scattered across the two
@@ -50,26 +50,40 @@ CMD_ACCESS_FIELDS: tuple[str, ...] = (
     "host",
     "port",
     "shell",
-    # 2.88.81 (ORD 518): the version of that shell on the host - "3.0" for Windows PowerShell 3.0. A script
-    # that states a higher minimum (`#Requires -Version`) is refused before it is shipped, instead of
-    # failing on the host at 01:00 with a message about something else.
+    # The version of that shell on the host - "3.0" for Windows PowerShell 3.0. A script that states
+    # a higher minimum (`#Requires -Version`) is refused before it is shipped, instead of failing on
+    # the host at 01:00 with a message about something else.
     "shell_version",
     "auth_type",
     "key_file",
     "ssl",
-    # 2.88.28: the oldest SMB dialect the host's drive shares are read with (NT1 for Server 2003).
+    # WinRM: how the session signs in, and - with ``ssl`` - whether the host must prove who it is.
+    "winrm_auth",
+    "cert_validation",
+    # The oldest SMB dialect the host's drive shares are read with (NT1 for Server 2003).
     "smb_min_protocol",
+    # Seconds, read by the session itself (``common.remote_exec``), not by the resolvers below: how long it may
+    # take to open, how long one command may run, how long output is still read once a command has ended.
+    "timeout_seconds",
+    "command_timeout_seconds",
+    "output_after_exit_seconds",
     "credential_name",
     "username",
     "password",
     "password_ref",
-    "passphrase",
+    "key_passphrase",
 )
+
+#: The fields whose value is itself a secret: resolved into a request, never stated in a file, and shown nowhere - no
+#: evidence, no dry run, no log line. One list, read by everything that prints a block: a copy that named the key's
+#: passphrase by a name nothing reads left it in the clear.
+SECRET_FIELDS: tuple[str, ...] = ("password", "key_passphrase")
 
 __all__ = [
     "CMD_ACCESS_FIELDS",
     "PLATFORM_LINUX",
     "PLATFORM_WINDOWS",
+    "SECRET_FIELDS",
     "SUPPORTED_CMD_ACCESS_METHODS",
     "SUPPORTED_PLATFORMS",
     "infer_platform_from_os",
@@ -115,9 +129,9 @@ def script_minimum_version(script_text: str, shell: str) -> str:
 def script_refusal(script_name: str, script_text: str, *, shell: str, shell_version: str) -> str:
     """Why this script cannot run in the host's stated shell, or ``""`` when nothing says it cannot.
 
-    ``shell`` and ``shell_version`` are the host's ``cmd_access`` (ORD 518, 2026-12-09: the owner - *the
-    config should say plainly what runs there, PowerShell or SSH, and which version*). A host that states
-    no version is not refused - not stated is a state - and a script that states no minimum fits any.
+    ``shell`` and ``shell_version`` are the host's ``cmd_access`` (*the config should say plainly what
+    runs there, PowerShell or SSH, and which version*). A host that states no version is not refused -
+    not stated is a state - and a script that states no minimum fits any.
     """
     needs_shell = script_shell(script_name)
     stated_shell = str(shell or "").strip().lower()
@@ -140,9 +154,20 @@ def script_refusal(script_name: str, script_text: str, *, shell: str, shell_vers
     return ""
 
 
-#: Beside the SSH keys: which secret ref opens each sealed key (1.0.0, 1.410) - ``{"<key file name>":
+#: Beside the SSH keys: which secret ref opens each sealed key (1.0.0) - ``{"<key file name>":
 #: {"passphrase_ref": "<ref>"}}``. Names only; the passphrases are in the encrypted secret store.
 PASSPHRASES_FILENAME = "passphrases.json"
+
+
+#: What a WinRM session is opened with beside its login, as the block states it.
+WINRM_FIELDS: tuple[str, ...] = ("ssl", "winrm_auth", "cert_validation")
+
+
+def winrm_fields(block: Any) -> dict[str, Any]:
+    """The :data:`WINRM_FIELDS` that ``block`` - a ``cmd_access``, a host block, a login - states, and nothing it does
+    not: what everything that builds one login from another carries whole. ``ssl`` was carried alone, so a host whose
+    certificate the inventory says to check was backed up and restored over a session that checked none."""
+    return {name: block[name] for name in WINRM_FIELDS if block.get(name) not in (None, "", False)}
 
 
 def is_key_name(key_file: str) -> bool:
@@ -259,7 +284,7 @@ def resolve_cmd_credential(
         cmd_access.get("password") or cmd_access.get("password_ref")
     ):
         inline = {"credential_name": f"inline:{inline_user}", "username": inline_user}
-        for key in ("password", "password_ref", "passphrase"):
+        for key in ("password", "password_ref"):
             if cmd_access.get(key):
                 inline[key] = cmd_access[key]
         return inline

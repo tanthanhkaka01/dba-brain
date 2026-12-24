@@ -63,7 +63,7 @@ def read_json_request(source: str) -> dict[str, Any]:
 
 def parse_json_request(payload_text: str) -> dict[str, Any]:
     """The request a text holds, or ``ValueError`` saying why it is none - the last step of
-    :func:`read_json_request`, on its own for a command's standing form (2.7.0.34), which reads a
+    :func:`read_json_request`, on its own for a command's standing form, which reads a
     request a line and must refuse a bad one in the words the one-shot uses."""
     try:
         request = json.loads(payload_text)
@@ -113,7 +113,7 @@ def looks_like_json_request(argument: str) -> bool:
 
 
 def load_json_file(path: Path, *, raw: bool = False) -> dict[str, Any]:
-    """A JSON object file. A configuration file the reference names is read through its models (2.2, P4 -
+    """A JSON object file. A configuration file the reference names is read through its models (2.2,
     ``lib.config_check``): a record that breaks its model is left out, and said. ``raw`` reads the file as it is -
     for a writer, which must keep what a reader leaves out, and for the checks that report it."""
     with path.open("r", encoding="utf-8-sig") as file:
@@ -180,7 +180,7 @@ def atomic_write_text(path: Path, text: str, *, private: bool = False) -> None:
     **A file that is new gets the mode a plain write would have given it** - by the umask, 0644 on
     an ordinary host - unless it is ``private``, which keeps ``mkstemp``'s 0600. The same 0600 was
     what every new file got, whatever it held: when the scaffold, the lab registry and the daemon's
-    state file moved onto this writer to become atomic (review 0.25.0, B9.2), every file ``init``
+    state file moved onto this writer to become atomic, every file ``init``
     creates turned from 0644 into 0600 with them - a node whose daemon runs as another user than
     the one who ran ``init`` could not read its own configuration. Private is a statement about
     what a file holds, made by the caller that knows (:func:`dbabrain.lib.secret_text.write_secret_file`).

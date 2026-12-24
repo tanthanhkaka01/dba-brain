@@ -1,10 +1,10 @@
 """The shapes the SLA app persists — shared between that app and the store that writes them.
 
 They live here rather than in ``sla/models.py`` because the store moved to ``common/sla_store.py``
-(2026-08-11) and ``common`` must never import an app. A shape used on both sides of that boundary
-belongs below both — the same move ``common/metric_results.py`` records for the metrics app.
-(Both were in ``dbabrain/contracts/`` until that package was folded into ``common`` on 2026-08-15;
-like the rest, this module still imports nothing but stdlib.)
+and ``common`` must never import an app. A shape used on both sides of that boundary belongs below
+both — the same move ``common/metric_results.py`` records for the metrics app. (Both were in
+``dbabrain/contracts/`` until that package was folded into ``common`` on 2026-08-15; like the
+rest, this module still imports nothing but stdlib.)
 
 ``SlaPolicy`` deliberately stayed behind in ``sla/models.py``: a policy is *config the app parses*,
 not a row anything writes, so the store has no business knowing its shape.
@@ -70,17 +70,17 @@ class SlaPolicyResult:
     burn_alert: str = ""
     #: For backup_rpo: how far back a restore can reach on the server today - each backup entry's
     #: point-in-time reach as its newest run recorded it in the backup catalog. An age within its
-    #: limit said nothing about whether last week can still be restored (1.233). "" where the
+    #: limit said nothing about whether last week can still be restored. "" where the
     #: catalog holds no retention for the server.
     recovery_reach: str = ""
     #: For a policy whose ``database_scope`` is ``"user"``: the engine's system databases the newest
     #: cycle measured and the count left out, each with its status - shown on a line of its own, so
-    #: nothing measured disappears from the page (1.525). "" when none was left out.
+    #: nothing measured disappears from the page. "" when none was left out.
     not_counted: str = ""
     #: What ``good_count`` / ``total_count`` count: ``samples`` (a time SLO), ``minutes`` (one counted in
     #: minutes), ``databases`` (backup RPO, restore drills, a ``user``-scoped policy) or ``items`` (the
     #: newest cycle's items of a current_state / finding_inventory policy). The page printed "3/8" for a
-    #: CHECKDB row and "591/598" for a time SLO in one column, and the two numbers meant two things (1.525).
+    #: CHECKDB row and "591/598" for a time SLO in one column, and the two numbers meant two things.
     count_unit: str = ""
     #: 2.1.0: the tier the unit was graded against (``T1`` ...), "" when the policy does not grade by tier
     #: or the unit has none - its reason then says which.

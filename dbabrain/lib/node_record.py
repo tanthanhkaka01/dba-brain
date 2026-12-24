@@ -1,11 +1,11 @@
-"""This dbabrain node's own record - the ``dbabrain_node`` block of ``db_instances.json`` (2.3, item 2.3.0.1, step A2).
+"""This dbabrain node's own record - the ``dbabrain_node`` block of ``db_instances.json`` (2.3).
 
-The operator, 2026-12-17: a tool that reaches no server - the store, the target list - is granted like any other, on
-``server_id`` ``0``; *not a default: it is added into the instances file*; *a record of its own for the node, naming
-the store's record - no metrics collected, it is only there so that server_id 0 exists*. It is a **block beside the
-``db_instances`` list, not a row of it**: some ninety modules read that list (metrics, reports, SLA, backup and
-restore loaders, the bot's server list, the pages), and a row there would reach every one of them; the block reaches
-none, so nothing collects it - by construction, not by a rule each reader must keep.
+A tool that reaches no server - the store, the target list - is granted like any other, on ``server_id`` ``0``; *not
+a default: it is added into the instances file*; *a record of its own for the node, naming the store's record - no
+metrics collected, it is only there so that server_id 0 exists*. It is a **block beside the ``db_instances`` list,
+not a row of it**: some ninety modules read that list (metrics, reports, SLA, backup and restore loaders, the bot's
+server list, the pages), and a row there would reach every one of them; the block reaches none, so nothing collects
+it - by construction, not by a rule each reader must keep.
 
 What the code never knows is the id itself: ``0`` is the file's word, read from ``server_id``. What is held here:
 

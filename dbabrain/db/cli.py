@@ -259,7 +259,7 @@ def build_parser() -> argparse.ArgumentParser:
     vcons = subparsers.add_parser(
         "validate-constraints",
         help="Prove the rows already in a table against the foreign keys and CHECKs the upgrade added NOT VALID "
-             "(2.1, 1.534) - one at a time, reads and writes go on; it reads the whole table, so in a quiet hour. "
+             "- one at a time, reads and writes go on; it reads the whole table, so in a quiet hour. "
              "Lists first; --apply validates.")
     _add_secret_args(vcons)
     vcons.add_argument("--name", default="",
@@ -268,8 +268,8 @@ def build_parser() -> argparse.ArgumentParser:
     vcons.set_defaults(handler=_handle_validate_constraints)
 
     # The two reads of the runtime store MCP has had since 0.38 (store-schema, store-query), on the command
-    # line too: the Claude bench's round 2 (2026-12-03) gave a CLI agent history questions, and the CLI had no
-    # way to the store's rows but the ready-made reports. Same module, same limits (data/mcp_tools.json).
+    # line too: an agent working through the CLI is asked history questions, and the CLI had no way to the
+    # store's rows but the ready-made reports. Same module, same limits (data/mcp_tools.json).
     sschema = subparsers.add_parser(
         "store-schema", help="The runtime store's tables and columns - or one table's columns with their types.")
     _add_secret_args(sschema)
@@ -448,7 +448,7 @@ def _handle_use_store(args) -> int:
             if stripped.startswith('"') and line != stripped:
                 indent = len(line) - len(stripped)
                 break
-        # Atomic (review 0.25.0, B9.2): a half-written store declaration is a node that cannot
+        # Atomic: a half-written store declaration is a node that cannot
         # find its own store on the next start.
         json_io.atomic_write_text(path, json.dumps(updated, ensure_ascii=False, indent=indent) + chr(10))
         print(f"{done} in {path}")
@@ -460,7 +460,7 @@ def _handle_use_store(args) -> int:
 
 
 def _handle_build_index(args) -> int:
-    """``build-index`` - one declared index built on a live store (G-10, 2.1).
+    """``build-index`` - one declared index built on a live store (2.1).
 
     On 2026-12-08 the index whose absence stopped every metric for 15 minutes was built with a Python
     one-liner opening the store with its own login: ``store-query`` is read-only, rightly, and there was
@@ -515,7 +515,7 @@ def _handle_build_index(args) -> int:
 
 
 def _handle_retire_index(args) -> int:
-    """``retire-index`` - one index the code no longer declares, dropped on a live store (2.2, ORD 559).
+    """``retire-index`` - one index the code no longer declares, dropped on a live store (2.2).
 
     The counterpart of ``build-index``: only a name in ``index_check.RETIRED`` - never a declared index, never one
     a hand made - and on PostgreSQL ``DROP INDEX CONCURRENTLY``, so the writes to its table go on: a plain DROP
@@ -554,7 +554,7 @@ def _handle_retire_index(args) -> int:
 
 
 def _handle_metric_statuses(args) -> int:
-    """``metric-statuses`` - the old status words of ``metric_results`` rewritten, by the operator (2.3, audit F5).
+    """``metric-statuses`` - the old status words of ``metric_results`` rewritten, by the operator (2.3).
 
     Until 2.3 the start rewrote them itself before it added ``ck_metric_results_status``; now it refuses and names
     this command. The plan reads each word outside this version's vocabulary, how many rows hold it and the word
@@ -594,14 +594,14 @@ def _handle_metric_statuses(args) -> int:
 
 
 def _handle_widen_catalog_check(args) -> int:
-    """``widen-catalog-check`` - one backup catalog CHECK replaced by this version's, by the operator (2.3, F6).
+    """``widen-catalog-check`` - one backup catalog CHECK replaced by this version's, by the operator (2.3).
 
     Built as ``retire-index`` is: the name the start gave, only a CHECK the catalog declares (or its catalog version
     1 column CHECK) - never another constraint - and a plan first. Since 2.3 the start no longer drops a CHECK whose
     list grew (a new file type, a new run action): it refuses, naming it. This shows the text the store holds and
     this version's; ``--apply`` drops the one and adds the other in ONE transaction, so the table is never without
     its rule, and a row the new CHECK refuses rolls the whole change back. PostgreSQL only: a SQLite table cannot
-    change a constraint in place. Catalog schema 21 (2.5.0.3) adds ``catalog_corrections_old_value_not_null``: a NOT
+    change a constraint in place. Catalog schema 21 adds ``catalog_corrections_old_value_not_null``: a NOT
     NULL the version no longer holds, dropped on its column and nothing added (``backup_catalog.RELAXED_COLUMNS``)."""
     from dbabrain.db import backup_catalog
     from dbabrain.lib import response
@@ -643,8 +643,8 @@ def _handle_widen_catalog_check(args) -> int:
 
 
 def _handle_store_steps(args) -> int:
-    """``store-steps`` - the operator's steps this version's start would stop for, read before anything is stopped
-    (2.5.0.8). Exit 0 when there is none left, 3 when there is, 1 when a step failed (that step rolled back)."""
+    """``store-steps`` - the operator's steps this version's start would stop for, read before anything is stopped.
+    Exit 0 when there is none left, 3 when there is, 1 when a step failed (that step rolled back)."""
     from dbabrain.db import store_steps
     from dbabrain.lib import response
 
@@ -686,15 +686,15 @@ def validated_later() -> set[str]:
 
 
 def _handle_validate_constraints(args) -> int:
-    """``validate-constraints`` - prove the rows a key or CHECK added ``NOT VALID`` found (2.1, 1.534).
+    """``validate-constraints`` - prove the rows a key or CHECK added ``NOT VALID`` found (2.1).
 
-    The operator, 2026-12-10: *add the FK / CHECK to the big tables without holding them long - NOT VALID,
-    then VALIDATE later.* The upgrade adds them NOT VALID (``store_keys.hold_foreign_keys``, the status
-    CHECK): new rows are held at once, the 27 million already in ``metric_results`` are not read - that read
-    would hold the upgrade, and every daemon process behind its schema lock, for minutes. This reads them,
-    one constraint at a time and each in its own transaction: ``VALIDATE CONSTRAINT`` takes a lock that lets
-    reads and writes go on, but it reads the whole child table, so in a quiet hour. One whose rows do not all
-    pass stays NOT VALID, named with the database's answer, and the others are still tried.
+    The rule: *add the FK / CHECK to the big tables without holding them long - NOT VALID, then VALIDATE
+    later.* The upgrade adds them NOT VALID (``store_keys.hold_foreign_keys``, the status CHECK): new rows
+    are held at once, the 27 million already in ``metric_results`` are not read - that read would hold the
+    upgrade, and every daemon process behind its schema lock, for minutes. This reads them, one constraint at
+    a time and each in its own transaction: ``VALIDATE CONSTRAINT`` takes a lock that lets reads and writes
+    go on, but it reads the whole child table, so in a quiet hour. One whose rows do not all pass stays NOT
+    VALID, named with the database's answer, and the others are still tried.
     """
     from dbabrain.db import store_keys
 
@@ -735,7 +735,7 @@ def _handle_validate_constraints(args) -> int:
 
 
 def _handle_archive_index(args) -> int:
-    """The archive index a history read needs, built without holding the table (2.88.13).
+    """The archive index a history read needs, built without holding the table.
 
     The schema's own ``CREATE INDEX`` would hold every write to a 50 M-row archive while it builds, with the
     schema lock taken - every daemon process starting meanwhile would wait. Built here first, the upgrade's
@@ -831,7 +831,7 @@ def _session_base(target: "StoreTarget") -> str:  # noqa: F821 - typed by name o
 
 
 def _handle_store_sessions(args) -> int:
-    """``store-sessions`` - which backend is which dbabrain process (G-11, 2.1)."""
+    """``store-sessions`` - which backend is which dbabrain process (2.1)."""
     from dbabrain.db import store_sessions as S
     from dbabrain.lib import response
 
@@ -859,7 +859,7 @@ def _handle_store_sessions(args) -> int:
 
 
 def _handle_cancel_session(args) -> int:
-    """``cancel-session`` - stop one of dbabrain's own store sessions, with a typed yes (G-11, 2.1)."""
+    """``cancel-session`` - stop one of dbabrain's own store sessions, with a typed yes (2.1)."""
     from dbabrain.db import store_sessions as S
     from dbabrain.lib import response
 
@@ -974,7 +974,7 @@ def _code_schema_versions() -> dict[str, int]:
         "WebAuthStore": web_auth_store.WEB_AUTH_SCHEMA_VERSION,
         store.SCHEMA_OWNER: store.SCHEMA_VERSION,
         store.SCHEMA_ROW: store.SCHEMA_VERSION,
-        # The revision of the step lists' seed the start last wrote (2.2.0.5): a marker of its own beside the catalog's.
+        # The revision of the step lists' seed the start last wrote: a marker of its own beside the catalog's.
         flow_steps.SEED_OWNER: int(flow_steps.read_seed()["revision"]),
     }
 
@@ -1039,7 +1039,7 @@ def _handle_check(args) -> int:
             "SELECT schema_version FROM schema_meta WHERE schema_name = ?", (SCHEMA_ROW,)
         ).fetchone()
         print(f"schema_version: {row['schema_version'] if row else '(unset)'}")
-        # G-09 (2.1): every owner's marker beside this code's version - one ahead of the code was taken as
+        # Since 2.1: every owner's marker beside this code's version - one ahead of the code was taken as
         # "not current" in silence, and its date named the row's first insert, not the version.
         from dbabrain.db import backend as backend_mod
 
@@ -1054,7 +1054,7 @@ def _handle_check(args) -> int:
                 # Table names come from the catalog, not from user input.
                 count = conn.execute(f"SELECT count(*) AS n FROM {table}").fetchone()["n"]
                 print(f"  {table:34} {count:>12}")
-        # G-08 (2.1): the indexes the code declares, against the live ones - a missing or INVALID one was
+        # Since 2.1: the indexes the code declares, against the live ones - a missing or INVALID one was
         # found on 2026-12-08 only by the 15 minutes every metric stopped for.
         from dbabrain.db import index_check
 
@@ -1080,7 +1080,7 @@ def _handle_archive_keys(args) -> int:
     Never run by an app starting: on the estate's store the archive is 14 million rows, and adding
     a key reads all of it and holds the table while the index builds (``dbabrain/db/archive_keys.py``).
     A table with a missing or duplicated id is left alone and named, and the exit code says so.
-    Nothing is deleted (2.3, audit 2026-12-17 F3): the extra copies of an id held twice by the same row are
+    Nothing is deleted (2.3): the extra copies of an id held twice by the same row are
     moved into a kept table, and on SQLite the table as it was stays under a dated name - each ``ready`` table
     names them under ``keeps`` in the plan, and ``--apply`` answers ``kept``; the operator removes them by hand.
     """
@@ -1117,7 +1117,7 @@ def _handle_archive_keys(args) -> int:
 
 
 def _handle_migrate_types(args) -> int:
-    """``migrate-types`` - a PostgreSQL store made before 2.0.0 onto typed columns (1.504).
+    """``migrate-types`` - a PostgreSQL store made before 2.0.0 onto typed columns.
 
     Never run by an app starting: every changed table is rewritten whole (the estate's store is ~80 GB),
     and the store's writers must be stopped (``dbabrain/db/migrate_types.py``). The exit code is 1 when
@@ -1340,7 +1340,7 @@ def _handle_export_schema(args) -> int:
 # These three moved here from ``dbabrain.common.cli`` on 2026-08-15. `common` is the API layer and
 # the shared library; it writes to no database, because a caller that has the JSON result back
 # already has everything it needs to write the row itself. Anything that opens the runtime store
-# belongs to ORD 01, which owns it.
+# belongs to ``db``, which owns it.
 #
 # ``ops-status`` in particular: its whole point is that it still answers when every app is
 # failing, so it must depend on no app. Sitting in `db` — below all of them — is what keeps that
@@ -1801,7 +1801,7 @@ def _ops_status_command(argv: list[str]) -> int:
         return 2
 
     summary_skipped = ""
-    # 1.5.0 (1.464): with no Telegram group the status is still worked out and answered - AGENTS.md sends a
+    # 1.5.0: with no Telegram group the status is still worked out and answered - AGENTS.md sends a
     # reader here to ask "did every app run on time", and a fresh install got only "nowhere to report to".
     nowhere = ""
     try:
@@ -1822,15 +1822,15 @@ def _ops_status_command(argv: list[str]) -> int:
                 # command is scheduled by default, so reporting that as a failure meant a new
                 # install logged an error every minute with nothing wrong. It is a skip.
                 #
-                # **Groups exist but none carries this level** was a failure here until 1.5.0
-                # (1.477): the walk of a new install followed the Telegram guide - warning,
+                # **Groups exist but none carries this level** was a failure here until 1.5.0:
+                # the walk of a new install followed the Telegram guide - warning,
                 # critical and sql groups - and APP-CONTROL, whose default request names
                 # `control`, then failed every minute. A node whose operator wants no status
                 # summary in Telegram is a correct one: the status is answered, nothing is sent,
                 # and the answer names the level and the command that routes it.
                 if not active_levels:
-                    # The command, not the file (ORD 535 F12, 2026-12-14): every guide adds a group with
-                    # `group-add`, which checks the id with Telegram - a hand-edited record is checked by nothing.
+                    # The command, not the file: every guide adds a group with `group-add`, which checks the id
+                    # with Telegram - a hand-edited record is checked by nothing.
                     nowhere = (f"no Telegram group is configured, so nothing was sent - add one with "
                                f"`dbabrain telegram group-add --group-id <chat id> --level {level}`")
                 else:
@@ -1860,7 +1860,7 @@ def _ops_status_command(argv: list[str]) -> int:
                 "apps": [item["app"] for item in status["just_failed"]],
             })
 
-        # A lockdown is said on its own, at any hour, until it is turned off (1.509).
+        # A lockdown is said on its own, at any hour, until it is turned off.
         if (chat_id and mode in {"auto", "failures"} and status.get("lockdown")
                 and ops.lockdown_alert_is_due(
                     last_sent=ops.last_lockdown_alert_at(store=store, chat_id=chat_id),
@@ -1873,7 +1873,7 @@ def _ops_status_command(argv: list[str]) -> int:
                 ),
             })
 
-        # No metric for ten minutes is said on its own, at any hour, while it lasts (G-12) - repeated as the
+        # No metric for ten minutes is said on its own, at any hour, while it lasts - repeated as the
         # lockdown is: a stop at 03:00 is the stop nobody reads the store for.
         if (chat_id and mode in {"auto", "failures"} and status.get("metrics_silent")
                 and ops.lockdown_alert_is_due(
@@ -2123,7 +2123,7 @@ def _sync_config_command(argv: list[str]) -> int:
 FLOW_STEPS_USAGE = (
     "usage: python -m dbabrain.db.cli flow-steps <json>|@<file>|- [--config ...] [--key ... | --key-base64 ...]\n"
     "\n"
-    "The step lists every backup and restore runs, one per kind, as rows of the backup catalog (2.2.0.5).\n"
+    "The step lists every backup and restore runs, one per kind, as rows of the backup catalog.\n"
     "\n"
     '  {"operation": "list"}\n'
     '  {"operation": "show", "kind": "restore.oracle.rman_duplicate"}\n'
@@ -2136,7 +2136,7 @@ FLOW_STEPS_USAGE = (
 
 
 def _flow_steps_command(argv: list[str]) -> int:
-    """``flow-steps`` - list, show, set or retire the step lists in the store (2.2.0.5); never by hand in SQL."""
+    """``flow-steps`` - list, show, set or retire the step lists in the store; never by hand in SQL."""
     from dbabrain.db.backup_catalog import BackupCatalogStore
     from dbabrain.db import flow_steps
 
@@ -2357,7 +2357,7 @@ def _run_app_command(argv: list[str]) -> int:
 
 
 def _scheduler_command(argv: list[str], *, usage: str, run) -> int:
-    """One of the scheduler lease's commands (2.7.0.20): the shared flags, the JSON request, this node's
+    """One of the scheduler lease's commands: the shared flags, the JSON request, this node's
     store, and the envelope ``db.scheduler_commands`` answers."""
     from dbabrain.db import DbaBrainStore
 
@@ -2414,7 +2414,7 @@ _JSON_COMMANDS = {
     "export-config": lambda rest: _export_config_command(rest),
     "run-app": lambda rest: _run_app_command(rest),
     "flow-steps": lambda rest: _flow_steps_command(rest),
-    # 2.7.0.20: which node schedules, handing that over without a stop, and saying a node is gone.
+    # Which node schedules, handing that over without a stop, and saying a node is gone.
     "scheduler-status": lambda rest: _scheduler_status_command(rest),
     "scheduler-handover": lambda rest: _scheduler_handover_command(rest),
     "scheduler-node-gone": lambda rest: _scheduler_node_gone_command(rest),

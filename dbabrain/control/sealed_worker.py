@@ -1,4 +1,4 @@
-"""The master's side of a sealed worker: what it sends is sealed, what it reads is opened here (2.0.0, S5).
+"""The master's side of a sealed worker: what it sends is sealed, what it reads is opened here (2.0.0).
 
 A sealed worker (``docs/03``, *A sealed worker*) keeps ``config.json``, ``data/``, ``assets/`` and some of
 ``runtime/`` on its disk only as ``sealed/<path>.age``. Every master command that reads or writes those
@@ -113,6 +113,11 @@ class SealedWorkerHost:
             return f"{self.tree}/{relative}"
         return None
 
+    def use_passphrase(self, passphrase: str) -> None:
+        """This worker's store opens with *passphrase* from here on. An identity already read is kept: it does not
+        change with the passphrase (``control.passphrase_rotation``)."""
+        self._passphrase = lambda: passphrase
+
     # -- the identity, opened here --------------------------------------------------------- #
     def identity(self) -> str:
         if self._identity:
@@ -175,7 +180,7 @@ class SealedWorkerHost:
 
     def open_in_place(self, local: str | Path) -> bool:
         """A file fetched as it lies on the worker, opened here when it is sealed in place (a report page,
-        an archived log - plan S7); ``True`` when it was."""
+        an archived log); ``True`` when it was."""
         local = Path(local)
         if not local.is_file() or not T.file_is_sealed(local):
             return False

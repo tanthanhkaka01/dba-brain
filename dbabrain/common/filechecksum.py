@@ -1,6 +1,6 @@
 """Hash files on the host that holds them - ``common.cli file-checksum``.
 
-The one way this tool takes a file's sha256 (0.34.0, 1.210; rules R43). Before it there were two:
+The one way this tool takes a file's sha256 (0.34.0; rules R43). Before it there were two:
 ``filetransfer._hash_command`` for pack/pull/push and ``file_transfer._SHA256_COMMAND`` for
 pack-files, each with its own idea of the Windows command, and a backup catalog would have been a
 third. Both now build their command here.
@@ -13,16 +13,16 @@ a batch of paths goes to the host as one command and comes back as one line per 
 Windows Server 2008 R2 ships 2.0, and this estate still has 2008 R2 hosts. The same script works on
 every version, so there is one Windows path, not a fallback.
 
-**A Windows Server 2003 host (cmd_access ``wmi``) is hashed by this node, over SMB** (2026-12-07).
-It has no PowerShell, its ``certutil`` hashes SHA-1 only and its .NET is 1.1, so nothing it ships
-can take a SHA-256. The file is read through the drive's administrative share (``D$``, SMB1 - NT 5
-speaks nothing newer) and hashed here as it streams: the bytes on the host, read once more. The
-folder is still listed on the host itself (``dir`` under cmd.exe).
+**A Windows Server 2003 host (cmd_access ``wmi``) is hashed by this node, over SMB**. It has no
+PowerShell, its ``certutil`` hashes SHA-1 only and its .NET is 1.1, so nothing it ships can take a
+SHA-256. The file is read through the drive's administrative share (``D$``, SMB1 - NT 5 speaks
+nothing newer) and hashed here as it streams: the bytes on the host, read once more. The folder is
+still listed on the host itself (``dir`` under cmd.exe).
 
 A missing file is an answer, not an error: it is listed under ``missing``, and the caller - a
 restore gate, the scrub - decides what a missing backup means. So is a file whose bytes could not be
-read once it was opened - a bad block, a CRC error (2026-12-18): listed under ``unreadable`` with the
-host's own words, and the other files of its batch hashed as ever.
+read once it was opened - a bad block, a CRC error: listed under ``unreadable`` with the host's own
+words, and the other files of its batch hashed as ever.
 """
 
 from __future__ import annotations
@@ -46,7 +46,7 @@ from dbabrain.lib.powershell import quote_powershell
 #: UTF-16 base64 in ``-EncodedCommand`` (about 2.7 characters per character) and cmd.exe stops at
 #: 8191, so a batch is cut well under that; Linux allows far more, but a bound keeps one call's
 #: stdout and one failure's blast radius small. Windows' paths got 200 characters less when its script learnt to
-#: say a file it could not read or open (2026-12-18): the script and its paths together stay as long as before.
+#: say a file it could not read or open: the script and its paths together stay as long as before.
 MAX_COMMAND_CHARS = {WINDOWS: 2200, "posix": 60000}
 
 #: Seconds one batch may take. A 60 GB FULL hashes at disk speed - minutes, not seconds. Named for
@@ -68,14 +68,14 @@ def _utc(epoch: float | int | None) -> str | None:
 def windows_script(paths: list[str]) -> str:
     """The PowerShell that hashes ``paths``: one tab-separated line per path, ``OK``, ``MISSING`` or ``UNREADABLE``.
 
-    ``UNREADABLE`` (2026-12-18): the file was opened and its bytes could not be read - a bad block, a CRC error. Only
-    the read is caught, each file on its own (the hash object started again, since a read that failed half way leaves
-    it holding part of a file): the other files of the batch are hashed and said. Until then the first such file
-    ended the script (exit 1) and the whole batch read as a host that could not be reached - every file of
-    the entry, every run, for one damaged .trn on a failing USB disk. A file that cannot be OPENED
-    (access denied, held by another process) is not damage: it is said ``NOTOPENED`` and fails the batch, as it
-    always did. Its open is caught on its own: a .NET error outside a ``try`` ends only its statement, so the hash
-    after it would read the stream left from the file before (or none) and call a refused file damaged."""
+    ``UNREADABLE``: the file was opened and its bytes could not be read - a bad block, a CRC error. Only the read is
+    caught, each file on its own (the hash object started again, since a read that failed half way leaves it holding
+    part of a file): the other files of the batch are hashed and said. Until then the first such file ended the
+    script (exit 1) and the whole batch read as a host that could not be reached - every file of the entry, every
+    run, for one damaged .trn on a failing USB disk. A file that cannot be OPENED (access denied, held by another
+    process) is not damage: it is said ``NOTOPENED`` and fails the batch, as it always did. Its open is caught on its
+    own: a .NET error outside a ``try`` ends only its statement, so the hash after it would read the stream left from
+    the file before (or none) and call a refused file damaged."""
     listed = ",".join(quote_powershell(p) for p in paths)
     return (
         "$sha=[System.Security.Cryptography.SHA256]::Create();"
@@ -500,9 +500,9 @@ def checksum(request: dict[str, Any]) -> dict[str, Any]:
         {"host": {...},                 // hostcmd's block; omit to hash on this machine
          "paths": ["/opt/backup/APPDB_FULL_20261029.bak", ...],
          "algorithm": "sha256",         // the only one; stated so a later one is a choice
-         "timeout_seconds": 3600}       // required (1.518): the caller's entry states it
+         "timeout_seconds": 3600}       // required: the caller's entry states it
 
-    Or, instead of ``paths``, every file under a folder (0.34.0, 1.215 - a catalog backfill)::
+    Or, instead of ``paths``, every file under a folder (0.34.0 - a catalog backfill)::
 
         {"host": {...}, "folder": "/var/opt/mssql/backup", "include": ["*.bak", "*.trn"],
          "container": "mssql",          // the folder is inside it: read through its mounts on the host
@@ -517,7 +517,7 @@ def checksum(request: dict[str, Any]) -> dict[str, Any]:
     algorithm = str(request.get("algorithm") or SHA256).strip().lower()
     if algorithm not in ALGORITHMS:
         raise FileChecksumError(f"algorithm must be one of {', '.join(ALGORITHMS)}; got {algorithm!r}.")
-    # Stated by the request (1.518 phase 4) - the caller's entry's hash_timeout_seconds; 3600 was this code's.
+    # Stated by the request - the caller's entry's hash_timeout_seconds; 3600 was this code's.
     timeout = request.get("timeout_seconds")
     if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout < 1:
         raise FileChecksumError("timeout_seconds is required: how long the hashing may take, a whole number of "
@@ -561,8 +561,8 @@ def checksum(request: dict[str, Any]) -> dict[str, Any]:
         "host": host.host if host and not host.is_local else "local",
         "files": files,
         "missing": [path for path in paths if path not in found and path not in unreadable],
-        # There, opened, and its bytes could not be read (2026-12-18): neither hashed nor missing - the caller
-        # decides what a damaged backup means, as it does a missing one.
+        # There, opened, and its bytes could not be read: neither hashed nor missing - the caller decides what
+        # a damaged backup means, as it does a missing one.
         "unreadable": [unreadable[path] for path in paths if path in unreadable],
         "file_count": len(files),
         "bytes_total": sum(int(item.get("size_bytes") or 0) for item in files),

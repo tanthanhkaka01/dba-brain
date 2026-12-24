@@ -7,11 +7,11 @@ the runner fills from the ``sql_targets`` entry it is running for.
 **Why it is here and not in either caller.** Two places need it and neither may import the other:
 ``common.sql_task_admin`` validates ``input.args`` while registering a command, and
 ``sql_tasks.python_source`` substitutes the values while running one. ``common`` is the API layer and
-does not import an app (ORD 13); an app does not import ``common`` either — it invokes its CLI. So
+does not import an app (rules R04); an app does not import ``common`` either — it invokes its CLI. So
 the constant was spelled out twice, with a comment in ``common`` explaining that it had to be, and
 ``tests/tree/test_no_duplicate_definitions.py`` found the two copies on 2026-09-19. The layer rule was
-right and the conclusion was wrong: a value both layers need is exactly what ``lib`` is for, and
-both of them may import it.
+right and the conclusion was wrong: a value both layers need is exactly what ``lib`` is for, and both
+of them may import it.
 
 The cost of two copies is not theoretical. Adding a third placeholder to the runner without adding
 it here would make ``sql-command-add`` refuse an ``input.args`` the runner can fill perfectly well,
@@ -106,15 +106,15 @@ class PythonSource:
     accept_exit_codes: tuple[int, ...] = (0,)
     #: Write the target's connection - the one login this run uses, as the runner resolved it - to
     #: the script's stdin as ``{"connection": {...}}``. For a program that does the task's database
-    #: work itself: 0.26.0 withholds the passphrase from every script (review 0.25.0, F4.2), so such
+    #: work itself: 0.26.0 withholds the passphrase from every script, so such
     #: a program could no longer decrypt a login, and SQLSERVER-030 failed every run on the worker
-    #: with "No decryption key provided" (2026-10-05). Handing it the passphrase would undo F4.2
-    #: for every credential in the estate; handing it the one connection it needs does not.
+    #: with "No decryption key provided". Handing it the passphrase would open every credential in
+    #: the estate to it; handing it the one connection it needs does not.
     target_connection: bool = False
     #: A second server the program reads from, resolved by the runner and written to its stdin as
     #: ``{"source_connection": {...}}`` beside ``connection``. For a program whose rows live in
     #: another database: the attendance fetchers read an open API and a device, and needed no login,
-    #: but an asset system on MariaDB does, and a fetcher has no way to open the secret store (F4.2).
+    #: but an asset system on MariaDB does, and a fetcher has no way to open the secret store.
     source_connection: SourceRef | None = None
     #: ``json`` (default) or ``xml`` - see :data:`PAYLOAD_FORMATS`.
     payload_format: str = "json"
@@ -122,7 +122,7 @@ class PythonSource:
     #: ``access`` block ``common.cli run-cmd`` takes - to the program's stdin as
     #: ``{"host_connection": {...}}``. For a program whose work is partly on the database's host:
     #: the Oracle 8i idle-session task KILLs a session over SQL and then ``orakill``s its thread over
-    #: WMI (2.2.0), and a program has no way to open the secret store (F4.2).
+    #: WMI (2.2.0), and a program has no way to open the secret store.
     host_connection: bool = False
     #: The program's rows are the run's **first result set** - in the output file and the stored
     #: result - and are not bound to the SQL, which then runs once, as written. For a program that

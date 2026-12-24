@@ -1,25 +1,22 @@
-"""The assistant's tools: the MCP server's tools that only read, and nothing else (0.34.0, 1.260; 2.6.0.5).
+"""The assistant's tools: the MCP server's tools that only read, and nothing else (0.34.0).
 
-The operator, 2026-10-31: *give the AI agent the APIs, tools, context and data it needs - read only
-for now; it proposes a Telegram command and the user runs it.* 0.34.0 gave it tools of its own; 2.1
-(1.569; the operator, 2026-12-11: *give it the full set of tools, read-only*) gave it the MCP server's
-that only read, beside them. **2.6.0.5** (the operator, 2026-12-19, on two doors to the store under
-two lists: *drop the separate tools, keep the common MCP*) took its own away - ``store_schema``,
-``store_query``, ``list_files``, ``read_file``, ``grep_files``, ``run_sql``, ``bot_commands``,
-``backup_runbook`` - with their fields in ``ai_assist.json``. What it is offered now is exactly what the
-node's ``data/mcp_tools.json`` offers and marks read-only - ``list-targets``, ``list-objects``,
-``list-files``, ``read-instance``, ``read-object``, ``read-query-plan``, ``read-file``, ``read-host``,
-``read-node``, ``read-store``, ``read-config-reference``, ``read-guide``, ``check-config``,
-``check-instance`` - run by ``lib.mcp_calls`` as the MCP server runs it (its refusals: no secret in or out, no route
-stated, a read writes only under its output folders). A tool that changes something is never offered, and one called by
-name anyway is refused before anything runs.
+The rule: *give the AI agent the APIs, tools, context and data it needs - read only for now; it proposes a Telegram
+command and the user runs it.* 0.34.0 gave it tools of its own; 2.1 (*give it the full set of tools, read-only*) gave
+it the MCP server's that only read, beside them. **2.6** (on two doors to the store under two lists: *drop the
+separate tools, keep the common MCP*) took its own away - ``store_schema``, ``store_query``, ``list_files``,
+``read_file``, ``grep_files``, ``run_sql``, ``bot_commands``, ``backup_runbook`` - with their fields in
+``ai_assist.json``. What it is offered now is exactly what the node's ``data/mcp_tools.json`` offers and marks
+read-only - ``list-targets``, ``list-objects``, ``list-files``, ``read-instance``, ``read-object``,
+``read-query-plan``, ``read-file``, ``read-host``, ``read-node``, ``read-store``, ``read-config-reference``,
+``read-guide``, ``check-config``, ``check-instance`` - run by ``lib.mcp_calls`` as the MCP server runs it (its
+refusals: no secret in or out, no route stated, a read writes only under its output folders). A tool that changes
+something is never offered, and one called by name anyway is refused before anything runs.
 
-**2.7.0.75: as the person who asks** (ORD 572, N-05; the operator, 2026-12-23: *by the user of the person asking*). Each
-call is read, stored, decided and run as the MCP user the asker is (``telegram.ai_asker``), in the order a call over MCP
-is (``lib.mcp_held``) and with that user read **now**: one switched off between two calls of one question is refused at
-the second. What is offered is what that user reaches (``lib.mcp_access.tools_reachable``); every call, refused ones too,
-is a row of ``mcp_requests`` under them. So a text a tool read from a server, which asks for more, reaches what the person
-does and nothing else.
+**Since 2.7 as the person who asks** (*by the user of the person asking*). Each call is read, stored, decided and run as
+the MCP user the asker is (``telegram.ai_asker``), in the order a call over MCP is (``lib.mcp_held``) and with that user
+read **now**: one switched off between two calls of one question is refused at the second. What is offered is what that
+user reaches (``lib.mcp_access.tools_reachable``); every call, refused ones too, is a row of ``mcp_requests`` under
+them. So a text a tool read from a server, which asks for more, reaches what the person does and nothing else.
 
 Three rules hold for every tool: **the output is redacted** of every value in the encrypted secret
 store before it goes to the model or into the store; **it is cut** to ``tool_result_max_chars`` and
@@ -41,7 +38,7 @@ from dbabrain.lib import mcp_tools as M
 # needed it too (0.38.0); this module carried a second copy of it.
 from dbabrain.lib.redaction import Redactor
 
-# The read-only check is ``lib.read_only_sql`` since 0.38.0 (1.312) - the MCP server runs SQL a model
+# The read-only check is ``lib.read_only_sql`` since 0.38.0 - the MCP server runs SQL a model
 # wrote too; the names stay importable from here.
 from dbabrain.lib.read_only_sql import (  # noqa: E402,F401 - re-exported
     WRITE_FUNCTIONS, WRITE_WORDS, ReadOnlyRefusal, read_only_sql)
@@ -79,7 +76,7 @@ def _error(message: str) -> ToolOutput:
 
 
 # --------------------------------------------------------------------------- #
-# The MCP server's tools that only read (2.1, 1.569; the only ones since 2.6.0.5)
+# The MCP server's tools that only read (2.1; the only ones since 2.6)
 # --------------------------------------------------------------------------- #
 @dataclass(frozen=True)
 class McpReadTools:
@@ -89,7 +86,7 @@ class McpReadTools:
     entries: dict[str, dict[str, Any]]
     operations: frozenset[str]
     offered: tuple[dict[str, Any], ...]
-    #: Each operation's own request entry (lib.mcp_tools.tool_entries, 2.7.0.27): a call is held to it.
+    #: Each operation's own request entry (lib.mcp_tools.tool_entries): a call is held to it.
     tool_entries: dict[str, dict[str, Any]]
     #: The node's reference: which field of a request names a server, a file of the node (lib.mcp_access).
     reference: list[dict[str, Any]]
@@ -121,7 +118,7 @@ def mcp_read_tools(data_dir: Path) -> McpReadTools:
     from dbabrain.lib import mcp_calls
 
     settings, reference, operations = mcp_calls.load_catalog(data_dir=data_dir)
-    # 2.2 (1.593): a restore's plan by its entry runs on the MCP server, which starts backup_restore itself; the
+    # 2.2: a restore's plan by its entry runs on the MCP server, which starts backup_restore itself; the
     # assistant reaches common.cli only, so check-instance is offered here without its `restore` check.
     entries = {command: entry for command, entry in M.command_entries(reference).items()
                if command not in M.ENTRY_COMMANDS}
@@ -135,7 +132,7 @@ def mcp_read_tools(data_dir: Path) -> McpReadTools:
 def _rooted(request: dict[str, Any], data_dir: Path) -> dict[str, Any]:
     """A relative ``path`` / ``folder`` on this node read from the tool root.
 
-    ORD 535 P05 (a first-install run): asked about this install, the model called read-file with
+    In a first-install run, asked about this install, the model called read-file with
     `data/db_instances.json` four times and met "path must be absolute" each time. A request that names a server or a
     host is that machine's, and stays as given; '.' and '..' stay too, for read-file to refuse."""
     if request.get("server_id") or request.get("host") or request.get("target"):
@@ -167,7 +164,7 @@ def _store_read(context: ToolContext, command: str, arguments: dict[str, Any], *
                          max_rows=min(int(asked), settings.store_query_max_rows),
                          timeout_seconds=settings.store_query_timeout_seconds,
                          blocked_tables=settings.store_blocked_tables, reading=reading)
-    # The store keeps what servers said - a job's message, a remote error_text: the estate's text (ORD 526, I1).
+    # The store keeps what servers said - a job's message, a remote error_text: the estate's text.
     return ToolOutput(result_format.compact_json(M.marked_untrusted("store-query", answer)), False,
                       int(answer["row_count"]))
 
@@ -179,7 +176,7 @@ def _mcp_tool(context: ToolContext, name: str, args: dict[str, Any]) -> ToolOutp
     from dbabrain.lib import mcp_held as H
 
     tools, asker = context.mcp, context.asker
-    # Who they are, read at this call: a user switched off since the question began is off now (T09).
+    # Who they are, read at this call: a user switched off since the question began is off now.
     try:
         user_id, snapshot = asker.user_id(), asker.snapshot()
     except NoMcpUser as exc:

@@ -12,6 +12,12 @@
 
 ---
 
+## Passwords of the playbooks
+
+The passwords in `automation/ansible/group_vars/*.yml` are the lab's own to set. **A playbook stops before it does anything while one it
+uses is still the `ChangeMe_...` that ships**, naming the variable, and so does `recover-mysql-cluster-after-outage.sh`. None of them is
+an argument or an environment a task states, which a node's `ps` shows: each tool reads its own from standard input.
+
 ## Passwords in `sre_config.json`
 
 Every `<name>_password` in this config can be written three ways. A literal is taken first; `_env` and `_ref` are one ref, and the two naming different keys is refused:
@@ -423,8 +429,11 @@ The playbook runs three plays in sequence:
 
 ### Step 8 — Verify
 
-```powershell
-python -m dbabrain.sre.cli ssh 198.51.100.31 -- "SQLCMDPASSWORD='ChangeMe_SA_123!' /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U SA -Q \"SELECT ag.name, ar.replica_server_name, ars.role_desc FROM sys.availability_groups ag JOIN sys.availability_replicas ar ON ag.group_id=ar.group_id LEFT JOIN sys.dm_hadr_availability_replica_states ars ON ar.replica_id=ars.replica_id;\""
+```bash
+# in Git Bash: the command on standard input, so the password is in no process list
+cat <<'EOS' | python -m dbabrain.sre.cli ssh --stdin 198.51.100.31
+SQLCMDPASSWORD='<mssql_sa_password>' /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U SA -Q "SELECT ag.name, ar.replica_server_name, ars.role_desc FROM sys.availability_groups ag JOIN sys.availability_replicas ar ON ag.group_id=ar.group_id LEFT JOIN sys.dm_hadr_availability_replica_states ars ON ar.replica_id=ars.replica_id;"
+EOS
 ```
 
 Expected output: mssql-01 = PRIMARY, mssql-02 = SECONDARY, mssql-03 = SECONDARY.
@@ -702,10 +711,10 @@ An idempotency marker (`.db-sre-dg-ready`) is written to skip re-configuration o
 
 ```powershell
 # Check DG broker status from primary
-python -m dbabrain.sre.cli ssh 198.51.100.51 -- "sudo -u oracle ORACLE_HOME=/u01/app/product/db23c /u01/app/product/db23c/bin/dgmgrl / 'show configuration'"
+python -m dbabrain.sre.cli ssh 198.51.100.51 -- "sudo -u oracle ORACLE_SID=dgpri ORACLE_HOME=/u01/app/product/db23c /u01/app/product/db23c/bin/dgmgrl / 'show configuration'"
 
 # Check apply lag on standby
-python -m dbabrain.sre.cli ssh 198.51.100.52 -- "sudo -u oracle ORACLE_HOME=/u01/app/product/db23c /u01/app/product/db23c/bin/sqlplus -S / as sysdba <<'EOF'
+python -m dbabrain.sre.cli ssh 198.51.100.52 -- "sudo -u oracle ORACLE_SID=dgstby ORACLE_HOME=/u01/app/product/db23c /u01/app/product/db23c/bin/sqlplus -S / as sysdba <<'EOF'
 SELECT DEST_ID, STATUS, TARGET, ARCHIVER, SCHEDULE, DESTINATION FROM V\$ARCHIVE_DEST WHERE TARGET='STANDBY';
 EOF"
 ```
@@ -888,7 +897,8 @@ Use this flow when the DB VMs already exist and are reachable on the network but
 #### Input JSON
 
 Copy `dbabrain/sre/data_folder/install_sql_server.example.json` to `<date>_install_sql_server.json` beside it and
-put your own hosts in. Keep `_install_` in the name: the result's name is made from it.
+put your own hosts in. `ssh.sudo_user` is the login on the bastion and on the nodes, and the `ansible_user` the tool writes
+into the inventory: an input without it is refused before a file is rewritten.
 
 ```json
 {
@@ -927,8 +937,12 @@ $env:PYTHONIOENCODING = "utf-8"
 With no argument it reads the shipped example, whose addresses are not routable. **Before the first step it
 rewrites two files of the tree from the input**: `dbabrain/sre/inventory/sqlserver/hosts.yml` (the three nodes,
 the primary first) and `mssql_ag_name` in `automation/ansible/group_vars/sqlserver.yml`. Results are written to
-`dbabrain/sre/data_folder/<date>_result_install_sql_server.json`; the exit code is 1 when a step but the last
+`dbabrain/sre/data_folder/<date>_result_install_sql_server.json` (`result_<its name>` for an input not named
+`<date>_install_...`), never over the input; the exit code is 1 when a step but the last
 failed, and the steps after it are recorded as skipped.
+
+`bootstrap-bastion-ansible` takes the nodes of `sre.inventory.groups.sqlserver` in `data/sre_config.json` when
+that group is stated, over the input file's: state the same nodes there, or leave the group out.
 
 #### Pipeline steps (in order)
 
@@ -942,13 +956,21 @@ failed, and the steps after it are recorded as skipped.
 | bastion-key-to-sql-nodes | SSH→bastion → `sshpass` pushes bastion pubkey to each SQL node | No |
 | bootstrap-bastion-ansible | `run-bastion-script bootstrap-bastion-ansible -- sqlserver` | No |
 | playbook-sqlserver-ag | `run-bastion-playbook sqlserver-ag.yml -i inventory/sqlserver/hosts.yml` | No |
-| verify-always-on | `ssh <primary_node>` → `sqlcmd -Q "SELECT ... FROM sys.availability_groups ..."` with the SA password `group_vars/sqlserver.yml` ships (non-critical) | No |
+| verify-always-on | `ssh <primary_node>` → `sqlcmd -Q "SELECT ... FROM sys.availability_groups ..."` with `mssql_sa_password` of `group_vars/sqlserver.yml`, the one the playbook installed (non-critical) | No |
 
 ---
 
-### MySQL InnoDB Cluster — Pre-Existing VMs
+### The other four engines: the bastion, the repository, the keys
 
-Update `dbabrain/sre/inventory/mysql/hosts.yml` to match your node IPs and names, then run:
+MySQL, PostgreSQL, Oracle RAC and Oracle Data Guard have no orchestrator: these four steps come first for each,
+then the engine's own below.
+
+- **State the nodes twice**: in `sre.inventory.groups.<group>` of `data/sre_config.json` (`mysql`, `postgresql`,
+  `oracle_rac`, `oracle_dg`) and in the group's `hosts.yml` under `dbabrain/sre/inventory/`. `run-bastion-script`
+  hands the bootstrap the nodes of `sre_config.json`, and the bootstrap **replaces** the bastion's copy of
+  `hosts.yml` with one of names and addresses only.
+- `dba_user` below is `sre.credentials.guest_user`: one login, with one password, on the bastion and on every node.
+- `07-bootstrap-bastion-ansible` is not used: it hands the keys out through VMware Tools.
 
 ```powershell
 # 1. Bastion only — vmrun
@@ -957,18 +979,31 @@ python -m dbabrain.sre.cli run-powershell 04-fix-guest-identity -- -VmName basti
 # Wait ~40s for bastion reboot
 python -m dbabrain.sre.cli run-powershell 08-deploy-host-ssh-key -- -VmName bastion-01
 
-# 2. Install sshpass + generate bastion SSH key (SSH only — no vmrun)
+# 2. The repository on the bastion, at /opt/db-sre/repo: run-bastion-script and run-bastion-playbook run from it
+tar --exclude=__pycache__ -cf db-sre-repo.tar -C dbabrain/sre .
+python -m dbabrain.common.cli push-file "@push.json"
+# push.json: {"local_path": "db-sre-repo.tar", "remote_path": "/tmp/db-sre-repo.tar",
+#             "host": {"runtime": "linux", "host": "198.51.100.3", "username": "dba_user", "key_file": "<full path of the host key>"}}
+python -m dbabrain.sre.cli ssh 198.51.100.3 -- "echo '123456' | sudo -S bash -c 'rm -rf /opt/db-sre/repo && install -d -m755 /opt/db-sre/repo && tar -xf /tmp/db-sre-repo.tar -C /opt/db-sre/repo && chown -R dba_user:dba_user /opt/db-sre' && find /opt/db-sre/repo/automation \( -name '*.sh' -o -name '*.yml' -o -name '*.cfg' -o -name '*.j2' \) -exec sed -i 's/\r//' {} \;"
+
+# 3. Install sshpass + generate bastion SSH key (SSH only — no vmrun)
 python -m dbabrain.sre.cli ssh 198.51.100.3 -- "echo '123456' | sudo -S apt-get install -y -q sshpass 2>&1 | tail -3; [ ! -f ~/.ssh/id_ed25519 ] && ssh-keygen -t ed25519 -N '' -f ~/.ssh/id_ed25519 -q || true"
 
-# 3. Push bastion pubkey to MySQL nodes via sshpass (no vmrun)
-python -m dbabrain.sre.cli ssh 198.51.100.3 -- "PUBKEY=\$(cat ~/.ssh/id_ed25519.pub); for IP in 198.51.100.11 198.51.100.12 198.51.100.13; do sshpass -p '123456' ssh -o StrictHostKeyChecking=no -o ConnectTimeout=10 dba_user@\$IP \"mkdir -p ~/.ssh && chmod 700 ~/.ssh && touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys && grep -qxF \\\"\$PUBKEY\\\" ~/.ssh/authorized_keys || echo \\\"\$PUBKEY\\\" >> ~/.ssh/authorized_keys && echo \$IP: key deployed\"; done"
+# 4. Push bastion pubkey to the nodes via sshpass (no vmrun) - the addresses are the group's
+python -m dbabrain.sre.cli ssh 198.51.100.3 -- "PUBKEY=\$(cat ~/.ssh/id_ed25519.pub); for IP in 198.51.100.11 198.51.100.12 198.51.100.13; do SSHPASS='123456' sshpass -e ssh -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 dba_user@\$IP \"mkdir -p ~/.ssh && chmod 700 ~/.ssh && touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys && grep -qxF \\\"\$PUBKEY\\\" ~/.ssh/authorized_keys || echo \\\"\$PUBKEY\\\" >> ~/.ssh/authorized_keys && echo \$IP: key deployed\"; done"
+```
 
-# 4. Bootstrap Ansible + run playbook (SSH only)
+---
+
+### MySQL InnoDB Cluster — Pre-Existing VMs
+
+```powershell
+# After the four steps above: bootstrap Ansible + run playbook (SSH only)
 python -m dbabrain.sre.cli run-bastion-script bootstrap-bastion-ansible -- mysql
 python -m dbabrain.sre.cli run-bastion-playbook automation/ansible/playbooks/mysql-cluster.yml `
     -i inventory/mysql/hosts.yml
 
-# 5. Verify
+# Verify
 python -m dbabrain.sre.cli check-mysql-cluster
 ```
 
@@ -976,27 +1011,13 @@ python -m dbabrain.sre.cli check-mysql-cluster
 
 ### PostgreSQL HA — Pre-Existing VMs
 
-Update `dbabrain/sre/inventory/postgresql/hosts.yml` to match your node IPs and names, then run:
-
 ```powershell
-# 1. Bastion only — vmrun
-python -m dbabrain.sre.cli run-powershell 03-start-vms -- -VmName bastion-01
-python -m dbabrain.sre.cli run-powershell 04-fix-guest-identity -- -VmName bastion-01
-# Wait ~40s for bastion reboot
-python -m dbabrain.sre.cli run-powershell 08-deploy-host-ssh-key -- -VmName bastion-01
-
-# 2. Install sshpass + generate bastion SSH key (SSH only — no vmrun)
-python -m dbabrain.sre.cli ssh 198.51.100.3 -- "echo '123456' | sudo -S apt-get install -y -q sshpass 2>&1 | tail -3; [ ! -f ~/.ssh/id_ed25519 ] && ssh-keygen -t ed25519 -N '' -f ~/.ssh/id_ed25519 -q || true"
-
-# 3. Push bastion pubkey to PostgreSQL nodes via sshpass (no vmrun)
-python -m dbabrain.sre.cli ssh 198.51.100.3 -- "PUBKEY=\$(cat ~/.ssh/id_ed25519.pub); for IP in 198.51.100.21 198.51.100.22 198.51.100.23; do sshpass -p '123456' ssh -o StrictHostKeyChecking=no -o ConnectTimeout=10 dba_user@\$IP \"mkdir -p ~/.ssh && chmod 700 ~/.ssh && touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys && grep -qxF \\\"\$PUBKEY\\\" ~/.ssh/authorized_keys || echo \\\"\$PUBKEY\\\" >> ~/.ssh/authorized_keys && echo \$IP: key deployed\"; done"
-
-# 4. Bootstrap Ansible + run playbook (SSH only)
+# After the four steps above: bootstrap Ansible + run playbook (SSH only)
 python -m dbabrain.sre.cli run-bastion-script bootstrap-bastion-ansible -- postgresql
 python -m dbabrain.sre.cli run-bastion-playbook automation/ansible/playbooks/postgresql-ha.yml `
     -i inventory/postgresql/hosts.yml
 
-# 5. Verify
+# Verify
 python -m dbabrain.sre.cli check-postgresql-ha
 ```
 
@@ -1004,40 +1025,28 @@ python -m dbabrain.sre.cli check-postgresql-ha
 
 ### Oracle RAC — Pre-Existing VMs
 
-For pre-existing Oracle Linux nodes with shared ASM disks already attached. No `add-oracle-shared-disks` step needed. Set installer paths in `sre_config.json` before step 7.
+For pre-existing Oracle Linux nodes with shared ASM disks already attached. No `add-oracle-shared-disks` step needed. Set `oracle.grid_installer_path` and `oracle.db_installer_path` in `sre_config.json` before the installers are staged.
 
 ```powershell
-# 1. Bastion only — vmrun
-python -m dbabrain.sre.cli run-powershell 03-start-vms -- -VmName bastion-01
-python -m dbabrain.sre.cli run-powershell 04-fix-guest-identity -- -VmName bastion-01
-# Wait ~40s for bastion reboot
-python -m dbabrain.sre.cli run-powershell 08-deploy-host-ssh-key -- -VmName bastion-01
-
-# 2. Install sshpass + generate bastion SSH key (SSH only — no vmrun)
-python -m dbabrain.sre.cli ssh 198.51.100.3 -- "echo '123456' | sudo -S apt-get install -y -q sshpass 2>&1 | tail -3; [ ! -f ~/.ssh/id_ed25519 ] && ssh-keygen -t ed25519 -N '' -f ~/.ssh/id_ed25519 -q || true"
-
-# 3. Push bastion pubkey to RAC nodes via sshpass (Oracle Linux — no vmrun)
-python -m dbabrain.sre.cli ssh 198.51.100.3 -- "PUBKEY=\$(cat ~/.ssh/id_ed25519.pub); for IP in 198.51.100.41 198.51.100.42; do sshpass -p '123456' ssh -o StrictHostKeyChecking=no -o ConnectTimeout=10 dba_user@\$IP \"mkdir -p ~/.ssh && chmod 700 ~/.ssh && touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys && grep -qxF \\\"\$PUBKEY\\\" ~/.ssh/authorized_keys || echo \\\"\$PUBKEY\\\" >> ~/.ssh/authorized_keys && echo \$IP: key deployed\"; done"
-
-# 4. Bootstrap Ansible (SSH only)
+# After the four steps above: bootstrap Ansible (SSH only)
 python -m dbabrain.sre.cli run-bastion-script bootstrap-bastion-ansible -- oracle_rac
 
-# 5. OS prep (SSH only)
+# OS prep (SSH only)
 python -m dbabrain.sre.cli run-bastion-playbook automation/ansible/playbooks/oracle-rac-os-prep.yml `
     -i inventory/oracle/rac/hosts.yml
 
-# 6. Stage Oracle installers: Windows → bastion SCP → RAC nodes SCP (no vmrun)
+# Stage Oracle installers: Windows → bastion SCP → RAC nodes SCP (no vmrun)
 python -m dbabrain.sre.cli run-powershell 09-stage-oracle-installer -- -Group oracle_rac
 
-# 7. Install Grid Infrastructure (SSH only, 20–40 min)
+# Install Grid Infrastructure (SSH only, 20–40 min)
 python -m dbabrain.sre.cli run-bastion-playbook automation/ansible/playbooks/oracle-rac-grid.yml `
     -i inventory/oracle/rac/hosts.yml
 
-# 8. Install Oracle Database (SSH only, 20–40 min)
+# Install Oracle Database (SSH only, 20–40 min)
 python -m dbabrain.sre.cli run-bastion-playbook automation/ansible/playbooks/oracle-rac-db.yml `
     -i inventory/oracle/rac/hosts.yml
 
-# 9. Verify
+# Verify
 python -m dbabrain.sre.cli ssh 198.51.100.41 -- "sudo -u grid /u01/app/23c/grid/bin/crsctl stat res -t"
 python -m dbabrain.sre.cli ssh 198.51.100.41 -- "sudo -u oracle /u01/app/product/db23c/bin/srvctl status database -d pridb"
 ```
@@ -1046,41 +1055,32 @@ python -m dbabrain.sre.cli ssh 198.51.100.41 -- "sudo -u oracle /u01/app/product
 
 ### Oracle DataGuard — Pre-Existing VMs
 
-For pre-existing Oracle Linux nodes. DB installer only — no Grid, no shared disks.
+For pre-existing Oracle Linux nodes. DB installer only — no Grid, no shared disks. The playbooks read each node's
+`oracle_dg_role`, `oracle_db_sid` and `oracle_db_unique_name` from `hosts.yml`, which the bootstrap replaces with
+names and addresses only: push the repository again (step 2 above) after the bootstrap.
 
 ```powershell
-# 1. Bastion only — vmrun
-python -m dbabrain.sre.cli run-powershell 03-start-vms -- -VmName bastion-01
-python -m dbabrain.sre.cli run-powershell 04-fix-guest-identity -- -VmName bastion-01
-# Wait ~40s for bastion reboot
-python -m dbabrain.sre.cli run-powershell 08-deploy-host-ssh-key -- -VmName bastion-01
-
-# 2. Install sshpass + generate bastion SSH key (SSH only — no vmrun)
-python -m dbabrain.sre.cli ssh 198.51.100.3 -- "echo '123456' | sudo -S apt-get install -y -q sshpass 2>&1 | tail -3; [ ! -f ~/.ssh/id_ed25519 ] && ssh-keygen -t ed25519 -N '' -f ~/.ssh/id_ed25519 -q || true"
-
-# 3. Push bastion pubkey to DG nodes via sshpass (Oracle Linux — no vmrun)
-python -m dbabrain.sre.cli ssh 198.51.100.3 -- "PUBKEY=\$(cat ~/.ssh/id_ed25519.pub); for IP in 198.51.100.51 198.51.100.52; do sshpass -p '123456' ssh -o StrictHostKeyChecking=no -o ConnectTimeout=10 dba_user@\$IP \"mkdir -p ~/.ssh && chmod 700 ~/.ssh && touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys && grep -qxF \\\"\$PUBKEY\\\" ~/.ssh/authorized_keys || echo \\\"\$PUBKEY\\\" >> ~/.ssh/authorized_keys && echo \$IP: key deployed\"; done"
-
-# 4. Bootstrap Ansible (SSH only)
+# After the four steps above: bootstrap Ansible (SSH only)
 python -m dbabrain.sre.cli run-bastion-script bootstrap-bastion-ansible -- oracle_dg
+# Step 2 above once more: hosts.yml with its roles and SIDs back on the bastion
 
-# 5. OS prep (SSH only)
+# OS prep (SSH only)
 python -m dbabrain.sre.cli run-bastion-playbook automation/ansible/playbooks/oracle-dg-os-prep.yml `
     -i inventory/oracle/dataguard/hosts.yml
 
-# 6. Stage DB installer: Windows → bastion SCP → DG nodes SCP (no vmrun)
+# Stage DB installer: Windows → bastion SCP → DG nodes SCP (no vmrun)
 python -m dbabrain.sre.cli run-powershell 09-stage-oracle-installer -- -Group oracle_dg
 
-# 7. Install Oracle DB + create primary database (SSH only, 20–40 min)
+# Install Oracle DB + create primary database (SSH only, 20–40 min)
 python -m dbabrain.sre.cli run-bastion-playbook automation/ansible/playbooks/oracle-dg-primary.yml `
     -i inventory/oracle/dataguard/hosts.yml
 
-# 8. Create standby + configure DG broker (SSH only, 20–40 min)
+# Create standby + configure DG broker (SSH only, 20–40 min)
 python -m dbabrain.sre.cli run-bastion-playbook automation/ansible/playbooks/oracle-dg-standby.yml `
     -i inventory/oracle/dataguard/hosts.yml
 
-# 9. Verify
-python -m dbabrain.sre.cli ssh 198.51.100.51 -- "sudo -u oracle ORACLE_HOME=/u01/app/product/db23c /u01/app/product/db23c/bin/dgmgrl / 'show configuration'"
+# Verify
+python -m dbabrain.sre.cli ssh 198.51.100.51 -- "sudo -u oracle ORACLE_SID=dgpri ORACLE_HOME=/u01/app/product/db23c /u01/app/product/db23c/bin/dgmgrl / 'show configuration'"
 ```
 
 ---
@@ -1535,10 +1535,8 @@ Prefer `@file` to `-` from PowerShell 5.1: its pipe prepends a byte-order mark t
 
 `sre run-filled <command> <request>` runs one `common.cli` command from a terminal with only a `target` /
 `server_id` in its request: the login, connection, policy and emergency-operation rules are filled from this
-node's inventory and secret store by `lib.data_sources.request_fill` - the same fill the MCP does. Before it a
-terminal had no door for `host-restart`, `host-service`, `shrink-log` ... by server_id (R09: the command reads
-only its request), and on 2026-12-11 a session wrote a script to restart a SQL Server host after its Windows
-updates.
+node's inventory and secret store by `lib.data_sources.request_fill` - the same fill the MCP does: a terminal's
+door for `host-restart`, `host-service`, `shrink-log` ... by server_id (R09: the command reads only its request).
 
 Nothing is decided by the door: the request reaches the command as written plus the fill, and the command's own
 gate (`confirm`, `reason`, `assume_yes`, the typed yes at a terminal) is the gate. `run-cmd` and `run-sql` are
@@ -1568,7 +1566,7 @@ It can run three ways:
 
    **What you need for a one-command remote install** — nothing pre-seeded:
    - `--remote-host <ip> --remote-user <user>` and SSH auth, in one of three forms: **`--remote-key <path>`** (an SSH private key file — how key-auth VMs such as Oracle Cloud connect; no password), **`--remote-password '<pass>'`** (inline value), or **`--remote-password-ref <REF>`** (a ref in the encrypted secret store). A key-auth VM with passwordless sudo needs no password at all.
-   - the DB password with `--password-text '<db-pass>'` (stored under `<NAME>_PASSWORD` in the master secret store, which needs `--key-base64 "<KEY>"`); or set an env var and pass `--password-ref`. The store is checked before the build, and the password is stored only **after** the build succeeds. Until 2026-09-25 it was stored first, so a failed build left the password of a lab that did not exist. A `{worker_host}` placeholder that nothing filled in is never recorded as the lab's host.
+   - the DB password with `--password-text '<db-pass>'` (stored under `<NAME>_PASSWORD` in the master secret store, which needs `--key-base64 "<KEY>"`); or set an env var and pass `--password-ref`. The store is checked before the build, and the password is stored only **after** the build succeeds. A `{worker_host}` placeholder that nothing filled in is never recorded as the lab's host.
    - on the VM: **docker + the compose plugin installed**, and **both folders a lab writes** owned by the SSH user - the containers dir and the backup bind mount (one-time: `sudo mkdir -p /opt/db_ops/containers /opt/db_ops/backup && sudo chown <user>: /opt/db_ops/containers /opt/db_ops/backup`) — **or pass `--install-docker`** (`install_docker = yes` in `/spbot_create_db_docker`) to have the CLI do all of that over SSH for a bare Ubuntu VM (installs docker via `get.docker.com`, and falls back to the distro packages `docker.io` + `docker-compose-v2` whenever that script cannot be fetched or fails - a host behind a proxy often reaches its apt mirror and not Docker's site; until 0.26.0 the download was piped into `sh` without `pipefail`, so a failed download read as a finished install and the command then called Docker *installed but not usable* on a host that had none, which it now reports as *NOT installed*; adds the SSH user to the docker group, creates **both** folders and hands them to the SSH user; needs the SSH user to have sudo). `--install-docker` is idempotent: a host that already has Docker gets only the group and the folders. Until 2026-09-24 it prepared only the containers dir, and the backup mount - created later over SFTP, without sudo - failed with *Permission denied* for a user with full sudo rights; a failed preparation now says so instead of surfacing as that SFTP error. **The backup mount is handed over at its top only, never recursively**: the engines write their backups beneath it as their own users (SQL Server as uid 10001), and a `chown -R` there - which the first version of this fix ran on every lab created on the host - took every existing backup folder away from its engine, whose next LOG and FULL backups then failed *Access is denied*. The SQL Server backup job takes its own folder over when it has to (`docs/08_backup_restore_app.md`).
 
    **`--timezone` (0.40.0).** A single instance in a stated time zone (`--timezone Asia/Ho_Chi_Minh`):
@@ -1580,8 +1578,10 @@ It can run three ways:
    **`--backup-mount`, and a lab that is backup-ready as built (0.23.0).** SQL Server mounts the node's backup folder (`sre.docker_db.backup_mount` in `sre_config.json` - `/opt/db_ops/backup` in the shipped file) unless the flag says otherwise, and is refused when neither says; PostgreSQL, Oracle (Free and XE) and MySQL mount the folder only when it is passed. With a mount a lab's backups go under **`<mount>/<lab name>`** - `create-db-docker` prints it as *Backup folder*; it is the backup entry's `backup_dir` and a restore's `source_backup_host_dir` - and the lab is ready to be backed up with no work by hand:
    - **PostgreSQL** (single, and the HA primary): the container makes that folder as root on start and hands it to postgres, and runs with `archive_mode=on`, `archive_command` into its `wal/` and `summarize_wal=on` (incrementals need WAL summaries).
    - **Oracle Free single**: `initdb/10-archivelog.sql` runs once, after the image creates the database, and turns ARCHIVELOG on - the image has no switch for it (read from its entrypoint, 23.26.3). The Data Guard lab runs ARCHIVELOG already.
-   - **Oracle XE single**: the same first-start script, mounted into `/container-entrypoint-initdb.d`. XE 11 is a non-CDB, so the script has no pluggable step. Until 2026-09-25 the script was Oracle Free's only and XE's template mounted no script directory, so an XE lab came up NOARCHIVELOG, backup mount or not.
-   - **HA labs**: the Oracle and PostgreSQL primaries mount the folder, and every SQL Server replica does (a backup may run on any). An ha-lab used to refuse `--backup-mount`, since no HA template rendered one, so it could never be the source of a cross-machine restore.
+   - **Oracle XE single**: the same first-start script, mounted into `/container-entrypoint-initdb.d`. XE 11 is a non-CDB, so the script has no pluggable step.
+   - **HA labs**: the Oracle and PostgreSQL primaries mount the folder, and every SQL Server replica does (a backup may run on any).
+
+   **A lab asked for in a chat sees its own folder alone** (`--stored-login-of-its-host`, `own_backup_folder` in the request): `<mount>/<lab name>` at the same path, and neither the mount nor the SQL Server HA lab's restore stage. Whoever asks for it holds its superuser and can read and write all that is mounted: the backups of the host's other labs, and what a restore stages there, decrypted. The name is theirs to choose, so one whose folder already holds something on the host, or is a folder of `restore_config.json`, is refused. A restore into such a lab stages below its own folder. A lab built at a shell has the whole mount, as before.
 
    A mount added to a lab that already exists changes only its compose file: PostgreSQL's settings and Oracle's ARCHIVELOG are made when the container (for Oracle, the database) is first created - rebuild with `--force` to have them.
 
@@ -1600,10 +1600,8 @@ It can run three ways:
    where `<n>` is derived from `--name` (`dbabrain/lib/docker_db_spec.py::lab_network_subnet`), or
    whatever `--network-subnet` says. It is never left to Docker, whose default pool spans
    `172.17.0.0/16`–`172.31.0.0/16` — private ranges that plenty of networks already route real
-   databases on. An auto-allocated lab bridge has twice taken a production instance off the map:
-   on 2026-08-14 `ora11g_lab` was created, Docker gave it `172.18.0.0/16`, and the host route sent
-   a monitored instance inside that range into the new bridge instead of the LAN — every metric on
-   a healthy SQL Server failed to connect for two hours. Two lab names can hash to the same `/24`; that is a loud `docker compose up` error
+   databases on: the host route then sends a real instance inside that range into the new bridge instead of the LAN,
+   and a healthy server fails to connect. Two lab names can hash to the same `/24`; that is a loud `docker compose up` error
    ("Pool overlaps…"), settled with `--network-subnet 172.30.42.0/24`. The host-side half of the
    guard is `dbabrain/sre/host_config/docker-daemon.json`, which also moves `docker0` off `172.17.0.0/16`.
 
@@ -1649,6 +1647,7 @@ It can run three ways:
    | | health (first start) | post-start step | + pull allowance | total |
    | --- | --- | --- | --- | --- |
    | postgres / mysql / mssql | 180 s | 900 s | 600 s | 1680 s |
+   | oracle-xe | 600 s | 900 s | 600 s | 2100 s |
    | **oracle** | **1500 s** | **1500 s** | 600 s | **3600 s** |
 
    Oracle is the outlier because its first start on an empty volume *creates the database* —
@@ -1762,8 +1761,8 @@ Options for `create-db-docker`:
 | `--key` / `--key-base64` | Passphrase to resolve the password from the secret store when the env var is unset. |
 | `--remote-host` / `--remote-user` / `--remote-port` | Provision on that Ubuntu host over SSH instead of locally (CLI on the master, docker on the remote machine). |
 | `--remote-password-ref` / `--remote-password` | SSH password: a secret-store ref decrypted with `--key`/`--key-base64` (preferred), or the literal value. |
-| `--remote-password-env` | The old spelling of `--remote-password-ref`: read as a ref of the secret store, never as an environment variable. |
-| `--stored-login-of-its-host` | With `--remote-password-ref`: the stored password is sent only to the host whose inventory record names it as its login, at the address the inventory reaches it by, and a stored key (`--remote-key`) is refused. The shipped `/spbot_create_db_docker` runs with it: whoever may run that command names the host and the ref. |
+| `--remote-password-env` | The environment variable that holds the SSH password - how the bot hands over one typed in a chat, so that it is on no command line. An empty one, one given beside `--remote-password` or `--remote-password-ref`, or one of the node's own keys is refused by name. |
+| `--stored-login-of-its-host` | With `--remote-password-ref`: the stored password is sent only to the host whose inventory record names it as its login, at the address the inventory reaches it by, and a stored key (`--remote-key`) is refused. The lab sees its own backup folder alone, and `--force` builds again only a lab this node has a record of on that host. The shipped `/spbot_create_db_docker` runs with it: whoever may run that command names the host, the lab and the ref. |
 | `--remote-key` | SSH private key for a key-auth host, instead of a password; a bare file name is looked up in `data/ssh_keys/`. |
 | `--install-docker` | With `--remote-host`: install docker + compose over SSH if missing and prepare the two folders (above). |
 | `--overwrite-secret` | Allow `--password-text-env` to replace an existing value for that ref. |
@@ -1858,7 +1857,8 @@ the operator wrote, and `docker compose up` in that directory still does the rig
    data-travels check above, the instance dir free (or `--force`), the published ports free, and
    the pinned subnet not overlapping one the destination's Docker already routes. Each of these
    otherwise fails *after* the transfer, and a lab bundle is gigabytes.
-3. **Exports into one staging directory on the source** (`/tmp/dbabrain_move/<name>`): the image(s)
+3. **Exports into one staging directory on the source** (`/tmp/dbabrain_move.<random>`, made for this move on each
+   host, open to the SSH login alone, and removed from both whether the move ends well or not): the image(s)
    as `docker save | gzip -1`, the instance directory, and each volume as a tar. The containers
    are stopped for that with `docker stop -t 180` — Docker's default of 10 s SIGKILLs Oracle
    mid-checkpoint, and a datafile copied in that state restores to a database that opens and is
@@ -1868,7 +1868,8 @@ the operator wrote, and `docker compose up` in that directory still does the rig
    its disk, one sha256 across the whole trip. It used to launch `common.cli relay-file`, which
    resolved both hosts again out of `db_instances.json` - a CLI launched from `common`, reading
    config. `bytes_transferred` is real now; it read a key the relay never answered and was 0.
-5. **Imports on the destination**, in an order that matters: `docker load`, extract the instance
+5. **Imports on the destination**, each archive's sha256 compared with the transfer's again just before it is unpacked, in an
+   order that matters: `docker load`, extract the instance
    dir, `docker compose create` — *this* is what creates the named volumes **with compose's own
    labels**; creating them with `docker volume create` leaves them unlabelled and compose then
    refuses the stack with "volume already exists but was not created by Docker Compose", after
@@ -1902,7 +1903,7 @@ Options for `move-db-docker`:
 | `--name` | Instance name — the directory under the containers dir, which is also the compose project name. The destination must use the same name: volumes are `<project>_<volume>`, so a different one restores the data into volumes nothing mounts. |
 | `--from-target` / `--to-target` | Source and destination hosts, as `server_id` or ip from `db_instances.json`. |
 | `--containers-dir` / `--to-containers-dir` | Instance folders on the source / destination. Without the flag the source's is what the node states (`sre.docker_db.containers_dir`), and the destination's is the same as the source's; there is no folder in the code to fall back to. |
-| `--stage-dir` | Where the bundle is written on both hosts (default `/tmp/dbabrain_move`). Removed afterwards unless `--keep-stage`. |
+| `--stage-dir` | The folder the bundle's private one is made in, on both hosts (default `/tmp`). Another one must be the SSH login's own with mode 700, or the move is refused. The private one is removed afterwards, also after a failure, unless `--keep-stage`. |
 | `--commit-container` | Move the container's filesystem too, via `docker commit`. Required whenever the engine writes outside its declared volumes; the mover refuses and names this flag rather than shipping an empty database. |
 | `--no-volumes` | Image and compose files only — the destination initialises an **empty** database. Say it deliberately. |
 | `--stop-source` | A move rather than a clone: stop the source containers once the destination is healthy. Files and volumes are kept. |
@@ -2050,10 +2051,8 @@ path that has nothing to do with the container. Three separations, none optional
    write access away from the database user inside the container (PostgreSQL is uid 999, the
    deploy user is uid 1000).
 
-Rule 3 failed on 2026-07-31 and took out WAL archiving on `pg_ha_01-primary`: the database stayed
-healthy and serving, `archive_command` failed on every segment, and nothing reported it except
-`failed_count` in `pg_stat_archiver` climbing into the thousands. `control deploy` now skips
-`containers/`, and that instance was relocated to `/opt/db_backups/pg_ha_01` → `/opt/pgbackup`.
+Broken, rule 3 leaves the database healthy and serving while `archive_command` fails on every segment, and only
+`failed_count` in `pg_stat_archiver` says so. `control deploy` skips `containers/`.
 
 When provisioning a new instance, give its backup its own host path and pass `--containers-dir`
 if the instance directory itself should live outside the deploy root too.

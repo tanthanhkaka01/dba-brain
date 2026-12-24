@@ -366,3 +366,38 @@ def test_the_requests_allow_list_reaches_the_address_backstop(tmp_path):
     allowed = identifier_scan.scan({**request, "allow": ["version: "]})
     # The one a person judged, gone; the one nobody has explained, still reported.
     assert sorted(allowed["unrecognised_addresses"]) == ["10.9.8.7"]
+
+
+def test_an_allowed_fragment_speaks_for_what_stands_beside_it_not_for_the_whole_line(tmp_path):
+    """A report page's data is one line of millions of characters.
+
+    `version: ` was allowed for a build number, and it stood somewhere in that line - so every address of the page
+    was excused with it, and a showcase holding a real client address was certified clean.
+    """
+    page = tmp_path / "page.json"
+    page.write_text('{"note":"AXService.exe; version: 2.53.1.0","pad":"' + "x" * 200 + '","client_ip=10.9.8.7"}',
+                    encoding="utf-8")
+    outcome = identifier_scan.scan({"root": str(tmp_path), "paths": ["page.json"], "extensions": [".json"],
+                                    "from_inventory": False, "extra_terms": ["NOTHING_HERE"],
+                                    "allow": ["version: "]})
+    assert sorted(outcome["unrecognised_addresses"]) == ["10.9.8.7"]
+
+
+def test_a_named_machine_far_from_an_allowed_fragment_is_still_a_hit(tmp_path):
+    """The same reach for the names the inventory holds as for the addresses it does not."""
+    page = tmp_path / "page.json"
+    page.write_text('{"note":"version: 2.53.1.0","pad":"' + "x" * 200 + '","host=ESTATE_BOX_01"}', encoding="utf-8")
+    outcome = identifier_scan.scan({"root": str(tmp_path), "paths": ["page.json"], "extensions": [".json"],
+                                    "from_inventory": False, "extra_terms": ["ESTATE_BOX_01"],
+                                    "allow": ["version: "]})
+    assert outcome["hits"] == 1
+
+
+def test_the_same_address_twice_on_a_line_is_judged_where_each_stands(tmp_path):
+    """The first one is a build number and allowed; the second is a machine. Judging only the first hid the second."""
+    page = tmp_path / "page.json"
+    page.write_text('{"note":"version: 10.9.8.7","pad":"' + "x" * 200 + '","client_ip=10.9.8.7"}', encoding="utf-8")
+    outcome = identifier_scan.scan({"root": str(tmp_path), "paths": ["page.json"], "extensions": [".json"],
+                                    "from_inventory": False, "extra_terms": ["NOTHING_HERE"],
+                                    "allow": ["version: "]})
+    assert sorted(outcome["unrecognised_addresses"]) == ["10.9.8.7"]

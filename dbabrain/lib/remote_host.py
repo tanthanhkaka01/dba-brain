@@ -20,15 +20,17 @@ from __future__ import annotations
 from dbabrain.lib import errors
 import base64
 import errno
+import re
 import shlex
 import stat as stat_mod
 import tarfile
 import tempfile
 import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Iterator
 
 from dbabrain.lib.common_cli import CommonCliError
 
@@ -124,7 +126,7 @@ class RemoteHost:
         self.password = str(password or "")
         self.key_file = str(key_file or "")
         self.key_passphrase = str(key_passphrase or "")
-        # A key wins: with one, the password is what `sudo -S` is fed, not the login (1.413).
+        # A key wins: with one, the password is what `sudo -S` is fed, not the login.
         self.auth_type = str(auth_type or "") or ("key" if self.key_file or not self.password else "password")
         self.connect_timeout_seconds = int(connect_timeout_seconds or 30)
         self._call = call
@@ -179,7 +181,7 @@ class RemoteHost:
         """A multi-line script, run from a private file on the host.
 
         ``stdin`` is what the script reads on its standard input - the one way a secret reaches it:
-        the script is a file on the host's disk while it runs (2.0.0, item 1.501)."""
+        the script is a file on the host's disk while it runs (2.0.0)."""
         request: dict[str, Any] = {"access": self.access(), "script": script,
                                    "confirm": True, "assume_yes": True}
         if stdin is not None:
@@ -303,6 +305,21 @@ class RemoteHost:
             raise RemoteError(f"{self}: {command} {request.get('remote_path')}: {error}")
         return data
 
+    @contextmanager
+    def _stage(self) -> Iterator[str]:
+        """A path on the host for one tar in transit, in a folder made for it that only this login opens; both gone
+        afterwards. The tar holds what a deploy carries - the inventory, the users, the secret store - and in ``/tmp``
+        itself, with the login's umask, every login of the host could copy it while it lay there."""
+        made = self.check("mktemp -d /tmp/dbabrain_stage.XXXXXXXXXX").stdout.split()
+        folder = made[-1] if made else ""
+        if not re.fullmatch(r"/tmp/dbabrain_stage\.[A-Za-z0-9]{10}", folder):
+            # It is removed whole afterwards, so nothing else is taken for it.
+            raise RemoteError(f"{self}: mktemp named no folder to stage in: {folder[:200]!r}")
+        try:
+            yield f"{folder}/batch.tar"
+        finally:
+            self.run(f"rm -rf -- {quote(folder)}")
+
     def put_files(self, pairs: Iterable[tuple[Path, str]], *,
                   on_file: Callable[[Path, str], None] | None = None) -> None:
         """Every ``(local, remote)`` pair, the directories above them made.
@@ -320,19 +337,16 @@ class RemoteHost:
                 on_file(local, remote)
         if not small:
             return
-        staged = f"/tmp/dbabrain_push_{uuid.uuid4().hex}.tar"
-        with tempfile.TemporaryDirectory() as tmp:
-            archive = Path(tmp) / "batch.tar"
-            with tarfile.open(archive, "w") as tar:
-                for local, remote in small:
-                    tar.add(str(local), arcname=str(PurePosixPath(remote)).lstrip("/"), recursive=False)
-            self.put(archive, staged)
-        try:
+        with self._stage() as staged:
+            with tempfile.TemporaryDirectory() as tmp:
+                archive = Path(tmp) / "batch.tar"
+                with tarfile.open(archive, "w") as tar:
+                    for local, remote in small:
+                        tar.add(str(local), arcname=str(PurePosixPath(remote)).lstrip("/"), recursive=False)
+                self.put(archive, staged)
             # `--no-same-owner`: the files belong to the login that unpacks them, as an SFTP put's
             # did - never to the uid they had on the machine that packed them.
             self.check(f"tar -xf {quote(staged)} -C / --no-same-owner")
-        finally:
-            self.run(f"rm -f -- {quote(staged)}")
         if on_file is not None:
             for local, remote in small:
                 on_file(local, remote)
@@ -350,13 +364,12 @@ class RemoteHost:
         pairs = [(str(remote), Path(local)) for remote, local in pairs]
         if not pairs:
             return
-        staged = f"/tmp/dbabrain_pull_{uuid.uuid4().hex}.tar"
         names = "\n".join(str(PurePosixPath(remote)).lstrip("/") for remote, _local in pairs)
         # The names go in on a here-document rather than the command line: a few hundred paths
         # would outgrow an argv, and a file name is data, never shell.
         marker = f"DBABRAIN_NAMES_{uuid.uuid4().hex}"
-        script = f"tar -cf {quote(staged)} -C / -T - <<'{marker}'\n{names}\n{marker}\n"
-        try:
+        with self._stage() as staged:
+            script = f"tar -cf {quote(staged)} -C / -T - <<'{marker}'\n{names}\n{marker}\n"
             packed = self.run_script(script)
             if not packed.ok:
                 raise RemoteError(f"{self}: could not pack {len(pairs)} file(s): "
@@ -371,5 +384,3 @@ class RemoteHost:
                             raise RemoteError(f"{self}: {remote} is not a file")
                         local.parent.mkdir(parents=True, exist_ok=True)
                         local.write_bytes(member.read())
-        finally:
-            self.run(f"rm -f -- {quote(staged)}")

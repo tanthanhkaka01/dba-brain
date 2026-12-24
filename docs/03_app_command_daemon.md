@@ -6,7 +6,7 @@ The package is `jobs` (`dbabrain/jobs`); the command is `daemon` - `dbabrain dae
 
 ## Purpose
 
-The App Command Daemon scans active app commands, checks `time_window` repeat intervals and allowed date/time ranges, avoids duplicate running commands per `app_command_id`, and starts SQL tasks, metrics, reports, Telegram, restore, and SLA apps as independent subprocesses.
+The App Command Daemon scans active app commands, checks `time_window` repeat intervals and allowed date/time ranges, starts a command again beside its own run only when its `run_mode` allows it, and starts SQL tasks, metrics, reports, Telegram, restore, and SLA apps as independent subprocesses.
 
 ## Running on request
 
@@ -132,7 +132,13 @@ standby that collected would double the load on the hosts it is there to protect
 So a standby costs its host the daemon's loop - each pass reads `app_commands.json`, the newest run
 of each command and the gate, as the holder's does - two small UPDATEs and a handful of reads every
 `renew_seconds` (its report, its ask for the lease; the lease, the nodes, the open runs), and the
-console. It costs about a third of one core, nearly all of it the store connections its loop opens each second.
+console.
+
+**A command's process may go on by itself.** The daemon tells each child which command it is a run of
+(`DBABRAIN_APP_COMMAND_ID`) beside its timeout and its lease. A collect process uses it to begin another
+pass where the daemon would have started another process - never where the daemon would not: the switch,
+the role, the hours, `repeat_interval`, the lease and a waiting *Run now* are asked again before each one
+([04](./04_metrics_engine.md#one-collect-process-goes-on-from-pass-to-pass-28)).
 
 **Two daemons that must not both report** are refused at their start (`LeaseKeeper.start`):
 
@@ -141,7 +147,8 @@ console. It costs about a third of one core, nearly all of it the store connecti
   an earlier host of this node" and close them. The second daemon finds its identity being
   reported, looks again a `renew_seconds` later, and refuses, naming the file both read. (A daemon
   that died without a word costs its successor a wait of `lease_seconds` at its start - the one age
-  a node's sign of life may have anywhere; one that stopped cleanly costs nothing.)
+  a node's sign of life may have anywhere; one that stopped cleanly costs nothing.) A daemon that finds its
+  identity reported by another one later, while it runs, stops with the same words.
 - **Two nodes under one host name** - two containers given the same `hostname:` - would look each
   other's pids up in the wrong process table. Refused, naming both. A claim's node is read before
   its host and pid, so even then no pid is judged across two nodes.
@@ -213,7 +220,7 @@ The inventory was an app command of its own (`APP-REPORTS-INVENTORY-WORKFLOW`) u
 
 ## Data Flow
 
-`data/app_commands.json` -> active command filter -> local `time_window` check -> duplicate-running check by `app_command_id` -> latest `job_runs.started_at` interval check -> subprocess start with `DBABRAIN_LOG_SCOPE` and, for a command with a timeout, `DBABRAIN_APP_TIMEOUT_SECONDS` in its environment -> runtime log files -> final `job_runs` update.
+`data/app_commands.json` -> active command filter -> local `time_window` check -> its runs in flight against its `run_mode` -> the gate -> latest `job_runs.started_at` interval check -> subprocess start with `DBABRAIN_LOG_SCOPE` and, for a command with a timeout, `DBABRAIN_APP_TIMEOUT_SECONDS` in its environment -> runtime log files -> final `job_runs` update.
 
 The `time_window` check uses the **configured timezone** (`config.json` → `timezone`), so `from_hour: 1` means 01:00 in that zone on every node regardless of the host clock. `job_runs` timestamps are stored in **UTC (+00)** and are unaffected by it — see "Timezone convention" in [`docs/13_common.md`](./13_common.md).
 
@@ -471,30 +478,24 @@ An app command declares how the daemon calls it:
 
 | `run_mode` | The daemon | The app |
 | --- | --- | --- |
-| `sync` (default, and what every command did before this field) | starts it only when no run of it is in flight | may assume it is alone |
+| `sync` | starts it only when no run of it is in flight | may assume it is alone |
 | `async` | **starts it whenever it is due, in flight or not**, up to `max_parallel` | **must refuse its own duplicate work** |
 
 **Why the field exists.** `APP-SQL_TASKS` is one app command that works through its due list in
-order, so one slow task is a stopped queue rather than a busy one: on 2026-09-19 a 22-minute SQL
-task held every other SQL task for 22 minutes, and a leftover `running` row held the same queue for
-30 minutes earlier that day. `APP-BACKUP-RESTORE` and `APP-METRICS` have the same shape. All three ship `async`.
+order, so with one run at a time one slow task holds every other. `APP-BACKUP-RESTORE` and
+`APP-METRICS` have the same shape. All three ship `async`.
 
 **Why it is safe, and what makes it unsafe.** Running an app twice at once is only acceptable
 because each *unit of work* takes an exclusive claim: a `running` row that a unique index will not
 issue twice (`ux_sql_runs_claim` per task-and-target, `ux_job_runs_claim` per backup job, restore,
 or `sync` app command). The second process is told the work is taken and moves to the next item. An
-`async` app that does **not** claim its work runs the same thing twice — which is the 2026-09-08
-duplicate production SQL runs and the 2026-09-14 second restore, both of which were guarded only by
-a SELECT taken before the decision.
+`async` app that does **not** claim its work runs the same thing twice: a SELECT taken before the
+decision guards nothing.
 
 **A claim covers the work in flight, not the work done.** The unique index holds only while a
 row is `running`. A run lists what is due, then works through the list; an overlapping run 30 s
-later takes what the first has not reached yet. Once the second has **finished** such a job, the
-first used to run it again when it got there: the claim had nothing left to refuse. Driving the
-real `run_backup` showed it, `['LONG_A', 'SHORT_B (by the other run)', 'SHORT_B']`,
-and the SQL task scan had the same gap - on a production target, the same SQL twice.
-
-Since then a scheduled run asks again just before each claim, with one indexed probe per key,
+later takes what the first has not reached yet, and once it has **finished** such a job the claim has
+nothing left to refuse. So a scheduled run asks again just before each claim, with one indexed probe per key,
 whether another run has started this job since the list was read:
 `store.job_run_started_since` for backups and restores (`backup_restore.schedule.taken_since`),
 `store.sql_run_started_since` for SQL tasks. It skips the job if so. An explicit `--force` still
@@ -504,8 +505,7 @@ runs what it was asked to.
 `async` would start a process per second for as long as the first one runs.
 
 It is still the number of tasks that can run at once, because each run works through its list one
-task at a time. Measured on 2026-09-25 with nine SQL tasks of 10, 5 and 1 minutes, all due again
-10 s after they start:
+task at a time. Nine SQL tasks of 10, 5 and 1 minutes, all due again 10 s after they start:
 
 | `max_parallel` | At once | A 1-minute task waited between runs | Longest single run of the app |
 | --- | --- | --- | --- |
@@ -524,23 +524,20 @@ called again while one is running is the whole point of it.
 
 ## A timeout and a stop end the whole tree (0.26.0)
 
-An app command runs through `shell=True`. A timeout used to `terminate()` the shell - `/bin/sh`, or on a
-Windows master `cmd.exe`, which stays the parent - and the app under it, with its `common.cli` children,
-kept working after its run was closed as a timeout and its claim released for a duplicate. Each app
-command now starts as the head of a process tree of its own (`lib.process_liveness.own_group_kwargs`:
+An app command runs through a shell (`shell=True`), so stopping only the shell would leave the app under it, with
+its `common.cli` children, working after its run is closed and its claim released. Each app
+command starts as the head of a process tree of its own (`lib.process_liveness.own_group_kwargs`:
 a session on POSIX, a process group on Windows), and a timeout, a refused claim and a daemon stop all
 end the tree (`stop_process_tree`) - a tree the daemon can prove is its own: the head's start time
 is read right after launch, only for a process whose parent is the daemon, and a PID that no longer
 carries it is never walked. A stopping daemon stops its children **before** it closes their
-rows as interrupted, so the next daemon does not start a duplicate beside a survivor; a SIGTERM that
-arrives during start-up no longer fails in the stop handler; and at start-up a `running` row of an app
-command that was removed from `app_commands.json` is closed (`app_command_removed`) instead of staying
-open for ever - rows other apps write into `job_runs` are left to them.
+rows as interrupted, so the next daemon does not start a duplicate beside a survivor. At start-up a `running` row of an app
+command that was removed from `app_commands.json` is closed (`app_command_removed`) - rows other apps write into
+`job_runs` are left to them.
 
 ## Result files are swept by age (0.26.0)
 
-Query results, xlsx exports and config exports land under `<runtime_dir>/output` and nothing removed
-them - the folder only grew, holding business data no one would read again.
+Query results, xlsx exports and config exports land under `<runtime_dir>/output`, business data no one reads twice.
 The daemon deletes files there older than `output_retention_days` (`config.json`, default 7; `0`
 keeps them), once an hour, after scheduling, by age only. Nothing outside that folder is touched, and
 a failed sweep is swallowed like the `job_runs` one.
@@ -553,15 +550,11 @@ When the daemon process is killed or crashes while a child subprocess is active,
 
 **It closes only this node's rows** (0.27.0). A row of a command whose `node_role` this daemon does not run is skipped; a row's owner is read with its `host_name` column as well as its claim, so a row an older build wrote is another host's when that column says so, not "pid gone"; a service (timeout 0) is closed only when the verdict allows it - left by this host with no live pid - and another host's service is never reaped on age: a daemon started on a master against its worker's store must not close the worker's live web host.
 
-**Per-scan detection** — `app_command_is_due` also handles stale RUNNING rows. If the latest row for a command has `status = 'running'` and `started_at + timeout_seconds <= now`, the command is treated as due (not blocked by a live run). The daemon will start a new subprocess and insert a fresh `job_runs` row; the stale row remains in the table as historical evidence.
+**Per-scan detection** — a newest row still `running` blocks a `sync` command only within its timeout; past it the command is due again (`app_command_is_due`). A row of this host still holds its claim, so the store refuses the new run until that row is closed; another host's does not, and stays in the table as it is.
 
-Together these two paths ensure that a crashed or long-gone subprocess never permanently blocks a scheduled command.
-
-**A row whose process is still alive is no longer reaped on age.** The timeout used to be the whole
-answer, and that is a loop: a task that legitimately outran its timeout had its row closed, and the
-next scan started a second copy on top of the first. Every `running` row now records the pid and
-host that own it, and the reaper asks whether that process is still there
-(`dbabrain/lib/run_claim.py`):
+**A row whose process is still alive is not reaped on age**: closing it would start a second copy on top of the
+first. Every `running` row records the pid and host that own it, and the reaper asks whether that process is
+still there (`dbabrain/lib/run_claim.py`):
 
 | The row | Answer |
 | --- | --- |
@@ -576,18 +569,16 @@ Closing the row is what releases its claim, so "is it stale?" and "may another r
 same question and are now answered in one place.
 
 **For a SQL task the first row of that table ends at the timeout (0.26.0).** An app command is
-stopped at its timeout by the daemon, so its row never outlives it by much. A SQL task had no such
-bound, and one target stayed `running` for 13 hours behind a live pid. The SQL-task reaper therefore
-asks `reap_verdict(at_timeout=True)`: a row past its timeout is closed as an *error by timeout*
+stopped at its timeout by the daemon, so its row never outlives it by much. A SQL task has no such
+bound, so its reaper asks `reap_verdict(at_timeout=True)`: a row past its timeout is closed as an *error by timeout*
 whoever owns it, and the owner is stopped first, so no second copy starts on top of the first -
 `docs/05_sql_task_runner.md`, *A run past its timeout is over*. Every claim records when its
 process started (`claim_started`) for that: the process stopped is the one that claimed, never
 whoever holds the pid now. Restores and app commands are judged by the table as it stands.
 
 **A node is not its host name (0.26.0).** A container whose compose file pins no `hostname` comes up
-under a new one on every recreate, and read its predecessor's open rows as "another host's": on
-2026-09-30 the upgrade to 0.25.0 held the production engine task's first target that way until the
-row was closed by hand. The tool root now has an identity of its own, `runtime/node_identity` - a
+under a new one on every recreate, and its predecessor's open rows would read as "another host's".
+So the tool root has an identity of its own, `runtime/node_identity` - a
 random id written once, kept on the host across a recreate, never in a config bundle
 (`dbabrain/lib/node_identity.py`). The daemon reads it at start and hands it to every child in
 `DBABRAIN_NODE_IDENTITY`; each claim records it as `claim_node`. A row carrying this node's identity
@@ -595,20 +586,15 @@ under a different host name is freed at once, **without asking about its pid** -
 container's pids start from 1 again, and the old number may be alive there as something else. A
 process started by hand has no identity, and its rows and reaps are judged exactly as before.
 
-**And the other direction — a run that is genuinely still going blocks the next one, across a
-restart.** The `running` row is tested *before* the repeat interval, which matters because almost
-every command repeats far more often than its worst case takes: `APP-BACKUP-RESTORE` repeats every
-second with an 18000s timeout, since most cycles find nothing to do. Testing the interval first made
-the `running` branch unreachable for exactly the commands that need it, and within a single daemon
-the in-memory duplicate check hid that. Across a restart nothing hid it: on 2026-09-14 a daemon
-started 47 minutes into a restore began a second restore of the same database onto the same
-target. The order is now status first, interval second, which is what the daemon's own
-`app.daemon.command.not_due` message had always reported.
+**And the other direction — a run that is genuinely still going blocks the next one of a `sync` command,
+across a restart.** The `running` row is tested *before* the repeat interval, because almost every command
+repeats far more often than its worst case takes.
 
 ## Common Issues
 
 - A command is not starting: check `active` and `time_window.repeat_interval` plus `from_*`/`to_*` bounds.
-- A command is skipped as already running: the daemon keeps one live subprocess per `app_command_id`.
+- A command is skipped as already running: a `sync` command has one run at a time, an `async` one up to `max_parallel` (`reason=at_max_parallel`).
+- A command that cannot be started at all (a `working_dir` that is not there) is a run row `error`, *start failed: ...*; it is tried again after its `retry_interval`, and the commands after it are not held.
 - A command starts again soon after finishing: `repeat_interval` is counted from the last `started_at`. A run that lasts most of its interval may be due shortly after it exits.
 - A command is not starting and nothing says why: the `app.daemon.command.not_due` log line carries `reason=` and `next_retry_at=`, both taken from the verdict that made the decision. The same answer without the daemon is `python -m dbabrain.common.cli due-check '<json>'`.
 - A command exits with `error`: inspect `metadata_json`, `error_text`, and the matching `{log_scope}_runtime.log`.
@@ -655,6 +641,9 @@ This is why the same `app_commands.json` is deployed to both sides unchanged. An
 relative `working_dir` is tried against `REPO_ROOT`, `TOOL_ROOT`, then `data_dir`, and must
 exist; absolute paths are used as-is.
 
+A `command_text` that begins with a bare `python` or `python3` runs under **the interpreter the daemon runs
+under**, not whatever `PATH` holds; one that names an interpreter by its path is left as written.
+
 ## Optional Integrations
 
 The daemon spawns all other apps as subprocesses. If a child app binary or config is missing, the scheduled command records an `error` in `job_runs` and the daemon continues running. No other sub-app crashes as a result.
@@ -667,29 +656,16 @@ The daemon spawns all other apps as subprocesses. If a child app binary or confi
 
 ## Stale run recovery, and what is worth waking someone for
 
-At startup the daemon reconciles `job_runs` rows still marked `running`. It owns no child
-processes at that moment, so every open row **of this node** belongs to a life that has ended. A row
-another node's claim names is left alone, whatever its age: that node may be running it.
+*Stale RUNNING Job Recovery* above says which rows a start closes. Two rules on what it does with them:
 
-Three rules, each of which has been got wrong at least once:
-
-1. **Reconcile every open row, not the newest per job code.** A stale run overtaken by a newer one
-   is no longer the latest for its code but is still open, so it could never be closed again. They
-   accumulated to 177 `job_runs` and 104 `metric_runs`, the oldest from 2026-05-18, which makes
-   "is anything running now" unanswerable.
-2. **A long-running service (`timeout == 0`, `timeout_disabled`) is closed too — quietly.** Its row
+1. **A long-running service (`timeout == 0`, `timeout_disabled`) is closed too — quietly.** Its row
    being open at startup is expected, not a crash. It is closed as `timeout` specifically, because
    `job_due` only restarts a run-once entry from an error status; any other status reads as
-   "finished, never repeat" and `APP-WEBHOST` would never come back up. Skipping it instead leaked
-   one row per restart.
-3. **Alert on recent crashes only, and once.** The push used to sit inside the loop, which was
-   survivable only while recovery could see one row per job code. The moment it reconciled the real
-   backlog it sent 171 near-identical error messages — including rows from two weeks earlier,
-   each formatted as a fresh incident. Rows older than
+   "finished, never repeat" and `APP-WEBHOST` would never come back up.
+2. **Alert on recent crashes only, and once.** Rows older than
    `STALE_RECOVERY_ALERT_MAX_AGE_SECONDS` (24h) are reconciled silently and counted; the rest
-   produce **one** message listing up to 10 of them.
+   produce **one** message listing up to 10 of them. A daemon told to stop (SIGTERM, Ctrl-C) closes its own rows
+   first, so an open row at startup is a crash.
 
 A failed run also records **why**: `error_text` carries the exit code plus the tail of the child's
-stderr (falling back to stdout), bounded by `FAILED_RUN_ERROR_TEXT_CHARS`. It previously held only
-`Command exited with return code 1`, so diagnosing the PostgreSQL NUL-byte failure meant reading
-source comments and correlating deploy timestamps.
+stderr (falling back to stdout), bounded by `FAILED_RUN_ERROR_TEXT_CHARS`.

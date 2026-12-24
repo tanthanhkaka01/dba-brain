@@ -15,16 +15,16 @@
 --                     the event is still within the retained error log; otherwise it stays
 --                     silent (no false positives). For reliable dormancy tracking use a SQL
 --                     Server Audit that persists login events.
---   * SYSADMIN      : an enabled login in the sysadmin role that nobody expects there (1.148).
---                     Expected: the login this check runs as - dbabrain's own, which the operator
---                     named as THE sysadmin (2026-10-15) - and what SQL Server puts there itself:
---                     sa (principal_id 1, whatever it is renamed to), NT SERVICE\*, NT AUTHORITY\SYSTEM
---                     (sysadmin by default up to 2008 R2), ##certificate logins##. The same
---                     exclusions sp_Blitz's long-standing "Sysadmins" check makes; a disabled login
---                     cannot connect and is left out as it does. Only a sysadmin sees every member
---                     of the role, so the signal runs only when this login is one, and is skipped
---                     otherwise (the operator: run it with sysadmin, skip it without) - the summary
---                     says sysadmin=skipped rather than an undercount that reads as clean.
+--   * SYSADMIN      : an enabled login in the sysadmin role that nobody expects there.
+--                     Expected: the login this check runs as - dbabrain's own, expected to be a
+--                     sysadmin - and what SQL Server puts there itself: sa (principal_id 1, whatever it
+--                     is renamed to), NT SERVICE\*, NT AUTHORITY\SYSTEM (sysadmin by default up to 2008
+--                     R2), ##certificate logins##. The same exclusions sp_Blitz's long-standing
+--                     "Sysadmins" check makes; a disabled login cannot connect and is left out as it
+--                     does. Only a sysadmin sees every member of the role, so the signal runs only when
+--                     this login is one, and is skipped otherwise (run it with sysadmin, skip it
+--                     without) - the summary says sysadmin=skipped rather than an undercount that reads
+--                     as clean.
 -- Requires VIEW SERVER STATE (sessions), securityadmin / EXECUTE on xp_readerrorlog (error log),
 -- and VIEW ANY DEFINITION (principals). A missing right drops only that signal (TRY/CATCH); the
 -- metric never fails and never returns CRITICAL.
@@ -145,7 +145,7 @@ BEGIN TRY
           AND m.name NOT LIKE '##%'
           -- On Linux the Windows principals setup puts in the role (BUILTIN\Administrators,
           -- NT AUTHORITY\*) map to no account that can log in: what the OS does not have is not a
-          -- finding (the operator, 2026-10-15). An AD group added on purpose is still listed.
+          -- finding. An AD group added on purpose is still listed.
           AND NOT (@@VERSION LIKE '%on Linux%'
                    AND (m.name LIKE 'BUILTIN\%' OR m.name LIKE 'NT AUTHORITY\%'));
     END

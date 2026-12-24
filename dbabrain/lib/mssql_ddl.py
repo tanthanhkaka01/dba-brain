@@ -10,8 +10,8 @@ without one.
 names, unchanged, so a reader can go from the rendered statement back to the catalogue view it
 came from without a translation table in between:
 
-``column``      ``name, type_name, max_length, precision, scale, is_nullable, is_identity,
-                collation_name, computed_definition, is_persisted, seed_value, increment_value,
+``column``      ``name, type_name, type_schema, is_user_defined, max_length, precision, scale,
+                is_nullable, is_identity, collation_name, computed_definition, is_persisted, seed_value, increment_value,
                 default_name, default_definition``
 ``key``         ``name, type (PK|UQ), type_desc, columns[{name, is_descending_key}]``
 ``index``       ``name, is_unique, type_desc, filter_definition, key_columns[], included_columns[],
@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import datetime
 import decimal
+import re
 from typing import Any, Iterable, Mapping, Sequence
 
 
@@ -42,6 +43,11 @@ LENGTH_TYPES = frozenset({"char", "varchar", "nchar", "nvarchar", "binary", "var
 SCALE_TYPES = frozenset({"datetime2", "time", "datetimeoffset"})
 #: Types declared with precision *and* scale.
 PRECISION_TYPES = frozenset({"decimal", "numeric"})
+#: The engine's other types, declared by their name alone.
+PLAIN_TYPES = frozenset({
+    "bigint", "bit", "date", "datetime", "float", "geography", "geometry", "hierarchyid", "image", "int", "json",
+    "money", "ntext", "real", "smalldatetime", "smallint", "smallmoney", "sql_variant", "sysname", "text",
+    "timestamp", "tinyint", "uniqueidentifier", "xml"})
 #: Where a COLLATE clause is meaningful. Binary types have `max_length` but no collation.
 COLLATABLE_TYPES = frozenset({"char", "varchar", "nchar", "nvarchar", "text", "ntext"})
 
@@ -97,7 +103,14 @@ def literal(value: Any) -> str:
 
 
 def render_type(column: Mapping[str, Any]) -> str:
-    """The type as it must be declared: ``nvarchar(100)``, ``decimal(18,4)``, ``datetime2(3)``."""
+    """The type as it must be declared: ``nvarchar(100)``, ``decimal(18,4)``, ``datetime2(3)``.
+
+    **A user's own type is written ``[schema].[name]``, never as it reads.** Its name is whatever whoever made it
+    chose, and it may hold a whole statement: written bare it ran on the destination as the login of the copy. It is
+    asked first, since a user may call a type ``varchar``.
+    """
+    if column.get("is_user_defined"):
+        return qualify(str(column["type_schema"]), str(column["type_name"]))
     type_name = str(column.get("type_name") or "").lower()
     if type_name in LENGTH_TYPES:
         max_length = int(column.get("max_length") or 0)
@@ -112,7 +125,8 @@ def render_type(column: Mapping[str, Any]) -> str:
         return f"{type_name}({int(column.get('precision') or 0)},{int(column.get('scale') or 0)})"
     if type_name in SCALE_TYPES:
         return f"{type_name}({int(column.get('scale') or 0)})"
-    return type_name
+    # A type of the engine this list does not know yet is still a name, so it is quoted as one.
+    return type_name if type_name in PLAIN_TYPES else quote(type_name)
 
 
 def render_column(column: Mapping[str, Any]) -> str:
@@ -130,7 +144,8 @@ def render_column(column: Mapping[str, Any]) -> str:
 
     line = f"{name} {render_type(column)}"
     collation = column.get("collation_name")
-    if collation and str(column.get("type_name") or "").lower() in COLLATABLE_TYPES:
+    if (collation and not column.get("is_user_defined")
+            and str(column.get("type_name") or "").lower() in COLLATABLE_TYPES):
         line += f" COLLATE {collation}"
     if column.get("is_identity"):
         seed = int(column.get("seed_value") or 1)
@@ -356,6 +371,64 @@ def as_create_or_alter(definition: str) -> str:
     head, span_end, keyword = best
     word = "PROCEDURE" if keyword in ("procedure", "proc") else keyword.upper()
     return text[:head] + f"CREATE OR ALTER {word}" + text[span_end:]
+
+
+#: The clause of a module's header that says whose rights it runs with.
+_EXECUTE_AS = re.compile(r"(?<![\w$#@])EXEC(?:UTE)?\s+AS\s+(?:(?:CALLER|SELF|OWNER)(?![\w$#@])|N?'[^']*')", re.IGNORECASE)
+#: What may end a line, or be a letter of a keyword, to the server and not to :func:`_code_alone` - or the other way round.
+_READ_TWO_WAYS = re.compile("\r(?!\n)|[\x0b\x0c\x1c-\x1e\x85\u2028\u2029\uff01-\uff5e]")
+
+
+def _code_alone(text: str) -> str:
+    """``text`` with every comment, string and quoted name blanked, each character where it was. ``""`` when one of them
+    is not closed."""
+    out, i, n = [], 0, len(text)
+    while i < n:
+        if text.startswith("--", i):
+            end = text.find("\n", i)
+            end = n if end < 0 else end
+            out.append(" " * (end - i))
+        elif text.startswith("/*", i):
+            depth, end = 1, i + 2
+            while depth and end < n:                       # T-SQL's comments nest
+                step = 2 if text[end:end + 2] in ("/*", "*/") else 1
+                depth += {"/*": 1, "*/": -1}.get(text[end:end + 2], 0)
+                end += step
+            if depth:
+                return ""
+            out.append(" " * (end - i))
+        elif text[i] in "'\"[":
+            close = "]" if text[i] == "[" else text[i]
+            end = i + 1
+            while True:
+                end = text.find(close, end)
+                if end < 0:
+                    return ""
+                if text[end + 1:end + 2] != close:
+                    break
+                end += 2
+            end += 1
+            out.append(text[i] + " " * (end - i - 2) + close)
+        else:
+            end = i + 1
+            out.append(text[i])
+        i = end
+    return "".join(out)
+
+
+def with_the_callers_rights(definition: str) -> str:
+    """A module's definition with its ``EXECUTE AS`` made ``CALLER``, or ``""`` when the text does not say for certain
+    where it stands.
+
+    For a module the catalog says has one. It stands in the header, so it is the first in the code: the body may run
+    ``EXECUTE AS CALLER`` as a statement of its own, and a comment or a string may say the words. A text with a character
+    the server may read otherwise than this does is taken only when it says them once.
+    """
+    text = str(definition)
+    found = _EXECUTE_AS.search(_code_alone(text))
+    if found is None or (_READ_TWO_WAYS.search(text) and len(re.findall(r"EXEC(?:UTE)?\s+AS(?!\w)", text, re.IGNORECASE)) != 1):
+        return ""
+    return f"{text[:found.start()]}EXECUTE AS CALLER{text[found.end():]}"
 
 
 # --------------------------------------------------------------------------------------- guards

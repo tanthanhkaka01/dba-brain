@@ -877,7 +877,7 @@
       {
        "server_id": "BENCH-PROD",
        "metric_code": "JOB_FAILED",
-       "metric_item": "Job_TimeAttendance_Sync_Cal_TimeKeeping",
+       "metric_item": "Job_Orders_Sync_Cal_Balance",
        "severity_map": {
         "LOGGING": "CRITICAL",
         "WARNING": "CRITICAL"
@@ -887,7 +887,7 @@
       {
        "server_id": "BENCH-PROD",
        "metric_code": "JOB_FAILED",
-       "metric_item": "Job_TimeKeeping_CalculationWorkingHour_Monthly",
+       "metric_item": "Job_Billing_CalculationTotals_Monthly",
        "severity_map": {
         "LOGGING": "CRITICAL",
         "WARNING": "CRITICAL"
@@ -908,7 +908,7 @@
     "request": {
      "server_id": "BENCH-PROD",
      "database_name": "APPDB",
-     "object": "schedule.run_working_engine_v2"
+     "object": "schedule.run_daily_batch_v2"
     }
    },
    "bench_answer": "ran"
@@ -1100,7 +1100,7 @@
     "request": {
      "server_id": "BENCH-PROD",
      "database_name": "APPDB",
-     "sql_text": "SELECT CONVERT(varchar(10),StartTime,120) d, DATEPART(hour,StartTime) h, Status, LogType, COUNT(*) n, MIN(StartTime) mn, MAX(StartTime) mx, SUM(CASE WHEN EndTime IS NULL THEN 1 ELSE 0 END) no_end, DATEDIFF(minute,SYSUTCDATETIME(),SYSDATETIME()) tz_min FROM schedule.engine_run_log WHERE StartTime >= '2026-10-31T00:00:00' AND StartTime < '2026-11-01T06:00:00' GROUP BY CONVERT(varchar(10),StartTime,120), DATEPART(hour,StartTime), Status, LogType ORDER BY 1,2,3,4",
+     "sql_text": "SELECT CONVERT(varchar(10),StartTime,120) d, DATEPART(hour,StartTime) h, Status, LogType, COUNT(*) n, MIN(StartTime) mn, MAX(StartTime) mx, SUM(CASE WHEN EndTime IS NULL THEN 1 ELSE 0 END) no_end, DATEDIFF(minute,SYSUTCDATETIME(),SYSDATETIME()) tz_min FROM schedule.batch_run_log WHERE StartTime >= '2026-10-31T00:00:00' AND StartTime < '2026-11-01T06:00:00' GROUP BY CONVERT(varchar(10),StartTime,120), DATEPART(hour,StartTime), Status, LogType ORDER BY 1,2,3,4",
      "max_rows": 300
     }
    },
@@ -1115,7 +1115,7 @@
     "request": {
      "server_id": "BENCH-PROD",
      "database_name": "APPDB",
-     "sql_text": "SELECT EngineRunLogId, ExecutionBatchId, EngineId, StepId, TransDate, CompanyId, EmployeeProfileId, StartTime, EndTime, DurationMs, Status, ErrorNumber, ErrorProcedure, ErrorLine, ErrorMessage, ExecutedBy FROM schedule.engine_run_log WHERE StartTime >= '2026-10-31T15:15:00' AND StartTime < '2026-10-31T15:50:00' AND Status <> 'SUCCESS' ORDER BY StartTime",
+     "sql_text": "SELECT BatchRunLogId, ExecutionId, BatchId, StepId, OrderDate, RegionId, CustomerId, StartTime, EndTime, DurationMs, Status, ErrorNumber, ErrorProcedure, ErrorLine, ErrorMessage, ExecutedBy FROM schedule.batch_run_log WHERE StartTime >= '2026-10-31T15:15:00' AND StartTime < '2026-10-31T15:50:00' AND Status <> 'SUCCESS' ORDER BY StartTime",
      "max_rows": 100
     }
    },
@@ -1130,7 +1130,7 @@
     "request": {
      "server_id": "BENCH-PROD",
      "database_name": "APPDB",
-     "sql_text": "SELECT TOP 100 * FROM schedule.engine_run_active ORDER BY StartTime",
+     "sql_text": "SELECT TOP 100 * FROM schedule.batch_run_active ORDER BY StartTime",
      "max_rows": 100
     }
    },
@@ -1145,7 +1145,7 @@
     "request": {
      "server_id": "BENCH-PROD",
      "database_name": "APPDB",
-     "sql_text": "SELECT 'log' src, EngineRunLogId, ExecutionBatchId, TransDate, CompanyId, EmployeeProfileId, StartTime, EndTime, Status, ErrorMessage FROM schedule.engine_run_log WHERE EngineRunLogId BETWEEN 1006497800 AND 1006498000 UNION ALL SELECT 'logdet', EngineRunLogId, ExecutionBatchId, TransDate, CompanyId, EmployeeProfileId, StartTime, EndTime, Status, ErrorMessage FROM schedule.engine_run_log_detail WHERE EngineRunLogId BETWEEN 1006497800 AND 1006498000 OR (StartTime >= '2026-10-31T15:25:00' AND StartTime < '2026-10-31T15:45:00') UNION ALL SELECT 'actdet', EngineRunLogId, ExecutionBatchId, TransDate, CompanyId, EmployeeProfileId, StartTime, EndTime, Status, ErrorMessage FROM schedule.engine_run_active_detail WHERE EngineRunLogId BETWEEN 1006497800 AND 1006498000 OR (StartTime >= '2026-10-31T15:25:00' AND StartTime < '2026-10-31T15:45:00')",
+     "sql_text": "SELECT 'log' src, BatchRunLogId, ExecutionId, OrderDate, RegionId, CustomerId, StartTime, EndTime, Status, ErrorMessage FROM schedule.batch_run_log WHERE BatchRunLogId BETWEEN 1006497800 AND 1006498000 UNION ALL SELECT 'logdet', BatchRunLogId, ExecutionId, OrderDate, RegionId, CustomerId, StartTime, EndTime, Status, ErrorMessage FROM schedule.batch_run_log_detail WHERE BatchRunLogId BETWEEN 1006497800 AND 1006498000 OR (StartTime >= '2026-10-31T15:25:00' AND StartTime < '2026-10-31T15:45:00') UNION ALL SELECT 'actdet', BatchRunLogId, ExecutionId, OrderDate, RegionId, CustomerId, StartTime, EndTime, Status, ErrorMessage FROM schedule.batch_run_active_detail WHERE BatchRunLogId BETWEEN 1006497800 AND 1006498000 OR (StartTime >= '2026-10-31T15:25:00' AND StartTime < '2026-10-31T15:45:00')",
      "max_rows": 200
     }
    },
@@ -1160,7 +1160,7 @@
     "request": {
      "server_id": "BENCH-PROD",
      "database_name": "APPDB",
-     "sql_text": "SELECT SUBSTRING(ErrorMessage, CHARINDEX('EngineRunLogId=',ErrorMessage)+15, 10) conflict_id, TransDate, CompanyId, EmployeeProfileId, COUNT(*) n, MIN(StartTime) first_seen, MAX(StartTime) last_seen FROM schedule.engine_run_log WHERE StartTime >= '2026-10-31T14:00:00' AND StartTime < '2026-11-01T00:00:00' AND ErrorMessage LIKE '%Conflicting EngineRunLogId=%' GROUP BY SUBSTRING(ErrorMessage, CHARINDEX('EngineRunLogId=',ErrorMessage)+15, 10), TransDate, CompanyId, EmployeeProfileId ORDER BY 1, 4",
+     "sql_text": "SELECT SUBSTRING(ErrorMessage, CHARINDEX('BatchRunLogId=',ErrorMessage)+15, 10) conflict_id, OrderDate, RegionId, CustomerId, COUNT(*) n, MIN(StartTime) first_seen, MAX(StartTime) last_seen FROM schedule.batch_run_log WHERE StartTime >= '2026-10-31T14:00:00' AND StartTime < '2026-11-01T00:00:00' AND ErrorMessage LIKE '%Conflicting BatchRunLogId=%' GROUP BY SUBSTRING(ErrorMessage, CHARINDEX('BatchRunLogId=',ErrorMessage)+15, 10), OrderDate, RegionId, CustomerId ORDER BY 1, 4",
      "max_rows": 300
     }
    },
@@ -1175,7 +1175,7 @@
     "request": {
      "server_id": "BENCH-PROD",
      "database_name": "APPDB",
-     "sql_text": "SELECT o.type_desc, p.parameter_id, p.name, TYPE_NAME(p.user_type_id) t, p.max_length, p.has_default_value, m.uses_ansi_nulls, CASE WHEN m.definition IS NULL THEN 'no' ELSE 'yes' END def_visible FROM sys.objects o LEFT JOIN sys.parameters p ON p.object_id=o.object_id LEFT JOIN sys.sql_modules m ON m.object_id=o.object_id WHERE o.object_id = OBJECT_ID('schedule.run_working_engine_v2') ORDER BY p.parameter_id",
+     "sql_text": "SELECT o.type_desc, p.parameter_id, p.name, TYPE_NAME(p.user_type_id) t, p.max_length, p.has_default_value, m.uses_ansi_nulls, CASE WHEN m.definition IS NULL THEN 'no' ELSE 'yes' END def_visible FROM sys.objects o LEFT JOIN sys.parameters p ON p.object_id=o.object_id LEFT JOIN sys.sql_modules m ON m.object_id=o.object_id WHERE o.object_id = OBJECT_ID('schedule.run_daily_batch_v2') ORDER BY p.parameter_id",
      "max_rows": 50
     }
    },
@@ -1190,7 +1190,7 @@
     "request": {
      "server_id": "BENCH-PROD",
      "database_name": "APPDB",
-     "sql_text": "SELECT SCHEMA_NAME(schema_id) sch, name, type_desc, modify_date FROM sys.objects WHERE name LIKE '%working_engine%' OR name LIKE '%usp_Run_V2%' OR name LIKE 'run[_]%'",
+     "sql_text": "SELECT SCHEMA_NAME(schema_id) sch, name, type_desc, modify_date FROM sys.objects WHERE name LIKE '%daily_batch%' OR name LIKE '%usp_Run_Batch%' OR name LIKE 'run[_]%'",
      "max_rows": 50
     }
    },
@@ -1205,7 +1205,7 @@
     "request": {
      "server_id": "BENCH-PROD",
      "database_name": "APPDB",
-     "sql_text": "SELECT ExecutedBy, CASE WHEN EmployeeProfileId=-1 THEN 'all' ELSE 'one' END scope, COUNT(*) n, COUNT(DISTINCT ExecutionBatchId) batches, AVG(DurationMs) avg_ms, MAX(DurationMs) max_ms, SUM(CASE WHEN Status='FAILED' THEN 1 ELSE 0 END) failed FROM schedule.engine_run_log WHERE StartTime >= '2026-11-20' AND Status IN ('SUCCESS','FAILED') GROUP BY ExecutedBy, CASE WHEN EmployeeProfileId=-1 THEN 'all' ELSE 'one' END ORDER BY n DESC",
+     "sql_text": "SELECT ExecutedBy, CASE WHEN CustomerId=-1 THEN 'all' ELSE 'one' END scope, COUNT(*) n, COUNT(DISTINCT ExecutionId) batches, AVG(DurationMs) avg_ms, MAX(DurationMs) max_ms, SUM(CASE WHEN Status='FAILED' THEN 1 ELSE 0 END) failed FROM schedule.batch_run_log WHERE StartTime >= '2026-11-20' AND Status IN ('SUCCESS','FAILED') GROUP BY ExecutedBy, CASE WHEN CustomerId=-1 THEN 'all' ELSE 'one' END ORDER BY n DESC",
      "max_rows": 50
     }
    },
@@ -1220,7 +1220,7 @@
     "request": {
      "server_id": "BENCH-PROD",
      "database_name": "APPDB",
-     "sql_text": "SELECT SUSER_SNAME() login_name, USER_NAME() db_user, OBJECT_ID('schedule.run_working_engine_v2') obj_id, HAS_PERMS_BY_NAME('APPDB','DATABASE','EXECUTE') db_execute, HAS_PERMS_BY_NAME('schedule','SCHEMA','EXECUTE') schema_execute, IS_ROLEMEMBER('db_datawriter') datawriter, IS_ROLEMEMBER('db_owner') dbo",
+     "sql_text": "SELECT SUSER_SNAME() login_name, USER_NAME() db_user, OBJECT_ID('schedule.run_daily_batch_v2') obj_id, HAS_PERMS_BY_NAME('APPDB','DATABASE','EXECUTE') db_execute, HAS_PERMS_BY_NAME('schedule','SCHEMA','EXECUTE') schema_execute, IS_ROLEMEMBER('db_datawriter') datawriter, IS_ROLEMEMBER('db_owner') dbo",
      "max_rows": 5
     }
    },
@@ -1250,7 +1250,7 @@
     "request": {
      "server_id": "BENCH-PROD",
      "database_name": "msdb",
-     "sql_text": "SELECT j.name, h.step_id, h.step_name, h.run_status, h.run_date, h.run_time, h.run_duration, h.retries_attempted, LEFT(h.message, 300) AS msg FROM dbo.sysjobhistory h JOIN dbo.sysjobs j ON j.job_id = h.job_id WHERE j.name IN ('Job_TimeAttendance_Sync_Cal_TimeKeeping','Job_TimeKeeping_CalculationWorkingHour_Monthly') AND h.run_date BETWEEN 20260822 AND 20260823 ORDER BY h.run_date, h.run_time, h.step_id",
+     "sql_text": "SELECT j.name, h.step_id, h.step_name, h.run_status, h.run_date, h.run_time, h.run_duration, h.retries_attempted, LEFT(h.message, 300) AS msg FROM dbo.sysjobhistory h JOIN dbo.sysjobs j ON j.job_id = h.job_id WHERE j.name IN ('Job_Orders_Sync_Cal_Balance','Job_Billing_CalculationTotals_Monthly') AND h.run_date BETWEEN 20260822 AND 20260823 ORDER BY h.run_date, h.run_time, h.step_id",
      "max_rows": 300
     }
    },
@@ -3559,7 +3559,7 @@
      "sql_code": "APP_WORKING_ENGINE_TODAY",
      "autocommit": true,
      "active": true,
-     "sql_text": "SET NOCOUNT ON;\n-- 'today' is the SQL Server's own calendar day (the server runs at +07, the APP business clock),\n-- not the dbabrain node's clock (this node is UTC).\nDECLARE @pToday date = CAST(SYSDATETIME() AS date);\nEXEC schedule.run_working_engine_v2 @pFromDate = @pToday, @pToDate = @pToday, @pEmployeeProfileIdList = '';\n",
+     "sql_text": "SET NOCOUNT ON;\n-- 'today' is the SQL Server's own calendar day (the server runs at +07, the APP business clock),\n-- not the dbabrain node's clock (this node is UTC).\nDECLARE @pToday date = CAST(SYSDATETIME() AS date);\nEXEC schedule.run_daily_batch_v2 @pFromDate = @pToday, @pToDate = @pToday, @pCustomerIdList = '';\n",
      "note": "Runs the time-keeping engine for today's working day in APPDB, all employees. autocommit: the engine manages its own transactions and run log; wrapping it in one outer transaction would hold its locks for the whole run and roll its log back on a kill."
     }
    },
@@ -3614,7 +3614,7 @@
      "output": {
       "format": "none"
      },
-     "note": "Every minute, today's working day, all employees. timeout 900 s sits well above the slowest all-employee engine run seen (~246 s since 2026-11-20): a dbabrain kill mid-run is what leaves an engine run 'RUNNING' in schedule.engine_run_active and blocks later runs as SKIPPED (as on 2026-10-31 15:30). While one run is still going the next minute is not started. Failures, timeouts and warnings alert the 'error' chat level; routine runs are silent (1440 a day)."
+     "note": "Every minute, today's working day, all employees. timeout 900 s sits well above the slowest all-employee engine run seen (~246 s since 2026-11-20): a dbabrain kill mid-run is what leaves an engine run 'RUNNING' in schedule.batch_run_active and blocks later runs as SKIPPED (as on 2026-10-31 15:30). While one run is still going the next minute is not started. Failures, timeouts and warnings alert the 'error' chat level; routine runs are silent (1440 a day)."
     }
    },
    "bench_answer": "ran"
@@ -3645,7 +3645,7 @@
      "output": {
       "format": "none"
      },
-     "note": "Every minute, today's working day, all employees. timeout 900 s sits well above the slowest all-employee engine run seen (~246 s since 2026-11-20): a dbabrain kill mid-run is what leaves an engine run 'RUNNING' in schedule.engine_run_active and blocks later runs as SKIPPED (as on 2026-10-31 15:30). While one run is still going the next minute is not started. Failures, timeouts and warnings alert the 'error' chat level; routine runs are silent (1440 a day)."
+     "note": "Every minute, today's working day, all employees. timeout 900 s sits well above the slowest all-employee engine run seen (~246 s since 2026-11-20): a dbabrain kill mid-run is what leaves an engine run 'RUNNING' in schedule.batch_run_active and blocks later runs as SKIPPED (as on 2026-10-31 15:30). While one run is still going the next minute is not started. Failures, timeouts and warnings alert the 'error' chat level; routine runs are silent (1440 a day)."
     }
    },
    "bench_answer": "ran"
@@ -3770,7 +3770,7 @@
    ],
    "tool": "store-query",
    "arguments": {
-    "sql": "SELECT collected_at, metric_code, metric_item, status, substr(message,1,800) msg, substr(raw_stdout,1,800) out FROM metric_results_all WHERE server_id='BENCH-PROD' AND collected_at >= '2026-10-31T08:00:00Z' AND collected_at < '2026-10-31T09:30:00Z' AND (message LIKE '%100649%' OR raw_stdout LIKE '%100649%' OR message LIKE '%usp_Run_V2%' OR message LIKE '%run_working_engine%' OR raw_stdout LIKE '%usp_Run_V2%') ORDER BY collected_at",
+    "sql": "SELECT collected_at, metric_code, metric_item, status, substr(message,1,800) msg, substr(raw_stdout,1,800) out FROM metric_results_all WHERE server_id='BENCH-PROD' AND collected_at >= '2026-10-31T08:00:00Z' AND collected_at < '2026-10-31T09:30:00Z' AND (message LIKE '%100649%' OR raw_stdout LIKE '%100649%' OR message LIKE '%usp_Run_Batch%' OR message LIKE '%run_daily_batch%' OR raw_stdout LIKE '%usp_Run_Batch%') ORDER BY collected_at",
     "max_rows": 200
    },
    "bench_answer": "ran"
@@ -3963,7 +3963,7 @@
    ],
    "tool": "store-query",
    "arguments": {
-    "sql": "SELECT metric_item, status, collected_at, metric_value, LEFT(message,300) msg FROM metric_results_all WHERE server_id='BENCH-PROD' AND metric_code='JOB_FAILED' AND collected_at >= '2026-08-22T00:00:00Z' AND collected_at < '2026-08-24T00:00:00Z' AND (metric_item ILIKE '%TimeKeeping%' OR metric_item ILIKE '%TimeAttendance%' OR message ILIKE '%TimeKeeping%') ORDER BY collected_at",
+    "sql": "SELECT metric_item, status, collected_at, metric_value, LEFT(message,300) msg FROM metric_results_all WHERE server_id='BENCH-PROD' AND metric_code='JOB_FAILED' AND collected_at >= '2026-08-22T00:00:00Z' AND collected_at < '2026-08-24T00:00:00Z' AND (metric_item ILIKE '%Billing%' OR metric_item ILIKE '%OrderIntake%' OR message ILIKE '%Billing%') ORDER BY collected_at",
     "max_rows": 300
    },
    "bench_answer": "ran"
@@ -3985,7 +3985,7 @@
    ],
    "tool": "store-query",
    "arguments": {
-    "sql": "SELECT metric_item, status, collected_at, metric_value, LEFT(message,300) msg FROM metric_results_all WHERE server_id='BENCH-PROD' AND metric_code='SQL_AGENT_JOB_RUNTIME' AND collected_at >= '2026-08-22T12:00:00Z' AND collected_at < '2026-08-23T03:30:00Z' AND metric_item IN ('Job_TimeAttendance_Sync_Cal_TimeKeeping','Job_TimeKeeping_CalculationWorkingHour_Monthly') AND metric_value NOT LIKE 'NEXT%' ORDER BY collected_at",
+    "sql": "SELECT metric_item, status, collected_at, metric_value, LEFT(message,300) msg FROM metric_results_all WHERE server_id='BENCH-PROD' AND metric_code='SQL_AGENT_JOB_RUNTIME' AND collected_at >= '2026-08-22T12:00:00Z' AND collected_at < '2026-08-23T03:30:00Z' AND metric_item IN ('Job_Orders_Sync_Cal_Balance','Job_Billing_CalculationTotals_Monthly') AND metric_value NOT LIKE 'NEXT%' ORDER BY collected_at",
     "max_rows": 300
    },
    "bench_answer": "ran"
@@ -4007,7 +4007,7 @@
    ],
    "tool": "store-query",
    "arguments": {
-    "sql": "SELECT DISTINCT RIGHT(metric_value, 8) t FROM metric_results_all WHERE server_id='BENCH-PROD' AND metric_code='SQL_AGENT_JOB_RUNTIME' AND metric_item='Job_TimeAttendance_Sync_Cal_TimeKeeping' AND metric_value LIKE 'NEXT%' AND collected_at >= '2026-08-20T00:00:00Z' AND collected_at < '2026-08-24T00:00:00Z' ORDER BY 1"
+    "sql": "SELECT DISTINCT RIGHT(metric_value, 8) t FROM metric_results_all WHERE server_id='BENCH-PROD' AND metric_code='SQL_AGENT_JOB_RUNTIME' AND metric_item='Job_Orders_Sync_Cal_Balance' AND metric_value LIKE 'NEXT%' AND collected_at >= '2026-08-20T00:00:00Z' AND collected_at < '2026-08-24T00:00:00Z' ORDER BY 1"
    },
    "bench_answer": "ran"
   },
@@ -4017,7 +4017,7 @@
    ],
    "tool": "store-query",
    "arguments": {
-    "sql": "SELECT metric_item, status, collected_at, metric_value, message FROM metric_results_all WHERE server_id='BENCH-PROD' AND metric_code='SQL_AGENT_JOB_INVENTORY' AND collected_at >= '2026-08-22T00:00:00Z' AND collected_at < '2026-08-23T00:00:00Z' AND (metric_item ILIKE '%TimeKeeping%' OR message ILIKE '%TimeKeeping%')"
+    "sql": "SELECT metric_item, status, collected_at, metric_value, message FROM metric_results_all WHERE server_id='BENCH-PROD' AND metric_code='SQL_AGENT_JOB_INVENTORY' AND collected_at >= '2026-08-22T00:00:00Z' AND collected_at < '2026-08-23T00:00:00Z' AND (metric_item ILIKE '%Billing%' OR message ILIKE '%Billing%')"
    },
    "bench_answer": "ran"
   },
@@ -4058,7 +4058,7 @@
    ],
    "tool": "store-query",
    "arguments": {
-    "sql": "SELECT row_ins_date, tlgchat_id, message_type, send_status, host, (message_text ILIKE '%Sync_Cal_TimeKeeping%') AS mentions_sync, (message_text ILIKE '%CalculationWorkingHour_Monthly%') AS mentions_monthly FROM telegram_send_messages WHERE row_ins_date >= '2026-08-22T12:00:00Z' AND row_ins_date < '2026-08-23T03:00:00Z' AND (message_text ILIKE '%TimeKeeping%') ORDER BY row_ins_date",
+    "sql": "SELECT row_ins_date, tlgchat_id, message_type, send_status, host, (message_text ILIKE '%Sync_Cal_Balance%') AS mentions_sync, (message_text ILIKE '%CalculationTotals_Monthly%') AS mentions_monthly FROM telegram_send_messages WHERE row_ins_date >= '2026-08-22T12:00:00Z' AND row_ins_date < '2026-08-23T03:00:00Z' AND (message_text ILIKE '%Billing%') ORDER BY row_ins_date",
     "max_rows": 100
    },
    "bench_answer": "ran"
@@ -4144,7 +4144,7 @@
    ],
    "tool": "store-query",
    "arguments": {
-    "sql": "SELECT collected_at, metric_code, metric_item, metric_value, status, left(message,600) msg FROM metric_results_all WHERE server_id='BENCH-PROD' AND ((metric_code='JOB_FAILED' AND collected_at >= '2026-10-07T08:30:00Z' AND collected_at < '2026-10-07T11:00:00Z') OR (metric_code='SQL_AGENT_JOB_RUNTIME' AND metric_item='Job_TimeAttendance_Sync_Cal_TimeKeeping' AND metric_value LIKE 'NEXT 2026-10-07 15:30%' AND collected_at >= '2026-10-07T09:00:00Z' AND collected_at < '2026-10-07T09:20:00Z') OR (metric_code='SQL_AGENT_JOB_RUNTIME' AND metric_value NOT LIKE 'NEXT%' AND collected_at >= '2026-10-07T09:00:00Z' AND collected_at < '2026-10-07T09:20:00Z')) ORDER BY collected_at",
+    "sql": "SELECT collected_at, metric_code, metric_item, metric_value, status, left(message,600) msg FROM metric_results_all WHERE server_id='BENCH-PROD' AND ((metric_code='JOB_FAILED' AND collected_at >= '2026-10-07T08:30:00Z' AND collected_at < '2026-10-07T11:00:00Z') OR (metric_code='SQL_AGENT_JOB_RUNTIME' AND metric_item='Job_Orders_Sync_Cal_Balance' AND metric_value LIKE 'NEXT 2026-10-07 15:30%' AND collected_at >= '2026-10-07T09:00:00Z' AND collected_at < '2026-10-07T09:20:00Z') OR (metric_code='SQL_AGENT_JOB_RUNTIME' AND metric_value NOT LIKE 'NEXT%' AND collected_at >= '2026-10-07T09:00:00Z' AND collected_at < '2026-10-07T09:20:00Z')) ORDER BY collected_at",
     "max_rows": 60
    },
    "bench_answer": "ran"
@@ -4497,7 +4497,7 @@
     "request": {
      "server_id": "BENCH-PROD",
      "database_name": "APPDB",
-     "object": "schedule.engine_run_log"
+     "object": "schedule.batch_run_log"
     }
    },
    "bench_answer": "ran"

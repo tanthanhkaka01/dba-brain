@@ -1,10 +1,10 @@
 #!/bin/bash
 # OS_EVENTLOG_CRITICAL (Linux): the kernel log's known signals, and journald's error count as context.
 #
-# Graded since 2.1.0 (audit 20261211, Linux 4.4 and Windows (d) 7) - by what an entry says, not by
-# how many entries there were: one class row each, counted over the last OS_EVENT_SIGNAL_WINDOW_SECONDS
-# (3600, the metric's interval, so one storm is told in the hour it happens and not for a day),
-# WARNING from one entry, CRITICAL from OS_EVENT_SIGNAL_CRITICAL_COUNT (10):
+# Graded since 2.1.0 - by what an entry says, not by how many entries there were: one class row each,
+# counted over the last OS_EVENT_SIGNAL_WINDOW_SECONDS (3600, the metric's interval, so one storm is
+# told in the hour it happens and not for a day), WARNING from one entry, CRITICAL from
+# OS_EVENT_SIGNAL_CRITICAL_COUNT (10):
 # - signal:storage     I/O errors, SCSI / NVMe timeouts and resets - the storage failing before the
 #                      database reports it;
 # - signal:filesystem  EXT4-fs errors, XFS corruption or shutdown, btrfs errors;
@@ -16,27 +16,25 @@
 #                      "Main process exited" on SEGV, ABRT, BUS, ILL, FPE or SYS. One crash is written by up to all
 #                      three: the kernel's and the core dump's are one by process id, a unit's line has no id of
 #                      its process, so the value is the larger of the two counts, never their sum.
-# A damaged medium does not heal (2.5.0.2; ACME-192-0-2-53, 2026-12-18: 492 "has a bad block" events
-# in a day on a Windows host, SQL Server's read of a backup failing with OS error 23, and every hourly
-# run OK because the storm was more than an hour old). A LASTING signal - a medium error the disk could
-# not recover (SCSI sense Medium Error / Unrecovered read error, the block layer's "critical medium
-# error", ATA { UNC }) or a filesystem that found its own structure corrupt (EXT2/3/4-fs error or
-# corruption, XFS corruption, btrfs corruption and checksum failures) - is read again over
-# OS_EVENT_LASTING_WINDOW_SECONDS (86400): one is CRITICAL in every run while it is in that window, and
-# those older than the hour are added to the row's value. A plain I/O error, a timeout or a reset is a
-# path problem that can clear, and stays hour-only. The lasting read is the kernel's lines of every boot the
-# journal keeps (_TRANSPORT=kernel, not -k, which implies this boot only): a disk that went bad yesterday is
-# no better for a reboot this morning. A journal kept in memory only (no /var/log/journal) has this boot alone.
-# A storage signal names the device the way the kernel logged it (sdb, nvme0n1, dm-3), which says nothing
-# of /data - so its row names what each such device holds, read from the host at run time (lsblk, every
+# A damaged medium does not heal (once: 492 "has a bad block" events in a day on a Windows host, SQL Server's
+# read of a backup failing with OS error 23, and every hourly run OK because the storm was more than an hour
+# old). A LASTING signal - a medium error the disk could not recover (SCSI sense Medium Error / Unrecovered
+# read error, the block layer's "critical medium error", ATA { UNC }) or a filesystem that found its own
+# structure corrupt (EXT2/3/4-fs error or corruption, XFS corruption, btrfs corruption and checksum failures) -
+# is read again over OS_EVENT_LASTING_WINDOW_SECONDS (86400): one is CRITICAL in every run while it is in that
+# window, and those older than the hour are added to the row's value. A plain I/O error, a timeout or a reset
+# is a path problem that can clear, and stays hour-only. The lasting read is the kernel's lines of every boot
+# the journal keeps (_TRANSPORT=kernel, not -k, which implies this boot only): a disk that went bad yesterday
+# is no better for a reboot this morning. A journal kept in memory only (no /var/log/journal) has this boot
+# alone. A storage signal names the device the way the kernel logged it (sdb, nvme0n1, dm-3), which says
+# nothing of /data - so its row names what each such device holds, read from the host at run time (lsblk, every
 # partition under it): " disks: sdb = /data + /backup". Nothing about the host is in this file.
-# OS_DISK_VOLUMES_FIXTURE names a JSON object {"<device>": ["/data", ...]} that stands for the host's
-# devices in the tests (a device not in it is one the host does not have).
-# The `journal` row (priority err and above over OS_EVENTLOG_HOURS, 24) is LOGGING: twenty harmless
-# application errors are not a finding, and one storage timeout is.
-# A login outside the adm / systemd-journal groups gets an empty answer and exit 0 from journalctl:
-# until 2.1.0 that read "no events, OK". The kernel log always holds this boot's first lines, so an
-# empty answer to `journalctl -k -b -n 1` means it cannot be read: one LOGGING row says so, never OK.
+# OS_DISK_VOLUMES_FIXTURE names a JSON object {"<device>": ["/data", ...]} that stands for the host's devices
+# in the tests (a device not in it is one the host does not have). The `journal` row (priority err and above
+# over OS_EVENTLOG_HOURS, 24) is LOGGING: twenty harmless application errors are not a finding, and one storage
+# timeout is. A login outside the adm / systemd-journal groups gets an empty answer and exit 0 from journalctl:
+# until 2.1.0 that read "no events, OK". The kernel log always holds this boot's first lines, so an empty
+# answer to `journalctl -k -b -n 1` means it cannot be read: one LOGGING row says so, never OK.
 json_escape() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
 hours=${OS_EVENTLOG_HOURS:-24}
 signal_window=${OS_EVENT_SIGNAL_WINDOW_SECONDS:-3600}
@@ -44,10 +42,10 @@ signal_critical=${OS_EVENT_SIGNAL_CRITICAL_COUNT:-10}
 lasting_window=${OS_EVENT_LASTING_WINDOW_SECONDS:-86400}
 # Bounded for the same reason as the Windows variant: everything below is derived from the
 # count, the newest timestamp and the top 3 units, and pulling the whole window to get them is
-# what made the Windows one time out during a 26,000-event storm on 2026-08-09. Here the whole
-# journal window also lands in a single shell variable, which is the same unbounded read one
-# language over. `-n` bounds it at journald rather than after the fact, and returns the MOST
-# RECENT entries, so a truncated read still describes now.
+# what made the Windows one time out during a 26,000-event storm. Here the whole journal
+# window also lands in a single shell variable, which is the same unbounded read one language
+# over. `-n` bounds it at journald rather than after the fact, and returns the MOST RECENT
+# entries, so a truncated read still describes now.
 max_events=${OS_EVENTLOG_MAX_EVENTS:-500}
 
 first=1

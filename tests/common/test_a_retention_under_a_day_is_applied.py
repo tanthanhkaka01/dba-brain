@@ -110,9 +110,10 @@ def test_sqlserver_counts_the_files_own_age_in_minutes_and_stops_at_the_newest_f
     text = _script("sqlserver/mssql_backup_database.sh")
     assert 'retention_seconds="${RETENTION_SECONDS:-}"' in text
     assert 'age_test="-mmin +$(( retention_seconds / 60 ))"' in text
-    # `! -path` too (0.35.0): `! -newer` alone matches the newest full itself.
+    # `! -samefile` too (0.35.0, as `! -path`): `! -newer` alone matches the newest full itself.
     # 0.39.0 (1.373): bounded to the files before RETENTION_ONLY_BEFORE when the entry hands one.
-    assert "${age_test} ${only_before_test} ! -newer '${newest_full}' ! -path '${newest_full}' -delete" in text
+    assert '$2 $3 ! -newer "$4" ! -samefile "$4" -delete' in text
+    assert '\' sh "$db_dir" "$age_test" "$only_before_test" "$newest_full"' in text
     # the day rule is the default it always was
     assert 'age_test="-mtime +${retention_days}"' in text
 
@@ -130,7 +131,7 @@ def test_sqlserver_says_what_its_window_removed_on_both_platforms():
     1.91). A file is counted once it is gone: `-delete -print`, and on Windows a file still there
     after Remove-Item is not counted."""
     linux = _script("sqlserver/mssql_backup_database.sh")
-    assert "! -newer '${newest_full}' ! -path '${newest_full}' -delete -print 2>/dev/null | wc -l" in linux
+    assert '! -newer "$4" ! -samefile "$4" -delete -print 2>/dev/null | wc -l' in linux
     assert "retention: %s removed %s file(s) past the window (%s), below its newest full %s" in linux
     windows = _script("sqlserver/mssql_backup_database.ps1")
     assert "if (-not (Test-Path -LiteralPath $file.FullName)) { $removed++ }" in windows
@@ -171,7 +172,7 @@ def test_the_backup_history_files_go_with_the_wal_they_describe():
 
 def test_oracle_removes_backups_through_rman_only_after_a_level_zero_that_succeeded():
     text = _script("oracle/oracle_rman_database.sh")
-    failed = text.index('{"result":{"status":"error","reason":"RMAN failed","level":%s,"rman_rc":%s}}')
+    failed = text.index('{"result":{"status":"error","reason":%s,"level":%s,"rman_rc":%s}}')
     sweep = text.index('if [ -n "$retention_seconds" ] && [ "$level" = "0" ]; then')
     assert failed < sweep  # a failed backup has already left the script
     # the configured window, never a literal - and less the time this run took, so a backup that

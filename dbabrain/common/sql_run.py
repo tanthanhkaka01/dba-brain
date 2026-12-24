@@ -41,8 +41,9 @@ the store, fill their target the way the apps do and hand this module the stated
 
 The connection runs with autocommit off and, unless ``commit`` is set, is **always rolled
 back** — so temp-table report shapes (``SELECT ... INTO #tmp`` then a final ``SELECT``) work
-while a write to a real table is reverted (SQL Server rolls back DDL too). **This is not a
-security sandbox.** Rollback does not undo non-transactional side effects — ``xp_cmdshell``,
+while a write to a real table is reverted (SQL Server rolls back DDL too). A ``COMMIT`` in the text of such a run is
+refused before connecting (``lib.sql_reading.commits``); one in a procedure or in dynamic SQL is not seen, and holds.
+**This is not a security sandbox.** Rollback does not undo non-transactional side effects — ``xp_cmdshell``,
 ``sp_configure`` + ``RECONFIGURE``, ``BACKUP``/``RESTORE``, linked-server remote writes,
 ``sp_send_dbmail``, ``KILL`` — which execute and persist regardless. The real controls are the
 caller's permission tier and the least-privilege login it connects with; keep that login
@@ -85,7 +86,7 @@ the driver in this process reads (:func:`dbabrain.common.db_connect.parameter_st
 are bound positionally in that order. So the one shape the caller writes is portable, and the
 driver-specific spelling that made named binding unportable stays here. A name no statement says
 is refused before anything runs, and so is the field on another engine (added in 0.24.0 for SQL
-tasks with parameters on those engines, 0.23.0 section 1.55).
+tasks with parameters on those engines).
 
 Neither is available through the **legacy Oracle bridge** (``sql_access.method`` = ``api`` /
 ``subprocess``): that tool takes one statement at a time and binds nothing, so a request carrying
@@ -165,6 +166,7 @@ from dbabrain.lib import sql_task_target
 from dbabrain.lib.coerce import json_safe
 from dbabrain.lib.driver_warnings import read_next_set
 from dbabrain.lib.pg_one_statement import execute_one_statement
+from dbabrain.lib.sql_reading import commits
 from dbabrain.lib.target_profile import SOURCE_REQUEST, TargetProfile, ToolChoice
 # Re-exported: the row/timeout limits, the sqlplus DEFINE handling and SqlRunError moved to
 # dbabrain/lib/sql_text.py so apps can prepare and validate a request without importing `common`.
@@ -367,8 +369,12 @@ def _bind_params(raw: Any) -> list[Any]:
     return list(raw)
 
 
-def run_sql(request: Any) -> dict[str, Any]:
+def run_sql(request: Any, *, login_names: bool = False) -> dict[str, Any]:
     """Run the request's SQL on its target and return the first result set.
+
+    ``login_names``: the SQL is a person's, so its bare names are looked for where the login looks - its
+    ``search_path`` on PostgreSQL, the schema the request names on the 8i bridge. ``run-sql`` says so; a command of this
+    package that asks SQL of its own does not, and its names are the server's (``db_connect.connect_engine``).
 
     ``request`` is the JSON object documented at the top of this module (a dict, JSON text, or
     an already-parsed :class:`SqlRunRequest`). Returns::
@@ -387,15 +393,22 @@ def run_sql(request: Any) -> dict[str, Any]:
         parsed.connection, database=parsed.database, sql_access=parsed.sql_access,
         driver=parsed.driver, oracle_client_mode=parsed.oracle_client_mode, profile=parsed.profile)
     if oracle_bridge.is_legacy(resolved.get("sql_access")):
-        return _run_legacy_oracle(parsed, resolved)
+        return _run_legacy_oracle(parsed, resolved, login_names=login_names)
+    engine = db_connect.normalize_db_type(str(resolved.get("db_type") or ""))
+    if not parsed.commit and not parsed.autocommit and commits(parsed.sql, engine):
+        # It kept what ran before it, and the answer still said committed: false.
+        raise SqlRunError(
+            "not run: the SQL holds a COMMIT and the request does not say commit, so everything was to be rolled back. "
+            "Take the COMMIT out to try it, say commit: true to keep the changes, or autocommit: true for a script that "
+            "manages its own transactions.")
     if sql_access_rules.runs_on_host(resolved.get("sql_access")):
-        return _run_on_host(parsed, resolved)
+        return _run_on_host(parsed, resolved, login_names=login_names)
     # Before connecting: a value meant for a :name the SQL never says is a request error, and a
     # connection opened only to refuse it is a login the server's audit shows for nothing.
     check_named_params(parsed.sql, str(resolved.get("db_type") or ""), parsed.named_params)
     conn = connect_target(resolved, timeout_seconds=parsed.timeout_seconds,
                           connect_timeout_seconds=parsed.connect_timeout_seconds,
-                          autocommit=parsed.autocommit)
+                          autocommit=parsed.autocommit, login_names=login_names)
     # Nothing to roll back and nothing to commit: the driver committed each statement as it ran.
     committed = parsed.autocommit
     warnings: list[str] = []
@@ -427,9 +440,9 @@ def run_sql(request: Any) -> dict[str, Any]:
         observed_version = db_connect.server_version(conn, str(resolved.get("db_type") or ""))
     except Exception as exc:  # noqa: BLE001 - surface SQL/driver errors to the caller.
         if sql_task_target.classify_connect_failure(str(exc)) == "statement_timeout":
-            # The driver's own words name no limit and say nothing of what was kept: an agent given
-            # a bare "Query timeout expired" on a committing batch delete (Claude bench S04,
-            # 2026-12-02) spent a call finding out whether anything had been deleted.
+            # The driver's own words name no limit and say nothing of what was kept: an agent
+            # given a bare "Query timeout expired" on a committing batch delete spent a call
+            # finding out whether anything had been deleted.
             kept = ("statements that finished before it stay committed (autocommit)" if parsed.autocommit
                     else "the transaction was rolled back, nothing was committed")
             raise SqlRunError(
@@ -448,7 +461,7 @@ def run_sql(request: Any) -> dict[str, Any]:
         except Exception:  # noqa: BLE001 - see below
             # A target that dropped mid-statement has a dead socket, and pg8000 raises on closing
             # it. Unguarded, that replaced the SqlRunError above and reached the caller as a
-            # traceback instead of an answer (0.24.0 §1.60, seen on the 0.23.0 soak).
+            # traceback instead of an answer (seen on 0.23.0).
             pass
 
     # The *planned* choice plus what actually answered. They can differ, and the difference is the
@@ -517,7 +530,7 @@ def json_safe_result(result: dict[str, Any]) -> dict[str, Any]:
     return safe
 
 
-def _run_legacy_oracle(parsed: SqlRunRequest, resolved: dict[str, Any]) -> dict[str, Any]:
+def _run_legacy_oracle(parsed: SqlRunRequest, resolved: dict[str, Any], *, login_names: bool) -> dict[str, Any]:
     """Run this request through the legacy Oracle tool and answer in :func:`run_sql`'s shape.
 
     An 8i host has no connection for dbabrain to open, so the whole transaction contract above is
@@ -554,8 +567,9 @@ def _run_legacy_oracle(parsed: SqlRunRequest, resolved: dict[str, Any]) -> dict[
             # "database" means schema here. Oracle connects to a service, not a database, so the
             # request field that every other engine reads as "run it in here" has no other
             # meaning on this transport - and it is exactly what an archived application script
-            # needs when a DBA login runs it (see oracle_bridge.schema_prelude).
-            schema=parsed.database,
+            # needs when a DBA login runs it (see oracle_bridge.schema_prelude). Not for SQL of dbabrain's
+            # own: under CURRENT_SCHEMA an ALL_TABLES of that schema stands before the server's.
+            schema=(parsed.database or str(sql_access.get("schema") or "")) if login_names else "",
             now=time.time(),
             # One more than the cap, so "there were more rows" is a fact rather than a guess:
             # the tool reports truncation when it *reaches* the limit, which is also what it
@@ -600,7 +614,7 @@ def _run_legacy_oracle(parsed: SqlRunRequest, resolved: dict[str, Any]) -> dict[
     }
 
 
-def _run_on_host(parsed: SqlRunRequest, resolved: dict[str, Any]) -> dict[str, Any]:
+def _run_on_host(parsed: SqlRunRequest, resolved: dict[str, Any], *, login_names: bool) -> dict[str, Any]:
     """Run this request on the database's host with its own client, answered in :func:`run_sql`'s shape."""
     from dbabrain.common import sql_on_host
 
@@ -614,7 +628,7 @@ def _run_on_host(parsed: SqlRunRequest, resolved: dict[str, Any]) -> dict[str, A
             sql=parsed.sql, resolved=resolved, access=parsed.access, database=parsed.database,
             commit=parsed.commit, autocommit=parsed.autocommit, timeout_seconds=parsed.timeout_seconds,
             max_rows=parsed.max_rows, capture_all=parsed.capture == CAPTURE_ALL,
-            max_result_sets=parsed.max_result_sets)
+            max_result_sets=parsed.max_result_sets, login_names=login_names)
     except sql_on_host.HostSqlError as exc:
         raise SqlRunError(f"{resolved['server_id']}: {exc}") from exc
     sets = answer["result_sets"]
@@ -706,9 +720,9 @@ def resolve_connection_spec(
     """
     password = spec.password
     if spec.password_ref and not password:
-        # Not from the environment either (owner decision G3.5). A ref here was looked up in this
-        # process's environment under the name the request gave, so a request naming
-        # DBABRAIN_SECRET_KEY sent the node's passphrase, as a login password, to the host it named.
+        # Not from the environment either. A ref here was looked up in this process's environment
+        # under the name the request gave, so a request naming DBABRAIN_SECRET_KEY sent the node's
+        # passphrase, as a login password, to the host it named.
         raise SqlRunError(
             f"connection.password_ref {spec.password_ref!r} is not resolved here: this command reads "
             'no secret store and no environment (rules R09, G3.5). Send "password" - the app that '
@@ -755,8 +769,8 @@ def resolve_connection_spec(
 
 def connect_target(target: dict[str, Any], *, timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
                    connect_timeout_seconds: int = 0, autocommit: bool = False,
-                   sqlserver_old_password: str = "") -> Any:
-    """Open a connection to a resolved target, on whichever engine it names.
+                   sqlserver_old_password: str = "", login_names: bool = False) -> Any:
+    """Open a connection to a resolved target, on whichever engine it names. ``login_names``: for SQL a person wrote.
 
     ``sqlserver_old_password`` turns the login into a password change, from it to the target's
     ``password`` - for ``password_rotation`` and a password SQL Server has expired, nothing else.
@@ -793,6 +807,7 @@ def connect_target(target: dict[str, Any], *, timeout_seconds: int = DEFAULT_TIM
             connect_timeout_seconds=connect_timeout_seconds or timeout_seconds,
             statement_timeout_seconds=timeout_seconds,
             sqlserver_old_password=sqlserver_old_password,
+            login_names=login_names,
         )
     except db_connect.DbConnectError as exc:
         raise SqlRunError(str(exc)) from exc
@@ -1008,7 +1023,7 @@ def query_value(cursor: Any, sql_text: str, *, params: "Sequence[Any] | None" = 
 
 def _database_name(value: Any) -> str:
     """``database_name``, on one line: a name goes into connection strings, client options and scripts, and one with a line
-    break or a control character is no database's (the review of 2026-12-22, R-02)."""
+    break or a control character is no database's."""
     name = str(value or "").strip()
     if len(name.splitlines()) > 1 or any(ord(char) < 32 or ord(char) == 127 for char in name):
         raise SqlRunError(f"database_name {name[:60]!r} holds a line break or a control character - a database's name is one line.")

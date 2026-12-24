@@ -102,9 +102,9 @@ try {
         ConvertTo-Json -InputObject @((New-MetricRow 'tcp_port_status' 'not_configured' 'status' 'OK' 'No OS_TCP_PORTS configured; TCP port check skipped for this target.')) -Depth 4 -Compress
         exit 0
     }
-    # The certificate the listener serves (1.549): expired, or expiring within OS_CERT_WARN_DAYS
-    # (30), is WARNING - every TLS client of the endpoint refuses it on that day. Never CRITICAL, as
-    # every other finding of the deeper probe. OS_NOW stands for the clock in the tests.
+    # The certificate the listener serves: expired, or expiring within OS_CERT_WARN_DAYS (30), is
+    # WARNING - every TLS client of the endpoint refuses it on that day. Never CRITICAL, as every
+    # other finding of the deeper probe. OS_NOW stands for the clock in the tests.
     $certWarnDays = if ($env:OS_CERT_WARN_DAYS) { [int]$env:OS_CERT_WARN_DAYS } else { 30 }
     $now = if ($env:OS_NOW) { ([DateTime]::Parse($env:OS_NOW, [Globalization.CultureInfo]::InvariantCulture)).ToUniversalTime() } else { [DateTime]::UtcNow }
     $defaultHost = if ($env:DBABRAIN_TARGET_HOST) { $env:DBABRAIN_TARGET_HOST.Trim() } else { '127.0.0.1' }

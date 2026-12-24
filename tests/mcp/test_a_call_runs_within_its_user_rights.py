@@ -175,8 +175,8 @@ def test_read_config_reference_is_admin_only():
                        inventory_document=INVENTORY, levels=LEVELS, app=APP)
 
     assert verdict.verdict == A.REFUSED_LEVEL
-    with pytest.raises(U.McpUsersError, match="read-config-reference, which needs level 100"):
-        node_users(user("reader", 50, grants=[grant(["read-config-reference"], server_id=["0"])]))
+    held = node_users(user("reader", 50, grants=[grant(["read-config-reference"], server_id=["0"])]))
+    assert "read-config-reference, which needs level 100" in held.beyond_level[0].said
 
 
 def test_a_level_80_tool_on_the_nodes_own_host_is_admin_only():

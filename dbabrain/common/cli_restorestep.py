@@ -43,7 +43,7 @@ that - so a recovery can watch each step land before deciding the next.
                                      // log folder ({{"data_dir": ..., "log_dir": ...}} to name them),
                                      // as <database>_<file name> - onto another server
    "dry_run": true,                  // show what would run, touch nothing
-   "timeout_seconds": 7200,          // oracle / postgresql: REQUIRED, 60 and up (1.518) - RMAN,
+   "timeout_seconds": 7200,          // oracle / postgresql: REQUIRED, 60 and up - RMAN,
                                      // the rebuild or combine, a copy into the container, the swap
    "recovery_timeout_seconds": 1800, // postgresql into a container with wal_dir: REQUIRED - the
                                      // WAL replay
@@ -62,7 +62,7 @@ happened rather than smoothing it over:
               combined with pg_combinebackup; log = writes recovery_target_time, replayed by the
               server at startup. Needs "data_dir".
 
-No limit is this command's own (1.518): a configured restore hands the entry's restore_timeout_seconds
+No limit is this command's own: a configured restore hands the entry's restore_timeout_seconds
 and recovery_timeout_seconds; an Oracle import (mode "import") its IMP_TIMEOUT_SECONDS, with
 length_semantics and default_tablespace, all three required.
 """
@@ -94,7 +94,7 @@ that put them there.
 
   {{"db_type": "sqlserver",
    "databases": ["SALESDB_STG", "APPDB_Prod"],   // optional; default every user database
-   "timeout_seconds": 300,           // oracle / postgresql: REQUIRED - the state query (1.518)
+   "timeout_seconds": 300,           // oracle / postgresql: REQUIRED - the state query
    "consistency_timeout_seconds": 3600,  // with "consistency": REQUIRED - the check's limit
    "consistency_jobs": 1,            // with "consistency" on postgresql: REQUIRED - pg_amcheck --jobs
 {_TARGET},                            // sqlserver
@@ -133,7 +133,7 @@ different certificate becomes <name>_<first 8 hex digits of the thumbprint>.
 data: {"certificate_name", "thumbprint", "imported"}   // the name that holds it now;
                                                       // imported false = it was already there
 
-Oracle (ORD 516, E7) - the source's TDE keystore, placed and opened on the target:
+Oracle - the source's TDE keystore, placed and opened on the target:
 
   {"db_type": "oracle",
    "host": {"runtime": "docker", "container": "...", "host": "...", "username": "...", ...},
@@ -228,7 +228,7 @@ def _dispatch(operation: str, request: dict) -> tuple[dict, str]:
     data = verify(request)
     if not data["failed"]:
         return data, f"{data['checked']} database(s) usable."
-    # Each unusable database says why (2.2, 1.652): the store's PIT drill of 2026-12-16 failed at step 8 as
+    # Each unusable database says why (2.2): the store's PIT drill of 2026-12-16 failed at step 8 as
     # "1 database(s) checked, 1 not usable." while its row said pg_amcheck was stopped at 3600 s - a limit, not
     # a broken database - and nobody reading the alert could tell the two apart.
     why = "; ".join(f"{row.get('database_name')}: {row.get('detail')}" for row in data.get("databases") or []

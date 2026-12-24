@@ -1,9 +1,9 @@
-"""One address in front of two nodes' consoles: what the console and the proxy agree on (2.7.0.20).
+"""One address in front of two nodes' consoles: what the console and the proxy agree on.
 
 Two nodes are two containers on one host, each serving its own console, and people keep one address:
-a small reverse proxy holds the host's port and sends them to the node that holds the scheduler lease
-(the operator's D6, 2026-12-22). Two things must then be true of the console itself, and this module is
-the part of both with no socket, no store and no file in it:
+a small reverse proxy holds the host's port and sends them to the node that holds the scheduler
+lease. Two things must then be true of the console itself, and this module is the part of both with
+no socket, no store and no file in it:
 
 **The console says whether its node schedules** - :data:`HEALTH_PATH`, one word and a status, with no
 login: ``200`` for the lease holder, ``503`` for a node that stands by or cannot read the store. It is

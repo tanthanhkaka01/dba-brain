@@ -29,11 +29,11 @@ raw_limits AS (
     FROM v$resource_limit r
     WHERE r.resource_name IN ('processes', 'sessions')
 ),
--- Inside a PDB v$resource_limit answers no rows (the lab's 26ai FREEPDB1, 2026-10-15): the limits
--- are the instance's. v$parameter still states them there and v$process / v$session can be
--- counted, so a target connected to a PDB is graded from those instead of answering NO_DATA.
--- Counted, not tracked: there is no high-water mark, and if the view shows only the PDB's own
--- sessions the share is understated - the message names the source so a reader knows which.
+-- Inside a PDB v$resource_limit answers no rows (the lab's 26ai FREEPDB1): the limits are the
+-- instance's. v$parameter still states them there and v$process / v$session can be counted, so a
+-- target connected to a PDB is graded from those instead of answering NO_DATA. Counted, not
+-- tracked: there is no high-water mark, and if the view shows only the PDB's own sessions the
+-- share is understated - the message names the source so a reader knows which.
 fallback AS (
     SELECT
         pr.name AS resource_name,

@@ -1,9 +1,9 @@
 $ErrorActionPreference = 'Stop'
 # OS_PROCESS_TOP_MEMORY (Windows): the top OS_TOP_N (5) process names by working set, WARNING when one
 # name holds OS_PROCESS_MEMORY_WARN_PERCENT (60) of RAM - except a database engine's process
-# (OS_DB_PROCESS_NAMES, * patterns), LOGGING since 2.1.0 (audit 20261211 Windows (d) 5): a dedicated
-# SQL Server host's sqlservr is expected above the line, and with Lock Pages in Memory its locked
-# pages are not in the working set at all, so the figure is also not the engine's size.
+# (OS_DB_PROCESS_NAMES, * patterns), LOGGING since 2.1.0: a dedicated SQL Server host's sqlservr is
+# expected above the line, and with Lock Pages in Memory its locked pages are not in the working set
+# at all, so the figure is also not the engine's size.
 function Get-Setting($Name, $Default) {
     $value = [Environment]::GetEnvironmentVariable($Name)
     if ($value) { return [double]$value }

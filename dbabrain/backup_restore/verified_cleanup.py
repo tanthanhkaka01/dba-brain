@@ -1,4 +1,4 @@
-"""Deleting backup files for a cleanup - each one by its own verified command (0.38.0, 1.329).
+"""Deleting backup files for a cleanup - each one by its own verified command (0.38.0).
 
 The one way this app removes a backup file, whatever asks for it: a backup entry's prune, a
 restore's staging cleanup, the target import folder's. The rules are :mod:`dbabrain.lib.verified_cleanup`;
@@ -9,8 +9,7 @@ this module makes the calls.
 * **A file the catalog does not know is kept and named** - unless the operator, by hand, said
   ``force``: then each is deleted by its own ``delete-file`` (``"force": true``) command, which
   measures the file on the host, deletes it and answers with its bytes and sha256. One command, one
-  file: a list is an array here and a call per file there (the operator, 2026-11-11). A scheduled
-  run never forces.
+  file: a list is an array here and a call per file there. A scheduled run never forces.
 * **An emptied backup set's folders** go by ``delete-empty-folders``, deepest first; a folder that
   still holds anything is refused by the command itself.
 
@@ -40,10 +39,10 @@ def delete_files(*, host: dict[str, Any], paths: list[str], facts: Mapping[str, 
     ``force`` deletes each kept file by its own forced command and records what it removed.
 
     ``timeout_seconds`` is each file's limit on the host, the caller's entry's ``hash_timeout_seconds``
-    (1.518 phase 4: the command states no default of its own).
+    (the command states no default of its own).
 
-    ``withheld`` (2.4.0.1): ``{path: reason}`` never deleted, not even by ``force`` - kept and named with its reason
-    (a file whose catalog row does not verify against the node's data key: ``signature: ...``).
+    ``withheld``: ``{path: reason}`` never deleted, not even by ``force`` - kept and named with its reason (a file
+    whose catalog row does not verify against the node's data key: ``signature: ...``).
     """
     limit = {"timeout_seconds": int(timeout_seconds)}
     held_back = dict(withheld or {})

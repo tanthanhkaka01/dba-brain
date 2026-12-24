@@ -4,7 +4,7 @@
 block and everything after it is parsed as markup. The reports embed values collected from the
 monitored estate - database, login, job and linked-server names, error text - so anyone able to name
 an object on a monitored instance could run script in every browser that opened a report, on the
-console's origin (review 0.25.0, B7.1). Escaping the characters that can start a tag or an entity,
+console's origin. Escaping the characters that can start a tag or an entity,
 and the two line separators JavaScript treats as newlines, keeps the text valid JSON and closes it.
 """
 

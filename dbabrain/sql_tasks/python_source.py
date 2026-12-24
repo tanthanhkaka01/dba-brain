@@ -69,10 +69,10 @@ from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree
 
-# The placeholder vocabulary lives in `lib` because `common` validates it and this module fills it
-# (2026-09-19). The input block's shape and its reading joined it in 0.24.0, with the rest of the
-# SQL task configuration (lib/sql_task_catalog.py): reading configuration is lib's. What stays here
-# is running the script.
+# The placeholder vocabulary lives in `lib` because `common` validates it and this module fills it.
+# The input block's shape and its reading joined it in 0.24.0, with the rest of the SQL task
+# configuration (lib/sql_task_catalog.py): reading configuration is lib's. What stays here is
+# running the script.
 from dbabrain.lib.task_input import (  # noqa: F401 - re-exported for this module's callers
     DEFAULT_BATCH_ROWS, DEFAULT_FETCH_TIMEOUT_SECONDS, TARGET_PLACEHOLDERS, PythonSource,
     PythonSourceError, parse)
@@ -194,8 +194,8 @@ def run(source: PythonSource, *, tool_root: Path,
 
     environment = dict(os.environ)
     # The fetcher is an HTTP client or vendor code: it never needs the passphrase that decrypts
-    # every credential in the estate, which the daemon put in this process's environment
-    # (review 0.25.0, F4.2). A program that does its database work itself asks for its target's
+    # every credential in the estate, which the daemon put in this process's environment.
+    # A program that does its database work itself asks for its target's
     # connection instead (`input.target_connection`), and gets it on stdin below.
     for name in _WITHHELD_FROM_FETCHERS:
         environment.pop(name, None)

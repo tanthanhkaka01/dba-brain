@@ -8,6 +8,9 @@ target's ``db_instances.json`` fields (``oracle_home``, ``instance_name`` / ``si
 ``pg_bin_dir``, ``port``), a restore reads them there and nowhere else, an entry that still states one is
 refused - one place per fact - and ``upgrade-config`` (step ``instance-facts``) moves an old entry's onto its
 target. These hold each of those.
+
+And they are read before the copy, not after it: the plan that needs them is made of what the copy staged, so a target
+whose record lacked its data directory was found out only once the whole chain had crossed, and by no dry run.
 """
 
 from __future__ import annotations
@@ -17,9 +20,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from conftest import restore_target, stated, whole
-from dbabrain.backup_restore import restore_by_id
-from dbabrain.lib import instance_fields
+from conftest import machine, restore_entry, restore_target, run_rows, stated, whole
+from dbabrain.backup_restore import restore_by_id, restore_script
+from dbabrain.lib import data_sources, instance_fields
+
+#: The reading itself, before the suite stands in for it (conftest: a faked planner needs no facts of its target).
+READ = restore_by_id.read_what_the_target_states
 
 _RUNS = [{"backup_run_id": 1, "ended_at": "2026-12-14T19:30:00Z"}]
 _FILES = [{"backup_run_id": 1, "file_name": "LBR_FULL_1.dmp", "file_type": "EXP_DUMP"}]
@@ -159,3 +165,61 @@ def test_a_fact_the_target_states_otherwise_is_a_conflict_and_nothing_moves(tmp_
     before = path.read_bytes()
     _message, data = _upgrade(tmp_path)
     assert data["conflicts"] == 1 and path.read_bytes() == before
+
+
+# --------------------------------------------------------------------------- #
+# What the record lacks is said before anything is copied, on every engine
+# --------------------------------------------------------------------------- #
+LACKING = [("oracle", {}, "oracle_home", "LAB-01 states no oracle_home"),
+           ("oracle", {}, "instance_name", "LAB-01 states no instance_name"),
+           ("postgresql", {}, "pg_data_dir", "LAB-01 states no pg_data_dir"),
+           ("postgresql", {}, "pg_bin_dir", "LAB-01 states no pg_bin_dir"),
+           # Replacing what is there, nothing else asks a SQL Server before its copy.
+           ("sqlserver", {"overwrite_existing": True, "env": {"MSSQL_USER": "restorer"}}, "port",
+            "the target's SQL Server port is not stated")]
+
+
+@pytest.fixture
+def onto_a_target_lacking(monkeypatch):
+    """The target ``LAB-01`` of ``restore_entry``, every field of its engine stated but one."""
+    def lacking(engine, field):
+        record = machine({"server_id": "LAB-01", "db_type": engine, "ip": "192.0.2.50", "active": True, "port": 1521})
+        record.pop(field)
+        monkeypatch.setattr(data_sources, "load_db_instances", lambda *_a, **_k: [record])
+        monkeypatch.setattr(restore_by_id, "read_what_the_target_states", READ)
+        monkeypatch.setattr(restore_by_id, "_locked", lambda: False)
+    return lacking
+
+
+@pytest.mark.parametrize("engine, fields, lacks, said", LACKING)
+def test_what_the_targets_record_lacks_stops_the_restore_before_a_file_is_copied(
+        restore_from_the_store, onto_a_target_lacking, engine, fields, lacks, said):
+    onto_a_target_lacking(engine, lacks)
+
+    with pytest.raises(restore_by_id.RestoreByIdError, match=said):
+        restore_from_the_store(restore_entry(engine, **fields), plan=[])
+
+    assert restore_from_the_store.copies == [] and restore_from_the_store.ops == []
+    assert [(row["number"], row["state"]) for row in run_rows(restore_from_the_store.catalog)] == [(0, "failed")]
+
+
+@pytest.mark.parametrize("engine, fields, lacks, said", LACKING)
+def test_a_dry_run_says_what_the_targets_record_lacks(
+        restore_from_the_store, onto_a_target_lacking, monkeypatch, engine, fields, lacks, said):
+    onto_a_target_lacking(engine, lacks)
+    monkeypatch.setattr(restore_script, "plan_transfer", lambda *a, **k: {"files": [], "would_refuse": ["no room"]})
+    monkeypatch.setattr(restore_by_id, "_where_it_lands", lambda *a, **k: [])
+    monkeypatch.setattr(restore_by_id, "in_line_order", lambda job, catalog, moment, paths: paths)
+
+    answer = restore_from_the_store(restore_entry(engine, **fields), plan=[], request={"dry_run": True})
+
+    assert said in answer["would_refuse"][0] and "no room" in answer["would_refuse"], answer["would_refuse"]
+    assert restore_from_the_store.copies == []
+
+
+def test_a_copy_only_run_restores_nothing_and_asks_the_record_nothing(restore_from_the_store, onto_a_target_lacking):
+    onto_a_target_lacking("postgresql", "pg_data_dir")
+
+    restore_from_the_store(restore_entry("postgresql"), plan=[], request={"copy_only": True})
+
+    assert len(restore_from_the_store.copies) == 1

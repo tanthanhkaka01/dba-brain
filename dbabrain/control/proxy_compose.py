@@ -1,10 +1,10 @@
-"""The reverse proxy in front of two nodes' consoles: its configuration and its compose file (2.7.0.20).
+"""The reverse proxy in front of two nodes' consoles: its configuration and its compose file.
 
 Two nodes are two containers on one host, each serving its own console (:mod:`dbabrain.control.node_compose`).
 People keep **one** address: a small reverse proxy (HAProxy) holds the host's port and sends each request
-to the node that holds the scheduler lease (the operator's D6, 2026-12-22). This module writes the two
-files that proxy is - ``haproxy.cfg`` and its ``docker-compose.yml`` - from what ``config.json`` states,
-and does nothing else: no file goes to a host and nothing is started, as with a node's compose file.
+to the node that holds the scheduler lease. This module writes the two files that proxy is - ``haproxy.cfg``
+and its ``docker-compose.yml`` - from what ``config.json`` states, and does nothing else: no file goes to a
+host and nothing is started, as with a node's compose file.
 
 **What it is written from, and nothing in the code stands in for any of it:**
 

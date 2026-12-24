@@ -1,6 +1,6 @@
 """OS_OOM_KILLS_INTERVAL - processes the Linux OOM killer ended since the last read of its counter (2.1.0).
 
-A ``store`` collector (plan audits/20261211_plan_metrics_read_from_the_store.md): it runs on the dbabrain
+A ``store`` collector (docs/04): it runs on the dbabrain
 node, reaches no host and no database, and reads only what the catalog hands it - ``DBABRAIN_STORE_READS``,
 the two newest reads of ``OS_MEMORY_COUNTERS`` ``oom_kill`` (the kernel's count since boot,
 ``/proc/vmstat``, stored ungraded every 15 minutes) - and its thresholds in its environment.

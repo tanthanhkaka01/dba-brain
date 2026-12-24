@@ -4,18 +4,23 @@ from dbabrain.lib.metric_score import target_score as _target_score  # noqa: F40
 import argparse
 import re
 import sys
+import time
+from datetime import datetime, timezone
 
-from dbabrain.lib import severity_map
+from dbabrain.db import another_pass
+from dbabrain.lib import app_timeout, severity_map
 from dbabrain.lib.policy_engine import status_rank
 from dbabrain.lib.timezone import format_display_text
 from dbabrain.lib.secret_text import add_key_argument, set_key_env
 from dbabrain.db.metric_definitions import definition_supports_db_type
 from dbabrain.db.metric_results import rows_by_target
-from dbabrain.lib.config import DEFAULT_CONFIG_PATH, load_config, resolve_config_path
+from dbabrain.lib.config import DEFAULT_CONFIG_PATH, DbaBrainConfig, load_config, resolve_config_path
 from dbabrain.logging_ops import log_command_failure, log_event, log_function_call, setup_app_logger
 from dbabrain.logging_ops.runtime_stdout import patch_stdout
+from dbabrain.metrics.batch import Processes
 from dbabrain.metrics.collector import collect_metrics
-from dbabrain.metrics.definitions import DEFAULT_DEFINITIONS_PATH, load_metric_definitions
+from dbabrain.metrics.definitions import DEFAULT_DEFINITIONS_PATH, load_batch_workers, load_metric_definitions
+from dbabrain.metrics.models import CollectSummary
 from dbabrain.metrics.storage import MetricStore
 from dbabrain.metrics.targets import DEFAULT_DATA_DIR, load_metric_targets, resolve_metric_target
 
@@ -83,7 +88,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     health_latest.add_argument("--db-type", choices=["sqlserver", "oracle", "mysql", "postgresql", "postgres"])
     health_latest.add_argument("--target-id")
 
-    # 2.1 (G-16): one call switches a definition's `active` in every copy that is in step.
+    # 2.1: one call switches a definition's `active` in every copy that is in step.
     switch = subparsers.add_parser(
         "definition-active",
         help="Switch metric definitions on or off: this node's file, and the example and shipped catalogue "
@@ -126,20 +131,24 @@ def _definition_active(args) -> int:
     return response.exit_code(result)
 
 
-def main(argv: list[str]) -> int:
-    args = parse_args(argv)
-    set_key_env(args.key, args.key_base64)
-    if args.command == "definition-active":
-        return _definition_active(args)
-    logger = None
+def _collect(args: argparse.Namespace, *, config: DbaBrainConfig, logger: object) -> int:
+    """``collect``: one pass - or, where the scheduler started this process, pass after pass while there is work.
+
+    A pass on a busy estate ends with the next metrics already due. The process went all the same, and the
+    scheduler started another - this tool again, and a ``metric-batch`` process for each its batches wanted -
+    six a pass and a hundred a minute on the worker, with as much CPU in the starts as in the statements. Now
+    it begins the next pass itself, with the processes it keeps: for no longer than the node states
+    (``collection.collect_process_seconds``), only after a pass that ran something, and only where the scheduler
+    would have started one (``db.another_pass``). Each pass reads the node's files afresh and has a run row of its
+    own, as a process a pass had.
+    """
+    target_id = _resolve_target_id_arg(target_ip=args.target_ip, target_id=args.target_id, db_type=args.db_type,
+                                       include_switched_off=bool(args.test_run))
+    asked = bool(args.dry_run or args.test_run or target_id or args.metric_code)
+    processes = Processes()
     try:
-        config = load_config(resolve_config_path("metrics", args.config))
-        patch_stdout(config.log_dir / "metrics_runtime.log", app_name="metrics")
-        logger = setup_app_logger(config, app_name="metrics", enable_telegram_alerts=False, enable_console=False)
-        log_function_call(logger, function_name=f"metrics.{args.command}")
-        if args.command == "collect":
-            target_id = _resolve_target_id_arg(target_ip=args.target_ip, target_id=args.target_id, db_type=args.db_type,
-                                               include_switched_off=bool(args.test_run))
+        while True:
+            pass_started = datetime.now(timezone.utc)
             summary = collect_metrics(
                 config=config,
                 db_type=args.db_type,
@@ -150,10 +159,10 @@ def main(argv: list[str]) -> int:
                 include_windowed=bool(args.include_windowed),
                 archive_days=int(args.archive_days),
                 test_run=bool(args.test_run),
+                processes=processes,
             )
-            asked = bool(args.dry_run or args.test_run or target_id or args.metric_code)
             if summary.run_id is None and summary.target_count and not asked:
-                # The daemon starts this every second (APP-METRICS is async since 0.30.0) and most
+                # The daemon starts this every second (APP-METRICS is async since 0.30.0) and many
                 # passes find nothing due. Sixteen summary lines a second of nothing would bury the
                 # passes that ran - an idle run of APP-SQL_TASKS prints nothing either.
                 return 0
@@ -173,7 +182,44 @@ def main(argv: list[str]) -> int:
                 ),
             )
             _print_collect_summary(summary)
-            return 0
+            if asked or args.force or summary.run_id is None or not _goes_on(config, summary, pass_started):
+                return 0
+            config = load_config(resolve_config_path("metrics", args.config))
+    finally:
+        processes.close()
+
+
+def _goes_on(config: DbaBrainConfig, summary: CollectSummary, pass_started: datetime) -> bool:
+    """Whether this process begins another pass (:func:`_collect`)."""
+    gone = time.monotonic() - app_timeout.PROCESS_STARTED
+    if gone >= load_batch_workers().process_seconds:
+        return False
+    limit = app_timeout.timeout_seconds()
+    if limit is not None and limit - gone < summary.longest_timeout:
+        # The scheduler stops this process at its command's timeout, counted from its start: a pass begun now
+        # could not give the slowest metric the time a process of its own would.
+        return False
+    try:
+        return not another_pass.refusal(config, pass_started=pass_started)
+    except Exception:  # noqa: BLE001 - see below
+        # The question could not be asked: the store is away, a file does not read. This pass is done and says so;
+        # the process the scheduler starts next meets the same thing and says it, as it always did.
+        return False
+
+
+def main(argv: list[str]) -> int:
+    args = parse_args(argv)
+    set_key_env(args.key, args.key_base64)
+    if args.command == "definition-active":
+        return _definition_active(args)
+    logger = None
+    try:
+        config = load_config(resolve_config_path("metrics", args.config))
+        patch_stdout(config.log_dir / "metrics_runtime.log", app_name="metrics")
+        logger = setup_app_logger(config, app_name="metrics", enable_telegram_alerts=False, enable_console=False)
+        log_function_call(logger, function_name=f"metrics.{args.command}")
+        if args.command == "collect":
+            return _collect(args, config=config, logger=logger)
         store = MetricStore.from_config(config)
         if args.command == "latest":
             rows = store.fetch_latest_results(
@@ -264,7 +310,7 @@ def main(argv: list[str]) -> int:
 
 
 def _told_at_alert_level(rows: list, args: argparse.Namespace) -> list:
-    """The alert summary's rows at each target's alert level (2.4.0.3): the store holds the grade, and a row a
+    """The alert summary's rows at each target's alert level: the store holds the grade, and a row a
     ``severity_map`` lowers below the levels asked for is left out - as it was while the collector lowered it. A row
     kept for its importance alone stays, as the store's query keeps it."""
     wanted = {"ERROR", "CRITICAL", *(("WARNING",) if args.include_warning else ()),
@@ -387,7 +433,7 @@ def _format_daily_summary(
     lines.extend(_summary_bullets(critical_rows, labels=labels, limit=limit) or ["- none"])
     lines.extend(["", "[WARNING]"])
     lines.extend(_summary_bullets(warning_rows, labels=labels, limit=limit) or ["- none"])
-    # 2.2 (ORD 535 P12): "794 metrics OK" counted rows - one metric writes a row per database or item.
+    # 2.2: "794 metrics OK" counted rows - one metric writes a row per database or item.
     lines.extend(["", "[OK]", f"- {len(ok_rows)} results OK ({ok_metrics} metrics)"])
     return "\n".join(lines)
 
@@ -413,7 +459,7 @@ def _summary_bullets(rows: list[object], *, labels: dict[str, str], limit: int) 
         if len(bullets) >= limit:
             remaining = len(rows) - len(bullets)
             if remaining > 0:
-                # Said with how to see them (ORD 535 P11): the cut is --limit's, 20 unless stated.
+                # Said with how to see them: the cut is --limit's, 20 unless stated.
                 bullets.append(f"- ... {remaining} more (--limit {limit + remaining} shows them)")
             break
     return bullets
@@ -583,7 +629,7 @@ _SYMBOL_UNITS = {"h", "s", "ms", "%", "d", "m", "b", "kb", "mb", "gb", "tb"}
 
 
 def _value_with_unit(value: str, unit: str) -> str:
-    """``8574h``, ``92.17%`` - but ``15 errors_24h``, ``UNREACHABLE objects`` (ORD 535 P12: a word unit, or a value
+    """``8574h``, ``92.17%`` - but ``15 errors_24h``, ``UNREACHABLE objects`` (a word unit, or a value
     that is a word, was glued to it - ``UNREACHABLEobjects``)."""
     short = _compact_unit(unit)
     if not short:

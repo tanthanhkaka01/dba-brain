@@ -1,14 +1,13 @@
-"""Oracle ``mode: import`` - an export's dump (``EXP_DUMP``) brought back with ``imp`` (2.1, G-26).
+"""Oracle ``mode: import`` - an export's dump (``EXP_DUMP``) brought back with ``imp`` (2.1).
 
-The 8i databases are backed up open by ``exp`` (1.513): no RMAN piece, no controlfile, nothing a
+The 8i databases are backed up open by ``exp``: no RMAN piece, no controlfile, nothing a
 ``DUPLICATE`` reads. What restores them is the original Import utility, which every later Oracle still
 ships to read exactly these files - ``impdp`` cannot. So the drill imports the dump's schemas into a
 pluggable database of a newer instance, and proves every table holds the rows ``imp`` said it put there.
 
 **Who logs in.** ``imp`` connects ``/ as sysdba`` with ``ORACLE_PDB_SID`` naming the PDB: the
 ``DBMS_SET_PDB`` logon trigger every release since 19c carries moves the session into it. No password
-is made, typed or handed on (rules R56) - the commands here travel base64 on a command line, which a
-password must never be on. Each schema is created ``NO AUTHENTICATION`` - an owner nobody logs in as.
+is made, typed or handed on (rules R56). Each schema is created ``NO AUTHENTICATION`` - an owner nobody logs in as.
 
 **What it imports.** The schemas the request names (``schemas``: the dump's owners, ``fromuser``),
 each under the same name or the one ``into`` gives (``touser``) - never ``full=y`` into a database
@@ -35,7 +34,6 @@ when the step ends, whatever its outcome - a decrypted backup does not stay wher
 
 from __future__ import annotations
 
-import base64
 import posixpath
 import re
 import shlex
@@ -45,10 +43,13 @@ from typing import Any
 from dbabrain.common.hostcmd import DOCKER, parse_host, run
 from dbabrain.common.restorestep import FULL, RestoreStepError
 from dbabrain.common.restorestep.oracle import IMPORT  # one definition: the mode is the restore step's
-from dbabrain.common.restorestep.oracle import environment
+from dbabrain.common.restorestep.oracle import HostScript, environment, script_file
 from dbabrain.lib.shell import docker_cli
 
-_WORK = "/tmp/dbabrain_import"
+#: The folder of imp's own log, made by mktemp (a random name after this one) and open to nobody else: a fixed name in
+#: ``/tmp`` could be a link somebody else put there, written through by the database's owner. A folder, as imp puts a
+#: second file beside its log (``<its name>_sys.sql``: the statements it could not run).
+_LOG = "/tmp/dbabrain_import"
 _NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_$#]{0,127}$")
 #: What the step itself writes into the parameter file; a request that names one in ``imp_params`` is
 #: refused rather than letting two values race (``imp`` keeps the last).
@@ -120,7 +121,7 @@ def plan(request: dict[str, Any], paths: list[str]) -> ImportPlan:
         if "\n" in text:
             raise RestoreStepError("an imp_params item is one line.")
         params.append(text)
-    # Stated by the request (1.518: complete - BYTE and USERS were the code's, not the entry's).
+    # Stated by the request (complete - BYTE and USERS were the code's, not the entry's).
     semantics = str(request.get("length_semantics") or "").strip().upper()
     if semantics not in {"BYTE", "CHAR"}:
         raise RestoreStepError(f"length_semantics is BYTE (the dump's own columns) or CHAR; got {semantics!r}.")
@@ -130,16 +131,10 @@ def plan(request: dict[str, Any], paths: list[str]) -> ImportPlan:
                       char_lengths=semantics == "CHAR")
 
 
-def _deliver(text: str, path: str) -> str:
-    encoded = base64.b64encode(text.encode("utf-8")).decode("ascii")
-    return f"printf %s {shlex.quote(encoded)} | base64 -d > {shlex.quote(path)}"
-
-
-def _sql_in_pdb(sql: str, pdb: str) -> str:
-    path = _WORK + ".sql"
+def _sql_in_pdb(sql: str, pdb: str) -> HostScript:
     script = ("WHENEVER SQLERROR EXIT SQL.SQLCODE\nSET HEADING OFF FEEDBACK OFF PAGESIZE 0 LINESIZE 400 TRIMSPOOL ON\n"
               f"ALTER SESSION SET CONTAINER = {pdb};\n{sql}\nEXIT;\n")
-    return f"{_deliver(script, path)} && sqlplus -s -L / as sysdba @{shlex.quote(path)} 2>&1"
+    return script_file(script, "step.sql", 'sqlplus -s -L / as sysdba @"$work/step.sql" </dev/null 2>&1')
 
 
 def prepare_sql(p: ImportPlan, empty: frozenset[str] = frozenset()) -> str:
@@ -161,20 +156,20 @@ def prepare_sql(p: ImportPlan, empty: frozenset[str] = frozenset()) -> str:
 
 def holds_sql(p: ImportPlan) -> str:
     names = ", ".join(f"'{name}'" for name in p.into)
-    # The temp files are read too (the first live drill, 2026-12-09): the lab PDB's temp01.dbf failed Oracle's
-    # verification (ORA-01187) after an earlier DUPLICATE, and imp found out 3.5 GiB of copying later, its rows
-    # rejected. Reading dba_temp_files raises the same error, so a broken one is said before anything moves.
+    # The temp files are read too (the first live drill): the lab PDB's temp01.dbf failed Oracle's verification
+    # (ORA-01187) after an earlier DUPLICATE, and imp found out 3.5 GiB of copying later, its rows rejected.
+    # Reading dba_temp_files raises the same error, so a broken one is said before anything moves.
     return (f"SELECT 'HOLDS|' || username || '|' || (SELECT COUNT(*) FROM dba_objects o WHERE o.owner = u.username) "
             f"FROM dba_users u WHERE username IN ({names});\nSELECT 'PDB|' || open_mode FROM v$pdbs;\n"
             "SELECT 'TEMP|' || COUNT(*) FROM dba_temp_files;")
 
 
-#: ``length_semantics: CHAR`` (the first live drill, 2026-12-09): a pre-9i dump's CREATE TABLE has no BYTE or
-#: CHAR, and imp makes its columns BYTE whatever NLS_LENGTH_SEMANTICS says (tried on the lab: the variable set,
-#: the columns still B). Into AL32UTF8 a Vietnamese name of 30 characters is more than 30 bytes, and 72 rows
-#: of the 8i LBR were rejected (ORA-12899). So the import runs twice: the objects without rows or
-#: constraints, every character column made CHAR-length and the triggers held off, then the rows with
-#: ignore=y and the constraints after them - nothing is deleted between the two.
+#: ``length_semantics: CHAR`` (the first live drill): a pre-9i dump's CREATE TABLE has no BYTE or CHAR, and imp
+#: makes its columns BYTE whatever NLS_LENGTH_SEMANTICS says (tried on the lab: the variable set, the columns
+#: still B). Into AL32UTF8 a Vietnamese name of 30 characters is more than 30 bytes, and 72 rows of one 8i dump
+#: were rejected (ORA-12899). So the import runs twice: the objects without rows or constraints, every
+#: character column made CHAR-length and the triggers held off, then the rows with ignore=y and the constraints
+#: after them - nothing is deleted between the two.
 STRUCTURE_PARAMS = ("rows=n", "constraints=n", "indexes=n")
 ROWS_PARAMS = ("rows=y", "ignore=y")
 
@@ -215,24 +210,34 @@ def parfile(p: ImportPlan, phase: tuple[str, ...] = ()) -> str:
     # A key the phase sets replaces the entry's own: imp refuses a key given twice (IMP-00022, the drill's
     # third run - the entry's indexes=n beside the first pass's).
     set_by_phase = {_key(item) for item in phase}
-    lines = ['userid="/ as sysdba"', f"file={p.dump}", f"log={_WORK}.log",
+    lines = ['userid="/ as sysdba"', f"file={p.dump}",
              f"fromuser=({','.join(p.schemas)})", f"touser=({','.join(p.into)})",
              *(item for item in p.params if _key(item) not in set_by_phase), *phase]
     return "\n".join(lines) + "\n"
 
 
-def import_command(p: ImportPlan, phase: tuple[str, ...] = ()) -> str:
+#: Printed first by :func:`import_command`: where imp's own log is. It is kept inside the target when the import fails
+#: (the step removed it either way once, and the failure's only record was its last 800 characters) and removed once it
+#: is done, so its folder is not the command's own.
+_LOG_AT = "DBABRAIN_IMP_LOG_IN="
+
+
+def import_command(p: ImportPlan, phase: tuple[str, ...] = ()) -> HostScript:
     """imp with the plan's parameter file; ``phase`` comes last, so it wins over the entry's own (imp keeps the
     last value of a key)."""
-    par = _WORK + ".par"
-    return (f"{_deliver(parfile(p, phase), par)} && export ORACLE_PDB_SID={shlex.quote(p.pdb)} "
-            f"NLS_LANG={shlex.quote(p.nls_lang)} && imp parfile={shlex.quote(par)} 2>&1; "
-            f"code=$?; rm -f {shlex.quote(par)}; exit $code")
+    return script_file(parfile(p, phase), "imp.par",
+                       f"logs=$(mktemp -d {shlex.quote(_LOG)}.XXXXXXXXXX) || exit 1; echo \"{_LOG_AT}$logs\"; "
+                       f"export ORACLE_PDB_SID={shlex.quote(p.pdb)} NLS_LANG={shlex.quote(p.nls_lang)}; "
+                       'imp parfile="$work/imp.par" log="$logs/imp.log" </dev/null 2>&1')
 
 
-#: imp's own log, kept inside the target when the import fails (the first live drill, 2026-12-09: the step
-#: removed it either way, and the failure's only record was its last 800 characters); removed once it is done.
-KEPT_LOG = _WORK + ".log"
+def imp_output(text: str) -> tuple[str, str]:
+    """``(the folder of imp's log, what imp said)`` from :func:`import_command`'s output; no folder when the first line
+    names none - it is removed whole, so nothing else is taken for one."""
+    lines = str(text or "").splitlines()
+    first = lines[0][len(_LOG_AT):].strip() if lines and lines[0].startswith(_LOG_AT) else ""
+    named = re.fullmatch(re.escape(_LOG) + r"\.[A-Za-z0-9]{10}", first)
+    return first if named else "", "\n".join(line for line in lines if not line.startswith(_LOG_AT))
 
 
 def errors_said(log: "ImportLog") -> str:
@@ -301,8 +306,8 @@ def count_sql(rows: dict[str, int]) -> str:
         quoted = '"' + table.replace('"', '""') + '"'
         lines.append(f"SELECT 'ROWS|{owner}.{table.replace(chr(39), chr(39) * 2)}|' || COUNT(*) FROM \"{owner}\".{quoted};")
     names = ", ".join(sorted({f"'{key.partition('.')[0]}'" for key in rows})) or "''"
-    # Compiled before INVALID is counted (the 8i drill, 2026-12-09): imp leaves its views and triggers
-    # uncompiled, and 93 objects read INVALID that compiled clean but for 2 broken in the source itself.
+    # Compiled before INVALID is counted (the 8i drill): imp leaves its views and triggers uncompiled,
+    # and 93 objects read INVALID that compiled clean but for 2 broken in the source itself.
     for owner in sorted({key.partition(".")[0] for key in rows}):
         lines.append(f"BEGIN UTL_RECOMP.RECOMP_SERIAL('{owner}'); END;\n/")
     lines.append(f"SELECT 'INVALID|' || COUNT(*) FROM dba_objects WHERE owner IN ({names}) AND status = 'INVALID';")
@@ -364,17 +369,28 @@ def apply_import(level: str, request: dict[str, Any], paths: list[str]) -> dict[
     host = parse_host(request.get("host"))
     timeout = request.get("timeout_seconds")
     if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout < 60:
-        # Stated by the request (1.518): the entry's IMP_TIMEOUT_SECONDS - two hours was the code's.
+        # Stated by the request: the entry's IMP_TIMEOUT_SECONDS - two hours was the code's.
         raise RestoreStepError(f"timeout_seconds states how long the import may run, 60 or more; got {timeout!r}.")
     if host.runtime != DOCKER and not str(request.get("oracle_home") or "").strip():
-        # On the host itself an SSH command reads no profile (rac01, 2026-12-15: sqlplus and imp were on no PATH), so
-        # whose sqlplus and imp run is the target instance's oracle_home (1.604), as for a DUPLICATE - none is looked for.
+        # On the host itself an SSH command reads no profile (sqlplus and imp were on no PATH), so whose sqlplus and
+        # imp run is the target instance's oracle_home, as for a DUPLICATE - none is looked for.
         raise RestoreStepError("oracle_home is required for an import into Oracle on the host itself - the home "
                                "whose sqlplus and imp run; none is looked for.")
     # The home's bin first on PATH and the SID: the same words a DUPLICATE's commands start with.
     sid_prefix = environment(request)
 
-    checked = run(host, sid_prefix + _sql_in_pdb(holds_sql(p), p.pdb), timeout=600)
+    def on_target(step: HostScript, limit: int) -> dict[str, Any]:
+        return run(host, sid_prefix + step.command, timeout=limit, stdin=step.stdin)
+
+    def kept(logs: str) -> str:
+        return (f" - imp's whole log is kept inside the target at {logs}/imp.log (remove the folder once it is read)"
+                if logs else " - the target made no folder for imp's log")
+
+    def drop(logs: str) -> None:
+        if logs:
+            run(host, f"rm -rf {shlex.quote(logs)}", timeout=60)
+
+    checked = on_target(_sql_in_pdb(holds_sql(p), p.pdb), 600)
     out = checked["stdout"] or ""
     if "PDB|READ WRITE" not in out:
         raise RestoreStepError(f"the target PDB {p.pdb} is not open READ WRITE: {out.strip()[-300:]}")
@@ -396,24 +412,24 @@ def apply_import(level: str, request: dict[str, Any], paths: list[str]) -> dict[
     ran: list[dict[str, Any]] = []
     try:
         prepare = prepare_sql(p, empty)
-        made = run(host, sid_prefix + _sql_in_pdb(prepare, p.pdb), timeout=600)
+        made = on_target(_sql_in_pdb(prepare, p.pdb), 600)
         ran.append({"step": "prepare", "exit_code": made["exit_code"], "output_tail": made["stdout"].strip()[-800:]})
         if made["exit_code"] != 0 or "ORA-" in (made["stdout"] or ""):
             raise RestoreStepError(f"oracle prepare failed: {made['stdout'].strip()[-600:]}")
-        kept = f" - imp's whole log is kept inside the target at {KEPT_LOG} (the next import writes over it)"
         held: list[tuple[str, str]] = []
         widened = None
         if p.char_lengths:
-            shaped = run(host, sid_prefix + import_command(p, STRUCTURE_PARAMS), timeout=timeout)
-            shape_text = shaped["stdout"] or ""
+            shaped = on_target(import_command(p, STRUCTURE_PARAMS), timeout)
+            shape_logs, shape_text = imp_output(shaped["stdout"])
             ran.append({"step": "import-structure", "exit_code": shaped["exit_code"],
                         "output_tail": shape_text.strip()[-800:]})
             shape_log = read_log(shape_text)
             if shape_log.verdict in {"failed", "unfinished"}:
                 raise RestoreStepError(f"imp's first pass (the objects, no rows) "
                                        f"{'ended unsuccessfully' if shape_log.verdict == 'failed' else 'said no last word'}"
-                                       f"{kept}: {errors_said(shape_log) or shape_text.strip()[-800:]}")
-            made_wide = run(host, sid_prefix + _sql_in_pdb(widen_sql(p), p.pdb), timeout=timeout)
+                                       f"{kept(shape_logs)}: {errors_said(shape_log) or shape_text.strip()[-800:]}")
+            drop(shape_logs)
+            made_wide = on_target(_sql_in_pdb(widen_sql(p), p.pdb), timeout)
             wide_text = made_wide["stdout"] or ""
             held = held_triggers(wide_text)
             ran.append({"step": "char-lengths", "exit_code": made_wide["exit_code"],
@@ -423,25 +439,24 @@ def apply_import(level: str, request: dict[str, Any], paths: list[str]) -> dict[
                 raise RestoreStepError(f"the character columns were not made CHAR-length: {wide_text.strip()[-600:]}")
             widened = int(found[0]) if found[0].strip().isdigit() else None
         try:
-            imported = run(host, sid_prefix + import_command(p, ROWS_PARAMS if p.char_lengths else ()),
-                           timeout=timeout)
+            imported = on_target(import_command(p, ROWS_PARAMS if p.char_lengths else ()), timeout)
         finally:
             if held:
-                enabled = run(host, sid_prefix + _sql_in_pdb(enable_sql(held), p.pdb), timeout=600)
+                enabled = on_target(_sql_in_pdb(enable_sql(held), p.pdb), 600)
                 ran.append({"step": "triggers-on", "exit_code": enabled["exit_code"],
                             "output_tail": (enabled["stdout"] or "").strip()[-400:]})
-        text = imported["stdout"] or ""
+        logs, text = imp_output(imported["stdout"])
         ran.append({"step": "import", "exit_code": imported["exit_code"], "output_tail": text.strip()[-1500:]})
         log = read_log(text)
         if log.verdict in {"failed", "unfinished"}:
             raise RestoreStepError(f"imp {'ended unsuccessfully' if log.verdict == 'failed' else 'said no last word'}"
-                                   f"{kept}: {errors_said(log) or text.strip()[-800:]}")
+                                   f"{kept(logs)}: {errors_said(log) or text.strip()[-800:]}")
         if log.rejected:
             raise RestoreStepError(f"imp rejected {log.rejected} row(s) - the backup's rows did not all arrive"
-                                   f"{kept}: {errors_said(log)}")
+                                   f"{kept(logs)}: {errors_said(log)}")
         if not log.rows:
             raise RestoreStepError(f"imp imported no table of {', '.join(p.schemas)}: {text.strip()[-400:]}")
-        counted = run(host, sid_prefix + _sql_in_pdb(count_sql(log.rows), p.pdb), timeout=timeout)
+        counted = on_target(_sql_in_pdb(count_sql(log.rows), p.pdb), timeout)
         ran.append({"step": "verify", "exit_code": counted["exit_code"], "output_tail": counted["stdout"].strip()[-800:]})
         verify = compare_counts(log.rows, counted["stdout"])
         if verify["differing"]:
@@ -452,7 +467,7 @@ def apply_import(level: str, request: dict[str, Any], paths: list[str]) -> dict[
                                               or verify["created_minutes_ago"][name] > timeout // 60 + 15)]
         if stale:
             raise RestoreStepError(f"{', '.join(stale)} was not created by this import - the schema read is a leftover.")
-        run(host, f"rm -f {shlex.quote(KEPT_LOG)}", timeout=60)
+        drop(logs)
     finally:
         left = _remove_copy(on_host, host, copied)
     return {"db_type": "oracle", "level": level, "mode": IMPORT, "steps": ran, "pdb": p.pdb,
@@ -466,5 +481,5 @@ def apply_import(level: str, request: dict[str, Any], paths: list[str]) -> dict[
             "note": "imp's rows per table counted again on the target"}
 
 
-__all__ = ["IMPORT", "KEPT_LOG", "ImportLog", "errors_said", "ImportPlan", "apply_import", "compare_counts", "count_sql", "parfile",
+__all__ = ["IMPORT", "ImportLog", "errors_said", "ImportPlan", "apply_import", "compare_counts", "count_sql", "parfile",
            "plan", "prepare_sql", "read_log"]

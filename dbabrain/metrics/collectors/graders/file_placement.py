@@ -1,10 +1,10 @@
-"""Where a database's backups are kept, from dbabrain's catalog - not only where they were first written (2.7.0.39).
+"""Where a database's backups are kept, from dbabrain's catalog - not only where they were first written.
 
 ``055_sqlserver_file_placement.sql`` reads the paths msdb wrote its backups to and grades them: on the drive that
 holds the data and nowhere else CRITICAL, on the host - or on a device whose files it cannot place - WARNING. An entry
 that offloads writes there first - *staged* - and copies each file to the backup repository, proven there by its checksum.
-msdb never hears of the copy, so a server whose every backup was verified off the host read ``same drive`` and CRITICAL
-(2026-12-22). The operator: *on the same disk as the database but already offloaded: it should not be critical*.
+msdb never hears of the copy, so a server whose every backup was verified off the host read ``same drive`` and CRITICAL.
+The operator: *on the same disk as the database but already offloaded: it should not be critical*.
 
 A **grader** (docs/04): the SQL's rows come in ``DBABRAIN_READING`` and, in ``DBABRAIN_STORE_READS``, the backups of
 this server the catalog holds from the last days its ``store_reads`` state. Only a ``PLACEMENT | <database>`` row the

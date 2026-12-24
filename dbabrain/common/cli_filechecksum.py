@@ -26,7 +26,7 @@ restore compares it before and after its copy, the scrub compares it again later
             "host": "192.0.2.20", "port": 22, "access": "ssh",
             "username": "u", "password": "...", "key_file": "/keys/id"}}
 
-Or every file under a folder instead of `paths` (0.34.0, 1.215 - a catalog backfill):
+Or every file under a folder instead of `paths` (a catalog backfill):
 
   {"folder": "/var/opt/mssql/backup",  // listed on the host: find, or Get-ChildItem -Recurse
    "include": ["*.bak", "*.trn"],      // file name patterns, case-insensitive; default every file

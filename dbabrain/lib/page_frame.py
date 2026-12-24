@@ -1,10 +1,9 @@
-"""The kit's app frame around a published report page (2.1, item 1.523).
+"""The kit's app frame around a published report page (2.1).
 
-The operator, 2026-12-09, looking at dbabrain.dev/reports/ on a phone: *move to dbabrain.dev's common template - use
-the whole kit*; and *the worker should use it too, but hide the header*. The pages wore the kit's look but not its
-frame - a card-shaped banner with tabs, unlike every other page of the family. Now each page is the kit's app frame
-(kit README, "App frame"): a side menu with the report pages, a top bar with the page's title, scope, snapshot and
-theme switch, and the page as it was under them.
+The report pages follow dbabrain.dev's common template, the whole kit - on a node too, without the site's header.
+The pages wore the kit's look but not its frame - a card-shaped banner with tabs, unlike every other page of the
+family. Now each page is the kit's app frame (kit README, "App frame"): a side menu with the report pages, a top bar
+with the page's title, scope, snapshot and theme switch, and the page as it was under them.
 
 One page, two places. ``<!-- kit:header -->`` opens the body: on a node it stays a comment (no family header - the
 operator's choice), on dbabrain.dev the site's build fills it with the family header (kit 1.17.4 sticks the side
@@ -26,6 +25,8 @@ from __future__ import annotations
 import re
 from functools import lru_cache
 from pathlib import Path
+
+from dbabrain.lib import page_source
 
 #: dbabrain.dev's site kit, vendored: copied from that repository's ``kit/``, never edited here. Named in this
 #: module, which imports nothing of page_kit (page_kit calls it), and read by page_kit from here.
@@ -95,9 +96,9 @@ def wrap(page: str) -> str:
     return page if head_end < 0 else page[:head_end] + THEME_SYNC + page[head_end:]
 
 
-@lru_cache(maxsize=1)
 def kit_script() -> str:
-    return (SITE_KIT_DIR / "kit.js").read_text(encoding="utf-8")
+    """The kit's script as the pages carry it: without its source's comments (``lib.page_source``)."""
+    return page_source.read(SITE_KIT_DIR / "kit.js")
 
 
 @lru_cache(maxsize=None)

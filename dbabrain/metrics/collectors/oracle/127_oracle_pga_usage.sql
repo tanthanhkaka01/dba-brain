@@ -1,5 +1,5 @@
 -- ORACLE_PGA_USAGE (Oracle 12c+): PGA allocated against pga_aggregate_limit.
--- Gap 7 of audits/20261211_audit_metrics_oracle_gap.md (2.1.0).
+-- Since 2.1.
 --
 -- From 12c the instance has a hard PGA ceiling: past pga_aggregate_limit Oracle terminates the
 -- sessions using the most untunable PGA (ORA-04036) - a parallel query, a large sort or a PL/SQL

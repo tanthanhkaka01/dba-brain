@@ -19,13 +19,13 @@
 #   $BACKUP_DIR/base/<UTC timestamp>_FULL      full baseline
 #   $BACKUP_DIR/base/<UTC timestamp>_INCR      incremental, chained to the previous backup
 #
-# Each directory holds the backup in TAR format, compressed ON THE SERVER (0.37.0, the operator
-# 2026-11-10: *switch to tar, compressed*): base.tar.zst, pg_wal.tar (the WAL streamed during the
-# backup), one <oid>.tar.zst per extra tablespace, and backup_manifest beside them. It used to be the
-# plain format - the whole data directory, byte for byte, uncompressed: the store's 65 GB cluster
-# was 5,904 files and 65 GB a night, where its data compresses five to thirteen times. The plain
-# format cannot be compressed at all. A server older than 15 has no server-side compression and
-# still gets the plain format (said in the output); a restore reads both.
+# Each directory holds the backup in TAR format, compressed ON THE SERVER (0.37.0: *switch to tar,
+# compressed*): base.tar.zst, pg_wal.tar (the WAL streamed during the backup), one <oid>.tar.zst per
+# extra tablespace, and backup_manifest beside them. It used to be the plain format - the whole data
+# directory, byte for byte, uncompressed: the store's 65 GB cluster was 5,904 files and 65 GB a
+# night, where its data compresses five to thirteen times. The plain format cannot be compressed at
+# all. A server older than 15 has no server-side compression and still gets the plain format (said in
+# the output); a restore reads both.
 #
 # Retention deletes whole *chains*, never single backups: an incremental is worthless without the
 # full it descends from, so a chain is dropped only once its newest member is older than
@@ -41,9 +41,9 @@
 #      PG_PORT (optional; the image's default when unset - set it when the container runs the
 #      cluster on a non-default port, or runs more than one).
 # Exit: 0 on success, non-zero on failure. Prints {"result":{"status":"ok",...}} only on a completed run.
-# Receipt (0.34.0; JSON lines since 2.2, 1.620 - output_script_line): one {"backup_file": ...} line per file
-# of the backup, each with its sha256 and pg_verifybackup's verdict, then {"result": ...} as the last line;
-# a failure prints {"result": {"status": "error", ...}}.
+# Receipt (0.34.0; JSON lines since 2.2 - output_script_line): one {"backup_file": ...} line per file of the
+# backup, each with its sha256 and pg_verifybackup's verdict, then {"result": ...} as the last line; a
+# failure prints {"result": {"status": "error", ...}}.
 set -u
 
 container="${DOCKER_CONTAINER:-}"
@@ -61,13 +61,13 @@ pg_port="${PG_PORT:-}"
 # It is an ARGUMENT, not an exported variable, because `docker exec` does not carry this script's
 # environment into the container: a PGPORT set on the job would reach the host and never reach
 # psql, which would then connect to 5432 and either fail or - on a host running two clusters -
-# quietly back up the wrong one. Empty means "the image's default", which is what every entry in
-# this estate wants.
+# quietly back up the wrong one. Empty means "the image's default", which is what an ordinary
+# entry wants.
 pg_conn="-U '${pg_user}'"
 [ -n "$pg_port" ] && pg_conn="${pg_conn} -p '${pg_port}'"
 
-# The receipt is JSON, one compact object per line (2.2, 1.620; dbabrain.lib.script_receipt): bash builds no
-# JSON, so these print its pieces - a text quoted and escaped, a whole number or null, true / false / null.
+# The receipt is JSON, one compact object per line (2.2; dbabrain.lib.script_receipt): bash builds no JSON,
+# so these print its pieces - a text quoted and escaped, a whole number or null, true / false / null.
 json_text() {
     local s="$1"
     s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\t'/\\t}"; s="${s//$'\r'/}"; s="${s//$'\n'/\\n}"
@@ -78,13 +78,22 @@ json_bool() { case "$1" in yes|true) printf 'true' ;; no|false) printf 'false' ;
 
 die() { printf '{"result":{"status":"error","reason":%s}}\n' "$(json_text "$1")" >&2; exit 1; }
 
-# Where a stop finds this run (0.34.0, 1.238): this shell's pid, under the run's tag, removed on exit.
+# Where a stop finds this run (0.34.0): this shell's pid, under the run's tag, removed on exit.
 # backup-stop ends the tree under it - killing the engine session alone left the script to start the
-# next database a second later (a production SQL Server, 2026-10-29).
+# next database a second later (a production SQL Server).
 if [ -n "${DBABRAIN_RUN_TAG:-}" ]; then
-    run_file="${TMPDIR:-/tmp}/dbabrain_runs/${DBABRAIN_RUN_TAG}.pid"
-    mkdir -p "${run_file%/*}" 2>/dev/null && printf '%s\n' "$$" > "$run_file" 2>/dev/null \
-        && trap 'rm -f "$run_file"' EXIT
+    # In this login's own folder, closed to every other: whoever makes it first in /tmp owns it, and a link of
+    # theirs there would be written through, a pid of theirs ended by the stop.
+    run_dir="${TMPDIR:-/tmp}/dbabrain_runs"
+    run_file="${run_dir}/${DBABRAIN_RUN_TAG}.pid"
+    mkdir -m 700 "$run_dir" 2>/dev/null
+    if [ -d "$run_dir" ] && [ ! -L "$run_dir" ] && [ -O "$run_dir" ] && chmod 700 "$run_dir" 2>/dev/null \
+            && rm -f "$run_file" 2>/dev/null && printf '%s\n' "$$" > "$run_file" 2>/dev/null; then
+        trap 'rm -f "$run_file"' EXIT
+    else
+        printf 'warning: %s is not a folder of this login alone, so this run left no pid there and backup-stop cannot end it\n' \
+            "$run_dir" >&2
+    fi
 fi
 
 [ -n "$backup_dir" ] || die "BACKUP_DIR is not set."
@@ -92,8 +101,8 @@ case "$retention_days" in
     ''|*[!0-9]*) die "RETENTION_DAYS must be a whole number of days: '${retention_days}'." ;;
 esac
 # A window under a day arrives in seconds, because days cannot say it: unset, a two-hour lab
-# retention ran on the 14-day default and no chain was ever dropped (2026-10-02). The sweep below
-# is the same one - whole chains, judged on the UTC stamp in their names - with a nearer cutoff.
+# retention ran on the 14-day default and no chain was ever dropped. The sweep below is the same
+# one - whole chains, judged on the UTC stamp in their names - with a nearer cutoff.
 retention_window="${retention_days} days ago"
 if [ -n "$retention_seconds" ]; then
     case "$retention_seconds" in
@@ -101,8 +110,8 @@ if [ -n "$retention_seconds" ]; then
     esac
     retention_window="${retention_seconds} seconds ago"
 fi
-# Per file type (0.35.0, 1.229): the base chains by FULL_BASE's own window, when the job states it.
-# keep = no sweep. An INCR goes with its chain, so there is no INCR window to read.
+# Per file type (0.35.0): the base chains by FULL_BASE's own window, when the job states it. keep =
+# no sweep. An INCR goes with its chain, so there is no INCR window to read.
 sweep_bases=1
 if [ -n "${RETENTION_FULL_BASE_SECONDS:-}" ]; then
     case "$RETENTION_FULL_BASE_SECONDS" in
@@ -129,8 +138,8 @@ if [ -n "$container" ]; then
     $DOCKER inspect "$container" >/dev/null 2>&1 \
         || die "container '${container}' not found or docker unavailable on host."
     # Present is not running. A stopped container used to fail further on, as whatever the first
-    # exec could not do - "no sqlcmd found (container X); install mssql-tools" on 2026-09-24 -
-    # which sends the reader to install tools that are there.
+    # exec could not do - "no sqlcmd found (container X); install mssql-tools" - which sends the
+    # reader to install tools that are there.
     [ "$($DOCKER inspect -f '{{.State.Running}}' "$container" 2>/dev/null)" = "true" ] \
         || die "container '${container}' is not running - start it (docker start ${container}) and run the backup again."
 
@@ -174,10 +183,10 @@ else
 fi
 
 # Writable by the database user, not only by whoever made the folder above it. A lab's bind mount
-# belongs to the SSH user, and on 2026-09-24 every backup into it failed "mkdir: Permission
-# denied" until the folder was handed over by hand. Made as root where the database runs and
-# given to the user it runs as (numeric ids: the su path cannot carry quotes) - the whole folder,
-# because what is checked is the folder this job writes, which may sit one level below it.
+# belongs to the SSH user, and every backup into it once failed "mkdir: Permission denied" until
+# the folder was handed over by hand. Made as root where the database runs and given to the user
+# it runs as (numeric ids: the su path cannot carry quotes) - the whole folder, because what is
+# checked is the folder this job writes, which may sit one level below it.
 if ! run_db "mkdir -p '${base_dir}' && test -w '${base_dir}'" 2>/dev/null; then
     engine_uid="$(run_db 'id -u' 2>/dev/null)"; engine_gid="$(run_db 'id -g' 2>/dev/null)"
     [ -n "$engine_uid" ] && run_root "mkdir -p '${backup_dir}' && chown -R ${engine_uid}:${engine_gid} '${backup_dir}'" >/dev/null 2>&1
@@ -187,13 +196,14 @@ run_db "mkdir -p '${base_dir}'" || die "could not create '${base_dir}' inside '$
 
 # Refuse to back up a standby: an incremental chain taken from a replica silently diverges from
 # the primary's timeline after a failover.
-in_recovery="$(run_db "psql ${pg_conn} -tAc 'select pg_is_in_recovery()'" 2>/dev/null | tr -d '[:space:]')"
+# The server's own functions and nobody's: a login's path ends in public, where another login may have made one.
+in_recovery="$(run_db "env PGOPTIONS=-csearch_path=pg_catalog psql ${pg_conn} -tAc 'select pg_is_in_recovery()'" 2>/dev/null | tr -d '[:space:]')"
 [ "$in_recovery" = "f" ] || die "target is not a primary (pg_is_in_recovery=${in_recovery:-unknown})."
 
 # TAR, compressed on the server, from PostgreSQL 15 (server-side compression's first release); the
 # plain directory below it. Read from the server, not from this client: it is the server that
 # compresses.
-server_version_num="$(run_db "psql ${pg_conn} -tAc 'show server_version_num'" 2>/dev/null | tr -d '[:space:]')"
+server_version_num="$(run_db "env PGOPTIONS=-csearch_path=pg_catalog psql ${pg_conn} -tAc 'show server_version_num'" 2>/dev/null | tr -d '[:space:]')"
 case "$server_version_num" in ''|*[!0-9]*) server_version_num=0 ;; esac
 if [ "$server_version_num" -ge 150000 ]; then
     bb_format="-Ft --compress=server-zstd"
@@ -211,8 +221,8 @@ latest="$(run_db "ls -1d ${base_dir}/*_FULL ${base_dir}/*_INCR 2>/dev/null | sor
 # with `[ "${DBABRAIN_WEEKDAY:-$(date +%u)}" = "7" ]`, and that was the bug: dbabrain only began
 # passing $DBABRAIN_WEEKDAY in 0.20.0, so every older node fell through to `date +%u` on the
 # CONTAINER HOST. On a host set to UTC that is a different day from the one the scheduler used for
-# the hour window - one backup, two clocks. Measured on 2026-09-19: the host said Saturday, the
-# node's own +07 said Sunday, so five incrementals ran and failed where the weekly full was due.
+# the hour window - one backup, two clocks. Measured: the host said Saturday, the node's own +07
+# said Sunday, so five incrementals ran and failed where the weekly full was due.
 #
 # Now the weekday is config (`time_window.weekdays`, ISO 1-7) and the window rule reads it on the
 # node's configured clock, the same clock as `from_hour`. A run with no $BACKUP_LEVEL is a manual
@@ -240,7 +250,7 @@ fi
 # backend exiting before pg_backup_stop was called" it leaves in the server log - into a baseline
 # taken on purpose.
 if [ "$level" = "INCR" ]; then
-    summarize="$(run_db "psql ${pg_conn} -tAc 'show summarize_wal'" 2>/dev/null | tr -d '[:space:]')"
+    summarize="$(run_db "env PGOPTIONS=-csearch_path=pg_catalog psql ${pg_conn} -tAc 'show summarize_wal'" 2>/dev/null | tr -d '[:space:]')"
     if [ "$summarize" != "on" ]; then
         printf 'summarize_wal=%s, so an incremental is impossible; taking a FULL baseline instead\n' \
             "${summarize:-unknown}"
@@ -257,7 +267,7 @@ fi
 # deliberate baseline.
 if [ "$level" = "INCR" ]; then
     parent_sysid="$(run_db "grep -o '\"System-Identifier\": *[0-9]*' '${latest}/backup_manifest' 2>/dev/null | head -1 | grep -o '[0-9]*$'" | tr -d '[:space:]')"
-    live_sysid="$(run_db "psql ${pg_conn} -tAc 'select system_identifier from pg_control_system()'" 2>/dev/null | tr -d '[:space:]')"
+    live_sysid="$(run_db "env PGOPTIONS=-csearch_path=pg_catalog psql ${pg_conn} -tAc 'select system_identifier from pg_control_system()'" 2>/dev/null | tr -d '[:space:]')"
     if [ -z "$parent_sysid" ]; then
         # Manifests only carry the identifier from PostgreSQL 17, the release that added
         # --incremental. A parent without one predates it and cannot be chained to.
@@ -293,7 +303,7 @@ take_backup() {
     fi
     printf 'backup_level=%s where=%s target=%s retention_days=%s\n' \
         "$level" "$where" "$target" "$retention_days"
-    # When the backup began (1.254), UTC - for the receipt.
+    # When the backup began, UTC - for the receipt.
     started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     bb_output="$(run_db "pg_basebackup ${pg_conn} ${bb_args} 2>&1")"
     bb_status=$?
@@ -305,12 +315,12 @@ if ! take_backup "$level"; then
     run_db "rm -rf '${target}'" || true
     # An incremental the server refuses for want of WAL summaries CANNOT be retried into success:
     # summaries are only written while summarize_wal is on, and nothing can produce them for WAL
-    # that has already been recycled. This estate met it on five consecutive nights (2026-09-19)
-    # because the baseline predated summarize_wal being enabled - a job that answered "error" every
-    # night and left base/ without a single new directory, so the night had no backup at all.
-    # Taking the baseline now costs one full copy and gives tomorrow's incremental something it can
-    # chain onto. Narrow on purpose: any OTHER failure still fails, because answering a full disk
-    # by writing more is not a recovery.
+    # that has already been recycled. One job met it on five consecutive nights because the
+    # baseline predated summarize_wal being enabled - a job that answered "error" every night and
+    # left base/ without a single new directory, so the night had no backup at all. Taking the
+    # baseline now costs one full copy and gives tomorrow's incremental something it can chain
+    # onto. Narrow on purpose: any OTHER failure still fails, because answering a full disk by
+    # writing more is not a recovery.
     case "${level}:${bb_output}" in
         INCR:*"WAL summaries"*|INCR:*"system identifier"*)
             printf 'the server refused the incremental as unchainable; taking a FULL baseline instead\n'
@@ -364,9 +374,9 @@ is_tar=no
 run_db "ls '${target}'/base.tar* >/dev/null 2>&1" && is_tar=yes
 # Found where it is, not only on PATH: the Debian/PGDG packages put a /usr/bin wrapper in front of
 # pg_basebackup but none in front of pg_verifybackup, and a login shell (`bash -lc`) resets PATH -
-# so on the store's container (2026-11-10) it was never on PATH, and every backup since the
-# receipt was added had read "pg_verifybackup is not installed" while it sat in
-# /usr/lib/postgresql/18/bin. The server's own major first, then any.
+# so on the store's container it was never on PATH, and every backup since the receipt was added
+# had read "pg_verifybackup is not installed" while it sat in /usr/lib/postgresql/18/bin. The
+# server's own major first, then any.
 server_major=$(( server_version_num / 10000 ))
 vb_bin="$(run_db "command -v pg_verifybackup || ls -1 /usr/lib/postgresql/${server_major}/bin/pg_verifybackup /usr/pgsql-${server_major}/bin/pg_verifybackup 2>/dev/null | head -1 || true" | head -1 | tr -d '\r')"
 [ -n "$vb_bin" ] || vb_bin="$(run_db "ls -1 /usr/lib/postgresql/*/bin/pg_verifybackup /usr/pgsql-*/bin/pg_verifybackup 2>/dev/null | sort -V | tail -1" | tr -d '\r')"
@@ -407,22 +417,21 @@ else
         printf 'ERROR pg_verifybackup failed for %s: %s\n' "$target" "$vb_out" >&2
     fi
 fi
-# One backup_file line per file of the backup (0.40.0, 1.386; the operator, 2026-11-16: *the catalog records
-# every file*, *3NF*): base.tar.zst, pg_wal.tar, each tablespace's <oid>.tar.zst - or, in the plain
-# format, every file of the data directory - and backup_manifest, each with its own size and sha256,
-# each typed by the backup's level (FULL_BASE / INCR_BASE).
-# The directory was one row before, its manifest's sha256 standing for every file in it; a restore read
-# from the server then found base.tar.zst in no row and refused it. Listed, sized and hashed in ONE call
-# where the files are: a plain backup is thousands of files. pg_basebackup has no encryption of its own:
-# the backup is written unencrypted - the repository encrypts it (offload_encrypt).
+# One backup_file line per file of the backup (0.40.0: *the catalog records every file*, *3NF*):
+# base.tar.zst, pg_wal.tar, each tablespace's <oid>.tar.zst - or, in the plain format, every file of the
+# data directory - and backup_manifest, each with its own size and sha256, each typed by the backup's level
+# (FULL_BASE / INCR_BASE). The directory was one row before, its manifest's sha256 standing for every file
+# in it; a restore read from the server then found base.tar.zst in no row and refused it. Listed, sized and
+# hashed in ONE call where the files are: a plain backup is thousands of files. pg_basebackup has no
+# encryption of its own: the backup is written unencrypted - the repository encrypts it (offload_encrypt).
 members="$(run_db "cd '${target}' && find . -type f -printf '%P\n' | LC_ALL=C sort | while IFS= read -r f; do printf '%s\t%s\t%s\n' \"\$f\" \"\$(stat -c %s \"\$f\" 2>/dev/null)\" \"\$(sha256sum \"\$f\" 2>/dev/null | cut -d' ' -f1)\"; done")"
 [ -n "$members" ] || die "no file in '${target}' to record."
 host_dir="$(host_path_of "$target")"
-# Where the backup sits in the WAL (2.1.0, 1.570): its manifest's WAL-Ranges - start and end LSN, timeline - and,
-# for an incremental, its parent's, whose earliest start is the INCREMENTAL FROM LSN it was taken from. What the
-# catalog reads a chain by (lib.chain_coordinates) instead of by the order of the backups. Empty when unreadable:
-# the backup then has no place in a chain - a chain that needs it stops there and names it until
-# catalog-chain-coordinates fills it (2.5.0.1).
+# Where the backup sits in the WAL (2.1.0): its manifest's WAL-Ranges - start and end LSN, timeline - and, for an
+# incremental, its parent's, whose earliest start is the INCREMENTAL FROM LSN it was taken from. What the catalog
+# reads a chain by (lib.chain_coordinates) instead of by the order of the backups. Empty when unreadable: the
+# backup then has no place in a chain - a chain that needs it stops there and names it until
+# catalog-chain-coordinates fills it.
 wal_ranges_of() {
     run_db "tr -d ' \n\r\t' < '$1' 2>/dev/null | grep -o '\"WAL-Ranges\":\[[^]]*\]' | head -1" 2>/dev/null | tr -d '\t\r\n'
 }
@@ -484,7 +493,7 @@ fi
 run_db "chmod -R a+rX '${backup_dir}'"     || printf 'warning: could not relax permissions on %s
 ' "${backup_dir}" >&2
 
-# Its size in bytes, a number (2.2, 1.620: it was du -h's "1.2G", text no reader could compare); null unread.
+# Its size in bytes, a number (2.2: it was du -h's "1.2G", text no reader could compare); null unread.
 size="$(run_db "du -sb '${target}' 2>/dev/null | cut -f1" | tr -d '\r')"
 printf '{"result":{"status":"ok","level":%s,"target":%s,"size":%s,"retention_days":%s}}\n' \
     "$(json_text "$level")" "$(json_text "$target")" "$(json_int "${size:-}")" "$(json_int "$retention_days")"

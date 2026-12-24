@@ -1,11 +1,11 @@
 """Every entry under a folder, with its kind, bytes and time - and no hash (0.37.0, ``list-files``).
 
-The repository check (the operator, 2026-11-10: *a file in /mnt/nas/<server_id> that is not in the
-backup tables must fail the backup run and be reported to its group*) reads a server's whole
-repository folder on every offload pass. ``file-checksum``'s folder form would hash every byte there -
-terabytes, every pass. What the check needs is cheaper and is exactly this: which entries are there,
-of what kind, how many bytes. The hashes were taken when each file was proven; a file whose bytes
-changed since is the catalog's scrub's to find.
+The repository check (*a file in /mnt/nas/<server_id> that is not in the backup tables must fail the
+backup run and be reported to its group*) reads a server's whole repository folder on every offload
+pass. ``file-checksum``'s folder form would hash every byte there - terabytes, every pass. What the
+check needs is cheaper and is exactly this: which entries are there, of what kind, how many bytes. The
+hashes were taken when each file was proven; a file whose bytes changed since is the catalog's scrub's
+to find.
 
 **Links and other non-files are listed, not skipped.** A link in a repository folder is a finding in
 itself - it can make a folder look full of a backup that lives elsewhere - so ``find`` lists every
@@ -63,7 +63,7 @@ def list_files(request: dict[str, Any]) -> dict[str, Any]:
     if any(part == ".." for part in folder.replace("\\", "/").split("/")):
         raise ListFilesError(f"folder must not contain '..': {folder!r}.")
     max_files = _whole(request.get("max_files"), "max_files", DEFAULT_MAX_FILES, 1, MAX_MAX_FILES)
-    # Stated by the request (1.518 phase 4) - the caller's entry's; 600 was this code's.
+    # Stated by the request - the caller's entry's; 600 was this code's.
     if request.get("timeout_seconds") is None:
         raise ListFilesError("timeout_seconds is required: how long the listing may take on the host, a whole "
                              "number of seconds from 10 to 86400.")

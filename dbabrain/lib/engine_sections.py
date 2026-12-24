@@ -4,8 +4,8 @@ Every page that lists the estate - the SLA page, the server-metrics picker, the 
 used to put every target in one row, ordered by name or by status. With SQL Server instances,
 Oracle and PostgreSQL databases and bare hosts mixed together, a reader looking for "the Oracle
 servers" read the whole list, and a page could not say "PostgreSQL is fine, SQL Server is not" at
-all. The operator asked for one section per engine (2026-10-02); this is the one rule all the pages
-group by, so the same target cannot land under SQL Server on one page and Other on the next.
+all. So there is one section per engine; this is the one rule all the pages group by, so the same
+target cannot land under SQL Server on one page and Other on the next.
 
 The engine comes from the ``db_type`` a target was registered with. A target with no database -
 ``db_type: "host"``, or no ``db_type`` and nothing but OS metrics - is **Host only**.

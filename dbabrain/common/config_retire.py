@@ -1,9 +1,9 @@
-"""Retiring a server from the configuration, one record at a time, the leaf first (0.41.0, 1.391).
+"""Retiring a server from the configuration, one record at a time, the leaf first (0.41.0).
 
-The operator, 2026-11-17 (translated): *many instances in this list were for labs and will never be
-used again* - then *not only off the report: off every JSON it is in too - the secrets,
-db_instances.json, the users* - and *commands step by step, not one command that cascades and deletes
-everything; delete from the deepest child up, otherwise the parent refuses*.
+The rule: *many instances in this list were for labs and will never be used again* - then *not only
+off the report: off every JSON it is in too - the secrets, db_instances.json, the users* - and
+*commands step by step, not one command that cascades and deletes everything; delete from the deepest
+child up, otherwise the parent refuses*.
 
 So there is no retire-everything command. Each command here removes ONE record, by its own key, from
 one file of a ``data/`` folder, and **refuses while anything else in that folder still names it** -
@@ -79,7 +79,7 @@ def _data_dir(request: dict[str, Any]) -> Path:
 
 
 def _load(path: Path) -> Any:
-    # The report pages' inventory is sealed in place on a sealed worker (plan S7): opened here, written clear,
+    # The report pages' inventory is sealed in place on a sealed worker: opened here, written clear,
     # sealed again by the daemon's next pass.
     return json.loads(_sealed.read_opened(path).decode("utf-8-sig"))
 

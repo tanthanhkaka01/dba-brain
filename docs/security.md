@@ -223,13 +223,14 @@ the root password it effectively is: hold it where you hold root passwords.
 
 **Everything the passphrase opens moves together, or nothing does**: the secret stores, and every active sealed row of the
 runtime store - the repository's age keys, the backup certificates, the node's registration (`mcp_node_registration`) and
-its data identity (`mcp_node_data_identity`). `control rotate-passphrase` does it for a master and its worker - a plan
+its data identity (`mcp_node_data_identity`). `control rotate-passphrase` does it for a master and all its worker nodes - a plan
 first, then `--apply` ([11](./11_control_app.md)). Each row is sealed again as a new one and the old row is **kept,
 retired**; afterwards the old passphrase opens only the retired rows and copies taken before (version control, VM
 snapshots). Rotate the secrets themselves too if those copies are a concern.
 
-- **It is built for one worker node, and refused where `config.json` names more**: it would reach one of them, and the
-  others would go on with the old passphrase and open nothing the store holds.
+- **Every worker node is stopped while it runs**: they read one runtime store, so its passphrase is one. No schedule and no
+  console until the first node is started again. A run that stops half way is run again with the same two passphrases, and
+  goes on from there.
 - **On a single node there is no command for it.** Do not re-encrypt the secret store alone (`encrypt-secret` with a new
   passphrase): the keys and certificates in the runtime store stay sealed with the old one, and the next offload, restore
   or proof cannot open them. Keep that node's passphrase, or move the node under a master.
@@ -383,7 +384,7 @@ connects with; for production turn the switches on:
 | --- | --- | --- |
 | SQL Server (metrics, `run-sql`) | `Encrypt=optional`, then plaintext; any certificate trusted; pymssql as a last resort | `"sqlserver_tls_verify": true` on the instance in `db_instances.json`: `Encrypt=yes;TrustServerCertificate=no`, ODBC Driver 17/18 only, no fallback. Restore and backup steps connect as before. |
 | PostgreSQL store | `sslmode=prefer`, which goes on without TLS where the server offers none | `"sslmode": "verify-full"` (or `verify-ca`, `require`) in the `postgresql` block of `data/store_config.json`; the system trust store, or `SSL_CERT_FILE` |
-| WinRM | HTTP on 5985; with `ssl`, any certificate | `"ssl": true, "cert_validation": true` in the target's `cmd_access` |
+| WinRM | HTTP on 5985; with `ssl`, any certificate | `"ssl": true, "cert_validation": true` in the target's `cmd_access`; its backups and restores check it too |
 | Vault certificate fetch | TLS verified | `certificate_api_verify_tls: false` turns it off, and says so on every fetch |
 
 The session cookie of the console crosses the network in clear while the listener is plain HTTP:

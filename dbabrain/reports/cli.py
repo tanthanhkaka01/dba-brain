@@ -277,10 +277,10 @@ def _use_base_url_command(*, config: DbaBrainConfig, url: str = "", this_node: b
 
     The parameters are named one by one because :func:`call_report_function` binds by name out of
     ``vars(args)``: a handler asking for ``args`` is handed nothing and fails with
-    ``missing 1 required keyword-only argument``. Found running the release run sheet, and only
-    there, because the tests called the function underneath this and never came through the CLI —
-    the same gap then let ``--this-node`` reach its address by importing ``common``. Both are
-    covered at this level now, in ``tests/reports/test_pointing_a_node_at_its_own_report_url.py``.
+    ``missing 1 required keyword-only argument``. Found only by running it as a person does,
+    because the tests called the function underneath this and never came through the CLI — the
+    same gap then let ``--this-node`` reach its address by importing ``common``. Both are covered
+    at this level now, in ``tests/reports/test_pointing_a_node_at_its_own_report_url.py``.
     """
     from dbabrain.lib import webhost_endpoints
     from dbabrain.lib.paths import DEFAULT_DATA_DIR
@@ -339,9 +339,9 @@ def main(argv: list[str]) -> int:
         # needs the passphrase already in the environment.
         from dbabrain.lib.secret_text import set_key_env
         set_key_env(getattr(args, "key", None), getattr(args, "key_base64", None))
-        # 1.0.0 (K4): reports need a dbabrain key - by hand and by the bot as by the scheduler. 2.3: the node's
+        # 1.0.0: reports need a dbabrain key - by hand and by the bot as by the scheduler. 2.3: the node's
         # registration certificate, not the key (db.node_certificate) - the metric alerts too, which are reports
-        # (the operator, 2026-12-17: no exceptions; until 2.3 run-scheduled ran the two alert reports without one).
+        # (no exceptions; until 2.3 run-scheduled ran the two alert reports without one).
         from dbabrain.db import node_certificate
         from dbabrain.lib import dbabrain_key
         refused = dbabrain_key.said_at_the_door(node_certificate.gate_here("reports"), app="reports")
@@ -350,7 +350,7 @@ def main(argv: list[str]) -> int:
 
         config_path = str(resolve_config_path("reports", args.config))
         config = load_config(config_path)
-        # Every page this run writes leads with a lockdown while one is on (1.509).
+        # Every page this run writes leads with a lockdown while one is on.
         from dbabrain.db.lockdown_store import watch_for_pages
 
         watch_for_pages(config)

@@ -1,6 +1,6 @@
 """Applying a SQL Server **Cumulative Update** to an instance, and proving it landed.
 
-This is the Windows/SQL-Server-specific half of what ORD 129 needed on 2026-08-03; everything
+This is the Windows/SQL-Server-specific half of what the CU26 night of 2026-08-03 needed; everything
 about it that is *not* SQL Server — reaching the host, reading its state, restarting it, waiting
 for services, the gate/evidence model — is in :mod:`dbabrain.common.host_ops` and
 :mod:`dbabrain.common.evidence`, so a task that only needs a restart does not drag a patcher in.
@@ -213,7 +213,7 @@ _REGISTRY_KEY = re.compile(r"MSSQL\d+\.[A-Za-z0-9_$#]+")
 
 def local_installer(stated: Any) -> str:
     """``installer`` as a file on the host's own drive, or "" when none is stated. A share is refused: opening one signs
-    the host's login in to the machine it names (the review of 2026-12-22, R-08)."""
+    the host's login in to the machine it names."""
     path = str(stated or "").strip()
     if path and (not _LOCAL_INSTALLER.fullmatch(path) or ".." in path.split("\\")):
         raise SqlServerPatchError(f"installer {path[:120]!r} is not the update's .exe on a drive of the host (D:\\cu\\setup.exe) - "
@@ -749,6 +749,9 @@ def verify_build(
     """
     target, policy, overrides = host_ops._prepare(request)  # noqa: SLF001
     expected_build = str(request.get("expected_build") or "").strip()
+    # Held to an instance's own key before anything is asked, as the precheck holds it: another key's PatchLevel would
+    # be the verdict on this instance.
+    stated_key = stated_registry_key(request.get("registry_key"))
     report = GateReport("sqlserver-verify-build", target=target.describe(), echo=echo)
     report.note("target", target.to_dict())
 
@@ -784,7 +787,7 @@ def verify_build(
     instance_name = str(request.get("instance_name") or info.get("instance_name") or
                         resolved.get("instance_name") or "")
     build = expected_build or str(info.get("product_version") or "")
-    registry_key = str(request.get("registry_key") or "") or sqlserver_registry_key(build, instance_name)
+    registry_key = stated_key or sqlserver_registry_key(build, instance_name)
     services = host_ops._services_of(request) or sqlserver_service_names(instance_name)  # noqa: SLF001
 
     if target.is_windows:

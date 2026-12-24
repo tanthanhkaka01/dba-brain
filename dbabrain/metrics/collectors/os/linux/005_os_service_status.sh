@@ -2,9 +2,9 @@
 # OS_SERVICE_STATUS (Linux): each service named in OS_SERVICE_NAMES (installed and not active
 # CRITICAL), and since 2.1.0 a failed_units row: every systemd unit in the failed state, WARNING
 # from one - a backup timer that failed, a crashed exporter, a postgresql@ unit nobody named in the
-# list (audit 20261211, Linux 3 #1; node_exporter mixin and awesome-prometheus-alerts: any failed
-# unit). OS_FAILED_UNITS_IGNORE (comma separated, * patterns) leaves units out on purpose. Read with
-# systemctl as the login is: no root needed.
+# list (node_exporter mixin and awesome-prometheus-alerts: any failed unit). OS_FAILED_UNITS_IGNORE
+# (comma separated, * patterns) leaves units out on purpose. Read with systemctl as the login is: no
+# root needed.
 json_escape() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
 services=${OS_SERVICE_NAMES:-sshd,cron,chronyd}
 

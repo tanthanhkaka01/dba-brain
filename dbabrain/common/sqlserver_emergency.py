@@ -16,10 +16,11 @@ this file, this session's login and transaction, this job's current run state â€
 that says "kill 723?" when 723 is already gone teaches the operator that the prompt is noise. The
 pre-checks run first, the confirmation second, the change third.
 
-**Other engines (ORD 516, E4, 2026-12-08).** ``kill-spid`` reaches PostgreSQL, Oracle and MySQL too
-(``session_id``: the pid, the SID, the connection id), with the same look-first banner and gate, and refuses
-the engine's own sessions. ``shrink-log`` stays SQL Server's and ``start-job`` SQL Server's and Oracle's (E5, in ``job_control``); each
-says so naming the engine - before, their T-SQL went to any engine, which answered with its own syntax error.
+**Other engines.** ``kill-spid`` reaches PostgreSQL, Oracle and MySQL too (``session_id``: the pid,
+the SID, the connection id), with the same look-first banner and gate, and refuses the engine's own
+sessions. ``shrink-log`` stays SQL Server's and ``start-job`` SQL Server's and Oracle's (in
+``job_control``); each says so naming the engine - before, their T-SQL went to any engine, which
+answered with its own syntax error.
 
 **Why the operations take a JSON object.** Same contract as ``run-sql`` and ``host-restart``: one
 shape that a config file, a Telegram action and a shell caller all pass through untranslated.
@@ -270,7 +271,7 @@ def shrink_log(
 # --------------------------------------------------------------------------- #
 #: Each engine's look at one session, in one column order: login, host, program, status, open transaction (0/1),
 #: idle seconds, database, sessions it blocks, transaction age (-1 none), its kind, and Oracle's serial#. Proven on
-#: PostgreSQL 16, Oracle 23ai Free and MySQL 8.4 labs (2026-12-08). The session asking is never one it finds.
+#: PostgreSQL 16, Oracle 23ai Free and MySQL 8.4 labs. The session asking is never one it finds.
 _LOOK = {
     "postgresql": """
 SELECT a.usename, coalesce(host(a.client_addr), ''), coalesce(a.application_name, ''), coalesce(a.state, ''),
@@ -345,7 +346,7 @@ def kill_spid(
 
     SQL Server ``KILL``; PostgreSQL ``pg_terminate_backend``; Oracle ``ALTER SYSTEM KILL SESSION 'sid,serial#'
     IMMEDIATE`` with the serial# the look read - a SID is reused, the pair is not, so what is killed is what the
-    banner showed; MySQL ``KILL CONNECTION`` (ORD 516, E4).
+    banner showed; MySQL ``KILL CONNECTION``.
     """
     session = _session_id(request)
     engine = _engine(request)

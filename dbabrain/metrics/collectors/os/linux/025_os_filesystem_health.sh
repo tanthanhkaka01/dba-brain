@@ -13,10 +13,10 @@
 #   kept in the superblock): any is WARNING on a mount still rw, with the first and last error's
 #   time - the disk to replace or the fsck to plan before it turns read-only.
 # - no block filesystem at all (a container) is one OK row.
-# - a mount /etc/fstab asks for that is not mounted (2.1.0, audit 20261211 Linux 3 #9): WARNING,
-#   CRITICAL when OS_REQUIRED_MOUNTS (space or comma separated) names it - a data, log or backup
-#   mount gone means the database writes to the directory beneath it, on /. Entries marked noauto,
-#   swap and the kernel's own (proc, sysfs ...) are not expected to be mounted. Read only: fstab is
+# - a mount /etc/fstab asks for that is not mounted (2.1.0): WARNING, CRITICAL when
+#   OS_REQUIRED_MOUNTS (space or comma separated) names it - a data, log or backup mount gone means
+#   the database writes to the directory beneath it, on /. Entries marked noauto, swap and the
+#   kernel's own (proc, sysfs ...) are not expected to be mounted. Read only: fstab is
 #   world-readable.
 # OS_PROC_ROOT, OS_SYS_ROOT and OS_ETC_ROOT replace /proc, /sys and /etc in the tests; nothing sets
 # them on a host.

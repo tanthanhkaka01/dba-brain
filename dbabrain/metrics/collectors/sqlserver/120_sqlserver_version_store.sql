@@ -1,12 +1,12 @@
 -- STORAGE_VERSION_STORE (SQL Server, every version): the tempdb version store, the snapshot
 -- transaction that holds it, and the persistent version store of each ADR database (2019+).
 --
--- The 2026-12-11 SQL Server audit, gap 7: STORAGE_TEMP_SPACE prints version_store_mb and grades only
--- tempdb's fullness. The version store cannot be cleaned past the oldest active snapshot transaction,
--- so one forgotten session under SNAPSHOT / READ_COMMITTED_SNAPSHOT grows it until tempdb is full -
--- and by then the fullness alarm names tempdb, not the session. With Accelerated Database Recovery
--- (2019+) the versions live inside the user database instead (the persistent version store), where
--- tempdb's numbers never show them; Microsoft's guidance is to watch its size when ADR is on.
+-- STORAGE_TEMP_SPACE prints version_store_mb and grades only tempdb's fullness. The version store
+-- cannot be cleaned past the oldest active snapshot transaction, so one forgotten session under
+-- SNAPSHOT / READ_COMMITTED_SNAPSHOT grows it until tempdb is full - and by then the fullness alarm
+-- names tempdb, not the session. With Accelerated Database Recovery (2019+) the versions live inside
+-- the user database instead (the persistent version store), where tempdb's numbers never show them;
+-- Microsoft's guidance is to watch its size when ADR is on.
 --
 -- Rows:
 -- * version_store - tempdb's version store in MB and as a share of tempdb's data files. Recorded, not

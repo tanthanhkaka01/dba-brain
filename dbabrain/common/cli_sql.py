@@ -1,8 +1,7 @@
 """The ``common.cli`` commands that run SQL on one target: ``run-sql``, ``trace-session`` and ``db-status``.
 
-Split out of ``common/cli.py`` on 2026-10-03 (Q11,
-``audits/20261002_audit_typed_requests_and_errors.md`` section 5). ``cli`` re-exports every
-name, so no import changes.
+Split out of ``common/cli.py`` on 2026-10-03; ``cli`` re-exports every name, so no
+import changes.
 """
 
 from __future__ import annotations
@@ -61,10 +60,10 @@ def _run_sql_command(argv: list[str]) -> int:
     from dbabrain.lib import response
 
     try:
-        result = sql_run.run_sql(request)
+        result = sql_run.run_sql(request, login_names=True)
     except sql_run.SqlRunError as exc:
         return response.emit(response.fail("run-sql", str(exc)))
-    except Exception as exc:  # noqa: BLE001 - an answer, never a traceback (rules R15, §1.60)
+    except Exception as exc:  # noqa: BLE001 - an answer, never a traceback (rules R15)
         return response.emit(response.fail("run-sql", f"{type(exc).__name__}: {exc}"))
 
     from dbabrain.lib import result_format

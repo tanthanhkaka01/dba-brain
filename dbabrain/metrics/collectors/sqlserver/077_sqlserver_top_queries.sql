@@ -1,9 +1,9 @@
 -- PERFORMANCE_TOP_QUERIES: which statements the plan cache attributes the work to.
 --
--- PERFORMANCE_QUERY_STATS_TOTALS says how much work the cached plans did in total -- on one instance
--- on 2026-09-11, 2.8M executions, 241M logical reads and 988 s of CPU in 15 minutes. It cannot say
--- which statements did it, which is the question that total is always followed by. This metric is
--- that answer: workload *attribution* next to the workload *shape*.
+-- PERFORMANCE_QUERY_STATS_TOTALS says how much work the cached plans did in total -- on one
+-- instance, 2.8M executions, 241M logical reads and 988 s of CPU in 15 minutes. It cannot say which
+-- statements did it, which is the question that total is always followed by. This metric is that
+-- answer: workload *attribution* next to the workload *shape*.
 --
 -- The same contract as every cumulative collector: raw totals since each plan was cached, one row
 -- per query, no grading. The report subtracts two collections per query_hash to get the interval.
@@ -28,11 +28,11 @@
 -- extremes since the plan was cached. No DMV keeps a distribution, so P95 and P99 are not derivable
 -- from this and the report does not label anything as one.
 --
--- **The statement text is a 200-character snippet**, decided with the operator on 2026-09-11: it
--- is shown on a served page and an ad hoc statement carries its literal values. Every '=' in it is
--- spaced out so the message parser (interval_rates.message_fields, which keeps the LAST value of a
--- key) cannot read `WHERE cpu_ms=5` inside the text as this row's cpu_ms; and it is the last field,
--- read by the report as everything after "text=".
+-- **The statement text is a 200-character snippet**: it is shown on a served page and an ad hoc
+-- statement carries its literal values. Every '=' in it is spaced out so the message parser
+-- (interval_rates.message_fields, which keeps the LAST value of a key) cannot read `WHERE cpu_ms=5`
+-- inside the text as this row's cpu_ms; and it is the last field, read by the report as everything
+-- after "text=".
 --
 -- **Cost.** One scan of the plan cache, the same as 073, and it runs at the same 1800-second
 -- cadence and 60-second timeout for the reason given there. The text and the database are looked
@@ -132,11 +132,11 @@ SELECT
 FROM #top AS t
 OUTER APPLY sys.dm_exec_sql_text(t.sql_handle) AS st
 -- The statement as one line with single spaces, BEFORE the 200 characters are taken: measured on
--- the lab instance on 2026-09-11, indentation alone used up half of a snippet ("SELECT         CAST").
--- T-SQL has no regex, so runs of spaces are collapsed with a marker character: ' ' -> ' '+BEL, then
--- every BEL+' ' is removed, then the stray BELs. BEL (CHAR(7)) cannot occur in a statement's text.
--- '=' is spaced out first, so the collapse also tidies it and every '=' ends up after a space --
--- which is all the message parser's guard needs (see the header).
+-- a lab instance, indentation alone used up half of a snippet ("SELECT         CAST"). T-SQL has no
+-- regex, so runs of spaces are collapsed with a marker character: ' ' -> ' '+BEL, then every BEL+' '
+-- is removed, then the stray BELs. BEL (CHAR(7)) cannot occur in a statement's text. '=' is spaced out
+-- first, so the collapse also tidies it and every '=' ends up after a space -- which is all the
+-- message parser's guard needs (see the header).
 OUTER APPLY (
     SELECT LTRIM(REPLACE(REPLACE(REPLACE(
                REPLACE(REPLACE(REPLACE(REPLACE(

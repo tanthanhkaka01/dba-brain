@@ -2,8 +2,7 @@
 -- FULL taken without page checksums, and a certificate protecting encrypted data or backups whose
 -- private key was never backed up.
 --
--- The 2026-12-11 SQL Server audit, gap 9: the backup metrics read when the last backup was taken, and
--- nothing read whether it is usable.
+-- The backup metrics read when the last backup was taken, and nothing read whether it is usable.
 -- * damaged :: <database> - msdb.dbo.backupset.is_damaged = 1 on any backup in @lookback_days: CRITICAL.
 --   SQL Server sets it when it detected damage while writing the backup (BACKUP ... CONTINUE_AFTER_ERROR).
 -- * no_checksum :: <database> - the database's newest FULL in @lookback_days has has_backup_checksums = 0:

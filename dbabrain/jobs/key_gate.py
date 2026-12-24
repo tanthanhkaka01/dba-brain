@@ -1,21 +1,21 @@
-"""The scheduler's half of the gate (1.0.0, plan K4; 2.3: the node's registration certificate).
+"""The scheduler's half of the gate (1.0.0; 2.3: the node's registration certificate).
 
 The rules are :mod:`dbabrain.lib.node_registration`'s (``may_run``) for every premium feature and
 :mod:`dbabrain.lib.dbabrain_key`'s for the link alone; this is where the daemon asks them, once per scan, before it
 starts a due command:
 
 * a command whose module needs a premium feature (:data:`lib.dbabrain_key.COMMAND_FEATURES` - reports,
-  backup / restore, SRE) is **not started** while the node's registration certificate does not allow it (2.3, the
-  operator 2026-12-17: *a node not registered does not run them at all* - whatever dbabrain key it holds); the
-  scheduled ``mcp connect`` is the link, and the dbabrain key still decides it - a node is linked before it can
-  register. A refusal is logged as a skip like a closed window, and **said on Telegram once** per process for each
-  reason, never every tick (the house rule: a state, not a failure). The gate says only what it refuses: the
-  certificate's end coming and having come are the watch's (``key_watch``), said once a day for the node;
-* the metric alerts are reports, and need the certificate as every report does (the operator, 2026-12-17: *no
-  exceptions* - until 2.3 ``reports run-scheduled`` started with no key and ran the two alert reports alone);
+  backup / restore, SRE) is **not started** while the node's registration certificate does not allow it (2.3: *a
+  node not registered does not run them at all* - whatever dbabrain key it holds); the scheduled ``mcp connect``
+  is the link, and the dbabrain key still decides it - a node is linked before it can register. A refusal is
+  logged as a skip like a closed window, and **said on Telegram once** per process for each reason, never every
+  tick (the house rule: a state, not a failure). The gate says only what it refuses: the certificate's end coming
+  and having come are the watch's (``key_watch``), said once a day for the node;
+* the metric alerts are reports, and need the certificate as every report does (*no exceptions* - until 2.3
+  ``reports run-scheduled`` started with no key and ran the two alert reports alone);
 * metrics, SLA, SQL tasks, the console and everything else are not asked about at all;
 * a run a person **requested** is held as a scheduled one: without a valid certificate a restore does not start
-  either (the operator, 2026-12-17 - until 2.2 an asked-for restore went on, said CRITICAL);
+  either (until 2.2 an asked-for restore went on, said CRITICAL);
 * a gate that **cannot be built** (the daemon's ``KeyGate.unreadable``) refuses every command that needs a feature,
   saying why - never "nothing is gated" because the gate could not be read.
 """

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import socket
+from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -30,12 +31,12 @@ from dbabrain.db.store import DbaBrainStore, utc_now_text
 # emit_backup_restore_event writes: these rows carry schedule state and must not be mixed in.
 BACKUP_JOB_PREFIX = "backup_restore.backup_job"
 RESTORE_JOB_PREFIX = "backup_restore.restore_job"
-#: A backup entry's repository copy (0.34.0, 1.240) - its own run, never counted as a backup job.
+#: A backup entry's repository copy (0.34.0) - its own run, never counted as a backup job.
 OFFLOAD_JOB_PREFIX = "backup_restore.offload_job"
 
 # DEFAULT_REPEAT_SECONDS (300, the sql_tasks default: work with no repeat_interval is reconsidered every
-# 5 minutes) is lib.restore.stated's since 0.39.0 (1.366): it is what a backup job or a restore entry
-# that states no repeat_interval ran on, and upgrade-config writes it into such a record from there.
+# 5 minutes) is lib.restore.stated's since 0.39.0: it is what a backup job or a restore entry that
+# states no repeat_interval ran on, and upgrade-config writes it into such a record from there.
 
 
 def backup_job_code(backup_id: str, job: str) -> str:
@@ -69,16 +70,33 @@ def is_due(
     # handling recovers it after the timeout rather than starting a second copy against the same
     # database. `retry_default` is the repeat interval: a failed drill is not retried faster than
     # its normal schedule unless the entry asks for it.
-    return due_from_row(
+    row = latest_runs.get(job_code)
+    if due_from_row(
         time_window=time_window,
-        row=latest_runs.get(job_code),
+        row=row,
         now=now,
         retry_default=time_window.repeat_interval,
         default_repeat=DEFAULT_REPEAT_SECONDS,
-        # A run of this unit open on another node is that node's (2.7.0.20): no timeout of this
-        # entry makes it due here while a backup or a restore may still be writing over there.
+        # A run of this unit open on another node is that node's: no timeout of this entry
+        # makes it due here while a backup or a restore may still be writing over there.
         this_node=node_identity.current(),
-    ).due
+    ).due:
+        return True
+    # A run that took a part of its databases does not move the schedule of the others.
+    began = as_utc_datetime(_row_metadata(row).get("counted_from")) if row is not None else None
+    return began is not None and due_after(time_window, began, now=now)
+
+
+def due_after(time_window: TimeWindow, began: datetime, *, now: datetime) -> bool:
+    """Whether what a run that began at ``began`` did is due again - the shared rule, for a run that worked."""
+    return due_from_row(time_window=time_window, row={"started_at": began, "status": "done"}, now=now,
+                        default_repeat=DEFAULT_REPEAT_SECONDS).due
+
+
+def counted_from(row: Any) -> str | None:
+    """The moment the unit's next run is counted from, as its last row says: the one it states, or its own start."""
+    began = as_utc_datetime(_row_metadata(row).get("counted_from")) or run_time(row) if row is not None else None
+    return None if began is None else began.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def taken_since(store: DbaBrainStore, job_code: str, since: str) -> bool:
@@ -89,8 +107,8 @@ def taken_since(store: DbaBrainStore, job_code: str, since: str) -> bool:
     and takes whatever is due and not running - the jobs the first has not reached yet. The RUNNING
     claim stops the two from overlapping. It does not stop the first from running the same job
     again once the second has finished it. Driving the real ``run_backup`` showed exactly that:
-    ``['LONG_A', 'SHORT_B (by the other run)', 'SHORT_B']`` (the schedule test, 2026-09-25). So a
-    scheduled run asks again, just before it claims each job, whether someone already has.
+    ``['LONG_A', 'SHORT_B (by the other run)', 'SHORT_B']``. So a scheduled run asks again, just
+    before it claims each job, whether someone already has.
     """
     return store.job_run_started_since(job_code, since)
 
@@ -118,15 +136,15 @@ def run_time(row: Any) -> datetime | None:
     return run_anchor(row)
 
 
-# `_parse_utc` is `dbabrain.lib.coerce.as_utc_datetime` since 2026-08-16 — the same nine lines
-# also lived in `common/restore_drill.py` (`db/restore_drill.py` since 0.25.0), one deciding whether a backup is due and the other
-# whether a drill counts, which is not a rule that should have had two copies.
+# `_parse_utc` is `dbabrain.lib.coerce.as_utc_datetime` — the same nine lines also lived in `common/restore_drill.py`
+# (`db/restore_drill.py` since 0.25.0), one deciding whether a backup is due and the other whether a drill counts, which
+# is not a rule that should have had two copies.
 
 
 def start_run(*, store: DbaBrainStore, job_code: str, message: str, metadata: dict[str, Any],
               every_node: bool = False) -> tuple[int, str]:
     """Record the RUNNING row that both the operator and the next due check read - claimed on this
-    host, or on every node when ``every_node`` (an offload, 1.383)."""
+    host, or on every node when ``every_node`` (an offload)."""
     started_at = utc_now_text()
     log_id = store.insert_job_run(
         JobRun(
@@ -150,13 +168,14 @@ def start_run(*, store: DbaBrainStore, job_code: str, message: str, metadata: di
 def reap_stale_runs(
     *,
     store: DbaBrainStore,
+    kinds: tuple[str, ...],
     timeouts: dict[str, int | None],
     notify: dict[str, Any] | None = None,
     app_config: Any = None,
     logger: Any = None,
     now: datetime | None = None,
 ) -> list[dict[str, Any]]:
-    """Close runs stuck at RUNNING past their ``time_window.timeout``, and report each one.
+    """Close runs stuck at RUNNING past their ``time_window.timeout``, or whose process is gone, and report each.
 
     Until now ``timeout`` only answered "may the next run start?" (:func:`is_due` feeds it to
     ``job_due`` as the stale grace). Nothing ever *closed* the abandoned row or told anyone:
@@ -169,21 +188,26 @@ def reap_stale_runs(
     processes — stopping a restore mid-``RESTORE DATABASE`` would leave the database
     RESTORING and is not something a bookkeeping pass should decide.
 
-    ``timeouts`` maps ``job_code`` -> configured timeout in seconds. A job_code absent from
-    it is left alone (its config is gone, so no timeout applies), and a timeout of 0 means
-    "never time out" — the same convention ``time_window`` uses everywhere else.
+    ``timeouts`` maps ``job_code`` -> configured timeout in seconds, of **every** entry of ``kinds``
+    this node's configuration holds. A timeout of 0 means "never time out" — the same convention
+    ``time_window`` uses everywhere else — and a job_code absent from it has no entry any more: no
+    timeout applies to either, so such a run is closed on proof only, that its process ended. An
+    entry can go while its run is in flight (a drill's own configuration, deleted with the drill),
+    and its row then said RUNNING for ever.
+    ``kinds``: the job-code prefixes this pass speaks for. A pass that loads backups knows nothing of
+    the restores, and a restore's row closed as "no entry" would be closed without its alert.
     ``notify`` maps ``job_code`` -> that job's Telegram routing block, so a timeout alert
-    follows the same per-job routing as the job's own events.
+    follows the same per-job routing as the job's own events. A run with no entry has none: it is
+    written to the log, and nobody is alerted.
     """
     now = now or datetime.now(timezone.utc)
     reaped: list[dict[str, Any]] = []
 
-    for prefix in (BACKUP_JOB_PREFIX, RESTORE_JOB_PREFIX, OFFLOAD_JOB_PREFIX):
+    for prefix in kinds:
         for row in store.fetch_running_job_runs(prefix):
             job_code = str(row["job_code"])
-            timeout = timeouts.get(job_code)
-            if not timeout:  # unknown job_code, or timeout=0 = never time out
-                continue
+            # 0 - never time out, or no entry - leaves reap_verdict the proof alone: a pid that is gone.
+            timeout = int(timeouts.get(job_code) or 0)
             started = run_time(row)
             if started is None:
                 continue
@@ -192,11 +216,11 @@ def reap_stale_runs(
             # **Is anybody still running it?** Until now the timeout was the whole answer, and a
             # backup or restore that legitimately outran it had its row closed here — which, now
             # that the RUNNING row is a claim (ux_job_runs_claim), is exactly what would let the
-            # next scan start a second one on top of it. That is the shape of 2026-09-14, when a
-            # second restore began 47 minutes into the first. A live pid on this host holds its
-            # claim whatever the clock says; another host's row waits for a long grace, because
-            # this host cannot see that host's processes.
-            # The row's own host column too, as the daemon's start-up reads it (0.27.0 item 1.96).
+            # next scan start a second one on top of it. That has happened: a second restore began
+            # 47 minutes into the first. A live pid on this host holds its claim whatever the
+            # clock says; another host's row waits for a long grace, because this host cannot see
+            # that host's processes. The row's own host column too, as the daemon's start-up reads
+            # it (0.27.0).
             row_host = run_claim.row_host(row)
             owner_pid, owner_host = run_claim.claim_owner(metadata, host_fallback=row_host)
             this_host = socket.gethostname()
@@ -204,8 +228,8 @@ def reap_stale_runs(
                 metadata=metadata,
                 this_host=this_host,
                 elapsed_seconds=elapsed,
-                timeout_seconds=int(timeout),
-                pid_alive=(process_liveness.is_pid_alive(owner_pid)
+                timeout_seconds=timeout,
+                pid_alive=(still_the_process(owner_pid, run_claim.claim_started(metadata))
                            if owner_pid is not None and owner_host == this_host else None),
                 this_node=node_identity.current(),
                 host_fallback=row_host,
@@ -215,14 +239,17 @@ def reap_stale_runs(
 
             message = (
                 f"{_run_label(job_code)} timed out: {verdict.reason}, after {elapsed}s "
-                f"(timeout={int(timeout)}s). The run died without reporting — process killed, "
+                f"(timeout={timeout}s). The run died without reporting — process killed, "
                 f"container restarted, or host rebooted."
+                if timeout else
+                f"{_run_label(job_code)} ended without reporting: {verdict.reason}, {elapsed}s after it "
+                f"started. Its process was killed, its container restarted, or its host rebooted."
             )
             # Only while the row still says RUNNING. It was read at the top of this pass; a run that
             # finished since then wrote its own verdict and exited, and its pid being gone is then
             # the end of a run, not the death of one. Unguarded, the TIMEOUT landed on top of the
             # run's DONE in the same second, with a timeout alert for a restore that had verified
-            # (2026-10-18, 2026-10-19 - 0.31.0 sheet 1.184).
+            # (0.31.0).
             closed = store.update_job_run(
                 log_id=int(row["log_id"]),
                 level="error",
@@ -231,22 +258,50 @@ def reap_stale_runs(
                 finished_at=utc_now_text(),
                 duration_ms=elapsed * 1000,
                 error_text=message,
-                metadata={**metadata, "timeout_seconds": int(timeout), "elapsed_seconds": elapsed,
+                metadata={**metadata, "timeout_seconds": timeout, "elapsed_seconds": elapsed,
                           "reaped_by": socket.gethostname()},
                 only_if_running=True,
             )
             if not closed:
                 continue
-            if app_config is not None:
+            if job_code not in timeouts:
+                _say(logger, f"job run {int(row['log_id'])} closed: {message} No entry this node can read names it, "
+                             "so nobody is alerted.")
+            elif app_config is not None:
                 _emit_timeout_event(
                     app_config=app_config, job_code=job_code, message=message,
-                    metadata=metadata, elapsed=elapsed, timeout=int(timeout),
+                    metadata=metadata, elapsed=elapsed, timeout=timeout,
                     started_at=str(row["started_at"] or row["created_at"] or ""), logger=logger,
                     notify=(notify or {}).get(job_code),
                 )
             reaped.append({"job_code": job_code, "elapsed_seconds": elapsed,
-                           "timeout_seconds": int(timeout), **_run_ids(job_code, metadata)})
+                           "timeout_seconds": timeout, **_run_ids(job_code, metadata)})
     return reaped
+
+
+def timeouts_of(entries: Iterable[Any]) -> dict[str, dict[str, Any]]:
+    """:func:`reap_stale_runs`' ``timeouts`` and ``notify``, of the backup jobs or the restore entries a
+    configuration holds: each carries its own job code, window and routing."""
+    entries = list(entries)
+    return {"timeouts": {entry.job_code: entry.time_window.timeout for entry in entries},
+            "notify": {entry.job_code: entry.notify for entry in entries}}
+
+
+def offload_timeouts(entries: Iterable[Any]) -> dict[str, dict[str, Any]]:
+    """The same of the entries' repository copies: the timeout is the entry's, the routing its first job's."""
+    entries = list(entries)
+    return {"timeouts": {offload_job_code(entry.backup_id): entry.timeout_seconds for entry in entries},
+            "notify": {offload_job_code(entry.backup_id): entry.first.notify for entry in entries}}
+
+
+def still_the_process(pid: int, started: str) -> bool:
+    """Whether ``pid``, on this host, is still the process that claimed the run: alive, and - when the claim
+    recorded its start marker - started when that one was. A number handed on to another process kept a dead
+    run's row open for as long as that process lived."""
+    if not process_liveness.is_pid_alive(pid):
+        return False
+    now = process_liveness.process_start_marker(pid)
+    return not (started and now and now != started)
 
 
 #: How far around an open run's start its node's claims are looked for. The container that ran it
@@ -259,8 +314,8 @@ def claim_lookup_window(rows: list[dict[str, Any]]) -> tuple[str, str] | None:
     """(since, until) in the store's text form: the open runs' starts, a margin either side - or None.
 
     The window the sweep reads ``job_runs`` / ``job_runs_history`` in, so its cost is the claims of
-    those days and not the whole history (ORD 559). None when no row states a start it can read: then
-    nothing is looked up and the run is left, which is what an unproven run gets anyway.
+    those days and not the whole history. None when no row states a start it can read: then nothing
+    is looked up and the run is left, which is what an unproven run gets anyway.
     """
     starts = [moment for moment in (as_utc_datetime(r.get("started_at")) for r in rows) if moment is not None]
     if not starts:
@@ -278,22 +333,19 @@ def close_ended_restore_runs(
     this_host: str | None = None,
     this_node: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Close every open catalog run (restore, copy, offload) whose process is proven gone (2.1.0, 1.506).
+    """Close every open catalog run (restore, copy, offload) whose process is proven gone (2.1.0).
 
     ``reap_stale_runs`` closes the ``job_runs`` row of a run that died; nothing closed the CATALOG's
-    row, which stayed ``copying`` for ever: 14 offloads of containers a deploy replaced (2026-11-14 to
-    2026-12-03) still showed in flight on the backup page, and the deploy's wait-until-quiet never saw
-    the worker quiet. The rule is :func:`run_claim.ended_verdict` - proof the process ended, never age:
-    a live run, however old, is left. One log line per closed row, no alert: an old run closing is
-    bookkeeping, and the failure it records was the run's own.
+    row, which stayed ``copying`` for ever: 14 offloads of containers a deploy replaced still showed in
+    flight on the backup page, and the deploy's wait-until-quiet never saw the worker quiet. The rule
+    is :func:`run_claim.ended_verdict` - proof the process ended, never age: a live run, however old,
+    is left. One log line per closed row, no alert: an old run closing is bookkeeping, and the failure
+    it records was the run's own.
 
-    Called by each restore scan and offload pass - the daemon starts them minutes after it starts, so a
-    restart's leftovers close in the first pass after it - and by every ``restore-by-id`` started by hand
-    (2.7.0.4). Only the host a run ran on can read its pid, and a host with no daemon (the master PC, where
-    drills are run by hand) runs no scan: two restores it started on 2026-12-14 (19941, 19954) ended with
-    their processes and stayed open for a week, the worker rightly leaving another node's run. The next
-    restore that host runs by hand closes them. Never raises: one row that cannot be read or closed stops
-    nothing.
+    Called beside ``reap_stale_runs``, which closes the run's other row on the same proof: by each restore
+    scan and offload pass - the daemon starts them minutes after it starts, so a restart's leftovers close in
+    the first pass after it - and by :func:`close_this_hosts_ended_runs` for a restore started by hand. Never
+    raises: one row that cannot be read or closed stops nothing.
     """
     this_host = this_host or socket.gethostname()
     this_node = node_identity.current() if this_node is None else this_node
@@ -326,11 +378,10 @@ def close_ended_restore_runs(
             host_was_this_nodes=host in this_nodes_hosts)
         if not verdict.reap:
             continue
-        # Said as what it is (2.7.0.4): abandoned - its process ended and never wrote the run's end - and why the
-        # sweep may say so, from the claim the run recorded.
-        error_text = (f"Abandoned: its process ended without writing the run's end - {verdict.reason}. Closed by "
-                      "the sweep of ended runs (1.506, 2.7.0.4) from the run's claim; whatever it had copied stays "
-                      "as its files record.")
+        # Said as what it is: abandoned - its process ended and never wrote the run's end - and why the sweep may
+        # say so, from the claim the run recorded.
+        error_text = (f"Abandoned: its process ended without writing the run's end - {verdict.reason}. Closed from "
+                      "the run's claim; whatever it had copied stays as its files record.")
         try:
             done = catalog.close_ended_restore_run(int(row["restore_run_id"]), error_text=error_text)
         except Exception as exc:  # noqa: BLE001 - one row that cannot be closed stops nothing
@@ -348,6 +399,35 @@ def close_ended_restore_runs(
                      f"{row.get('started_at')}) closed: {verdict.reason}; {done.get('files', 0)} file(s) interrupted"
                      + (f"; files left copying - {done['files_error']}" if done.get("files_error") else ""))
     return closed
+
+
+def close_this_hosts_ended_runs(*, app_config: Any, config_path: Any, store: Any, logger: Any = None) -> None:
+    """Both rows of every backup, restore and offload of this host whose process ended without writing its end - what
+    the passes do, for a host that runs none.
+
+    Only the host a run ran on can prove its pid gone, and a host with no daemon (a DBA's PC, where drills are run
+    by hand) runs no pass: a restore that died there stayed open, and its RUNNING row refused the next restore of
+    the entry. So each restore a person starts, and ``restore-stop``, does this first. Bookkeeping: never raises. A
+    kind whose entries cannot be read here is left - closed without knowing its entry, its alert would be lost."""
+    from dbabrain.backup_restore.backup import load_backup_jobs
+    from dbabrain.backup_restore.offload import entries_from_jobs
+    from dbabrain.backup_restore.restore_script import load_script_restores
+    from dbabrain.db.backup_catalog import BackupCatalogStore
+
+    def jobs() -> Any:
+        return load_backup_jobs(config_path)
+
+    for kind, entries in ((BACKUP_JOB_PREFIX, lambda: timeouts_of(jobs())),
+                          (RESTORE_JOB_PREFIX, lambda: timeouts_of(load_script_restores(config_path))),
+                          (OFFLOAD_JOB_PREFIX, lambda: offload_timeouts(entries_from_jobs(jobs())))):
+        try:
+            reap_stale_runs(store=store, app_config=app_config, logger=logger, kinds=(kind,), **entries())
+        except Exception as exc:  # noqa: BLE001 - the other kinds go on, and so does what called this
+            _say(logger, f"{kind}: the ended runs of this host were not closed - {type(exc).__name__}: {exc}")
+    try:
+        close_ended_restore_runs(catalog=BackupCatalogStore.from_config(app_config), store=store, logger=logger)
+    except Exception as exc:  # noqa: BLE001 - a catalog that cannot be opened closes nothing
+        _say(logger, f"the catalog's ended runs of this host were not closed - {type(exc).__name__}: {exc}")
 
 
 def _say(logger: Any, text: str) -> None:

@@ -1,4 +1,4 @@
-"""Move the scheduler lease off a node before its container is replaced (2.7.0.20).
+"""Move the scheduler lease off a node before its container is replaced.
 
 Until this version a deploy stopped the worker's container and every job in it: on 2026-12-19 a store
 step met after the switch left the estate without a backup for 13 minutes, and on every other deploy
@@ -12,8 +12,8 @@ about to stop:
 * a node that holds the lease, with one other node reporting, asks that node to take it
   (``db.cli scheduler-handover``, naming it), waits until it has, then waits for this node's runs
   in flight to end - up to the node's own ``handover_wait_seconds``. A run still open then is named, and
-  the deploy does not stop the node's container while it runs (the operator, 2026-12-22: a dbabrain
-  that is running is not interrupted by a deploy);
+  the deploy does not stop the node's container while it runs (a dbabrain that is running is not
+  interrupted by a deploy);
 * a node that holds the lease with nobody standing by is stopped as before, and that is said.
 
 The same command is ``control.cli scheduler-handover``, for moving the lease by hand.
@@ -208,8 +208,8 @@ def hand_over(ask: Callable[[str, dict[str, Any]], Answer], move: Move, *, asked
             report = status.envelope.get("data") or {}
     left = leased_runs(report)
     if left:
-        # Until 2.7.0.20's rolling deploy these were "stopped with the container". The operator, 2026-12-22:
-        # a dbabrain that is running is not interrupted by a deploy - the caller stops there instead.
+        # Until 2.7's rolling deploy these were "stopped with the container". A dbabrain that is
+        # running is not interrupted by a deploy - the caller stops there instead.
         say(f"hand-over: {len(left)} run(s) still open after {wait_seconds} s - this node's container is not "
             "stopped while they run: "
             + ", ".join(sorted(str(run.get("code")) for run in left)))

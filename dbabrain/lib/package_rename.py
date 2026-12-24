@@ -1,8 +1,8 @@
 """What a node's configuration says about the code's earlier name, and what it says after 0.29.0.
 
-The package was renamed in 0.29.0 with nothing kept for the earlier name (the operator, 2026-10-12):
-no second package, no second command, no second set of environment variables. A node's ``data/``
-still names the code in four ways, and each would stop working the morning after the upgrade:
+The package was renamed in 0.29.0 with nothing kept for the earlier name: no second package, no
+second command, no second set of environment variables. A node's ``data/`` still names the code in
+four ways, and each would stop working the morning after the upgrade:
 
 - a **module path** - ``python -m <old>.sql_tasks.runner``, ``["{python}", "-m", "<old>.common.cli",
   ...]`` in an app command or a bot command;
@@ -51,8 +51,8 @@ _PATH = re.compile(rf"(?<![\w.\-]){OLD_PACKAGE}(?={_SEP}(?:{_COMPONENT})(?:[/\\]
 #: under either name (the alias is renamed first, so `tools/<old>/<old>/metrics` arrives here as
 #: `tools/<new>/<old>/metrics`), a checkout folder named like the package, an interpreter's
 #: package folder. Any other part before it - `/opt/<old>/reports/a.html` - is a folder on a host
-#: that is only named like a component: configuration's, and it keeps its name (the operator,
-#: 2026-10-12: what belongs to configuration is not changed, what belongs to the code is).
+#: that is only named like a component: configuration's, and it keeps its name (what belongs to
+#: configuration is not changed, what belongs to the code is).
 _HOLDS_THE_PACKAGE = frozenset({"..", ".", OLD_PACKAGE, NEW_PACKAGE, "site-packages", "dist-packages"})
 #: The path part that ends where a match begins; nothing when the path begins at the match.
 _PART_BEFORE = re.compile(r"([^/\\\s\"'=,;:(\[{]*)(?:/|\\+)$")

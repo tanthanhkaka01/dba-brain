@@ -1,10 +1,10 @@
-"""One statement to PostgreSQL, so that the server itself refuses a second one (2.7.0.33).
+"""One statement to PostgreSQL, so that the server itself refuses a second one.
 
 pg8000 sends a statement with no values by the simple protocol, which runs every statement in the text it is given: a
 text the checks here took for one SELECT and PostgreSQL for four ran all four, a COMMIT among them. With values it uses
 the extended protocol, whose Parse message takes one statement (*cannot insert multiple commands into a prepared
 statement*). This sends a text by the extended protocol without values, so the promise *one statement* no longer rests on
-this side reading SQL exactly as PostgreSQL does. Found by the review of 2026-12-22.
+this side reading SQL exactly as PostgreSQL does.
 
 Pure but for the cursor it is handed. Any other driver's cursor runs its own ``execute``.
 """

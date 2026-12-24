@@ -1,4 +1,4 @@
-"""A live I/O latency sample is CRITICAL only when the samples before it were too (2.7.0.39).
+"""A live I/O latency sample is CRITICAL only when the samples before it were too.
 
 ``080_sqlserver_io_latency_interval.sql`` reads the file stats twice, ten seconds apart, every five minutes, and grades
 that sample on as few as 20 I/Os. Ten seconds are a moment: in the week to 2026-12-22 seven servers were CRITICAL sixteen

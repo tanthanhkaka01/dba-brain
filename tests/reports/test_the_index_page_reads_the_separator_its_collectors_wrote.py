@@ -21,14 +21,14 @@ from __future__ import annotations
 from dbabrain.reports.index_report import _kv, collect_index_rows
 
 FRAGMENTATION_MESSAGE = (
-    "db=APPDB_Prod | schema=schedule | table=EmployeeProfileDay "
-    "| index=IX_EmployeeProfileDay_TE | index_type=NONCLUSTERED INDEX | partition=9/21 "
+    "db=APPDB_Prod | schema=schedule | table=OrderLineDay "
+    "| index=IX_OrderLineDay_TE | index_type=NONCLUSTERED INDEX | partition=9/21 "
     "| page_count=3781 | size_mb=29.5 | stats_updated=2026-09-11T00:46:42 | action=REBUILD"
 )
 
 USAGE_MESSAGE = (
-    "COLD: db=APPDB_Prod, schema=emp, table=ContractTemplateParam, "
-    "index_name=PK_ContractTemplateParam, index_id=1, type_desc=CLUSTERED, is_unique=1, "
+    "COLD: db=APPDB_Prod, schema=emp, table=TemplateParam, "
+    "index_name=PK_TemplateParam, index_id=1, type_desc=CLUSTERED, is_unique=1, "
     "is_disabled=0, has_filter=0, user_seeks=0, user_scans=0, user_lookups=0, user_updates=0, "
     "last_read=never, last_stats_update=never, uptime_days=2.4, is_primary_key=1, "
     "is_unique_constraint=0 | primary key: enforces uniqueness and is usually the clustered "
@@ -76,7 +76,7 @@ def test_the_fragmented_table_shows_the_measurements_rather_than_dashes(monkeypa
     rows = [{
         "server_id": "ACME-198-51-100-9", "ip": "198.51.100.9", "db_type": "sqlserver",
         "metric_code": "MAINTENANCE_INDEX_FRAGMENTATION",
-        "metric_item": "APPDB_Prod\\schedule.EmployeeProfileDay.IX_EmployeeProfileDay_TE#p9",
+        "metric_item": "APPDB_Prod\\schedule.OrderLineDay.IX_OrderLineDay_TE#p9",
         "metric_value": "99.9", "metric_unit": "pct", "status": "WARNING",
         "collected_at": "2026-09-11T00:46:42Z", "message": FRAGMENTATION_MESSAGE,
     }]

@@ -1,7 +1,7 @@
-"""Copy a node's published report pages down over its web host, signed in (2.1, item 1.523 S8).
+"""Copy a node's published report pages down over its web host, signed in (2.1).
 
 The showcase (``common.cli build-showcase``, ``data/showcase.json`` ``source``) is built from a node's real pages,
-and since the reports sit behind the console's sign-in (B6.2) a plain download gets the login page. This was a
+and since the reports sit behind the console's sign-in a plain download gets the login page. This was a
 scratch script on 2026-12-09 (sign in, crawl ``/<reports mount>/``, follow every local ``href`` / ``src`` and every
 ``*.json`` a page fetches); by the house rule it is a command.
 
@@ -31,8 +31,10 @@ from dbabrain.lib import errors
 #: Where build-showcase reads from (``data/showcase.json`` ``source``).
 DEFAULT_OUTPUT = Path("runtime") / "reports_capture"
 
-#: A page's links, and the data files its script fetches by name.
-_LINK = re.compile(r'(?:href|src)="([^"#?]+)')
+#: A page's links, and the data files its script fetches by name. HTML quotes an attribute either way: the list of
+#: index reports writes ``href='...'``, and a capture that read double quotes alone left out every page it lists and
+#: said nothing had failed.
+_LINK = re.compile(r"""(?:href|src)=(?:"([^"#?]+)|'([^'#?]+))""")
 _DATA_FILE = re.compile(r"""['"]([A-Za-z0-9_.-]+\.json)['"]""")
 _CSRF = re.compile(r'name="csrf" value="([^"]*)"')
 #: What a browser never follows as a link: a script's body (kit 1.19's corner box builds ``href="' + esc(c.href) + '"``
@@ -124,7 +126,7 @@ def capture(*, base_url: str, reports_mount: str, console_mount: str, username: 
             continue
         text = data.decode("utf-8", "replace")
         markup = _COMMENT.sub("", _SCRIPT_BODY.sub(r"\1\2", text))
-        for ref in _LINK.findall(markup):
+        for ref in (double or single for double, single in _LINK.findall(markup)):
             # A link a script builds (``href="${esc(s.reportUrl)}"``) is not an address until the script runs.
             if ref.startswith(("mailto:", "data:", "javascript:")) or "${" in ref:
                 continue

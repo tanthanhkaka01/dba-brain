@@ -101,7 +101,7 @@ def run(argv: list[str], *, read_request: Any) -> int:
         result = run_backup(spec)
     except Exception as exc:  # noqa: BLE001
         # Not the backup's own failure (run_backup answers that) but this command's: named by its type, so a row
-        # holding only these words says what they are (2.5.0.4).
+        # holding only these words says what they are.
         return response.emit(response.fail(OPERATION, f"{type(exc).__name__}: {exc}"))
 
     metrics = {"duration_ms": result["duration_ms"], "exit_code": result["exit_code"]}

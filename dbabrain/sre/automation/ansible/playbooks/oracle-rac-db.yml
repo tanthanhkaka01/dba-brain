@@ -10,6 +10,12 @@
   vars_files:
     - ../group_vars/oracle_rac.yml
 
+  pre_tasks:
+    - name: The passwords are this lab's own
+      ansible.builtin.include_tasks: ../tasks/refuse-shipped-passwords.yml
+      vars:
+        passwords: [oracle_sys_password]
+
   tasks:
     - name: Check if Oracle DB software is installed
       ansible.builtin.stat:

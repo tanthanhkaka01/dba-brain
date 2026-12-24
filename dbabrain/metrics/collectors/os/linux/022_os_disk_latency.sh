@@ -5,15 +5,15 @@
 #
 # One row per whole disk (sd*, nvme*n*, vd*, xvd*: partitions, loop and device-mapper devices would
 # count the same I/O twice), from two /proc/diskstats samples OS_SAMPLE_SECONDS (2) apart.
-# Reads and writes are graded apart (2.1.0, audit 20261211 Linux 4.3): a log volume's slow writes
-# hid in a read-heavy average. r_await and w_await, each once the sample held OS_DISK_MIN_IOS (10)
-# I/Os of its kind - a single slow I/O on an idle disk is not a finding: WARNING at
-# OS_DISK_AWAIT_WARN_MS (20 - Zabbix's line; Microsoft calls 10-15 ms sustained a SQL Server I/O
-# bottleneck), CRITICAL at OS_DISK_AWAIT_CRITICAL_MS (50). The value is the worse of the two that
-# were graded (the combined await when neither was), the message says which.
-# The sample is two seconds once an interval: a spot reading, not "for 15 minutes". The since-boot
-# totals (reads_total, read_ms_total, writes_total, write_ms_total) are in the message; the interval
-# between two reads is graded by OS_DISK_LATENCY_INTERVAL from OS_DISK_COUNTERS (a store metric, 2.1.0).
+# Reads and writes are graded apart (2.1.0): a log volume's slow writes hid in a read-heavy average.
+# r_await and w_await, each once the sample held OS_DISK_MIN_IOS (10) I/Os of its kind - a single slow
+# I/O on an idle disk is not a finding: WARNING at OS_DISK_AWAIT_WARN_MS (20 - Zabbix's line; Microsoft
+# calls 10-15 ms sustained a SQL Server I/O bottleneck), CRITICAL at OS_DISK_AWAIT_CRITICAL_MS (50). The
+# value is the worse of the two that were graded (the combined await when neither was), the message says
+# which. The sample is two seconds once an interval: a spot reading, not "for 15 minutes". The
+# since-boot totals (reads_total, read_ms_total, writes_total, write_ms_total) are in the message; the
+# interval between two reads is graded by OS_DISK_LATENCY_INTERVAL from OS_DISK_COUNTERS (a store
+# metric, 2.1.0).
 # - util (% of the sample the disk was busy) and avg_queue (iostat's aqu-sz) in the message, not
 #   graded: an SSD or NVMe serves many I/Os at once, so 100 % busy there is not saturation.
 # OS_PROC_ROOT / OS_PROC_ROOT_AFTER replace /proc for the first and the second sample in the tests;

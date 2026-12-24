@@ -105,8 +105,8 @@ def split_with_verbatim_tail(text: str, tail_position: int) -> list[str]:
     """Arguments where everything from ``tail_position`` on is the message **as typed**.
 
     ``shlex.split`` is right for positional arguments and wrong for the last one when that last
-    one is a ``consume_rest`` body — a SQL statement, a note. Measured on 2026-09-09, pasting a
-    query after the command mangled it twice over:
+    one is a ``consume_rest`` body — a SQL statement, a note. Measured, pasting a query after
+    the command mangled it twice over:
 
     * ``WHERE name = 'Tan Thanh'`` arrived as ``WHERE name = Tan Thanh`` — shlex removes the
       quotes, and the statement is now different or invalid;

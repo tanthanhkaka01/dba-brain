@@ -1,7 +1,7 @@
 """Importing the certificate an encrypted backup set can only be read with.
 
 On Oracle the same step places the source's TDE keystore and opens it (``db_type`` ``oracle``,
-:mod:`dbabrain.common.restorekey_oracle`, ORD 516 E7); PostgreSQL and MySQL have no engine key and
+:mod:`dbabrain.common.restorekey_oracle`); PostgreSQL and MySQL have no engine key and
 are refused, saying so.
 
 A backup written ``WITH ENCRYPTION (... SERVER CERTIFICATE = ...)`` is readable **only** by an

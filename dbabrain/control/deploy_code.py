@@ -1,43 +1,43 @@
 """Ship the code only: a new image to the worker, its own ``data/``, ``assets/`` and ``config.json`` kept.
 
-0.28.0 was the first version soaked on the worker itself, and the tool had no command for it
-(0.28.0 sheet §3.3 T1, 0.29.0 item 1.118): ``build-image`` opens the store for the config-drift gate
-and ``copy`` / ``deploy`` carry the master's ``data/`` and ``assets/`` with the image - on
-2026-10-09 the master's ``restore_config.json`` had the worker's one nightly restore switched off,
-and a full deploy would have ended it without a word. So it was done by hand: build, save, send,
-load, one line of the compose file, ``upgrade-config`` and ``sync-config`` in the new image, start.
-This is that run, written down once.
+0.28.0 was the first version soaked on the worker itself, and the tool had no command for it until
+0.29.0: ``build-image`` opens the store for the config-drift gate and ``copy`` / ``deploy`` carry
+the master's ``data/`` and ``assets/`` with the image - on 2026-10-09 the master's
+``restore_config.json`` had the worker's one nightly restore switched off, and a full deploy would
+have ended it without a word. So it was done by hand: build, save, send, load, one line of the
+compose file, ``upgrade-config`` and ``sync-config`` in the new image, start. This is that run,
+written down once.
 
 What it changes on the worker, and nothing else:
 
 - the image: built here from this tree, sent as a tar, loaded, its id compared with the one built;
 - the compose file: the tool's ``image:`` line, and - through ``lib.package_rename``, the rules
   ``upgrade-config`` applies to ``data/`` - the environment-variable names and the container paths
-  that name the code (0.29.0 renamed both). And the passphrase's line (1.0.0, item 1.409): the
+  that name the code (0.29.0 renamed both). And the passphrase's line (1.0.0): the
   ``DBABRAIN_SECRET_KEY`` environment entry becomes ``DBABRAIN_UNLOCK_FILE`` and the host's
   ``/run/dbabrain`` (a ``tmpfs``) is mounted, so the daemon starts locked and is handed the
   passphrase after the start (``control.worker_unlock``) - never again in Docker's configuration,
   which kept it in clear on the host's disk. Every other line is the worker's and stays;
 - the node's ``data/``: what ``upgrade-config`` and ``sync-config`` in the new image change.
 
-**The image may be built elsewhere** (``--image-tar`` with ``--image-id``, 2026-11-11 - the
-operator: *docker runs on the build host now*, not on this PC): the tar ``docker save`` wrote there, and the
-id ``docker image inspect`` gave there. Nothing then needs Docker here; the worker's loaded image is
-still held to that id, and a tar that is not of this version's tag is refused by the load check.
+**The image may be built elsewhere** (``--image-tar`` with ``--image-id``), on a build host: the tar
+``docker save`` wrote there, and the id ``docker image inspect`` gave there. Nothing then needs Docker here;
+the worker's loaded image is still held to that id, and a tar that is not of this version's tag is refused
+by the load check.
 
 Before it writes anything it keeps the compose file and a tar of ``data/``, ``assets/`` and
 ``config.json`` under ``runtime/pre_deploy_<version>_<stamp>/`` - the way back **for the switch
 only**. Once the new container runs, that folder, the loaded tar, ``upgrade-config``'s copies and
-every other ``dbabrain`` image are removed (``worker_prune``; the operator, 2026-11-20: *the worker
-holds a single dbabrain, no backup, no old version*). A failed switch keeps them. Rolling back is a
-rebuild of the previous tag, sent the same way. Without ``--apply`` it builds nothing and changes
-nothing: it reads the worker and prints the plan.
+every other ``dbabrain`` image are removed (``worker_prune``; *the worker holds a single dbabrain,
+no backup, no old version*). A failed switch keeps them. Rolling back is a rebuild of the previous
+tag, sent the same way. Without ``--apply`` it builds nothing and changes nothing: it reads the
+worker and prints the plan.
 
 The passphrase reaches the one-off ``docker compose run`` containers and the new daemon through a
 script on stdin, never an argv, never a container's configuration, and not on the script's first
 line, which is the only line the remote gate echoes.
 
-**On an estate of two nodes the schedule does not stop** (2.7.0.20, ``control.scheduler_handover``):
+**On an estate of two nodes the schedule does not stop** (``control.scheduler_handover``):
 before the container is stopped, the running one is asked who holds the scheduler lease. A node that
 stands by is switched at once. A node that schedules, with one other node reporting, first has that
 node take the lease, then waits for its own runs in flight - up to its ``handover_wait_seconds``.
@@ -48,12 +48,12 @@ is not rolled:** with another node running on the store, a step left refuses the
 anything is stopped - the other node is stopped first, by hand, and that version is a deploy with a
 stop.
 
-**Nothing that runs is interrupted, and the new version takes the work only when it is OK** (the
-operator, 2026-12-22; ``control.rolling_deploy``). ``--rolling`` upgrades the two nodes of a host in the
-one order that keeps that: the standby first, the new container held to a list, the lease moved, the old
-holder's runs left to end, then the second container. The same rules hold a deploy of one node
-(``--node``): the lease is handed only to a node that already runs this version, and a container is
-never stopped while a run it started under the lease is in flight - the deploy stops there and says so.
+**Nothing that runs is interrupted, and the new version takes the work only when it is OK**
+(``control.rolling_deploy``). ``--rolling`` upgrades the two nodes of a host in the one order that keeps
+that: the standby first, the new container held to a list, the lease moved, the old holder's runs left
+to end, then the second container. The same rules hold a deploy of one node (``--node``): the lease is
+handed only to a node that already runs this version, and a container is never stopped while a run it
+started under the lease is in flight - the deploy stops there and says so.
 """
 
 from __future__ import annotations
@@ -139,10 +139,10 @@ def plan_compose(text: str, image: str) -> ComposePlan:
     lines = unlock_through_a_file(lines, service_index=index)
     new_text = "".join(lines)
     if sealed_tree.compose_is_sealed(new_text):
-        # A worker sealed by an earlier version lacks the memory mounts a later one needs (runtime/output, plan
-        # S7): without them its daemon would write task outputs to the host's disk.
+        # A worker sealed by an earlier version lacks the memory mounts a later one needs (runtime/output):
+        # without them its daemon would write task outputs to the host's disk.
         new_text = sealed_tree.with_every_tmpfs(new_text)
-        # And the cap on what Docker keeps of the container's output (plan S9): uncapped, it is every day's daemon
+        # And the cap on what Docker keeps of the container's output: uncapped, it is every day's daemon
         # lines in clear under /var/lib/docker for as long as the container lives.
         new_text = sealed_tree.with_log_cap(new_text)
     plan.changes = _changed_lines(text.splitlines(), new_text.splitlines())
@@ -169,11 +169,11 @@ _KEY_ENTRY = re.compile(r"^(?P<lead>\s*)(?:(?P<dash>-\s*)DBABRAIN_SECRET_KEY(?:=
 _UNLOCK_ENTRY = re.compile(r"^(?P<lead>\s*)(?P<dash>-\s*)?DBABRAIN_UNLOCK_FILE[:=]")
 _SOCKET_ENTRY = re.compile(r"^\s*(?:-\s*)?DBABRAIN_SECRET_SOCKET[:=]")
 #: A mount of the unlock folder: whatever the host side, the container side is the one the image reads.
-#: Two containers on one host (2.7.0.20) each mount their own host folder there - a file that already
+#: Two containers on one host each mount their own host folder there - a file that already
 #: has such a mount must not be given the shared one beside it.
 _UNLOCK_MOUNT = re.compile(rf"""^\s*-\s*["']?(?P<host>[^:\s"']+):{re.escape(UNLOCK_DIR)}(?::\w+)?["']?\s*$""")
 _UNLOCK_COMMENT = ("# The passphrase is NOT here: the daemon starts locked and the master hands it over",
-                   "# into this file (tmpfs), read once and removed - `control unlock-worker` (1.0.0, 1.409).")
+                   "# into this file (tmpfs), read once and removed - `control unlock-worker`.")
 
 
 def unlock_through_a_file(lines: list[str], *, service_index: int) -> list[str]:
@@ -222,7 +222,7 @@ def unlock_through_a_file(lines: list[str], *, service_index: int) -> list[str]:
             raise DeployCodeError("the tool's service's volumes: list is empty; cannot place the unlock mount")
         indent = item[:len(item) - len(item.lstrip())]
         lines[volumes[0] + 1:volumes[0] + 1] = [
-            f"{indent}# tmpfs on the host: the daemon's unlock file, gone with a reboot (1.409){ending}",
+            f"{indent}# tmpfs on the host: the daemon's unlock file, gone with a reboot{ending}",
             f"{indent}- {UNLOCK_DIR}:{UNLOCK_DIR}{ending}"]
     return lines
 
@@ -271,11 +271,11 @@ def switch_script(remote_dir: str, service: str, *, before_compose: str, sealed:
                   apply_store_steps: bool = False, taking: node_config.Taking | None = None) -> str:
     """Plan the configuration's upgrade in the new image, then stop the old container, upgrade, start the new one.
 
-    The plan runs **first, beside the running container** (1.517): on 2026-12-09 it ran after ``stop`` and
+    The plan runs **first, beside the running container**: on 2026-12-09 it ran after ``stop`` and
     ``rm``, met two conflicts, and left the worker with no container for 2.5 minutes. A plan that fails now
     puts the compose file back from ``before_compose`` and exits 3 - the running container never stopped.
 
-    So does a store that still holds what the new version's start refuses (``db store-steps``, 2.5.0.8): on
+    So does a store that still holds what the new version's start refuses (``db store-steps``): on
     2026-12-19 two such steps were met after the switch and every backup was refused for 13 minutes. With
     *apply_store_steps* they are taken there, before the stop.
 
@@ -316,7 +316,7 @@ def switch_script(remote_dir: str, service: str, *, before_compose: str, sealed:
 
 
 def checks_script(remote_dir: str, service: str, *, before_compose: str, others: str, sealed: bool = False) -> str:
-    """The switch's two checks alone, for a node that is not the only one on its store (2.7.0.20).
+    """The switch's two checks alone, for a node that is not the only one on its store.
 
     They run **before the lease is handed over**: a deploy that is going to be refused must not have moved
     the schedule first. The store's steps are only read here, never taken - *others* (the nodes running on
@@ -489,7 +489,7 @@ def deploy_code(*, host: str, user: str, password: str, port: int = 22, secret_k
     """Plan, or with *apply* run, the code-only deployment described in the module docstring.
 
     *other_nodes* are the nodes config.json names on the same host beside the one acted on - each
-    ``(node_id, container, remote_dir)`` - when two containers share a host (2.7.0.20): their compose
+    ``(node_id, container, remote_dir)`` - when two containers share a host: their compose
     project must not be this one's, and the image they run is kept.
     """
     _check_image_arguments(image_tar, image_id)
@@ -501,7 +501,7 @@ def deploy_code(*, host: str, user: str, password: str, port: int = 22, secret_k
         place = _read_place(client, remote_dir=remote_dir, container=container, image=image, version=version,
                             other_nodes=other_nodes)
         plan = place.plan
-        # Who schedules, asked of the container as it runs (2.7.0.20). Read here for the plan and for a
+        # Who schedules, asked of the container as it runs. Read here for the plan and for a
         # refusal before anything is built; read again just before the stop, which is the one that decides.
         move = scheduler_handover.read_move(client, container, secret_key)
         print(f"scheduler: {move.why}")
@@ -598,7 +598,7 @@ def _refuse_a_compose_project_two_nodes_share(client, *, remote_dir: str, contai
 
 def _move_the_lease_first(client, *, container: str, secret_key: str, remote_dir: str, service: str,
                           sealed: bool, version: str, before_compose: str) -> dict:
-    """What comes between the new compose file and the stop on an estate of two nodes (2.7.0.20): read who
+    """What comes between the new compose file and the stop on an estate of two nodes: read who
     schedules now - the image took minutes to arrive, and the lease may have moved since the plan - run the
     checks while nothing has changed, and have the other node take the lease.
 

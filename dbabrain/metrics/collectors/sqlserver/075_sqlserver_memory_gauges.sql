@@ -12,8 +12,8 @@
 -- series so a report can say what the last 24 hours looked like. An alert has no use for a series
 -- and a report cannot be built from an alert.
 --
--- WHY THESE ITEMS, asked on 2026-09-11 after an instance was called short of memory on the
--- strength of one PLE reading:
+-- WHY THESE ITEMS, asked after an instance was called short of memory on the strength of
+-- one PLE reading:
 --
 --   * PLE alone cannot carry that conclusion. It is a gauge that dips whenever a large scan
 --     lands, and a single sample of it is the weakest evidence in this list. Measured on

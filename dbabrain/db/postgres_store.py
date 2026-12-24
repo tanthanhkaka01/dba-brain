@@ -15,7 +15,7 @@ PostgreSQL targets, so no new dependency and no build/system deps in the image.
 
 from __future__ import annotations
 
-from dbabrain.lib import errors
+from dbabrain.lib import errors, pg_tls
 import re
 from dataclasses import dataclass
 from typing import Any
@@ -94,40 +94,6 @@ def resolve_store_password(
     return postgres.resolved_password(key)
 
 
-#: libpq's sslmode values, and what each becomes for pg8000, which takes an ``ssl_context`` rather
-#: than a mode. The setting was read and never passed on, so every store connection was plaintext
-#: whatever it said (review 0.25.0, B5.5). ``disable``, ``allow`` and ``prefer`` - the default -
-#: still connect without TLS: pg8000 cannot try TLS and fall back, and turning it on for every
-#: existing store would refuse the ones that do not offer it.
-SSLMODES_WITHOUT_TLS = ("disable", "allow", "prefer")
-SSLMODES_WITH_TLS = ("require", "verify-ca", "verify-full")
-
-
-def ssl_context_for(sslmode: str):
-    """The ``ssl_context`` for ``sslmode``, or ``None`` for a plaintext connection.
-
-    ``require`` encrypts and checks nothing (libpq's meaning); ``verify-ca`` checks the chain against
-    the system's trust store (``SSL_CERT_FILE`` names another bundle); ``verify-full`` checks the
-    chain and that the name is the host's.
-    """
-    mode = str(sslmode or "prefer").strip().lower()
-    if mode in SSLMODES_WITHOUT_TLS:
-        return None
-    if mode not in SSLMODES_WITH_TLS:
-        raise PostgresStoreError(
-            f"sslmode {sslmode!r} in the postgresql block of data/store_config.json is not one of "
-            f"{', '.join(SSLMODES_WITHOUT_TLS + SSLMODES_WITH_TLS)}.")
-    import ssl
-
-    context = ssl.create_default_context()
-    if mode == "require":
-        context.check_hostname = False
-        context.verify_mode = ssl.CERT_NONE
-    elif mode == "verify-ca":
-        context.check_hostname = False
-    return context
-
-
 def connect(
     postgres: PostgresStoreConfig,
     *,
@@ -154,20 +120,22 @@ def connect(
             "of data/store_config.json."
         )
 
-    ssl_context = ssl_context_for(postgres.sslmode)
     try:
-        conn = dbapi.connect(
+        conn = pg_tls.connect(
+            dbapi,
             host=postgres.host,
             port=int(postgres.port or 5432),
+            sslmode=postgres.sslmode,
             user=postgres.username,
             password=resolve_store_password(postgres, key=key, password=password),
             database=target_database,
             timeout=connect_timeout_seconds(postgres),
-            # <name>:<app>:<pid> (G-11, 2.1): every process connected under one name, so nothing on the store
-            # said which backend was which metrics pass when four of them hung (2026-12-08).
+            # <name>:<app>:<pid> (2.1): every process connected under one name, so nothing on the store
+            # said which backend was which metrics pass when four of them hung.
             application_name=_session_name(postgres.application_name or "dbabrain"),
-            ssl_context=ssl_context,
         )
+    except errors.InvalidConfig as exc:
+        raise PostgresStoreError(f"the postgresql block of data/store_config.json: {exc}") from exc
     except Exception as exc:  # noqa: BLE001 - driver raises a wide range of connect errors.
         raise PostgresStoreError(
             f"Could not connect to PostgreSQL store {postgres.username}@{postgres.host}:"
@@ -198,7 +166,7 @@ def answer_within(conn, seconds: float) -> None:
 
     :func:`connect` lets a connection wait for an answer for ever, because a long statement is not a
     failed connect. That is wrong for the one connection that is **kept** and asks one row at a time (the
-    console's health ask, 2.7.0.20): a store that stops answering without closing anything - frozen, or
+    console's health ask): a store that stops answering without closing anything - frozen, or
     behind a cut network - would hold that ask, and the connection, for as long as the process lives. With
     a bound it fails like a store that does not answer, and is replaced when the store is back."""
     socket = getattr(conn, "_usock", None)
@@ -403,11 +371,10 @@ def create_app_login(
 ) -> AppLoginResult:
     """Give another tool its own login and its own schema in the store's database.
 
-    The operator, 2026-11-04: *daily-assists keeps its records in the dbabrain PostgreSQL instance,
-    database `db_ops`, a schema of its own - dbabrain may create a user for it, grant it the database
-    and the schema.* So it is created here rather than by a hand-typed script, and the role gets
-    exactly that: ``CONNECT`` on the store's database, the schema as its owner (so it can create its
-    own tables), its ``search_path`` pointed at it, and nothing on dbabrain's own schema.
+    Another program of the operator's may keep its records in this store's database, in a schema of
+    its own. So it is created here rather than by a hand-typed script, and the role gets exactly
+    that: ``CONNECT`` on the store's database, the schema as its owner (so it can create its own
+    tables), its ``search_path`` pointed at it, and nothing on dbabrain's own schema.
 
     Idempotent. An existing role keeps its password unless ``reset_password`` - the name could
     belong to something already running, and changing its password would lock that out. A role

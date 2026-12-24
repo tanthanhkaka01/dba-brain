@@ -80,7 +80,7 @@ DEFAULT_PORTS: tuple[int, ...] = (22, 135, 445, 1433, 1521, 3306, 3389, 5432, 59
 #: Ports that mean "a script can get in".
 MANAGEMENT_PORTS = (22, 5985, 5986)
 
-#: DCOM's endpoint mapper: a Windows host that answers here can be reached over WMI (2026-12-07).
+#: DCOM's endpoint mapper: a Windows host that answers here can be reached over WMI.
 WMI_PORT = 135
 
 _MAX_PARALLEL = 16

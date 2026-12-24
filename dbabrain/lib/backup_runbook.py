@@ -1,14 +1,14 @@
 """How to run one backup or restore entry by hand: the entry's facts and the exact lines, built from
-the entry's own configuration (0.38.0, 1.327 / 1.328).
+the entry's own configuration (0.38.0).
 
-The operator, 2026-11-11: *backup and restore are complex - when a user asks over Telegram, the AI
-must answer how to run one by hand, from the CLI and from a Telegram command, for a backup and for
-a restore.* An answer written from memory names a job the entry does not have, or the command its
-kind of entry refuses: an SMB entry (``source.backup_share``) is not run at all since 2.2.0 (1.596),
-``backup --force`` does not run an inactive job, and
-``/spbot_backup`` names no job, so on an entry with two it runs both. So the answer is assembled
-here, from what ``restore_config.json`` states for that entry, the bot commands this node really
-has, the inventory's word for each server and the node's own install - and the assistant relays it.
+The rule: *backup and restore are complex - when a user asks over Telegram, the AI must answer how
+to run one by hand, from the CLI and from a Telegram command, for a backup and for a restore.* An
+answer written from memory names a job the entry does not have, or the command its kind of entry
+refuses: an SMB entry (``source.backup_share``) is not run at all since 2.2.0, ``backup --force``
+does not run an inactive job, and ``/spbot_backup`` names no job, so on an entry with two it runs
+both. So the answer is assembled here, from what ``restore_config.json`` states for that entry, the
+bot commands this node really has, the inventory's word for each server and the node's own install
+- and the assistant relays it.
 
 Three things are decided here and nowhere else:
 
@@ -18,7 +18,7 @@ Three things are decided here and nowhere else:
   form of the same command;
 * **what changes** - every step says whether it changes anything, and a step that does says what it
   touches and what stands between the line and its effect (these commands ask no confirmation);
-* **who is handed it** (1.328) - :func:`for_asker` takes a changing step's lines away from an asker
+* **who is handed it** - :func:`for_asker` takes a changing step's lines away from an asker
   whose Telegram level may not run the bot command that does the same thing on this node, and says
   so in their place. The rule that compares the levels is the bot's own, passed in as ``may_run``.
 
@@ -67,7 +67,7 @@ LATEST = "LATEST"
 #: each one runs.
 GATE_BACKUP, GATE_RESTORE, GATE_COPY_ONLY = "backup", "restore", "copy_only"
 #: The repository pass (``offload``). A node with no bot command for it holds the pass to the
-#: backup command's level, as it did before ``/spbot_offload`` existed (0.39.0, 1.347).
+#: backup command's level, as it did before ``/spbot_offload`` existed (0.39.0).
 GATE_OFFLOAD = "offload"
 #: A restore's dry run (``/spbot_restore_plan``, 0.39.0): it runs ``restore-workflow`` too, with
 #: ``--dry-run`` fixed in its line - never the command a changing step is held to, whatever its place in
@@ -428,7 +428,7 @@ def _repository(entry: dict[str, Any]) -> dict[str, Any]:
 def _backup_flow(entry: dict[str, Any], repository: dict[str, Any]) -> list[dict[str, str]]:
     """The flow of this entry, step by step, each on or off as the entry states it.
 
-    ``message`` is the step's number in the run's Telegram messages - a backup's ten (0.40.0, 1.374):
+    ``message`` is the step's number in the run's Telegram messages - a backup's ten (0.40.0):
     ``<backup_id> · 1. Backup process started`` to ``<backup_id> · 10. Backup process done`` - so a
     reader can match what they see to what ran.
     """
@@ -661,7 +661,7 @@ def backup_runbook(entry: dict[str, Any], *, node: Node, twins: Mapping[str, dic
 
 
 def _offload_block(twin: dict[str, Any] | None, *, backup_id: str, repository: dict[str, Any]) -> dict[str, Any]:
-    """The bot command for the repository pass (0.39.0, 1.347), or why there is none."""
+    """The bot command for the repository pass (0.39.0), or why there is none."""
     if not repository.get("enabled"):
         return {"available": False, "why": repository.get("why") or "the entry has no repository pass"}
     if twin is None:
@@ -704,7 +704,7 @@ def restore_runbook(entry: dict[str, Any], *, node: Node, twins: Mapping[str, di
     """How to run one ``backup_restore.restores[]`` entry by hand - by the commands its kind takes."""
     restore_id = _text(entry.get("restore_id"))
     if not is_script_restore(entry):
-        # An SMB entry is not run since 2.2.0 (1.596): the answer names it and how to restate it, and
+        # An SMB entry is not run since 2.2.0: the answer names it and how to restate it, and
         # carries no line - a line that would only be refused is the answer this module exists to stop.
         return {"kind": "restore", "restore_id": restore_id, "db_type": "sqlserver",
                 "source_server_id": _text(entry.get("server_id")),
@@ -732,7 +732,7 @@ def restore_runbook(entry: dict[str, Any], *, node: Node, twins: Mapping[str, di
                                         restore_id=restore_id, target=target)
     where = target or source
     # What the workflow refuses before anything runs (workflow._entry_action), said before the line
-    # that would meet it (0.39.0, 1.359).
+    # that would meet it (0.39.0).
     repository_refusal = ("" if restore_from != "repository" else
                           f"restore_from repository reads {', '.join(REPOSITORY_ENGINES)} backups; {engine} is "
                           "not built (RMAN catalogs its own pieces)" if engine not in REPOSITORY_ENGINES else
@@ -777,7 +777,7 @@ def restore_runbook(entry: dict[str, Any], *, node: Node, twins: Mapping[str, di
             f"removed from {staging or 'the staging folder'} on {where}"},
     ]
     whole = engine in ("postgresql", "oracle", "mysql")
-    # What the entry's overwrite_existing means on each kind of restore (0.39.0, 1.362): it was ONLINE
+    # What the entry's overwrite_existing means on each kind of restore (0.39.0): it was ONLINE
     # only for SQL Server, and "REPLACED" whatever a PostgreSQL or Oracle entry stated.
     touches = (f"RESTORES {databases} onto {where}" + (f" (container {container})" if container else "")
                + ((" - what the target instance holds now is REPLACED by the restored copy (overwrite_existing "
@@ -794,7 +794,7 @@ def restore_runbook(entry: dict[str, Any], *, node: Node, twins: Mapping[str, di
                + ("; the target answers to the source's logins afterwards - a physical restore brings them"
                   if whole else ""))
     allowed = entry.get("allow_production_target") is True
-    # The unknown cases are named with the production one (D-39.6): an unmarked target is refused as
+    # The unknown cases are named with the production one: an unmarked target is refused as
     # well, and a runbook that said only "production" would read as a run that goes ahead.
     guards = [f"a target the inventory calls production - or does not list, or lists with no environment - "
               f"is refused unless the entry states allow_production_target (this entry: "
@@ -807,8 +807,8 @@ def restore_runbook(entry: dict[str, Any], *, node: Node, twins: Mapping[str, di
     if not whole:
         guards.append("after the check, the target's own record of where each database stopped is held to what "
                       "was asked - the moment, or the end of the chain - and a difference fails the restore")
-    guards.append("restore-workflow takes the entry's run claim: while one run of it is in flight, a second "
-                  "answers already-running and does nothing. restore-by-id takes no claim")
+    guards.append("restore-workflow and restore-by-id each takes the entry's run claim: while one run of it is in "
+                  "flight, a second answers already-running and does nothing")
     if restore_from == "repository":
         guards.append("restore_from is repository: only the copies an offload proved are used, and any other "
                       "file found there refuses the run")
@@ -854,8 +854,7 @@ def restore_runbook(entry: dict[str, Any], *, node: Node, twins: Mapping[str, di
                   **_lines(node, [*workflow, "--point-in-time", MOMENT_PLACEHOLDER])})
     steps.append({
         "step": "Restore through restore-by-id", **same,
-        "note": "the same restore through the same steps, without the entry's run claim: first make "
-                "sure no run of this entry is in flight. Add \"point_in_time\" to the request for a moment.",
+        "note": "the same restore through the same steps. Add \"point_in_time\" to the request for a moment.",
         **_lines(node, ["restore-by-id", *CONFIG_ARGS, json.dumps({"restore_id": restore_id})],
                  bash_only=True)})
     copy_only_ok = not in_place
@@ -867,6 +866,13 @@ def restore_runbook(entry: dict[str, Any], *, node: Node, twins: Mapping[str, di
                        "staged files kept",
             "confirmation": NOTHING_ASKS,
             **_lines(node, [*workflow, "--copy-only"])})
+    steps.append({
+        "step": "Stop a run of this entry that is running", "kind": "stop", "changes": True, "gate": GATE_RESTORE,
+        "touches": f"ends the running restore of {restore_id} on the host it runs on - its process and all it started "
+                   "there - and closes its run and its catalog row as stopped by the operator. What a step had started "
+                   f"on {where} is named, not ended, and a database it was restoring stays as that step left it",
+        "confirmation": "none - it stops at once; with nothing running it says so and changes nothing.",
+        **_lines(node, ["restore-stop", *CONFIG_ARGS, "--restore-id", restore_id])})
 
     twin, copy_twin = twins.get(GATE_RESTORE), twins.get(GATE_COPY_ONLY)
     moment_note = (f"the last argument is the moment: {LATEST}, or {MOMENT_PLACEHOLDER} (it takes the rest "
@@ -1002,7 +1008,7 @@ def build(document: Any, *, backup_id: str = "", restore_id: str = "", server_id
 
 
 # --------------------------------------------------------------------------- #
-# Who is handed a line (1.328)
+# Who is handed a line
 # --------------------------------------------------------------------------- #
 #: A step's own lines, taken away when the asker may not run it.
 LINE_KEYS = ("cli", "from_master", "cli_not_written", "from_master_not_written", "level_words", "fill_in")
@@ -1030,7 +1036,7 @@ def _held(block: dict[str, Any], *, asker_level: int) -> str:
 
 def for_asker(answer: dict[str, Any], *, asker_level: int | None,
               may_run: Callable[[int], bool] | None = None) -> dict[str, Any]:
-    """The answer as this asker may have it (1.328): a step that changes something keeps its lines
+    """The answer as this asker may have it: a step that changes something keeps its lines
     only when the asker's Telegram level may run the bot command that does the same on this node.
 
     ``asker_level`` is the level ``telegram_users.json`` gives the asker; ``None`` is the node's own

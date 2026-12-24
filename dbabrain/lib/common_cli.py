@@ -62,7 +62,7 @@ class Answer(tuple):
 
 
 #: The dispatcher a command belongs to. ``dbabrain.db.cli`` owns the commands that open the runtime
-#: store (ORD 01); everything else is ``common``.
+#: store (docs/01); everything else is ``common``.
 DEFAULT_MODULE = "dbabrain.common.cli"
 DB_MODULE = "dbabrain.db.cli"
 #: The only two CLIs a command is built for (rules R38).
@@ -135,7 +135,7 @@ def _envelope(text: str) -> Any:
 
     The envelope is printed last, but not always alone: a native tool the command shells out to
     writes to the same stdout, and one line ahead of the JSON made the whole answer unreadable - a
-    command that had answered was recorded as one that had not (review 0.25.0, F1.2). So when the
+    command that had answered was recorded as one that had not. So when the
     whole text is not JSON, the last object that starts a line and runs to the end is taken. ``None``
     when there is none.
     """

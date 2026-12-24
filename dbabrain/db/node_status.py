@@ -9,10 +9,9 @@ master's ``control worker-status`` runs it over SSH:
     python -m dbabrain.db.cli [--config config.json] node-status [--json] [--no-metrics]
 
 It was ``jobs.status`` until 1.0.0. The control app starting it was one app driving another's CLI
-(rules R42), unseen while the call was a shell string; 1.0.0's 1.409 made it an argv list, the
-full suite of 2026-11-21 caught it, and the operator chose to move the report into the shared
-``db`` layer. The scheduling rules it reads by moved to ``lib.app_schedule`` with it; ``jobs.status``
-still answers, as this module.
+(rules R42), unseen while the call was a shell string; 1.0.0 made it an argv list, and the report
+moved into the shared ``db`` layer. The scheduling rules it reads by moved to ``lib.app_schedule``
+with it; ``jobs.status`` still answers, as this module.
 """
 
 from __future__ import annotations
@@ -94,11 +93,11 @@ def build_status(*, config_path: str | None = None, data_dir: Path | None = None
     out: dict[str, Any] = {"generated_at": now.isoformat(), "node_role": node_role,
                            "store": config.store.describe(),
                            "sqlite_path": str(config.sqlite_path), "apps": apps}
-    # The build this node runs and what dbabrain.dev recorded of it (2.4.0.1) - said, never a reason to refuse.
+    # The build this node runs and what dbabrain.dev recorded of it - said, never a reason to refuse.
     from dbabrain.db import data_keys
 
     out["build"] = data_keys.build_report(store, key=key)
-    # Which node schedules (2.7.0.20): on an estate of two nodes the standby's report must say that the
+    # Which node schedules: on an estate of two nodes the standby's report must say that the
     # commands above are the other node's to run, and whose. Said, never a reason for the report to fail.
     try:
         from dbabrain.db import scheduler_commands

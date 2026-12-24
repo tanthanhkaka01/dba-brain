@@ -139,7 +139,7 @@ def encrypt_token(connect: str, mode: str, secret: str, *, now: float) -> str:
 def resolve_secret(sql_access: dict[str, Any], secrets: dict[str, str]) -> str:
     """Bridge shared secret: ``secret_ref`` among the secrets stated with the request, and nowhere else.
 
-    Not from the environment (1.1.0, 1.416; ``password_ref`` left it under G3.5). The ref is whatever the
+    Not from the environment (1.1.0; ``password_ref`` left it before). The ref is whatever the
     request named, so one naming an environment variable of a known value sealed the login with a key
     anybody could write down. An app that reaches a bridge states the secret its inventory names
     (``request_fill.bridge_secrets``).
@@ -267,7 +267,8 @@ def schema_prelude(schema: str) -> list[str]:
     wrote it was connected as the application owner. dbabrain connects with the target's declared
     credential, which on an 8i host is usually ``SYS`` — and SYS resolves ``CT_CUT`` in the SYS
     schema, so the script fails with ORA-00942 for a table that plainly exists. Setting
-    CURRENT_SCHEMA makes the script run as written without granting anything or editing it.
+    CURRENT_SCHEMA makes the script run as written without granting anything or editing it. A statement of
+    dbabrain's own is run without it: an object of that schema named as one of the server's would answer instead.
     """
     schema = str(schema or "").strip()
     if not schema:
@@ -320,7 +321,7 @@ def run_query(
         "mode": connect_mode(sql_access, credential),
         "limit": max(0, int(limit or 0)),
         "commit": False,
-        "prelude": schema_prelude(schema or sql_access.get("schema") or ""),
+        "prelude": schema_prelude(schema),
     }
     # The caller's timeout wins when it states one: a SQL task allowed 30 minutes and a metric
     # allowed 5 seconds run against the same target, and the target-level value is the default

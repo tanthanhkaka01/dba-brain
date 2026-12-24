@@ -25,7 +25,7 @@ def _utc(modified: str) -> str | None:
     with the operator's wall clock (lib.backupfiles_retention). A moment, though, is converted to
     UTC, and compared against the host clock it was seven hours off on the +07 lab host, choosing
     an older full than it needed - and on a host behind UTC it would choose one that finished after
-    the moment (2026-09-25).
+    the moment.
     """
     from dbabrain.lib.restore.moment import MomentError, server_clock_text
 
@@ -39,7 +39,7 @@ def _utc(modified: str) -> str | None:
         return None
 
 
-#: Marks a WAL segment name line in the listing's output (1.250).
+#: Marks a WAL segment name line in the listing's output.
 WAL_SEGMENT = "__wal_segment__"
 
 
@@ -64,20 +64,20 @@ def list_files(request: dict[str, Any]) -> list[dict[str, Any]]:
     #
     # A backup directory holding no file at all is not a backup: it is the husk a removed set
     # leaves, and dated by its own mtime - the removal - it read as the newest full, so a restore
-    # combined it with every incremental after it (the 0.26 node, 2026-10-03). It is skipped.
+    # combined it with every incremental after it (the 0.26 node). It is skipped.
     command = (
         f"for d in {root}/base/*_FULL {root}/base/*_INCR {root}/wal; do "
         f"[ -e \"$d\" ] || continue; "
         f"[ \"$d\" = {root}/wal ] || [ -n \"$(find \"$d\" -type f -print -quit 2>/dev/null)\" ] "
         f"|| continue; "
         f"if [ -f \"$d/backup_manifest\" ]; then m=\"$d/backup_manifest\"; else m=\"$d\"; fi; "
-        # The WAL segment the base backup starts from (1.250): `START WAL LOCATION: 0/2000028 (file
+        # The WAL segment the base backup starts from: `START WAL LOCATION: 0/2000028 (file
         # 000000010000000000000002)` in its backup_label - empty for wal/ and an older layout.
         f"s=$(sed -n 's/^START WAL LOCATION: .*(file \\([0-9A-F]*\\)).*/\\1/p' \"$d/backup_label\" 2>/dev/null | head -1); "
         # A TAR backup (0.37.0) has its backup_label inside base.tar: its manifest's WAL-Ranges instead,
         # turned into the segment name here (lib.integrity.postgresql_start_wal_from_manifest) by the
         # cluster's own segment size - the size of a segment in the backup's pg_wal.tar, the WAL streamed
-        # during the copy (1.518: it was 16 MiB of the code's own). M:<bytes>:<ranges>.
+        # during the copy (it was 16 MiB of the code's own). M:<bytes>:<ranges>.
         f"[ -n \"$s\" ] || [ ! -f \"$d/backup_manifest\" ] || s=\"M:$(tar -tvf \"$d/pg_wal.tar\" 2>/dev/null "
         f"| awk '{{n = $NF; sub(\".*/\", \"\", n); if (length(n) == 24 && n !~ /[^0-9A-F]/) {{ print $3; exit }}}}')"
         f":$(tr -d ' \\n\\r\\t' < \"$d/backup_manifest\" "

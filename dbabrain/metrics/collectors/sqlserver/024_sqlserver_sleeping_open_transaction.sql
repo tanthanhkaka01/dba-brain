@@ -1,8 +1,8 @@
 -- A session asleep holding a transaction: harmless most of the time, an incident when it blocks.
 --
 -- The thresholds this replaces were WARNING at 1 day idle and CRITICAL at 365 days, so every row
--- it ever produced read OK - 209 of them on 2026-08-07 while 89 sessions were stuck behind one.
--- A metric that cannot reach its own warning state inside a year is not a check.
+-- it ever produced read OK - 209 of them once while 89 sessions were stuck behind one. A metric
+-- that cannot reach its own warning state inside a year is not a check.
 --
 -- The other half of the fix is what it measures. Idle time alone is the wrong question: a
 -- sleeping session with an open transaction that blocks nobody is normal application behaviour
@@ -14,12 +14,12 @@
 -- INSTANT, not a duration: SQL Server sets it the moment a statement finishes and the connection
 -- waits for the client's next command. D365 F&O opens a TTS block and then issues many small
 -- statements with application think-time between them, so at any sampled moment most sessions
--- inside a transaction read as sleeping with idle_seconds = 0. On 2026-08-10 that raised a
--- CRITICAL for SPID 723 - idle_seconds=0, last_request_end four seconds in the future of the
--- report header, mid-INSERT into a tempdb table - describing a session that was demonstrably
--- working as one that had fallen asleep. Worse, it was a duplicate: LOCK_BLOCKING_SESSIONS had
--- already reported the same SPID correctly, because a live session blocking someone is exactly
--- what that metric is for.
+-- inside a transaction read as sleeping with idle_seconds = 0. That once raised a CRITICAL for
+-- SPID 723 - idle_seconds=0, last_request_end four seconds in the future of the report header,
+-- mid-INSERT into a tempdb table - describing a session that was demonstrably working as one
+-- that had fallen asleep. Worse, it was a duplicate: LOCK_BLOCKING_SESSIONS had already reported
+-- the same SPID correctly, because a live session blocking someone is exactly what that metric
+-- is for.
 --
 -- So idle time is now a REQUIRED condition here, not a modifier. Below @idle_abandoned_seconds
 -- the session is still working and blocking belongs to LOCK_BLOCKING_SESSIONS; above it, this
@@ -130,9 +130,9 @@ SELECT
             ORDER BY v.victim
             FOR XML PATH(''), TYPE
           ).value('.', 'nvarchar(max)'), 1, 1, ''), '')
-        -- Head AND tail. The query that caused the 2026-08-07 outage was a 732-character AX
-        -- SELECT whose first 600 characters are nothing but its column list: taking the head
-        -- alone lost 'FROM NUMBERSEQUENCETABLE T1 WITH (UPDLOCK)', which is the whole diagnosis.
+        -- Head AND tail. The query that caused one outage was a 732-character AX SELECT whose
+        -- first 600 characters are nothing but its column list: taking the head alone lost 'FROM
+        -- NUMBERSEQUENCETABLE T1 WITH (UPDLOCK)', which is the whole diagnosis.
         + ', last_sql=' + CASE WHEN LEN(f.flat) > 700
                THEN LEFT(f.flat, 250) + ' ... ' + RIGHT(f.flat, 450)
                ELSE f.flat END

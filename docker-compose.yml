@@ -4,20 +4,22 @@
 # are bind-mounted so the image stays generic and credential-free. Secrets ride
 # along ENCRYPTED in data/encrypted_secret_text.json.
 #
-# The decryption passphrase is NEVER stored in a file. Start the daemon yourself
-# and pass it on the command line with --key (the entrypoint forwards extra args):
+# The decryption passphrase is in no file, no environment and on no command line: `ps` and
+# `docker inspect` would show it for the container's whole life. The daemon starts LOCKED, runs
+# nothing, and waits for it in a file in memory (DBABRAIN_UNLOCK_FILE, below), which it reads once
+# and removes. Bash, and the passphrase typed where nothing echoes it:
 #
 #   docker compose build
-#   docker compose run -d --name dbabrain_daemon dbabrain daemon --key "<passphrase>"
-#   docker compose logs -f dbabrain_daemon
+#   docker compose up -d
+#   read -rs KEY && printf '%s\n' "$KEY" | docker exec -i dbabrain_daemon sh -c \
+#       'umask 077; f="$DBABRAIN_UNLOCK_FILE"; cat > "$f.new" && mv "$f.new" "$f"'; unset KEY
+#   docker compose logs -f
 #
-# A master-managed worker does not take the passphrase this way: its compose names
-# DBABRAIN_UNLOCK_FILE (a tmpfs path), the daemon starts locked, and the master hands
-# the passphrase over with `dbabrain control unlock-worker` (docs/03, docs/security.md).
+# Unlock it again after every start of the container, a reboot of the host included. A worker its
+# master manages is unlocked from there: `dbabrain control unlock-worker` (docs/03, docs/security.md).
 #
-# One-off app command (also needs the key, since it reads secrets):
-#   docker compose run --rm dbabrain \
-#       python -m dbabrain.metrics.cli --config config.json collect --dry-run --key "<passphrase>"
+# One-off app command, in the running container - its secrets come from the unlocked daemon:
+#   docker exec dbabrain_daemon python -m dbabrain.metrics.cli --config config.json collect --dry-run
 services:
   dbabrain:
     build:
@@ -36,8 +38,16 @@ services:
       # moved every overnight window seven hours. The zone is now `timezone` in config.json,
       # which is mounted below and read by dbabrain itself. Set DBABRAIN_TIMEZONE here only when this
       # node must differ from the config file it shares with the master.
+      #
+      # Where the daemon waits for its passphrase, and where the commands it starts ask it for a
+      # secret: both in the tmpfs below, gone when the container stops.
+      DBABRAIN_UNLOCK_FILE: /run/dbabrain/unlock
+      DBABRAIN_SECRET_SOCKET: /run/dbabrain/broker.sock
+    # Memory, never a disk - and the image's own user's alone (uid 10001).
+    tmpfs:
+      - /run/dbabrain:mode=0700,uid=10001,gid=10001
     # Publish the web host port (webhost app_command serves reports on 8080 inside this
-    # container). Use `docker compose run --service-ports` so the mapping is applied.
+    # container).
     ports:
       - "8080:8080"
     volumes:

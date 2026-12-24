@@ -5,11 +5,10 @@ task has two, an instance has one, a credential has one — and the nine records
 every app runs* could only be changed by opening the file on whichever node you happened to be
 looking at.
 
-That is not a missing convenience. It is why the estate, the 0.21.0 soak node and the shipped
-catalogue held **three different schedules** for ``APP-BACKUP-RESTORE`` at the same time (60/300,
-30/30, 300/300): the documented "300 → 30" fix had been applied by hand on one node, so a new
-install still got 300 and nobody could see the disagreement from anywhere. §1.11 of
-``audits/TEST_VERSION_BEFORE_RELEASE_DETAIL_0_21_0.md`` measured all three.
+That is not a missing convenience. It is why one estate, its test node and the shipped catalogue
+held **three different schedules** for ``APP-BACKUP-RESTORE`` at the same time (60/300, 30/30,
+300/300): the documented "300 → 30" fix had been applied by hand on one node, so a new install
+still got 300 and nobody could see the disagreement from anywhere.
 
 **What it will not do.** It does not create or delete an app command, and it does not rename one.
 The nine are the nine: they correspond to code that exists, ``command_text`` names a module to run,
@@ -17,7 +16,7 @@ and a tenth record invented through a CLI would schedule something that cannot r
 release that ships the app it names.
 
 **The fields it accepts are read from the reference, not listed here.** ``app_command`` is described
-field by field in ``data/shared_config_objects.json`` (§1.10), so this module asks that file what a
+field by field in ``data/shared_config_objects.json``, so this module asks that file what a
 field is called and what it may hold. A second list would be a second opinion, and the reason the
 reference was written as data rather than prose is that prose cannot be asked.
 """
@@ -175,9 +174,9 @@ def set_app_command(request: dict[str, Any], *,
             # is technically the change and tells nobody which number moved.
             applied.extend(inner)
             continue
-        # Stage C (0.22.0 section 1.4): the standard name is written, and a legacy spelling still on
-        # the record is taken off in the same edit - leaving `app_ord` beside `sort_order` would be
-        # one record saying the same thing twice, and the stale half is the one a reader finds.
+        # Since 0.22.0 the standard name is written, and a legacy spelling still on the record is
+        # taken off in the same edit - leaving `app_ord` beside `sort_order` would be one record
+        # saying the same thing twice, and the stale half is the one a reader finds.
         legacy = [old for old, standard in field_names.RENAMES["app_command"].items()
                   if standard == name and old in row]
         before = row.get(name, row.get(legacy[0]) if legacy else None)

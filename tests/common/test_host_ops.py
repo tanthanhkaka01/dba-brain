@@ -396,6 +396,39 @@ def test_the_maintenance_window_gate_reads_the_change_request_form():
     assert not outside.passed()
 
 
+def test_a_window_stated_by_its_start_and_end_is_read_in_the_nodes_own_clock(monkeypatch):
+    """With the clock a run has. The test above gave the gate a moment of its own, without a zone, and so passed while
+    every restart, update and patch that stated its window ended in a TypeError before its first gate."""
+    from datetime import datetime, timezone
+
+    from dbabrain.common.evidence import GateReport
+    from dbabrain.lib import timezone as tz
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, zone=None):
+            return datetime(2026, 8, 3, 12, 51, tzinfo=timezone.utc).astimezone(zone)
+
+    monkeypatch.setattr(tz, "datetime", Clock)
+    before = tz.display_declaration()
+    verdicts = {}
+    try:
+        for zone in ("+07:00", "UTC"):
+            tz.bind_display_timezone(zone)
+            for window in ({"start": "2026-08-03 19:00", "end": "2026-08-03 21:00"}, {"start": "2026-08-03 19:00"},
+                           {"end": "2026-08-03 12:00"}):
+                report = GateReport("restart")
+                host_ops.check_maintenance_window(report, window)
+                verdicts[zone, *window] = (report.gates[0].status, report.gates[0].detail)
+    finally:
+        tz.bind_display_timezone(before)
+
+    assert [status for status, _detail in verdicts.values()] == [OK, OK, FAIL, FAIL, FAIL, FAIL]
+    assert verdicts["+07:00", "start", "end"][1] == "inside the approved window 2026-08-03 19:00 - 2026-08-03 21:00 +07"
+    assert verdicts["UTC", "start", "end"][1] == ("now 2026-08-03 12:51:00 +00 is outside the approved window "
+                                                  "2026-08-03 19:00 - 2026-08-03 21:00 +00")
+
+
 def test_ignoring_the_window_records_the_breach_instead_of_hiding_it():
     from datetime import datetime
 

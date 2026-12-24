@@ -57,7 +57,7 @@ def _secret_key_from_env() -> str | None:
 
 class _FirstWorkers(str):
     """A ``--user`` nobody typed: the first worker's, from config.json. Told apart from a typed one so that
-    ``--host`` naming another worker[] entry takes that entry's own user (2.7.0.20)."""
+    ``--host`` naming another worker[] entry takes that entry's own user."""
 
 
 def _add_target(parser, *, require_user: bool = True) -> None:
@@ -85,16 +85,12 @@ def _add_target(parser, *, require_user: bool = True) -> None:
     parser.add_argument("--key", default=None, help="Secret passphrase (plaintext alternative to --key-base64).")
 
 
-#: The commands that act on one of two nodes on a host by its container and its tool root alone
-#: (2.7.0.20). Every other command reads a folder or a container it names itself somewhere - the full
-#: deploy's compose file, the pull's data folder - and is not run against a second node on a host until
-#: it is built for one: refused there, by name, rather than run on the first node's folder in silence.
+#: The commands that act on one of two nodes on a host by its container and its tool root alone. Every
+#: other command reads a folder or a container it names itself somewhere - the full deploy's compose
+#: file, the pull's data folder - and is not run against a second node on a host until it is built for
+#: one: refused there, by name, rather than run on the first node's folder in silence.
 _NODE_AWARE = frozenset({"deploy-code", "unlock-worker", "worker-status", "worker-run", "worker-prune",
                          "scheduler-handover"})
-
-
-#: What re-keys the runtime store, which every ``worker[]`` node reads (2.7.0.82): built for an estate of one worker node.
-_REKEYS_THE_SHARED_STORE = frozenset({"rotate-passphrase"})
 
 
 #: What puts a node up by stopping it: the full deploy and the start of a container by hand.
@@ -177,7 +173,7 @@ def _take_the_nodes_place(args, node, others) -> None:
         if found:
             raise SystemExit("config.json (worker[]): " + "; ".join(found) + ".")
         if args.command in _STOPS_THE_NODE and not getattr(args, "push_type", None):
-            # Two nodes are there so that a deploy stops nothing (2.7.0.20): the way that stops one is not taken.
+            # Two nodes are there so that a deploy stops nothing: the way that stops one is not taken.
             raise SystemExit(
                 f"{args.command} stops the container it replaces, and {node.host} runs {len(others) + 1} nodes so that "
                 "a deploy stops nothing: use deploy-code --rolling for the code, and deploy --type config --node "
@@ -202,23 +198,61 @@ def _take_the_nodes_place(args, node, others) -> None:
     args.other_nodes = tuple((n.node_id, n.container, n.remote_dir) for n in others)
 
 
-def _refuse_to_rekey_beside_another_node(command: str) -> None:
-    """The store re-keyed from one node leaves every other with a passphrase that opens nothing in it (2.7.0.82).
+def _nodes_to_rekey(args) -> tuple:
+    """Every node whose passphrase ``rotate-passphrase`` changes: all that ``worker[]`` names.
 
-    ``_take_the_nodes_place`` refused the second node of a host and let the first through: its container was stopped, the
-    shared store re-sealed, and the other node - the one that schedules, as often as not - went on with the old
-    passphrase, to fail at its next backup certificate, repository key or registration. Whichever node is named, and on
-    whatever host the others are."""
+    The nodes read one runtime store, so its passphrase is one. Until 2.7 the first node was taken alone - the
+    other, the one that schedules as often as not, went on with the old passphrase and opened nothing there - and then
+    two nodes were refused. So a node is not chosen: with more than one, what would name one is refused."""
+    from dbabrain.control import node_compose
+    from dbabrain.control.passphrase_rotation import RotatedNode
+
     nodes = worker_nodes()
-    if command in _REKEYS_THE_SHARED_STORE and len(nodes) > 1:
-        raise SystemExit(
-            f"{command} re-keys the runtime store, and config.json names {len(nodes)} nodes that read it "
-            f"({', '.join(n.node_id for n in nodes)}): it reaches one of them, and the others would go on with the old "
-            "passphrase and open nothing there. It is not built for more than one worker node yet - nothing was changed.")
+    if len(nodes) > 1:
+        named = [option for option, typed in (("--node", args.node), ("--host", args.host), ("--port", args.port),
+                                              ("--container", args.container != DEFAULT_CONTAINER),
+                                              ("--remote-dir", args.remote_dir != DEFAULT_REMOTE_DIR)) if typed]
+        if named:
+            raise SystemExit(f"{args.command} changes the passphrase of every node that reads the runtime store "
+                             f"({', '.join(n.node_id for n in nodes)}), or of none: it takes no {', '.join(named)}. "
+                             "Nothing was changed.")
+        found = node_compose.collisions(nodes, worker_proxies())
+        if found:
+            raise SystemExit("config.json (worker[]): " + "; ".join(found) + ".")
+        rekeyed = []
+        for node in nodes:
+            user = node.user if isinstance(args.user, _FirstWorkers) or not args.user else str(args.user)
+            if not user:
+                raise SystemExit(f"--user: the SSH user on {node.host} (or worker[].user in config.json).")
+            rekeyed.append(RotatedNode(node_id=node.node_id, host=node.host, user=user, port=worker_port(node.host),
+                                       remote_dir=node.remote_dir or DEFAULT_REMOTE_DIR,
+                                       container=node.container or DEFAULT_CONTAINER, password_ref=node.password_ref))
+        return tuple(rekeyed)
+    host = _resolve_host(args)
+    return (RotatedNode(node_id=nodes[0].node_id if nodes and nodes[0].host == host else host, host=host,
+                        user=str(args.user), port=args.port, remote_dir=args.remote_dir, container=args.container,
+                        password_ref=worker_login(host)[1] or default_worker_password_ref() or ""),)
+
+
+def _rotate_passphrase_command(args) -> int:
+    import getpass as _getpass
+
+    from dbabrain.control import passphrase_rotation
+
+    nodes = _nodes_to_rekey(args)
+    old_key = deploy_ops._daemon_secret_key(args.key_base64, args.key)
+    if args.new_key_base64:
+        new_key = resolve_cli_key(None, args.new_key_base64) or ""
+    else:
+        new_key = _getpass.getpass("NEW passphrase: ")
+        if new_key != _getpass.getpass("NEW passphrase again: "):
+            print("ERROR: the two do not match.", file=sys.stderr)
+            return 2
+    return passphrase_rotation.rotate_passphrase(nodes, old_key=old_key, new_key=new_key, password=args.password,
+                                                 apply=args.apply)
 
 
 def _resolve_host(args) -> str:
-    _refuse_to_rekey_beside_another_node(str(getattr(args, "command", "") or ""))
     node, others = _node_acted_on(args, args.host or (None if getattr(args, "node", None)
                                                       else default_worker_host()))
     host = node.host if node is not None else (args.host or default_worker_host())
@@ -228,7 +262,7 @@ def _resolve_host(args) -> str:
                          "configuration - is named in config.json's worker[] (docs/11_control_app.md, Part A).")
     if node is not None:
         _take_the_nodes_place(args, node, others)
-    # A second node (2.7.0.20) has its own login. A user that was typed stays; one left to config.json is
+    # A second node has its own login. A user that was typed stays; one left to config.json is
     # the user of the node reached, and the first worker's only where that node states none.
     if isinstance(getattr(args, "user", None), _FirstWorkers):
         args.user = worker_login(host)[0] or str(args.user)
@@ -260,10 +294,10 @@ def _add_drift_argument(parser) -> None:
 
 def _gate_config_records(data_dir: Path, names: list[str] | tuple[str, ...] | None = None, *,
                          report_only: bool = False) -> dict:
-    """Refuse to ship a configuration file a reader would leave an active record of out (2.2, 1.623; P4 since 1.637).
+    """Refuse to ship a configuration file a reader would leave an active record of out (2.2).
 
     On 2026-12-15 14:40Z a push of an RMAN entry stating offload_delete_source true reached the worker,
-    whose loader refused it - and, before 1.622, every backup with it, for 18 minutes. A reader now leaves
+    whose loader refused it - and, before 2.2, every backup with it, for 18 minutes. A reader now leaves
     only the broken record out (``lib.config_check``, the strict models), but a push that switches a record
     off by mistake is still the push to stop. Each file is judged the way a reader on the node will read it -
     ``config_check.refused``, in this process: the rule is lib's, so control asks no other app's CLI (rules
@@ -371,9 +405,9 @@ def _refuse_a_refresh_that_would_drop_refs(key: str, *, report_only: bool = Fals
 
     The refresh rebuilds the encrypted store from the plaintext source alone, so a ref set only into the
     encrypted store (``secret-set``, a session) went with it - on 2026-12-14 six refs were gone for ~15 minutes,
-    said only by a WARNING after the fact. The code never removes a secret by itself (the operator, 2026-12-17):
-    each ref is named and the operator chooses - keep it by adding it to the plaintext source, or remove it on
-    purpose with ``secret-remove``. ``report_only`` is ``--dry-run``: the same names, nothing decided.
+    said only by a WARNING after the fact. The code never removes a secret by itself: each ref is named and the
+    operator chooses - keep it by adding it to the plaintext source, or remove it on purpose with
+    ``secret-remove``. ``report_only`` is ``--dry-run``: the same names, nothing decided.
     """
     dropped = _refs_only_in_the_encrypted_store(key)
     if not dropped:
@@ -559,7 +593,7 @@ def parse_args(argv):
     lock = sub.add_parser(
         "lockdown",
         help="Stop every destructive step - prune, delete, restore over a database, SQL that writes - "
-             "while an attack is looked at (1.220). Backups, the scrub and alerts keep running.")
+             "while an attack is looked at. Backups, the scrub and alerts keep running.")
     lock.add_argument("action", choices=["on", "off", "status"])
     lock.add_argument("--reason", default="", help="on: why. Required.")
     lock.add_argument("--note", default="", help="off: why it is safe to. Required.")
@@ -723,8 +757,8 @@ def parse_args(argv):
                      help="Base64-encoded UTF-8 encryption passphrase. Defaults to the built-in project key.")
 
     # `inventory-summary` and `inventory-workflow` were here until 0.24.0 - each did a job another
-    # command does (rules R43; the operator chose): the summary is `common.cli inventory-summary`,
-    # the workflow is the worker's `reports.cli inventory-workflow`, run here with `worker-run`.
+    # command does (rules R43): the summary is `common.cli inventory-summary`, the workflow is the
+    # worker's `reports.cli inventory-workflow`, run here with `worker-run`.
 
     ws = sub.add_parser("worker-status",
                         help="Check the worker daemon: container up?, version, and per-app last-run "
@@ -750,9 +784,10 @@ def parse_args(argv):
                     help="The command to run in the worker container (put it after `--`).")
 
     rp = sub.add_parser("rotate-passphrase",
-                        help="Change the secret store's passphrase on the master and the worker (1.411): the runtime "
-                             "store's age keys and backup certificates re-sealed as new rows (the old retired), both "
-                             "secret stores sealed again, the worker restarted and unlocked. A plan unless --apply.")
+                        help="Change the secret store's passphrase on the master and every worker node: the "
+                             "nodes stopped, the runtime store's envelopes re-sealed as new rows (the old retired), "
+                             "every secret store sealed again, the nodes started and unlocked. Stopped half way, the "
+                             "same command goes on from there. A plan unless --apply.")
     _add_target(rp)
     rp.add_argument("--new-key-base64", dest="new_key_base64", default=None,
                     help="The NEW passphrase, base64 (prompted when left out). --key / --key-base64 is the old one.")
@@ -761,7 +796,7 @@ def parse_args(argv):
     rp.add_argument("--apply", action="store_true", help="Do it. Without it every store is read and the plan printed.")
 
     sw = sub.add_parser("seal-worker",
-                        help="Move the worker's files from clear to its sealed tree, once (2.0.0, 1.500): seal every "
+                        help="Move the worker's files from clear to its sealed tree, once: seal every "
                              "file in a one-off container and prove each, move the clear tree to archive/ for the "
                              "operator to delete, switch the compose file, start and unlock. A plan unless --apply.")
     _add_target(sw)
@@ -775,7 +810,7 @@ def parse_args(argv):
     nc = sub.add_parser("node-compose",
                         help="Write the compose file of one worker node from the runtime compose file and the "
                              "fields its worker[] entry states (container, web_publish, unlock_dir, network, "
-                             "network_external, network_subnet) - for two containers on one host (2.7.0.20). "
+                             "network_external, network_subnet) - for two containers on one host. "
                              "Printed, or written to --output; nothing is sent to a host or started.")
     nc.add_argument("--node", required=True, help="The worker[] entry of config.json, by node_id.")
     nc.add_argument("--template", default=str(DBABRAIN_ROOT / "docker-compose.runtime.yml"),
@@ -786,14 +821,14 @@ def parse_args(argv):
                         help="Write the reverse proxy of one host - haproxy.cfg and its docker-compose.yml - from "
                              "the host's worker_proxy[] entry, its nodes' web_address and web.proxy_address of "
                              "webhost_config.json: one address in front of two nodes' consoles, sent to the node "
-                             "that holds the scheduler lease (2.7.0.20). Printed, or written into --output-dir; "
+                             "that holds the scheduler lease. Printed, or written into --output-dir; "
                              "nothing is sent to a host or started.")
     pc.add_argument("--host", required=True, help="The host whose proxy this is (worker_proxy[].host).")
     pc.add_argument("--output-dir", default=None,
                     help="The folder to write haproxy.cfg and docker-compose.yml into (default: printed).")
 
     sh = sub.add_parser("scheduler-handover",
-                        help="On an estate of two nodes (2.7.0.20): move the scheduler lease between them without "
+                        help="On an estate of two nodes: move the scheduler lease between them without "
                              "a stop. Runs db.cli scheduler-handover in the container of the node reached (--host). "
                              "deploy-code does this by itself before it stops a node that schedules.")
     _add_target(sh)
@@ -810,7 +845,7 @@ def parse_args(argv):
 
     wu = sub.add_parser("unlock-worker",
                         help="Hand the worker's daemon its passphrase: it starts locked after every start, restart "
-                             "or reboot and runs nothing until then (1.409). Written into its tmpfs unlock file "
+                             "or reboot and runs nothing until then. Written into its tmpfs unlock file "
                              "through docker exec, read once and removed by the daemon.")
     _add_target(wu)
     wu.add_argument("--container", default=DEFAULT_CONTAINER)
@@ -1024,7 +1059,7 @@ def _export_public_command(args) -> int:
         export_public.discard(target)
         print("", file=sys.stderr)
         print(
-            "This tree names real machines and must not be published. G-02 is not met.",
+            "This tree names real machines and must not be published.",
             file=sys.stderr,
         )
         print(f"{target} was removed: a refused tree must not be left on disk.", file=sys.stderr)
@@ -1077,7 +1112,7 @@ def main(argv=None) -> int:
 
 
 def _lockdown_command(args) -> int:
-    """``lockdown on|off|status`` (1.220): the state is in the runtime store, so every node sees it.
+    """``lockdown on|off|status``: the state is in the runtime store, so every node sees it.
     Turning it on or off asks one typed yes at a terminal, or takes ``--confirm yes``."""
     import getpass
     import json as _json
@@ -1114,7 +1149,7 @@ def _lockdown_command(args) -> int:
 
 
 def _capture_reports_command(args) -> int:
-    """1.523 S8: the worker's pages, signed in; the password decrypted here and never shown."""
+    """The worker's pages, signed in; the password decrypted here and never shown."""
     import json as _json
 
     from dbabrain.control import capture_reports
@@ -1283,6 +1318,8 @@ def _run(args) -> int:
     # remaining commands need the worker host + password. The password is taken from
     # --password, else decrypted from the secret store via the worker password_ref +
     # --key/--key-base64, else prompted.
+    if args.command == "rotate-passphrase":     # it reaches every node, each with its own login
+        return _rotate_passphrase_command(args)
     host = _resolve_host(args)
     password = resolve_password(args.password, host=host, user=args.user,
                                 key_base64=args.key_base64, key=args.key,
@@ -1297,7 +1334,7 @@ def _run(args) -> int:
                                 key_base64=args.key_base64, key=args.key, node_role=args.node_role)
     elif args.command == "deploy-code":
         from dbabrain.control import deploy_code as deploy_code_ops
-        # A plan reads who schedules in the running container (2.7.0.20); a passphrase given is used for
+        # A plan reads who schedules in the running container; a passphrase given is used for
         # that read, none is asked for.
         secret_key = (deploy_ops._daemon_secret_key(args.key_base64, args.key) if args.apply
                       else (resolve_cli_key(args.key, args.key_base64) or ""))
@@ -1341,21 +1378,6 @@ def _run(args) -> int:
                                                   container=args.container, command=args.cmd,
                                                   on_host=args.on_host, sudo=args.sudo,
                                                   secret_key=resolve_cli_key(args.key, args.key_base64) or "")
-    elif args.command == "rotate-passphrase":
-        import getpass as _getpass
-
-        from dbabrain.control import passphrase_rotation
-        old_key = deploy_ops._daemon_secret_key(args.key_base64, args.key)
-        if args.new_key_base64:
-            new_key = resolve_cli_key(None, args.new_key_base64) or ""
-        else:
-            new_key = _getpass.getpass("NEW passphrase: ")
-            if new_key != _getpass.getpass("NEW passphrase again: "):
-                print("ERROR: the two do not match.", file=sys.stderr)
-                return 2
-        return passphrase_rotation.rotate_passphrase(
-            host=host, user=args.user, password=password, port=args.port, old_key=old_key, new_key=new_key,
-            remote_dir=args.remote_dir, container=args.container, apply=args.apply)
     elif args.command == "seal-worker":
         from dbabrain.control import seal_worker
         secret_key = deploy_ops._daemon_secret_key(args.key_base64, args.key) if args.apply else ""

@@ -10,10 +10,10 @@ outage, and every question asked of history afterwards ("how did this instance t
 **The source is either a SQLite file or another schema on the same PostgreSQL server.** A stand-in
 on its own SQLite file is the original case. A stand-in given its own *schema* is the same case
 with a different container — proving a node before it writes where every other node's record lives
-is the whole point of `TEST_MOVE_ESTATE_TO_FRESH_DBABRAIN_INSTALL.md` §3a, and a node that proved
-itself still has history to bring home. Nothing below this paragraph knows which it was reading:
-the carrying logic reads rows, drops the key, rewrites links and inserts, and the three places
-that needed SQLite's catalog now ask `dbabrain.db.backend`, which answers for both.
+is the whole point of moving an estate to a fresh install, and a node that proved itself still has
+history to bring home. Nothing below this paragraph knows which it was reading: the carrying logic
+reads rows, drops the key, rewrites links and inserts, and the three places that needed SQLite's
+catalog now ask `dbabrain.db.backend`, which answers for both.
 
 Measured after one eleven-hour stand-in run: 214,591 metric results, 14,215 job runs, 431 reports
 and 3,660 SLA results — all of it about the production estate, none of it in the production store.

@@ -36,11 +36,11 @@ __GROUPED_CSS__
 
 <script>
 __GROUPED_JS__
-/* BACKUPS - one page for the fleet (the operator, 2026-10-30: beside Fleet inventory,
-   Server metrics, SLA and Index usage). Every row is the backup catalog's: what each backup wrote -
-   its size in bytes, its SHA-256 recorded once and never changed, the engine's verification, whether
-   it is still on disk and still the same bytes, the virus scan - and every restore or copy that used
-   it. The table is the server page's own (backup_files.js), with a Server column and filter. */
+/* BACKUPS - one page for the fleet (beside Fleet inventory, Server metrics, SLA and Index usage).
+   Every row is the backup catalog's: what each backup wrote - its size in bytes, its SHA-256
+   recorded once and never changed, the engine's verification, whether it is still on disk and still
+   the same bytes, the virus scan - and every restore or copy that used it. The table is the server
+   page's own (backup_files.js), with a Server column and filter. */
 const FILES = __FILES__;
 const VERSION = "__STAMP__";   /* cache-buster: a rebuilt page must not read yesterday's log file */
 const LOG_ROW_LIMIT = __LOG_ROW_LIMIT__;
@@ -70,10 +70,10 @@ document.getElementById("body").innerHTML = backupFilesBlock(FILES, {fleet: true
       on; the ones taken before are added by <span class="mono">backup_restore.cli catalog-backfill</span>.</div>`;
 bindFileFilters(FILES.files);
 
-/* LOG BACKUPS (0.41.0, 1.393) - the operator, 2026-11-17: the logs in a block of their own, hidden until
-   it is opened. A server with a log every 15 minutes writes ~100 a day per database: embedded, they
-   were most of an 11.8 MB page and pushed every full off it. Each server's newest logs are a file of
-   their own beside the page, read when that server is chosen here. */
+/* LOG BACKUPS (0.41.0) - the logs in a block of their own, hidden until it is opened. A server with a
+   log every 15 minutes writes ~100 a day per database: embedded, they were most of an 11.8 MB page and
+   pushed every full off it. Each server's newest logs are a file of their own beside the page, read when
+   that server is chosen here. */
 function logsBlock(list){
   if (!list || !list.length) return "";
   const opts = list.map(s => `<option value="${esc(s.file)}">${esc(s.server)} - ${esc(s.count)} file(s)</option>`).join("");

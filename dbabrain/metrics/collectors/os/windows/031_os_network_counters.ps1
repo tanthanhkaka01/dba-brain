@@ -4,10 +4,9 @@ $ErrorActionPreference = 'Stop'
 #
 # OS_NETWORK grades errors over a one-second sample once an hour. These are the totals the adapter
 # keeps (Get-NetAdapterStatistics: 64-bit, so none wraps between two reads), read once with no wait, so
-# OS_NETWORK_INTERVAL (a store metric, plan audits/20261211_plan_metrics_read_from_the_store.md)
-# subtracts two collections and grades the whole interval: errors and drops as a share of the packets,
-# utilisation of the link speed, and a speed lower than the last read's. Nothing here is graded: every
-# row is LOGGING.
+# OS_NETWORK_INTERVAL (a store metric) subtracts two collections and grades the whole interval: errors
+# and drops as a share of the packets, utilisation of the link speed, and a speed lower than the last
+# read's. Nothing here is graded: every row is LOGGING.
 #
 # One row per adapter that is up (as OS_NETWORK; InterfaceType 24, the loopback, left out), value rx + tx
 # packets (unicast, multicast and broadcast), and in the message the rx_/tx_ packets, errors, dropped

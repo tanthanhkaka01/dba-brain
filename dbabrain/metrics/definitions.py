@@ -48,7 +48,7 @@ SUPPORTED_ERROR_SEVERITIES = set(metric_status.RESULT_STATUSES)
 # parse stops the whole estate's monitoring, which is worse than one metric alerting a level low.
 DEFAULT_ERROR_SEVERITY = "WARNING"
 #: A cmd variant's ``method`` (models.MetricVariant.method): the ways into a host that need their own
-#: script. Only WMI does - its hosts have no PowerShell (2026-12-07).
+#: script. Only WMI does - its hosts have no PowerShell.
 CMD_VARIANT_METHODS = frozenset({"wmi"})
 
 SUPPORTED_EXTENSIONS = {
@@ -58,12 +58,12 @@ SUPPORTED_EXTENSIONS = {
     "store": {".py"},
 }
 
-#: Every key a ``store_reads`` declaration states - all of them, no code default (the operator's rule for
-#: a field that decides what runs).
+#: Every key a ``store_reads`` declaration states - all of them, no code default, as for every field that
+#: decides what runs.
 STORE_READS_KEYS = ("source", "metric_code", "target", "items", "fields", "reads", "max_age_seconds", "statuses")
 #: What a declaration reads. ``metric_results``: earlier results of a metric (2.1.0). ``backup_catalog``: the
 #: backups dbabrain itself took and still holds - its run ended DONE and its file is on the server or its copy
-#: verified on the repository (2.2.0, ORD 559: a collector reading the server's disk lost a FULL the offload had
+#: verified on the repository (2.2.0: a collector reading the server's disk lost a FULL the offload had
 #: moved to the repository and deleted at its source, and the page read "no FULL backup on record").
 STORE_READS_SOURCES = ("metric_results", "backup_catalog")
 #: ``same``: this target_id. ``same_server``: any target of this server_id - one machine, several entries
@@ -76,7 +76,7 @@ STORE_READS_COLUMNS = ("metric_value", "metric_unit", "status")
 #: ``backup_run_id`` always travels: it is the id a row names in its ``source_ids``. A level groups what the
 #: policy judges, not what was written: an Oracle ``full`` is an RMAN level 0 or an ``exp`` dump, and only the
 #: first is a FULL a chain restores from - ``file_types`` is what the collector tells them apart by.
-#: Where the backup's copy stands (2.7.0.39), four more, all of this run's files of this database: ``offload_state``
+#: Where the backup's copy stands, four more, all of this run's files of this database: ``offload_state``
 #: - ``verified`` only when every file is, else the worst of them (``failed``, ``quarantined``, ``expired``, ``pending``
 #: - its offload still to end, neither failed nor verified), and null when its entry has no offload at all;
 #: ``unverified_files`` - how many of them have no verified copy; ``offload_server_id`` - the repository; and, of the
@@ -158,10 +158,9 @@ def _parse_grader(raw: Any, metric_code: str, collector_type: str, sql_root: Pat
                         reference_timeout_seconds=float(timeout) if "reference" in reads else None)
 
 
-def load_store_reads_max_reads(path: str | Path = DEFAULT_DEFINITIONS_PATH) -> int | None:
+def _store_reads_max_reads(collection: dict[str, Any]) -> int | None:
     """``collection.store_reads_max_reads``: how many reads one declaration may ask for; ``None`` unstated."""
-    settings = load_json_file(Path(path)).get("collection")
-    value = settings.get("store_reads_max_reads") if isinstance(settings, dict) else None
+    value = collection.get("store_reads_max_reads")
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         return None
     return value
@@ -247,7 +246,7 @@ def load_max_parallel_servers(path: str | Path = DEFAULT_DEFINITIONS_PATH) -> in
     Lives in the catalog rather than in code because it is a property of the estate being
     watched, not of the collector: the number that is safe here is the number of concurrent
     batches the worker may execute at once. No ``collection`` block means 1 — a fully serial
-    pass. A malformed one ("many", 0, a list) is refused with the file since 2.2 (P4: the
+    pass. A malformed one ("many", 0, a list) is refused with the file since 2.2 (the
     reader holds it to ``metric_collection``), never read as another number.
     """
     data = load_json_file(Path(path))
@@ -262,30 +261,35 @@ def load_max_parallel_servers(path: str | Path = DEFAULT_DEFINITIONS_PATH) -> in
 
 
 class BatchWorkers(NamedTuple):
-    """The ``metric-batch`` processes a collect pass keeps (2.7.0.34): the most it has at once, how many
+    """The ``metric-batch`` processes a collect pass keeps: the most it has at once, how many
     batches one of them serves before it is ended, and how many seconds one that was asked to leave, or
-    was ended, is waited for."""
+    was ended, is waited for - and for how many seconds the collect process that keeps them goes on from
+    pass to pass."""
 
     processes: int
     max_batches: int
     leave_seconds: int
+    process_seconds: int
 
 
 #: The ``collection`` fields :class:`BatchWorkers` is read from, in its order.
-BATCH_WORKER_FIELDS = ("batch_workers", "batch_worker_max_batches", "batch_worker_leave_seconds")
+BATCH_WORKER_FIELDS = ("batch_workers", "batch_worker_max_batches", "batch_worker_leave_seconds",
+                       "collect_process_seconds")
 
 
 def load_batch_workers(path: str | Path = DEFAULT_DEFINITIONS_PATH) -> BatchWorkers:
-    """``collection.batch_workers``, ``collection.batch_worker_max_batches`` and
-    ``collection.batch_worker_leave_seconds`` - all three stated, or the pass does not run.
+    """``collection.batch_workers``, ``collection.batch_worker_max_batches``,
+    ``collection.batch_worker_leave_seconds`` and ``collection.collect_process_seconds`` - all four
+    stated, or the pass does not run.
 
-    Until 2.7.0.34 every batch was a process of its own; a pass now keeps a few and hands them its
-    batches one after another (``transport.standing``). How many, how long one may live and how long
-    one is waited for on its way out are properties of the node - its CPUs, its memory, how slow a
-    process is to end there - so they are in its catalog and **have no default in code**: a node that
-    does not state them is not run on a number somebody else chose, and it is not run the old way
+    Until 2.7 every batch was a process of its own; a pass now keeps a few and hands them its
+    batches one after another (``transport.standing``), and the process the pass runs in hands them on
+    to its next pass (``metrics.cli``). How many, how long one may live, how long one is waited for on
+    its way out and how long the whole goes on are properties of the node - its CPUs, its memory, how
+    slow a process is to end there - so they are in its catalog and **have no default in code**: a node
+    that does not state them is not run on a number somebody else chose, and it is not run the old way
     either. ``upgrade-config`` step ``batch-workers`` writes them: the first at what the node ran on,
-    the other two as the shipped catalog states them. The file's reader does not require them
+    the others as the shipped catalog states them. The file's reader does not require them
     (reports, SLA and the console read this file too); only a pass with a batch to run comes here.
     """
     data = load_json_file(Path(path))
@@ -296,9 +300,10 @@ def load_batch_workers(path: str | Path = DEFAULT_DEFINITIONS_PATH) -> BatchWork
         raise error_kinds.NotConfigured(
             f"{Path(path).name} does not state collection.{' or collection.'.join(missing)}: how many "
             "metric-batch processes a collect pass keeps for its batches, how many batches one serves "
-            "before it is ended, and how many seconds one is waited for when it is asked to leave. There "
-            "is no default, and no batch is run without them - nothing was collected and nothing was "
-            "written. `python -m dbabrain.common.cli upgrade-config '{\"steps\": [\"batch-workers\"]}'` "
+            "before it is ended, how many seconds one is waited for when it is asked to leave, and how "
+            "many seconds one collect process goes on from pass to pass. There is no default, and no "
+            "batch is run without them - nothing was collected and nothing was written. "
+            "`python -m dbabrain.common.cli upgrade-config '{\"steps\": [\"batch-workers\"]}'` "
             "writes them.")
     values = []
     for name in BATCH_WORKER_FIELDS:
@@ -319,15 +324,13 @@ def _resolve_metric_file(sql_root: Path, file: str) -> Path:
     all 189 shipped ones: creating ``assets/metrics/`` to hold one query meant every other
     variant was looked for there too, and the collector refused to start.
     """
-    candidate = (sql_root / file).resolve()
-    if candidate.exists():
-        return candidate
-    builtin_root = builtin_asset_root("metrics")
-    if builtin_root is not None:
-        builtin = (builtin_root / file).resolve()
-        if builtin.exists():
-            return builtin
-    return candidate
+    candidate = sql_root / file
+    if not candidate.exists():
+        builtin_root = builtin_asset_root("metrics")
+        if builtin_root is not None and (builtin_root / file).exists():
+            candidate = builtin_root / file
+    # Resolved once, when it is known which: a pass asks this for every variant of the catalog.
+    return candidate.resolve()
 
 
 #: A metric-wide collector_env name: an environment variable a cmd script reads.
@@ -340,7 +343,7 @@ def _parse_collector_env(raw: Any, metric_code: str, collector_type: str, errors
 
     A cmd collector's thresholds were the fallbacks in its script (``${OS_PATCH_WARN_DAYS:-45}``),
     stated in JSON only per target, so the number an estate ran with was in no configuration file
-    (the operator, 2026-12-11: *config in JSON, not hard code*). A metric may now state them::
+    (*config in JSON, not hard code*). A metric may now state them::
 
         "collector_env": {"OS_PATCH_WARN_DAYS": 45, "OS_PATCH_CRITICAL_DAYS": 90}
 
@@ -389,7 +392,7 @@ def load_metric_definitions(
     # metric_definitions.json has one reader (common.data_sources) since 2026-08-15. This app
     # still owns what a definition *means* — validation, variants, sql_dir resolution — it just
     # no longer owns opening the file.
-    raw_items = data_sources.load_metric_definition_records(definitions_path)
+    raw_items, collection = data_sources.load_metric_catalog(definitions_path)
 
     sql_root = Path(sql_dir)
     seen: set[str] = set()
@@ -527,7 +530,7 @@ def load_metric_definitions(
             )
         )
 
-    _check_store_reads_across(definitions, definitions_path=definitions_path, errors=errors)
+    _check_store_reads_across(definitions, collection=collection, errors=errors)
     if errors:
         raise error_kinds.InvalidConfig("Invalid metric definitions:\n- " + "\n- ".join(errors))
     if active_only:
@@ -535,7 +538,7 @@ def load_metric_definitions(
     return definitions
 
 
-def _check_store_reads_across(definitions: list[MetricDefinition], *, definitions_path: Path,
+def _check_store_reads_across(definitions: list[MetricDefinition], *, collection: dict[str, Any],
                               errors: list[str]) -> None:
     """What a ``store_reads`` declaration needs of the whole catalog.
 
@@ -549,7 +552,7 @@ def _check_store_reads_across(definitions: list[MetricDefinition], *, definition
         return
     position = {metric.metric_code: index for index, metric in enumerate(definitions)}
     by_code = {metric.metric_code: metric for metric in definitions}
-    max_reads = load_store_reads_max_reads(definitions_path)
+    max_reads = _store_reads_max_reads(collection)
     if max_reads is None:
         errors.append("collection.store_reads_max_reads is not stated: how many reads one store_reads "
                       "declaration may ask for (a whole number, 1 or more).")

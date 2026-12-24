@@ -1,13 +1,13 @@
 """The source side of a ``cat`` transfer, in a process of its own (0.37.0).
 
-The operator, 2026-11-10: *the speeds are fine on their own - make Python use more than one core*.
-Measured on the store's 6 GB backup: read alone 69 MB/s, written alone 43 MB/s, and the two together
-in ONE process 16 MB/s - both SSH connections' packet handling is Python and takes turns on one
-core (the GIL); reading ahead in a thread did not help. So the reading connection runs in a child
-process with a core of its own (:func:`stream`, started by
-:class:`dbabrain.common.filecopy.ProcessReader` through ``multiprocessing`` - a function of this
-module, not a command: ``common`` launches no CLI), and hands the bytes over a pipe; the parent
-hashes them and writes the target - or, for an encrypted copy's proof, decrypts them.
+The rule: *the speeds are fine on their own - make Python use more than one core*. Measured on the
+store's 6 GB backup: read alone 69 MB/s, written alone 43 MB/s, and the two together in ONE process
+16 MB/s - both SSH connections' packet handling is Python and takes turns on one core (the GIL);
+reading ahead in a thread did not help. So the reading connection runs in a child process with a
+core of its own (:func:`stream`, started by :class:`dbabrain.common.filecopy.ProcessReader` through
+``multiprocessing`` - a function of this module, not a command: ``common`` launches no CLI), and
+hands the bytes over a pipe; the parent hashes them and writes the target - or, for an encrypted
+copy's proof, decrypts them.
 
 The pipe carries, in order: ``("SIZE", n)``, the file's bytes in chunks, ``b""`` at its end, then
 ``("END", failure)`` - ``""`` when the read ended well. A failure before the size is

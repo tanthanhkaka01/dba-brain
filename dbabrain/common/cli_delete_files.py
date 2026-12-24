@@ -6,13 +6,13 @@ shapes the answer.
 Until 0.38.0 these two deleted backup files by full path: a path, or a list of paths, one ``rm``
 each, with nothing on the host held to anything. A backup file is now deleted only by
 ``delete-verified-file`` - its name, path, bytes and sha256 stated, and all true on the host
-(0.37.0) - and every cleanup that called these is on it (1.329).
+(0.37.0) - and every cleanup that called these is on it.
 
 What a verified delete cannot remove is a file nobody recorded: a partial of a killed copy, a file
-the catalog never knew. The operator, 2026-11-11 (translated): *the old delete commands refuse to
-run; but with force a file can still be deleted, to clear junk too - one file at a time: two files
-or more fail outright, a folder that still holds a file fails, and to delete many, make an array
-and call the delete once per file.* So:
+the catalog never knew. The rule: *the old delete commands refuse to run; but with force a file
+can still be deleted, to clear junk too - one file at a time: two files or more fail outright, a
+folder that still holds a file fails, and to delete many, make an array and call the delete once
+per file.* So:
 
 * ``delete-file`` **without** ``"force": true`` is refused, and names ``delete-verified-file``;
 * ``delete-file`` **with** it deletes exactly one regular file, in the one script that measures it,

@@ -1,15 +1,15 @@
 """Complete a ``common.cli`` request from this node's ``data/`` - what an app does before it calls.
 
-``common.cli`` works from its request alone and reads no configuration (rules R09, the operator
-2026-09-26: *the app sends everything, so common.cli runs; common does not import lib to have lib
-read the config instead*). A request naming only a ``server_id`` is therefore the app's to finish:
-the login as a ``connection`` (a database) or an ``access`` block (a host), with the password in
-it; the maintenance ``policy`` a host operation times itself by; the confirmation ``rules`` the
-operation costs. This module reads ``db_instances.json``, ``users.json``, the secret store and the
-policy files to do that - it is part of ``lib.data_sources``, the one reader of ``data/``. It is
-imported by the apps, and in ``common`` only by a module whose job is the configuration itself
-(R09's other kind - ``rotate-password`` and ``check-secret`` find a ref's server this way); an
-operation in ``common`` never imports it, which ``tests/tree/test_common_layers.py`` holds by name.
+``common.cli`` works from its request alone and reads no configuration (rules R09, *the app sends
+everything, so common.cli runs; common does not import lib to have lib read the config instead*). A
+request naming only a ``server_id`` is therefore the app's to finish: the login as a ``connection``
+(a database) or an ``access`` block (a host), with the password in it; the maintenance ``policy`` a
+host operation times itself by; the confirmation ``rules`` the operation costs. This module reads
+``db_instances.json``, ``users.json``, the secret store and the policy files to do that - it is
+part of ``lib.data_sources``, the one reader of ``data/``. It is imported by the apps, and in
+``common`` only by a module whose job is the configuration itself (R09's other kind -
+``rotate-password`` and ``check-secret`` find a ref's server this way); an operation in ``common``
+never imports it, which ``tests/tree/test_common_layers.py`` holds by name.
 
 The requests it builds carry passwords, so they go to ``common.cli`` on stdin, which is how
 ``dbabrain.transport.common_cli`` sends every request.
@@ -189,7 +189,7 @@ def host_access(target: str, *, data_dir: str | Path | None = None,
 def probe_address(target: str, *, data_dir: str | Path | None = None) -> dict[str, Any]:
     """Where ``probe-host`` knocks: the host's address, and ``server_id`` as the label of its answer.
 
-    Nothing else: until 2.7.0.23 the port, the engine and the host's profile rode along - fields ``probe-host``
+    Nothing else: until 2.7 the port, the engine and the host's profile rode along - fields ``probe-host``
     neither declares nor reads - so its request check refused every ``read-host ports`` called by ``server_id``.
     The ports it knocks on are the request's own, or its defaults.
     """
@@ -285,7 +285,7 @@ FILLS: dict[str, tuple[str, ...]] = {
     "run-cmd": (_HOST,), "fetch-file": (_HOST,), "send-file": (_HOST,), "pack-files": (_HOST,),
     "relay-file": (_HOST,),
     "probe-host": (_ADDRESS,),
-    # A server_id in place of the target's connection facts, and a host login for a script item (1.1.0, 1.415).
+    # A server_id in place of the target's connection facts, and a host login for a script item (1.1.0).
     "metric-batch": (_METRIC_TARGET,),
 }
 
@@ -346,8 +346,8 @@ def fill_request(command: str, request: Mapping[str, Any], *, data_dir: str | Pa
     if ours and "secrets" not in filled:
         # An 8i target is reached through a bridge whose token is signed with a stored secret; a
         # common.cli command opens no store, so the refs its inventory record names travel with the
-        # request - for every command that runs SQL on it, not run-sql alone (2026-12-09: read-instance
-        # on every 8i target answered that the bridge's secret was not stated, run-select the same minute ran).
+        # request - for every command that runs SQL on it, not run-sql alone (read-instance on every 8i target
+        # answered that the bridge's secret was not stated, run-select the same minute ran).
         block = filled["connection"].get("sql_access") or {}
         if sql_access_rules.secret_refs(dict(block)):
             filled["secrets"] = bridge_secrets(block, secrets if secrets is not None else _secrets_once(data_dir))
@@ -361,7 +361,7 @@ def fill_request(command: str, request: Mapping[str, Any], *, data_dir: str | Pa
 def _run_sql_route(filled: Mapping[str, Any], target: str, *, data_dir: str | Path | None) -> dict[str, Any]:
     """The ``sql_access`` a ``run-sql`` takes: the request's, else the instance's own. A request that chooses the host
     route for a server the inventory already runs there keeps the inventory's facts of that host (its container, its
-    client, its SID) under what the request states - ``login`` ``os`` for one run, say (G-19)."""
+    client, its SID) under what the request states - ``login`` ``os`` for one run, say."""
     stated = filled.get("sql_access")
     if isinstance(stated, dict) and stated and not sql_access_rules.runs_on_host(stated):
         return dict(stated)
@@ -397,7 +397,7 @@ def _run_sql_on_host(filled: dict[str, Any], route: Mapping[str, Any], target: s
 
 
 def _as_the_inventory_reaches_it(command: str, filled: Mapping[str, Any]) -> None:
-    """A login this node fills in goes only where this node's inventory sends it (1.1.0, 1.416).
+    """A login this node fills in goes only where this node's inventory sends it (1.1.0).
 
     ``sql_access`` was the request's to state even then: ``api`` named the address the login - or any
     stored secret, by its ref - was sent to, and ``subprocess`` the program that was started with it. A
@@ -419,7 +419,7 @@ def _metric_batch(filled: dict[str, Any], *, data_dir: str | Path | None, secret
     if not isinstance(name, str) or not name.strip():
         return filled
     name = name.strip()
-    # The server is the inventory's, whatever the items: until 2.7.0.23 a batch of local items under a server_id the
+    # The server is the inventory's, whatever the items: until 2.7 a batch of local items under a server_id the
     # inventory does not hold ran, its results filed under a name no target has.
     _host_instance(name, data_dir=data_dir)
     items = [dict(item) if isinstance(item, Mapping) else item for item in filled.get("items") or []]

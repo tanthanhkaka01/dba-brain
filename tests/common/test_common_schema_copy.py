@@ -41,14 +41,14 @@ CONNECTION = {"db_type": "sqlserver", "host": "192.0.2.10", "port": 1433, "usern
 
 
 def test_exclude_wins_over_include_and_an_empty_include_means_everything() -> None:
-    names = ["config", "configStaging", "dataLock", "CalendarDay"]
+    names = ["config", "configStaging", "rowLock", "Holiday"]
     assert name_filter.select(names) == names
-    assert name_filter.select(names, exclude=["*Staging", "dataLock"]) == ["config", "CalendarDay"]
+    assert name_filter.select(names, exclude=["*Staging", "rowLock"]) == ["config", "Holiday"]
     assert name_filter.select(names, include=["config*"], exclude=["*Staging"]) == ["config"]
 
 
 def test_matching_is_case_insensitive_because_sql_server_is() -> None:
-    assert name_filter.matches("EmployeeProfileDay", "employeeprofile*")
+    assert name_filter.matches("OrderLineDay", "orderline*")
     assert name_filter.matches_any("USP_Run", ["usp_*"])
     #: An empty pattern list excludes nothing. The `all()` spelling of the same loop excludes
     #: everything, which is the difference between "copy the schema" and "copy nothing".
@@ -97,22 +97,22 @@ def test_a_create_table_carries_identity_default_collation_and_its_partition_sch
         columns=[
             {"name": "Id", "type_name": "bigint", "is_identity": True, "seed_value": 1,
              "increment_value": 1, "is_nullable": False},
-            {"name": "PayrollPeriodKey", "type_name": "char", "max_length": 8,
+            {"name": "PeriodKey", "type_name": "char", "max_length": 8,
              "is_nullable": False, "collation_name": "SQL_Latin1_General_CP1_CI_AS"},
             {"name": "Status", "type_name": "tinyint", "is_nullable": False,
              "default_name": "DF_Result_Status", "default_definition": "((0))"},
         ],
         keys=[{"name": "PK_Result", "type": "PK", "type_desc": "CLUSTERED",
-               "columns": [{"name": "Id"}, {"name": "PayrollPeriodKey"}]}],
+               "columns": [{"name": "Id"}, {"name": "PeriodKey"}]}],
         storage={"data_space": "ps_Result", "data_space_type_desc": "PARTITION_SCHEME",
-                 "partition_column": "PayrollPeriodKey"})
+                 "partition_column": "PeriodKey"})
 
     assert "[Id] bigint IDENTITY(1,1) NOT NULL" in statement
     assert "COLLATE SQL_Latin1_General_CP1_CI_AS" in statement
     assert "CONSTRAINT [DF_Result_Status] DEFAULT ((0))" in statement
-    assert "CONSTRAINT [PK_Result] PRIMARY KEY CLUSTERED ([Id], [PayrollPeriodKey])" in statement
+    assert "CONSTRAINT [PK_Result] PRIMARY KEY CLUSTERED ([Id], [PeriodKey])" in statement
     # The clause whose absence shipped 0 of 32 partitioned indexes and failed nothing.
-    assert statement.rstrip().endswith("ON [ps_Result]([PayrollPeriodKey]);")
+    assert statement.rstrip().endswith("ON [ps_Result]([PeriodKey]);")
 
 
 def test_an_index_on_a_partition_scheme_keeps_its_on_clause() -> None:
@@ -122,11 +122,11 @@ def test_an_index_on_a_partition_scheme_keeps_its_on_clause() -> None:
         "key_columns": [{"name": "EmployeeId"}, {"name": "WorkDate", "is_descending_key": True}],
         "included_columns": [{"name": "Minutes"}],
         "storage": {"data_space": "ps_Result", "data_space_type_desc": "PARTITION_SCHEME",
-                    "partition_column": "PayrollPeriodKey"}})
+                    "partition_column": "PeriodKey"}})
     assert statement == (
         "CREATE NONCLUSTERED INDEX [IX_Result_Employee] ON [sched].[Result] "
         "([EmployeeId], [WorkDate] DESC) INCLUDE ([Minutes]) WHERE ([Status]=(1)) "
-        "ON [ps_Result]([PayrollPeriodKey]);")
+        "ON [ps_Result]([PeriodKey]);")
 
 
 def test_a_clustered_columnstore_index_has_no_key_columns_and_is_still_scripted() -> None:
@@ -289,7 +289,7 @@ def _cursor_for_one_partitioned_table() -> FakeCursor:
              "collation_name": None, "computed_definition": None, "is_persisted": None,
              "seed_value": 1, "increment_value": 1, "default_name": None,
              "default_definition": None},
-            {"name": "PayrollPeriodKey", "type_name": "char", "max_length": 8, "precision": 0,
+            {"name": "PeriodKey", "type_name": "char", "max_length": 8, "precision": 0,
              "scale": 0, "is_nullable": False, "is_identity": False, "is_rowguidcol": False,
              "collation_name": None, "computed_definition": None, "is_persisted": None,
              "seed_value": None, "increment_value": None, "default_name": None,
@@ -297,10 +297,10 @@ def _cursor_for_one_partitioned_table() -> FakeCursor:
         ("FROM sys.index_columns ic|sys.columns c", [
             {"index_id": 1, "name": "Id", "is_descending_key": False, "is_included_column": False,
              "key_ordinal": 1, "index_column_id": 1, "partition_ordinal": 0},
-            {"index_id": 1, "name": "PayrollPeriodKey", "is_descending_key": False,
+            {"index_id": 1, "name": "PeriodKey", "is_descending_key": False,
              "is_included_column": False, "key_ordinal": 2, "index_column_id": 2,
              "partition_ordinal": 1},
-            {"index_id": 2, "name": "PayrollPeriodKey", "is_descending_key": False,
+            {"index_id": 2, "name": "PeriodKey", "is_descending_key": False,
              "is_included_column": False, "key_ordinal": 1, "index_column_id": 1,
              "partition_ordinal": 1}]),
         ("FROM sys.key_constraints k", [
@@ -362,7 +362,7 @@ def test_every_partitioned_index_keeps_its_on_clause_and_is_counted() -> None:
     """The number that read 0 of 32 after a copy whose every other count matched."""
     plan, _ = _plan(exclude_tables=["*Staging"])
     index = next(step for step in plan["steps"] if step["phase"] == "indexes")
-    assert index["sql"].endswith("ON [ps_Result]([PayrollPeriodKey]);")
+    assert index["sql"].endswith("ON [ps_Result]([PeriodKey]);")
     assert plan["counts"]["partitioned_indexes"] == 1
 
 

@@ -1,6 +1,6 @@
 """OS_CPU_BUSY_INTERVAL - how busy the host's CPUs were between two reads of its own counters (2.1.0).
 
-A ``store`` collector (plan audits/20261211_plan_metrics_read_from_the_store.md): it runs on the dbabrain
+A ``store`` collector (docs/04): it runs on the dbabrain
 node, reaches no host and no database, and reads only what the catalog hands it - ``DBABRAIN_STORE_READS``,
 the newest reads of ``OS_CPU_COUNTERS`` (the host's cumulative busy and idle milliseconds since boot,
 stored ungraded every 15 minutes) - and its thresholds in its environment. ``OS_CPU_USAGE`` is one second

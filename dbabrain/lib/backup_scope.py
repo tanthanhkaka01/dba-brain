@@ -1,9 +1,8 @@
 """Which databases a backup job takes - stated on every job, as a list (0.34.0).
 
-The operator, 2026-10-30: the databases a SQL Server backup takes were a comma-separated string in
-the job's ``env`` (``MSSQL_DATABASES``) - *not good; fix it all: a mandatory field, an array, like the
-restore side*. So every backup job states, as a restore entry does (``database_mappings`` /
-``restore_all_databases``):
+The databases a SQL Server backup takes were a comma-separated string in the job's ``env``
+(``MSSQL_DATABASES``) - *not good; fix it all: a mandatory field, an array, like the restore side*. So
+every backup job states, as a restore entry does (``database_mappings`` / ``restore_all_databases``):
 
 - ``databases``: the names, as a JSON array;
 - ``all_databases``: ``true`` for every user database (``databases`` then empty), ``false`` with the
@@ -76,7 +75,7 @@ def parse_backup_databases(job: dict[str, Any] | None, *, label: str = "backup",
 
 def require_backup_databases(scope: BackupScope | None, *, label: str = "backup") -> BackupScope:
     if scope is None:
-        # 1.5.0 (1.483): this led with "Run upgrade-config" - the fix for a file written before 0.34.0. A new
+        # 1.5.0: this led with "Run upgrade-config" - the fix for a file written before 0.34.0. A new
         # entry (the assistant's own backup.json, in a new install's walk) needs the two fields stated.
         raise BackupScopeError(f"{label} states no databases / all_databases - state them on the job: "
                                "\"databases\": [\"HR\", \"SALESDB\"], \"all_databases\": false, or "

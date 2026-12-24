@@ -1,7 +1,6 @@
 """What every part of the runtime store shares: run claims, the archive columns, the clock text.
 
-Split out of ``db/store.py`` on 2026-10-03 (Q11, `audits/20261002_audit_typed_requests_and_errors.md`
-section 5): the store was one 3,400-line module, and the table families now live beside it -
+Split out of ``db/store.py`` on 2026-10-03: the store was one 3,400-line module, and the table families now live beside it -
 ``store_job_runs``, ``store_telegram``, ``store_reports``, ``store_sql_runs`` - with the schema in
 ``store_schema``. ``db/store.py`` re-exports every name, so no import changes.
 """
@@ -60,26 +59,26 @@ class RunAlreadyClaimed(errors.Refused):
     """
 
 
-#: 7 (2.1.0, 1.531): the reports' and Telegram tables' foreign keys on PostgreSQL - dbabrain.db.store_keys.
-#: 8 (2.3.0.1): the MCP users, their ties to an email, their tunnel keys and every MCP request
+#: 7 (2.1.0): the reports' and Telegram tables' foreign keys on PostgreSQL - dbabrain.db.store_keys.
+#: 8: the MCP users, their ties to an email, their tunnel keys and every MCP request
 #:    (``store_schema.MCP_SCHEMA_SQL``, written through ``dbabrain.db.mcp_requests``).
 #: 9 (2.3): ``mcp_node_registration`` - the node token, account, server record, certificate, signed status and
 #:    contact window, sealed with the store's passphrase (``dbabrain.db.node_certificate``) - from the secret file.
 #: 10 (2.3, oracle/0005): ``relay_request_id`` on ``mcp_requests`` and ``mcp_unknown_account_frames`` - dbabrain.dev's
 #:    request id of a relayed call, from its signed pass (``store_schema.add_relay_request_columns``: ADD COLUMN only).
-#: 11 (2.4.0.1): ``mcp_node_data_identity``, ``mcp_node_data_keys`` (the node's age identity and the data keys its
+#: 11: ``mcp_node_data_identity``, ``mcp_node_data_keys`` (the node's age identity and the data keys its
 #:    certificates handed it - ``dbabrain.db.data_keys``) and ``mcp_node_builds`` (what dbabrain.dev recorded of its
 #:    build) - new tables only, made by the same CREATE ... IF NOT EXISTS script: nothing is rebuilt.
-#: 12 (2.6.0.3): ``mcp_user_keys.ended_why`` takes ``before_tie``, its CHECK named ``ck_mcp_user_keys_ended_why``
+#: 12: ``mcp_user_keys.ended_why`` takes ``before_tie``, its CHECK named ``ck_mcp_user_keys_ended_why``
 #:    (``store_schema.STORE_WIDENED_CHECKS``). A PostgreSQL store holding the column CHECK stops the start until
 #:    ``db widen-catalog-check --name mcp_user_keys_ended_why_check --apply`` - a store step ``deploy-code`` reads first.
-#: 13 (2.90.07, ORD 568): ``mcp_user_clients`` - the apps (OAuth client_id) each tie may call from - a new table only,
+#: 13: ``mcp_user_clients`` - the apps (OAuth client_id) each tie may call from - a new table only,
 #:    made by the same script.
-#: 14 (2.7.0.31): ``mcp_signing_keys`` and ``mcp_request_signatures`` - the public keys people sign their changing calls
+#: 14: ``mcp_signing_keys`` and ``mcp_request_signatures`` - the public keys people sign their changing calls
 #:    with, and what each such call was signed with (``dbabrain.db.mcp_signing``) - new tables only, by the same script.
-#:    ``mcp_user_invites.expected_account`` (2.7.0.36): the email an invite was made for
+#:    ``mcp_user_invites.expected_account``: the email an invite was made for
 #:    (``store_schema.add_invite_columns``: ADD COLUMN only).
-#: 15 (2.7.0.20): ``scheduler_lease`` (one row: which node schedules, until when on the store's clock, and the number
+#: 15: ``scheduler_lease`` (one row: which node schedules, until when on the store's clock, and the number
 #:    that goes up each time the holder changes) and ``scheduler_nodes`` (one row per node that runs a daemon: when it
 #:    last reported) - ``dbabrain.db.scheduler_lease``. New tables only, by the same script; an older version beside
 #:    this one reads neither and is not held by the lease (docs/03_app_command_daemon.md, the first upgrade).
@@ -147,7 +146,7 @@ def latest_row_per_key_sql(*, table: str, key: str, row_id: str, columns: str, r
 
     ``WHERE id IN (SELECT max(id) ... GROUP BY key)`` reads the whole table every time: on the worker's
     store that was 1.8 M ``sql_runs`` rows (10 GB) for the SQL task scan, every second, and 1.2 M
-    ``job_runs`` rows for every daemon cycle (ORD 559, 2026-12-16 - the host's 8 CPUs at 94-98%). There
+    ``job_runs`` rows for every daemon cycle (2026-12-16 - the host's 8 CPUs at 94-98%). There
     are only tens of keys (30 run_keys, 57 job_codes), so this steps from one key to the next on the
     ``(key, ...)`` index and takes each key's newest row on the ``(key, row_id)`` index: a few probes per
     key, whatever the table's size. The same text runs on SQLite and PostgreSQL. ``row_filter`` (SQL over
@@ -170,7 +169,7 @@ def utc_now_text() -> str:
 
 def epoch_moment(seconds: Any) -> str | None:
     """A Unix time (Telegram's ``date``) as the store's UTC moment - every moment is one column type
-    since 2.0.0 (1.504), and ``message_date`` held the epoch until then. ``None`` for none."""
+    since 2.0.0, and ``message_date`` held the epoch until then. ``None`` for none."""
     if seconds is None or str(seconds).strip() == "":
         return None
     return datetime.fromtimestamp(int(seconds), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")

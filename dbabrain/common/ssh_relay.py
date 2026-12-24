@@ -56,8 +56,8 @@ def atomic_replace(session, staged: str, destination: str) -> str:
     remove-then-rename when the server lacks it.
 
     Returns which of the two it was. The second is not atomic - between its two steps the
-    destination does not exist - and until the owner's rule that a fallback in *how* is always
-    reported (review notes G4) nothing said a file had been replaced that way.
+    destination does not exist - and until a fallback in *how* was always reported, nothing
+    said a file had been replaced that way.
     """
     sftp = session.sftp()
     try:

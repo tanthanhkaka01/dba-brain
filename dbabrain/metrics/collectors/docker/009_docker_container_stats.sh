@@ -10,7 +10,7 @@
 # restarting=WARNING, a restart in the last DOCKER_RESTART_WARN_MINUTES (default 60)=WARNING,
 # memory>=90%=WARNING, CPU share of the CPUs it may use >=80% WARNING / >=90% CRITICAL, a mounted
 # volume >=85% WARNING / >=95% CRITICAL; everything else OK/LOGGING.
-# Since 2.1.0 (audit 20261211, Linux 3 #4; Docker Engine API ContainerState, Dockerfile HEALTHCHECK):
+# Since 2.1.0 (Docker Engine API ContainerState, Dockerfile HEALTHCHECK):
 # - oom_killed: a process in the container was killed for memory since it last started - WARNING,
 #   CRITICAL when the container is also restarting (exit 137 alone does not prove it, this field does);
 # - health: the image's HEALTHCHECK - unhealthy (3 failures in a row) CRITICAL, starting and healthy
@@ -20,15 +20,15 @@ set -u
 
 container="${DOCKER_CONTAINER:-}"
 # Docker's RestartCount only grows, so "restarts > 0" warned on every pass for months after a single
-# restart (review 0.25.0, F3.4). A policy restart resets StartedAt, so a restart is news while the
-# current run is younger than this; older ones are history, still named in the message.
+# restart. A policy restart resets StartedAt, so a restart is news while the current run is younger
+# than this; older ones are history, still named in the message.
 restart_warn_minutes="${DOCKER_RESTART_WARN_MINUTES:-60}"
 rows=()
 
 # JSON string escaping. The sed version escaped backslash and quote only, so a tab or a newline in
-# any docker field made the whole metric "stdout is not valid JSON" (F3.4). A control character with
-# no short escape is dropped - it has no meaning in these fields. Every backslash comes from `$bs`:
-# how a literal one in a ${s//x/y} replacement is quote-removed differs between bash versions (5.2
+# any docker field made the whole metric "stdout is not valid JSON". A control character with no
+# short escape is dropped - it has no meaning in these fields. Every backslash comes from `$bs`: how
+# a literal one in a ${s//x/y} replacement is quote-removed differs between bash versions (5.2
 # dropped it), and a quoted variable reads the same on 4.4, 5.1 and 5.3.
 json_escape() {
     local s="$1" bs='\'
@@ -123,17 +123,17 @@ esac
 add_row "${container}:restart_count" "$restart_count" "count" "$restart_status" "$restart_note"
 
 # What 100% of this container's CPU is. `docker stats` counts in CPUs - 319% is 3.19 CPUs busy - so
-# a page that printed it had no denominator (2026-10-26: a store container read "CPU 319%"). The
-# number is read, never assumed: the container's own limit first (--cpus, a CFS quota, a cpuset),
-# else the daemon's count of the host's CPUs. None of them readable leaves cpus empty and no share.
-# The basis is one token (limit_cpus, limit_cpu_quota, cpuset_<list with ;>, host_no_limit): the
+# a page that printed it had no denominator (a store container read "CPU 319%"). The number is
+# read, never assumed: the container's own limit first (--cpus, a CFS quota, a cpuset), else the
+# daemon's count of the host's CPUs. None of them readable leaves cpus empty and no share. The
+# basis is one token (limit_cpus, limit_cpu_quota, cpuset_<list with ;>, host_no_limit): the
 # message is read back as comma-separated key=value pairs, and a comma would cut the value.
 cpu_limits=$(docker inspect "$container" --format '{{.HostConfig.NanoCpus}}|{{.HostConfig.CpuQuota}}|{{.HostConfig.CpuPeriod}}|{{.HostConfig.CpusetCpus}}' 2>/dev/null)
 IFS='|' read -r nano_cpus cpu_quota cpu_period cpuset <<< "$cpu_limits"
 host_cpus=$(docker info --format '{{.NCPU}}' 2>/dev/null)
-# What the memory's "of" is, read the same way (ORD 559, 2026-12-16): docker stats prints usage / limit, and a
-# container with no --memory has the host's RAM as its limit - the store's page read 2 GB of 31 as "used /
-# container limit" on a container with none. mem_basis says which: limit, host_no_limit, or not_readable.
+# What the memory's "of" is, read the same way: docker stats prints usage / limit, and a container with no
+# --memory has the host's RAM as its limit - the store's page read 2 GB of 31 as "used / container limit" on a
+# container with none. mem_basis says which: limit, host_no_limit, or not_readable.
 mem_limit=$(docker inspect "$container" --format '{{.HostConfig.Memory}}' 2>/dev/null)
 if [ "${mem_limit:-x}" -gt 0 ] 2>/dev/null; then mem_basis="limit"
 elif [ "${mem_limit:-x}" = "0" ]; then mem_basis="host_no_limit"
@@ -176,8 +176,8 @@ if [ "$running" = "true" ]; then
     # inside it, on every mount's destination. A database in a container has no host login, so
     # this is the only reading of the disk its data files are on. Mounts on one filesystem are
     # reported once, named by the first destination in sorted order - docker lists mounts in no
-    # fixed order, and a name that changed between runs split one volume into two series
-    # (2026-10-26). A container with no `df` reports nothing.
+    # fixed order, and a name that changed between runs split one volume into two series. A
+    # container with no `df` reports nothing.
     seen_fs="|"
     while IFS= read -r dest; do
         [ -n "$dest" ] || continue

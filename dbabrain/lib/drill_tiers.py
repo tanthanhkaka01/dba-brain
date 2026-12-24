@@ -1,11 +1,11 @@
-"""How often a restore drill is meant to run - its tier (0.35.0, 1.248).
+"""How often a restore drill is meant to run - its tier (0.35.0).
 
-Gap G8 (2026-10-30): the scenario drills daily, weekly and monthly, and dbabrain had no word for which a drill was. A
-schedule alone does not say it: a monthly drill is ``from_day: 1, to_day: 1``, the first Sunday is ``from_day: 1,
-to_day: 7, weekdays: [7]`` - ``time_window`` already holds both. So a restore entry states its ``tier``, the run records
-it (``restore_runs.tier``) and the restore page shows it beside the drill.
+A scenario drills daily, weekly and monthly, and dbabrain once had no word for which a drill was. A schedule alone does
+not say it: a monthly drill is ``from_day: 1, to_day: 1``, the first Sunday is ``from_day: 1, to_day: 7, weekdays: [7]``
+- ``time_window`` already holds both. So a restore entry states its ``tier``, the run records it (``restore_runs.tier``)
+and the restore page shows it beside the drill.
 
-It judges nothing (2.7.0.44). The deadlines this module held - 26 hours, 7.5 days, 32 days - were a second rule beside
+It judges nothing. The deadlines this module held - 26 hours, 7.5 days, 32 days - were a second rule beside
 the SLA's, for the same databases: how old a proof may be is :mod:`dbabrain.db.restore_drill`'s to say, once.
 """
 

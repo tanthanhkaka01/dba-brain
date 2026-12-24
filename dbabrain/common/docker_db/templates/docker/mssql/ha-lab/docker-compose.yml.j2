@@ -24,7 +24,7 @@ services:
     restart: unless-stopped
     # PID 1 is Docker's init, not the database (0.37.0): a command dbabrain runs in the container and
     # leaves behind is reaped by it. With postgres as PID 1 such an orphan became postgres's child,
-    # and its abnormal end made postgres restart the whole instance (the store drill, 2026-11-10).
+    # and its abnormal end made postgres restart the whole instance.
     init: true
     environment:
       ACCEPT_EULA: "Y"
@@ -41,8 +41,9 @@ services:
       # doubles the disk it needs: the Oracle drill's 90 GB backup directory is what
       # made that stop fitting on a 193 GB disk. Read-only - a restore reads backups,
       # and a target that can write to the source's staging area is a target that can
-      # destroy the thing it is restoring from.
-      - /opt/db_ops/mssql_restore_stage:/var/opt/mssql/restore_stage:ro
+      # destroy the thing it is restoring from. No line here: a lab that sees its own backup
+      # folder alone, since what is staged there is another server's.
+      {{ restore_stage_line }}
       {{ backup_volume_line }}
     healthcheck:
       test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U {{ username }} -P \"$${MSSQL_SA_PASSWORD}\" -Q 'SELECT 1' || /opt/mssql-tools/bin/sqlcmd -S localhost -U {{ username }} -P \"$${MSSQL_SA_PASSWORD}\" -Q 'SELECT 1'"]

@@ -1,36 +1,39 @@
-"""Who may call this node's MCP tools through the relay - its users and roles, held whole (2.3, item 2.3.0.1, step A3).
+"""Who may call this node's MCP tools through the relay - its users and roles, held whole (2.3).
 
-The operator, 2026-12-17: *MCP runs per user; each user has a level; for one user, which instances (by server_id) and
-which tools*; *an admin needs no grant*; and two kinds of user beside the admin - one that runs any SQL on every SQL
-Server, one that runs any command on every OS, both reading the store. So a user takes **roles** (named sets of
-grants, one role for many users) beside grants of their own, and a grant names its servers by ``server_id`` or by a
-**selector** over the inventory's own fields (``{"db_type": ["sqlserver"]}``), read against the inventory as it is at
-every call - *every SQL Server* means the one added tomorrow too (plan ``audits/20261217_plan_mcp_users_levels_grants.md``,
-sections 2.1a and 2.7).
+The rule: *MCP runs per user; each user has a level; for one user, which instances (by server_id) and which tools*;
+*an admin needs no grant*; and two kinds of user beside the admin - one that runs any SQL on every SQL Server, one
+that runs any command on every OS, both reading the store. So a user takes **roles** (named sets of grants, one role
+for many users) beside grants of their own, and a grant names its servers by ``server_id`` or by a **selector** over
+the inventory's own fields (``{"db_type": ["sqlserver"]}``), read against the inventory as it is at every call -
+*every SQL Server* means the one added tomorrow too.
 
-Users and roles live in the node's **store** (the operator, 2026-12-17); the runtime assembles them as one set,
-``{"roles": [...], "users": [...]}`` - each user's ``account`` their live tie, or null - and the set is held here,
-**refused whole on the first rule it breaks**, naming the record and the rule: at every load, and before a change is
-written (the CLI checks the set as it would be after the change). A set that half-loads would run some users on rules
-nobody wrote. Nothing is skipped and nothing is "ignored" - a typo in a tool or a server would grant nothing today and,
-later, whatever is added under that name (T14). How a relayed call's user is proved - ``security_level``, the tunnel
-key's and an invite's lifetimes, the local user - is the node's ``mcp_tools.json`` (:func:`parse_relay_settings`).
+Users and roles live in the node's **store**; the runtime assembles them as one set, ``{"roles": [...], "users":
+[...]}`` - each user's ``account`` their live tie, or null - and the set is held here, **refused whole on the first
+rule it breaks**, naming the record and the rule: at every load, and before a change is written (the CLI checks the set
+as it would be after the change). A set that half-loads would run some users on rules nobody wrote. Nothing is skipped
+and nothing is "ignored" - a typo in a tool or a server would grant nothing today and, later, whatever is added under
+that name. How a relayed call's user is proved - ``security_level``, the tunnel key's and an invite's lifetimes, the
+local user - is the node's ``mcp_tools.json`` (:func:`parse_relay_settings`).
 
-What is held, each a threat of the plan's section 1.2:
+What is held, each a way a set of users could give more than its admin meant:
 
-* the set's declared model, strict (``lib.models``: an undeclared key, a wrong type, a missing field - T15);
+* the set's declared model, strict (``lib.models``: an undeclared key, a wrong type, a missing field);
 * ``security_level`` one this build runs; ``unsigned_tools`` naming only tools of the catalogue - a typo there would
-  leave a tool signed that its admin believed open, or the other way round after a rename (2.7.0.31);
-* one user per ``user_id`` and one per email after one normalisation, strip and lower-case (T01, T02);
-* a level from 0 to the tool-level table's ``admin_level`` - the file has no admin line of its own (T18);
+  leave a tool signed that its admin believed open, or the other way round after a rename;
+* one user per ``user_id`` and one per email after one normalisation, strip and lower-case;
+* a level from 0 to the tool-level table's ``admin_level`` - the file has no admin line of its own;
 * every tool of a grant a tool (or ``tool:operation``) of the tool-level table, every server a record of the
-  inventory or the node's own (T14); a user below the level of a tool their grants or roles name (T23);
+  inventory or the node's own;
+* a tool above its user's level, in a grant or a role of theirs, gives them nothing - each call is held to the level
+  (``lib.mcp_access.decide``) - and is **named** in the set (:attr:`McpUsers.beyond_level`), which a change may not add to.
+  It does not break the set: a version that raises the level of one tool would leave every user of the node, its
+  admin too, with no call answered, because one of them holds that tool;
 * below admin, a grant on the node's own record, on the host the node runs on or on the store's own database holds
   only operations that only read, and names them by ``server_id`` alone - anything else there rewrites the node or the
-  users themselves, which is admin in effect (T07 as made exact in 2.7.5; T29 for the store: ``run-sql-write`` on it
+  users themselves, which is admin in effect (``run-sql-write`` on the store
   would write the users tables);
-* an admin is tied to its account, takes no role and no grant, and every user was given by an admin of the set (T21's
-  stored half; :func:`check_admins` is the half that needs the node's linked account).
+* an admin is tied to its account, takes no role and no grant, and every user was given by an admin of the set (what the
+  store alone can say; :func:`check_admins` is the half that needs the node's linked account).
 
 A user is tied to the email the tunnel proves when the person answers the admin's **invite**: they sign in with their
 own email and the store keeps the tie. Until then ``account`` is null and the user runs nothing; an admin is always
@@ -58,8 +61,8 @@ SELECTOR_OBJECT = "mcp_server_selector"
 INSTANCE_OBJECT = "db_instance"
 #: The selector field that names records one by one - the only way to reach the node's own record and its host.
 BY_ID = "server_id"
-#: ``security_level`` where a relayed call that changes something runs only signed by its person's own key (2.7.0.31,
-#: ``lib.signed_intent``); at ``account`` the signed-in email and the user's rights decide alone.
+#: ``security_level`` where a relayed call that changes something runs only signed by its person's own key
+#: (``lib.signed_intent``); at ``account`` the signed-in email and the user's rights decide alone.
 SIGNED = "signed"
 #: ``security_level`` values this build runs - one the reference declares and no build runs yet is refused by name.
 BUILT_SECURITY_LEVELS = ("account", SIGNED)
@@ -68,12 +71,12 @@ THE_SET = "this node's MCP users"
 
 
 class McpUsersError(errors.ConfigError):
-    """The users and roles, or the relay's settings, break one of their rules - no relayed call runs on them (T08)."""
+    """The users and roles, or the relay's settings, break one of their rules - no relayed call runs on them."""
 
 
 def normalise_account(text: Any) -> str:
     """An email as it is compared everywhere: stripped and lower-cased, one ``@`` with text on both sides, no space
-    (T02 - ``Thanh@...`` and `` thanh@...`` are one account, and a second record of it is refused, not matched)."""
+    (``Thanh@...`` and `` thanh@...`` are one account, and a second record of it is refused, not matched)."""
     if not isinstance(text, str):
         raise McpUsersError(f"an account is an email address, text; got {type(text).__name__}.")
     account = text.strip().lower()
@@ -85,7 +88,7 @@ def normalise_account(text: Any) -> str:
 
 def protected_ids(node: NodeRecord | None) -> frozenset[str]:
     """The records below admin reaches only by ``server_id`` and only to read: the node's own record, the host the node
-    runs on (T07) and the store's own database (T29) - a write on any of them can rewrite the node or its users."""
+    runs on and the store's own database - a write on any of them can rewrite the node or its users."""
     if node is None:
         return frozenset()
     return frozenset({node.server_id, node.host_server_id, node.store_server_id})
@@ -108,8 +111,8 @@ class Grant:
         return any((tool, None) in self.tools or (tool, value) in self.tools for tool, value in homes)
 
     def reaches(self, server_id: str, *, records: dict[str, dict[str, Any]], node: NodeRecord | None) -> bool:
-        """Whether ``server_id`` is in this grant's reach, the inventory being ``records`` as it is now (T22). The
-        node's own record, its host and its store are reached only by id, never by a field (T07, T22, T29)."""
+        """Whether ``server_id`` is in this grant's reach, the inventory being ``records`` as it is now. The
+        node's own record, its host and its store are reached only by id, never by a field."""
         if server_id in protected_ids(node):
             if self.server_ids is None or server_id not in self.server_ids:
                 return False
@@ -151,24 +154,24 @@ class RelaySettings:
     certificate_warn_days: int
     #: 2.3: how far this machine's clock may be from dbabrain.dev's when a frame's pass is read (``lib.frame_pass``).
     pass_clock_slack_seconds: int
-    #: 2.7.0.31: the tools marked as changing something that need no signature at ``signed``, and how far off a signed
+    #: The tools marked as changing something that need no signature at ``signed``, and how far off a signed
     #: call's deadline may be. No default here: a settings object made without them would answer who must sign by guess.
     unsigned_tools: tuple[str, ...]
     signed_call_seconds: int
-    #: 2.7.0.84: the notify level whose Telegram chat hears every change of the users and the registration. No default
+    #: The notify level whose Telegram chat hears every change of the users and the registration. No default
     #: here: a chat guessed is a change said where nobody looks for it.
     notice_level: str
-    #: 2.90.07 (ORD 568): the hosts a tunnel key's sign-in may have sent its code to (``redirect_host`` of the pass),
-    #: lower case, and whether a pass naming none is refused.
+    #: The hosts a tunnel key's sign-in may have sent its code to (``redirect_host`` of the pass), lower
+    #: case, and whether a pass naming none is refused.
     redirect_hosts: tuple[str, ...] = ("claude.ai", "claude.com")
     redirect_host_required: bool = True
-    #: 2.7.0.62 (ORD 577): the only accounts this node answers, whatever their level here; None - no such list. An
+    #: The only accounts this node answers, whatever their level here; None - no such list. An
     #: empty list is a list: nobody.
     accepted_accounts: tuple[str, ...] | None = None
-    #: 2.7.0.67 (ORD 572, P-03): the id of the one dbabrain.dev signing key this node may be linked by; None - whichever
+    #: The id of the one dbabrain.dev signing key this node may be linked by; None - whichever
     #: signed its link.
     service_skid: str | None = None
-    #: 2.7.0.68: what ``tools/list`` shows a user of this node: ``callable`` - the tools they may call somewhere; ``all`` -
+    #: What ``tools/list`` shows a user of this node: ``callable`` - the tools they may call somewhere; ``all`` -
     #: every tool the node offers. It shows; what they may run is decided at each call, the same either way.
     tools_listed: str = "callable"
 
@@ -176,6 +179,17 @@ class RelaySettings:
         if self.accepted_accounts is None:
             return True
         return str(account or "").strip().lower() in self.accepted_accounts
+
+
+@dataclass(frozen=True)
+class BeyondLevel:
+    """One tool a user's grant or role names and their level does not reach."""
+
+    user_id: str
+    origin: str
+    tool: str
+    #: The sentence that refuses it at a change; it names the record by its place, so two are compared without it.
+    said: str = field(compare=False, default="")
 
 
 @dataclass(frozen=True)
@@ -191,6 +205,8 @@ class McpUsers:
     #: The commands the emergency-operations catalogue prices - what decides, with the catalogue's names, whether an
     #: operation only reads (``lib.mcp_tools.operation_read_only``).
     operations: frozenset[str] = field(default_factory=frozenset)
+    #: What a grant or a role names above its user's level: it gives them nothing.
+    beyond_level: tuple["BeyondLevel", ...] = ()
 
     def user_of(self, account: Any) -> McpUser | None:
         """The user tied to ``account`` (normalised as at load); None for an account of no user - or one that is no
@@ -205,7 +221,7 @@ class McpUsers:
         return next((user for user in self.users if user.user_id == user_id), None)
 
     def routed_accounts(self) -> list[dict[str, Any]]:
-        """What the Worker routes to this node (A8): each active user tied to an account - the account, their tunnel
+        """What the Worker routes to this node: each active user tied to an account - the account, their tunnel
         key's lifetime and the apps they may use. A user tied to none is not routed: nobody can call as them."""
         return [{"account": user.account, "tunnel_key_seconds": user.tunnel_key_seconds,
                  "allowed_apps": list(user.allowed_apps)}
@@ -315,9 +331,9 @@ def _redirect_hosts(hosts: Any, source: str) -> tuple[str, ...]:
 
 def load_relay_settings(*, data_dir: Any) -> RelaySettings:
     """:func:`parse_relay_settings` of the node's own ``mcp_tools.json`` - :class:`McpUsersError` naming the file when
-    the node has none (the operator, 2026-12-17: no fallback - until 2.3 the shipped file was read in its place, and a
-    node ran on values nobody had stated for it; ``dbabrain common upgrade-config`` writes it). What the scheduler reads
-    for the certificate's warning (2.3) and the node for its users."""
+    the node has none (no fallback - until 2.3 the shipped file was read in its place, and a node ran on values nobody
+    had stated for it; ``dbabrain common upgrade-config`` writes it). What the scheduler reads for the certificate's
+    warning (2.3) and the node for its users."""
     from pathlib import Path
 
     from dbabrain.lib.json_io import load_json_file
@@ -426,7 +442,7 @@ def _grant(model: Any, where: str, origin: str, context: _Context) -> Grant:
             raise McpUsersError(f"{where}: {tool} is named twice in one grant.")
         tools.add(key)
     if ids is not None and protected & set(ids):
-        # 2.7.5 and T29: anything that runs, writes or deletes on the node's machine or in its store can rewrite the
+        # Anything that runs, writes or deletes on the node's machine or in its store can rewrite the
         # node or its users - admin's.
         for tool, value in sorted(tools, key=lambda item: (item[0], item[1] or "")):
             values = [value] if value is not None else list(context.names[tool])
@@ -451,7 +467,7 @@ def _grants(models: list[Any], where: str, origin: str, context: _Context) -> tu
     return grants
 
 
-def _needed(tool: str, value: str | None, levels: ToolLevels) -> int:
+def needed_level(tool: str, value: str | None, levels: ToolLevels) -> int:
     if value is not None:
         return levels.levels[(tool, value)]
     return min(level for (name, _value), level in levels.levels.items() if name == tool)
@@ -501,6 +517,7 @@ def parse_mcp_users(document: Any, *, settings: RelaySettings, inventory_documen
     stated = list(model.users)
     admins = {user.user_id for user in stated if user.level >= admin_level}
     users: list[McpUser] = []
+    beyond: list[BeyondLevel] = []
     accounts: dict[str, str] = {}
     for index, user in enumerate(stated):
         where = f"{source}: users[{index}] ({user.user_id})"
@@ -540,11 +557,12 @@ def parse_mcp_users(document: Any, *, settings: RelaySettings, inventory_documen
         grants = own + tuple(grant for role_id in user.roles for grant in roles[role_id])
         for grant in grants:
             for tool, value in sorted(grant.tools, key=lambda item: (item[0], item[1] or "")):
-                needed = _needed(tool, value, levels)
+                needed = needed_level(tool, value, levels)
                 if user.level < needed:
                     said = f"{tool}:{value}" if value is not None else tool
-                    raise McpUsersError(f"{where}: {grant.origin} names {said}, which needs level {needed}; the "
-                                        f"user's level is {user.level} - a grant never lifts a level.")
+                    beyond.append(BeyondLevel(
+                        user.user_id, grant.origin, said, f"{where}: {grant.origin} names {said}, which needs level "
+                        f"{needed}; the user's level is {user.level} - a grant never lifts a level."))
         users.append(McpUser(
             user_id=user.user_id, account=account, active=user.active, level=user.level, roles=tuple(user.roles),
             grants=grants, allowed_apps=tuple(apps),
@@ -556,12 +574,12 @@ def parse_mcp_users(document: Any, *, settings: RelaySettings, inventory_documen
                             f"{THE_SET} - a call on the node's own machine is its owner's.")
     return McpUsers(security_level=settings.security_level, tunnel_key_seconds=settings.tunnel_key_seconds,
                     invite_seconds=settings.invite_seconds, local_user_id=settings.local_user_id, users=tuple(users),
-                    admin_level=admin_level, operations=frozenset(operations))
+                    admin_level=admin_level, operations=frozenset(operations), beyond_level=tuple(beyond))
 
 
 def check_admins(users: McpUsers, linked_account: Any) -> None:
     """The node's linked account (kept in its store beside the node token - the account its dbabrain key was issued
-    for) is an admin of the set, and every other admin was added by that one (T21, plan 2.7.4). Called where the relay
+    for) is an admin of the set, and every other admin was added by that one. Called where the relay
     starts: someone who can change the users still cannot make their own email admin without the key's account."""
     try:
         linked = normalise_account(linked_account)

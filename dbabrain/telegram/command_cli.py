@@ -1,8 +1,7 @@
 """The Telegram support commands: a command whose action is a CLI - its argv, its request finished from this app's data, its result parsed and masked.
 
-Split out of ``telegram/command_processor.py`` on 2026-10-03 (Q11,
-``audits/20261002_audit_typed_requests_and_errors.md`` section 5). ``command_processor`` re-exports every
-name, so no import changes.
+Split out of ``telegram/command_processor.py`` on 2026-10-03; ``command_processor``
+re-exports every name, so no import changes.
 """
 
 from __future__ import annotations
@@ -561,7 +560,7 @@ def parse_json_from_output(text: str) -> dict[str, Any] | None:
 
 
 def render_template(template: str, values: dict[str, Any]) -> str:
-    """Fill ``{name}`` placeholders. A part that is a JSON object is filled as JSON (B1.5)."""
+    """Fill ``{name}`` placeholders. A part that is a JSON object is filled as JSON."""
     stripped = template.strip()
     if stripped.startswith("{") and stripped.endswith("}") and "{" in stripped[1:]:
         rendered = render_json_template(stripped, values)
@@ -582,7 +581,7 @@ def render_json_template(template: str, values: dict[str, Any]) -> str | None:
 
     Plain text substitution let a Telegram user's argument close the string or number it was put
     in and add keys: ``json.loads`` keeps the last duplicate, so ``1,"limit":999999`` or
-    ``x","target":"OTHER_SERVER`` overrode what the template fixed (review 0.25.0, B1.5). Here a
+    ``x","target":"OTHER_SERVER`` overrode what the template fixed. Here a
     placeholder inside a string is filled with the JSON-escaped text; one standing alone is filled
     with the value if it is a JSON number/true/false/null, else with a quoted string. Returns
     ``None`` when the template is not JSON at all, so the caller keeps the plain behaviour.

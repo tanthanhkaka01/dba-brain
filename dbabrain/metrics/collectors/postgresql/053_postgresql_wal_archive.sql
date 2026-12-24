@@ -5,19 +5,19 @@
 --   "archive_backlog" the segments waiting for archive_command - the .ready files in
 --                     pg_wal/archive_status (pg_ls_archive_statusdir, 12+) - their count the value,
 --                     graded on the age of the oldest: ready_warning_seconds WARNING,
---                     ready_critical_seconds CRITICAL (audit 2026-12-11, gap 4). A hung
---                     archive_command neither fails nor succeeds: pg_stat_archiver stays quiet while
---                     the segments pile up in pg_wal and point-in-time recovery falls behind; the
---                     oldest .ready file is what shows it (check_postgres archive_ready, pgwatch
---                     archiver_pending_count). A load that writes WAL faster than it is archived
---                     shows here too, and is behind all the same.
+--                     ready_critical_seconds CRITICAL. A hung archive_command neither fails nor
+--                     succeeds: pg_stat_archiver stays quiet while the segments pile up in pg_wal
+--                     and point-in-time recovery falls behind; the oldest .ready file is what shows
+--                     it (check_postgres archive_ready, pgwatch archiver_pending_count). A load that
+--                     writes WAL faster than it is archived shows here too, and is behind all the
+--                     same.
 --
 -- pg_ls_archive_statusdir() is granted to pg_monitor; a login without it gets an OK row saying the
 -- backlog was not read, never an error that loses the archiver row. 10 - 11 run 083 instead.
 -- The call is made inside query_to_xml, from its text: PostgreSQL checks EXECUTE on every function
 -- of a plan when the plan starts, a sub-select in a CASE branch that never runs included, so the
--- CASE alone failed the whole statement with 42501 (ORD 535 FIX-01, 2026-12-14, a login without
--- pg_monitor on 18.6). A query in a string is planned only when the branch calls it.
+-- CASE alone failed the whole statement with 42501 (a login without pg_monitor on 18.6). A query
+-- in a string is planned only when the branch calls it.
 WITH params AS (
     SELECT
         900 AS ready_warning_seconds,

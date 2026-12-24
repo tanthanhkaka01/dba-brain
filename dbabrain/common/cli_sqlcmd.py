@@ -2,8 +2,8 @@
 ``psql``, ``mysql`` or ``sqlplus`` (MCP: ``run-sql-script``).
 
 Plumbing only: :mod:`dbabrain.common.sqlcmd_run` does the work, :mod:`dbabrain.lib.response` shapes
-the answer. The SMB restore's statements run through here since 0.23.0 (1.38); the app decides
-what to run and what the answer means.
+the answer. The SMB restore's statements run through here since 0.23.0; the app decides what to run
+and what the answer means.
 
 **stdin only**, like ``secret-set``: the request carries a SQL password and a host password.
 """
@@ -35,7 +35,7 @@ value is resolved. SQL Server (the default) runs sqlcmd -b -Q:
    "host": {"host": "192.0.2.249", "port": 22, "username": "labuser", "password": "...",
             "open_timeout_seconds": 30}}   // ssh / winrm only
 
-PostgreSQL, MySQL and Oracle (ORD 516, E9) take the script on stdin and stop at its first error:
+PostgreSQL, MySQL and Oracle take the script on stdin and stop at its first error:
 
   {"db_type": "postgresql",             // postgresql | mysql | oracle
    "sql": "CREATE TABLE t (id int);\nINSERT INTO t VALUES (1);",

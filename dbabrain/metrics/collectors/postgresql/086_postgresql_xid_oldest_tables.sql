@@ -2,10 +2,10 @@
 -- frozen-XID age, oldest first.
 --
 -- POSTGRES_XID_WRAPAROUND grades a database by age(datfrozenxid), which is the age of its oldest
--- table; the table is what one vacuums. So this names them (audit 2026-12-11, gap 5): the five
--- oldest by greatest(age(relfrozenxid)) of the table and its TOAST table, with the multixact age,
--- the size and the last vacuum. Temporary tables count - autovacuum cannot vacuum another
--- session's temporary table, and an old one left by a long-lived session holds the database back.
+-- table; the table is what one vacuums. So this names them: the five oldest by
+-- greatest(age(relfrozenxid)) of the table and its TOAST table, with the multixact age, the size
+-- and the last vacuum. Temporary tables count - autovacuum cannot vacuum another session's
+-- temporary table, and an old one left by a long-lived session holds the database back.
 -- Partitioned parents keep no XID of their own and are left out.
 --
 --   "<db> :: <schema.table>"  LOGGING, the xid age the value: detail, never a page -

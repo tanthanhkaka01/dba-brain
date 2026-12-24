@@ -15,7 +15,7 @@ Two rules the analysis follows, because breaking either produces a confident lie
   The report never re-decides that a WARNING is really fine.
 * Except where no collector judges: PAGE_LIFE_EXPECTANCY returns 'OK' on every branch (it is
   logging-only). Its area is classified here instead, and the threshold shown says so, so nobody
-  reads a report threshold as an alerting one. Disk latency was the other until 2.7.0.39; the
+  reads a report threshold as an alerting one. Disk latency was the other until 2.7; the
   interval metrics grade it, and the page shows their verdict.
 
 **One page, not one page per server.** Stamping a page per server per run cost 6.5 MB every
@@ -40,6 +40,7 @@ from dbabrain.lib import data_sources
 from dbabrain.lib import report_archive
 from dbabrain.lib import backup_policy, capacity_forecast
 from dbabrain.lib import engine_sections, health_model, interval_rates
+from dbabrain.db.backend import one_connection
 from dbabrain.db.metric_store import MetricStore
 from dbabrain.db.metric_store import _parse_as_of as metric_store_as_of
 from dbabrain.reports import backup_catalog_sections, restores_table
@@ -48,7 +49,7 @@ from dbabrain.reports import workload as workload_block
 from dbabrain.reports import workload_attribution
 from dbabrain.reports.page_texts import page_rules
 from dbabrain.lib.paths import DEFAULT_DATA_DIR
-from dbabrain.lib import page_banner, page_kit
+from dbabrain.lib import page_banner, page_kit, page_source
 from dbabrain.lib import target_flags
 from dbabrain.db import lockdown_store, restart_notice
 from dbabrain.lib.timezone import format_offset, offset_minutes
@@ -220,10 +221,10 @@ _UNCERTAINTY = re.compile(r"\(\+/- ([0-9.]+) s")
 
 
 def build_clock(series: list[dict]) -> dict:
-    """The server's clock in one line (1.505; the operator, 2026-12-09: *where is it on the report?* - it was
-    two charts folded under the detailed metrics, seen only by opening them): the newest INSTANCE_CLOCK
-    offset against the reference and its zone, and OS_TIME_SYNC, each with the collector's own status and
-    words. Empty when neither is collected here - no line, rather than a line saying nothing."""
+    """The server's clock in one line (it was two charts folded under the detailed metrics, seen only by
+    opening them): the newest INSTANCE_CLOCK offset against the reference and its zone, and OS_TIME_SYNC,
+    each with the collector's own status and words. Empty when neither is collected here - no line, rather
+    than a line saying nothing."""
     def newest(code: str, item: str) -> dict | None:
         found = [s for s in series if s.get("code") == code and (not item or s.get("item") == item)]
         return max(found, key=lambda s: s.get("lastAt") or 0) if found else None
@@ -231,7 +232,7 @@ def build_clock(series: list[dict]) -> dict:
     offset = newest("INSTANCE_CLOCK", "clock_offset")
     zone = newest("INSTANCE_CLOCK", "time_zone") or newest("OS_CLOCK", "time_zone")
     sync = newest("OS_TIME_SYNC", "")
-    # The same clock read by the host's OS (OS_CLOCK, 2026-12-09: *by SQL and by the OS*), beside SQL's.
+    # The same clock read by the host's OS (OS_CLOCK), beside SQL's.
     os_offset = newest("OS_CLOCK", "clock_offset")
     if not (offset or zone or sync or os_offset):
         return {}
@@ -298,7 +299,7 @@ def build_payload(series: list[dict], omitted: list[dict], *, now: int | None = 
 
     ``damaged``: the catalog's damaged files of this server still inside their restore window
     (``backup_catalog_sections.damaged_breaks``); with ``collection`` they are the facts the verdict counts that no
-    metric carries (``build_findings``, 2.4.0.2). ``metrics_config``: the server's ``db_instances.json`` ``metrics``, whose
+    metric carries (``build_findings``). ``metrics_config``: the server's ``db_instances.json`` ``metrics``, whose
     ``severity_map`` says which of the policy's databases nobody is told of.
     """
     now = now if now is not None else int(datetime.datetime.now(datetime.timezone.utc).timestamp())
@@ -346,20 +347,20 @@ def build_payload(series: list[dict], omitted: list[dict], *, now: int | None = 
         # configuration, the host, security, findings - built by the caller from the inventory's
         # own record (server_sections.build_server_detail). Never less than the inventory.
         "serverDetail": server_detail or {},
-        # Whether this server is collected at all (G-14): see collection_state.
+        # Whether this server is collected at all: see collection_state.
         "collection": collection or {},
-        # The backup catalog, file by file, in ONE section (0.34.0; the operator: backup and restore
-        # need not be two reports): what each backup wrote and every restore or copy that used it -
-        # newest first, filterable on the page by file type and by whether it was used for a restore.
-        # With each entry's retention and point-in-time reach (1.233), read from the catalog.
+        # The backup catalog, file by file, in ONE section (0.34.0: backup and restore need not be
+        # two reports): what each backup wrote and every restore or copy that used it - newest first,
+        # filterable on the page by file type and by whether it was used for a restore. With each
+        # entry's retention and point-in-time reach, read from the catalog.
         "backupFiles": {**backup_catalog_sections.build_files(backup_file_rows or [], restore_file_rows or [],
                                                               server_id=server_id, repository=backup_repository,
                                                               chains=backup_chains, signatures=backup_signatures),
                         "retention": backup_catalog_sections.build_retention(retention_rows or []),
-                        # Its backups' steps that failed and wait for the next backup of their kind (2.2.0.5 S7).
+                        # Its backups' steps that failed and wait for the next backup of their kind.
                         "openSteps": backup_catalog_sections.build_open_steps(backup_open_steps or [])},
-        # The restores of or onto this server, each with the files it applied in order (0.39.0, 1.365):
-        # the fleet page's own Restores table (restores_table), carried as HTML so it is drawn once.
+        # The restores of or onto this server, each with the files it applied in order (0.39.0): the
+        # fleet page's own Restores table (restores_table), carried as HTML so it is drawn once.
         "restores": restores_table.for_server(restore_runs or []),
         "databases": _per_engine(build_databases(database_code_map or {}, backup),
                                  database_code_map or {}, freshness),
@@ -400,10 +401,10 @@ def _per_engine(databases: dict, code_map: dict, freshness: dict | None) -> dict
 
     The table is SQL Server's shape. On Oracle and PostgreSQL its Last CHECKDB column read *never*
     in red and the header counted every database as never checked - for an engine that has no
-    CHECKDB (2026-10-26). Which metrics fit a target is the catalogue's word, carried in the
-    freshness block; where DATABASE_CHECKDB is not among them the column says n/a. And
-    PostgreSQL's log is one WAL for the cluster, not a file per database: its files and size go
-    on the table's header line, from LOG_FILE_SPACE's ``pg_wal`` row.
+    CHECKDB. Which metrics fit a target is the catalogue's word, carried in the freshness block;
+    where DATABASE_CHECKDB is not among them the column says n/a. And PostgreSQL's log is one WAL
+    for the cluster, not a file per database: its files and size go on the table's header line,
+    from LOG_FILE_SPACE's ``pg_wal`` row.
     """
     summary = databases.get("summary") or {}
     if freshness is not None:
@@ -427,7 +428,7 @@ def _per_engine(databases: dict, code_map: dict, freshness: dict | None) -> dict
 def render_page(*, servers: list[dict], snapshot_date: str, stamp: str,
                 days: int, inventory_href: str, report_dir=None) -> str:
     """The shared page. It carries only the server index; the series are fetched per server."""
-    html = TEMPLATE_HTML.read_text(encoding="utf-8")
+    html = page_source.read(TEMPLATE_HTML)
     replacements = {
         "__SNAPSHOT_DATE__": snapshot_date,
         "__WINDOW_DAYS__": str(int(days)),
@@ -438,7 +439,7 @@ def render_page(*, servers: list[dict], snapshot_date: str, stamp: str,
         "__UTC_OFFSET_MINUTES__": str(offset_minutes()),
         "__UTC_OFFSET_LABEL__": format_offset(offset_minutes()),
         "__BANNER_CSS__": page_banner.CSS,
-        "__BACKUP_FILES_JS__": BACKUP_FILES_JS.read_text(encoding="utf-8"),
+        "__BACKUP_FILES_JS__": page_source.read(BACKUP_FILES_JS),
         # snapshot_date is the day the numbers are for, which is what a page rebuilt
         # for a past day must say - never today.
         # The head used to name three pages and never the index reports - so an estate could
@@ -461,6 +462,7 @@ def render_page(*, servers: list[dict], snapshot_date: str, stamp: str,
     return page_kit.inline(html)
 
 
+@one_connection()
 def build_server_pages(*, sqlite_path: str | Path, models: list[dict], output_dir: str | Path,
                        stamp: str, snapshot_date: str, days: int, inventory_href: str,
                        as_of: str | None = None,
@@ -485,7 +487,7 @@ def build_server_pages(*, sqlite_path: str | Path, models: list[dict], output_di
         return min(float(days), rules["read_back_seconds"][section] / 86400)
 
     freshness_rows = store.fetch_metric_freshness(days=int(days), as_of=as_of)
-    # Every server's backups, judged once for every page of this build (2.7.0.46).
+    # Every server's backups, judged once for every page of this build.
     judged = inventory_health.judge_backups(store, days=int(days), as_of=as_of)
     # Linked servers, same shape and same reason: they are dropped by the chart pipeline, so the
     # section reads the store rows directly. Only the newest collection per server counts — a
@@ -574,7 +576,7 @@ def build_server_pages(*, sqlite_path: str | Path, models: list[dict], output_di
         workload_rows.setdefault(str(row.get("server_id") or ""), []).append(row)
     # The per-database section. Indexed by the same helper the fleet overlay uses, which reduces
     # each metric to its newest collection per server — a database table must be a snapshot, not
-    # a week of samples stacked up (the mistake the fragmentation list made on 2026-08-13).
+    # a week of samples stacked up (the mistake the fragmentation list once made).
     database_index = inventory_health.index_by_server(
         store.fetch_newest_collections(codes=list(DATABASE_SECTION_CODES), days=int(days), as_of=as_of))
     # "Now" is the moment the report describes. Rebuilding 1 August against today's clock would
@@ -593,7 +595,7 @@ def build_server_pages(*, sqlite_path: str | Path, models: list[dict], output_di
         except Exception:  # noqa: BLE001 - the page is still built, without the two sections
             catalog = None
 
-    # The damaged backup files of every server, read once (2.4.0.2) - today's, like the catalog.
+    # The damaged backup files of every server, read once - today's, like the catalog.
     damaged_by_server: dict[str, list[dict]] = {}
     if catalog is not None:
         for row in catalog.damaged_files():
@@ -608,7 +610,7 @@ def build_server_pages(*, sqlite_path: str | Path, models: list[dict], output_di
         except Exception:  # noqa: BLE001 - the page is still built, without the note
             records = {}
 
-    # One read for every server (2.7.0.40): each page then describes the moment the pass began reading.
+    # One read for every server: each page then describes the moment the pass began reading.
     fleet_series = load_fleet_series(sqlite_path, days=days, as_of=as_of)
     index: list[dict] = []
     restart_blocks = restart_notice.server_restart_blocks()
@@ -619,7 +621,7 @@ def build_server_pages(*, sqlite_path: str | Path, models: list[dict], output_di
             continue
         # Taken out as it is used: the fleet's history is a few hundred MB, and no page reads another's.
         series, omitted = load_server_series(fleet_series.pop(server_id, []), days=days)
-        # Today's severity_map marks each entry whose alert it lowers (2.4.0.3); a past day's page has no switches.
+        # Today's severity_map marks each entry whose alert it lowers; a past day's page has no switches.
         metrics_config = (records.get(server_id.lower()) or {}).get("metrics")
         series = mark_silenced(series, metrics_config)
         freshness = build_freshness(freshness_rows.get(server_id, []), now=now, days=int(days))
@@ -640,7 +642,7 @@ def build_server_pages(*, sqlite_path: str | Path, models: list[dict], output_di
                                     access_rows.get(server_id, [])),
                                 query_store_rows=health_model.latest_snapshot(
                                     query_store_rows.get(server_id, [])),
-                                # Not latest_snapshot: the section keeps a day (Q10).
+                                # Not latest_snapshot: the section keeps a day.
                                 query_store_issue_rows=query_store_issue_rows.get(server_id, []),
                                 job_rows=health_model.latest_snapshot(
                                     job_rows.get(server_id, [])),
@@ -694,15 +696,14 @@ def build_server_pages(*, sqlite_path: str | Path, models: list[dict], output_di
             "role": str(model.get("role") or ""),
             "ip": str(model.get("ip") or ""),
             "platform": str(model.get("platform") or ""),
-            # The operating system, first on the page's host line (the operator, 2026-11-13: *it does
-            # not say which OS the host is - show the OS at the very top*). What the OS collector
-            # read on the host; `osStatic` when it is the inventory's word instead; "" when neither
-            # says - the page then prints that it was not read, never a guess.
+            # The operating system, first on the page's host line. What the OS collector read on the
+            # host; `osStatic` when it is the inventory's word instead; "" when neither says - the
+            # page then prints that it was not read, never a guess.
             "os": "" if model.get("os") in (None, "", "\u2014") else str(model.get("os")),
             "osStatic": "os" in (model.get("staticFields") or []),
             # The picker's section. One flat row of every target - SQL Server instances, Oracle and
-            # PostgreSQL databases, bare hosts - made "the Oracle servers" a search; the operator
-            # asked for one row per engine (2026-10-02), grouped by the rule every page shares.
+            # PostgreSQL databases, bare hosts - made "the Oracle servers" a search; so there is
+            # one row per engine, grouped by the rule every page shares.
             "engine": engine_sections.section_of(model.get("dbType"),
                                                  os_only=bool(model.get("osOnly"))),
             # The picker dot is the server's own verdict, not the fleet report's: this page is
@@ -713,9 +714,8 @@ def build_server_pages(*, sqlite_path: str | Path, models: list[dict], output_di
             # Only advertise the page when it is actually on disk. The index report is published
             # by the same workflow, but a server whose index metric has not run yet has no page,
             # and a link to a 404 is worse than no link at all.
-            # The restart block of this server alone (1.562): the page shows it when the server is
-            # picked - the operator, 2026-12-11: *on the inventory and the server_id of that critical
-            # only*, not on every page.
+            # The restart block of this server alone: the page shows it when the server is picked,
+            # not on every page.
             "restart": restart_blocks.get(server_id, ""),
             "index_usage_file": (
                 index_usage_file_name(server_id)
@@ -742,7 +742,7 @@ def _write(out_dir: Path, name: str, text: str, *, stamp: str, archive_only: boo
     serve (see :mod:`dbabrain.lib.report_archive` for why this is daily and not per run).
 
     Each is put in place whole: a reader who asks while it is written gets the page of the run before,
-    never half of this one - and two nodes may share the folder (2.7.0.20).
+    never half of this one - and two nodes may share the folder.
     """
     dated = out_dir / report_archive.archive_name(stamp, name)
     atomic_write_text(dated, text)

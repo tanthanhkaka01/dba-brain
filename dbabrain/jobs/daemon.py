@@ -94,7 +94,7 @@ class RunningAppCommand:
     #: run that "finished before it started" was a negative duration_ms, refused by the typed store's
     #: CHECK, which stopped the daemon and left the worker locked for two hours.
     started_monotonic: float | None = None
-    #: The node and the scheduler lease's number this run was started under (2.7.0.20), written on its row
+    #: The node and the scheduler lease's number this run was started under, written on its row
     #: at the start **and** at the end - the end rewrites the row's metadata whole, and a run that no
     #: longer said which node ran it under which lease could be neither stopped when the lease moves nor
     #: told from the run of a daemon that knows no lease.
@@ -157,8 +157,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 # start and finish — and nothing pruned it, so it reached ~1M rows / 965 MB with the oldest row
 # 2.5 months back. The daemon is the right owner: it is the process that writes most of those
 # rows and the only one always running. HOW OLD a row is before it moves is the node's own
-# field, ``job_runs_archive_after_seconds`` in data/store_config.json (2.3, audit 2026-12-17 F2:
-# it was the constant 15 days here); absent is "not configured" and nothing moves.
+# field, ``job_runs_archive_after_seconds`` in data/store_config.json (since 2.3; it was the
+# constant 15 days here); absent is "not configured" and nothing moves.
 #: How often to sweep. Not every tick: the loop runs every 1-10s and a `SELECT ... LIMIT` per
 #: tick would be pure noise against a table this size.
 JOB_RUNS_SWEEP_INTERVAL_SECONDS = 300
@@ -240,7 +240,7 @@ def sweep_output_files(
     """Delete result files under ``<runtime_dir>/output`` older than ``retention_days``.
 
     Query results, xlsx exports and config exports land there and nothing removed them: the folder
-    only grew, holding business data no one would read again (review 0.25.0, F4.3). Only regular
+    only grew, holding business data no one would read again. Only regular
     files are touched, only under that folder, and only by age - a file still waiting to be sent is
     minutes old. Directories stay; an empty one costs nothing. Returns how many files went.
 
@@ -302,7 +302,7 @@ def main(argv: list[str]) -> int:
     install_shutdown_handlers()
     logger = None
     # Bound before the try: a SIGTERM during start-up reaches the handlers below before either is
-    # set, and they raised UnboundLocalError on the way out (review 0.25.0, B2.5).
+    # set, and they raised UnboundLocalError on the way out.
     config = None
     store = None
     unlock_file = None
@@ -312,7 +312,7 @@ def main(argv: list[str]) -> int:
         # Before the passphrase is in this process: a crash then dumps no memory to a disk, and no
         # process of this user reads it (2.0.0 - the passphrase in RAM only, nothing after a stop).
         guarded = memory_guard.keep_memory_off_disk()
-        # A sealed node (2.0.0, 1.500) has nothing clear until it is unlocked - config.json included -
+        # A sealed node (2.0.0) has nothing clear until it is unlocked - config.json included -
         # so it waits for the passphrase and opens its tree into memory before anything reads a file.
         _BACKSTOP.clear()
         tree = sealed_tree.tree_from_env()
@@ -330,7 +330,7 @@ def main(argv: list[str]) -> int:
                                  "here): its configuration is clear on this host's disk")
         # Before the store: its password is in the secret store, and so is everything else. A node
         # that names an unlock file starts locked and waits for the master to hand the passphrase
-        # over (dbabrain.jobs.unlock, 1.409) - never from Docker's configuration, where it was in
+        # over (dbabrain.jobs.unlock) - never from Docker's configuration, where it was in
         # clear on the host's disk. With a broker socket named (2.0.0) the passphrase stays in this
         # process's memory and its children ask the broker; without one they inherit it as before.
         broker_socket = secret_broker_client.socket_path()
@@ -384,11 +384,11 @@ def main(argv: list[str]) -> int:
         # Before the first claim and the first reap: every run this daemon starts inherits it, and
         # the startup recovery below is what reads it - a recreated container finds the rows its
         # predecessor left under another host name and frees them now, not an hour past their
-        # timeout (0.26.0 §1.69). A root that cannot hold the file leaves it unset: no sooner reap.
+        # timeout (0.26.0). A root that cannot hold the file leaves it unset: no sooner reap.
         _identity = node_identity.ensure(config.runtime_dir)
         if _identity:
             os.environ[node_identity.ENV_VAR] = _identity
-        # Which node schedules is a lease in the store (2.7.0.20): this daemon reports for its node, and
+        # Which node schedules is a lease in the store: this daemon reports for its node, and
         # starts the lease holder's commands only while it holds it. Before the start-up recovery, which
         # frees what "an earlier host of this node" left - the one rule a second machine carrying this
         # node's identity would turn against the first, so a daemon that finds its identity reported by
@@ -503,7 +503,7 @@ def main(argv: list[str]) -> int:
 
 #: The sealed tree's backstop on a sealed node - none on a node that keeps its files clear.
 _BACKSTOP: list[sealed_node.Backstop] = []
-#: What seals the report pages and the archived logs where they are (plan S7) - a sealed node only.
+#: What seals the report pages and the archived logs where they are - a sealed node only.
 _IN_PLACE: list[sealed_node.InPlaceSealer] = []
 
 
@@ -566,7 +566,7 @@ def run_sealed_backstop(*, logger: Any = None) -> None:
 
 
 def run_in_place_sealer(*, logger: Any = None) -> None:
-    """Seal the report pages and archived logs the writers left clear (plan S7); say a failure, and how many
+    """Seal the report pages and archived logs the writers left clear; say a failure, and how many
     are left for the next pass while a backlog is worked through."""
     if not _IN_PLACE:
         return
@@ -597,9 +597,9 @@ def take_passphrase(key: str) -> None:
 
 
 def start_secret_broker(path: str, *, logger: Any = None) -> bool:
-    """Listen on ``path`` with the passphrase this process holds (2.0.0, item 1.501, E1-E6).
+    """Listen on ``path`` with the passphrase this process holds (2.0.0).
 
-    A passphrase that came in the environment (a compose file from before 1.409) is taken out of
+    A passphrase that came in the environment (a compose file from before 0.42.0) is taken out of
     it first, so no child inherits it. With no passphrase there is nothing to serve, and the
     children's requests are refused as "locked"."""
     key = secret_text.passphrase_in_process()
@@ -676,7 +676,7 @@ def run_scheduler_scan(
 ) -> None:
     """One pass: collect what ended, then start what is due on this node.
 
-    ``lease`` is the daemon's keeper of the scheduler lease (2.7.0.20, ``jobs.scheduler_lease``): with it
+    ``lease`` is the daemon's keeper of the scheduler lease (``jobs.scheduler_lease``): with it
     the pass starts the lease holder's commands only while this node holds the lease, and a standby only
     what every node runs. Without one - a caller that drives a single pass itself - the pass schedules as
     it did before there was a lease; the daemon always gives one.
@@ -744,20 +744,20 @@ def run_scheduler_scan(
     else:
         # "Run it now" is asked of the estate, not of a node: the lease holder answers it.
         requests = {}
-    # The gate, read once a scan (1.0.0, K4): reports (the metric alerts with them), backup / restore and SRE start
+    # The gate, read once a scan (1.0.0): reports (the metric alerts with them), backup / restore and SRE start
     # only while the node's registration certificate allows (2.3 - the dbabrain key decides only the link, `mcp
     # connect`); nothing else is asked. A gate that cannot be built refuses every gated command, saying why - never
-    # "nothing is gated" (the operator, 2026-12-17: no exceptions, no fallback).
+    # "nothing is gated" (no exceptions, no fallback).
     try:
         key_gate = key_gate_mod.KeyGate.for_scan(data_dir, store=store)
         # One registration for the estate, so one node keeps its contact with dbabrain.dev and sends its
-        # certificate's warnings: the lease holder (2.7.0.20). A standby reads the gate and asks nobody.
+        # certificate's warnings: the lease holder. A standby reads the gate and asks nobody.
         if lease is None or lease.holds():
             try:
                 warn_days, warn_unreadable = key_watch.warn_days_of(data_dir), ""
             except Exception as exc:  # noqa: BLE001 - said by the watch, once a day, naming the file
                 warn_days, warn_unreadable = None, f"{type(exc).__name__}: {str(exc)[:300]}"
-            # K5, 2.3: the contact with dbabrain.dev within the window its certificate carries, and the certificate's
+            # Since 2.3: the contact with dbabrain.dev within the window its certificate carries, and the certificate's
             # warnings - inside mcp_tools.json's certificate_warn_days before its end, once a day; every day after it.
             key_gate = key_watch.watch(
                 data_dir, key_gate, now=datetime.now(timezone.utc),
@@ -952,7 +952,7 @@ def stop_runs_outside_the_lease(*, lease: Any, store: DbaBrainStore, logger: Any
 
 
 def _check_node_status(store: Any) -> None:
-    """D5, 2.3: dbabrain.dev asked about the node's certificate (``GET /node/status``) at the address of the node's
+    """dbabrain.dev asked about the node's certificate (``GET /node/status``) at the address of the node's
     server record, and its signed answer kept in the node's row of the store (``db.node_certificate.keep_status_on``).
     Raises when nothing was kept, so the watch records the try as failed (the gate reads only what was kept). Until
     2.3 this ran ``common.cli key-status``, which kept the answer in the secret file - ``common`` never reaches the
@@ -1218,7 +1218,7 @@ def collect_running_commands(
 def terminate_timed_out_command(running: RunningAppCommand) -> None:
     # The whole tree, not the shell: `terminate()` reached `/bin/sh` or `cmd.exe` and the app under
     # it - and its `common.cli` children - kept running after the run was closed as a timeout, with
-    # the claim released for a duplicate (review 0.25.0, B2.3, F1.1). A process stuck in
+    # the claim released for a duplicate. A process stuck in
     # uninterruptible I/O (a hung SMB/NFS mount) exits when the I/O returns; nothing here raises or
     # waits past the grace, and subprocess reaps the zombie later.
     stop_process_tree(running.process.pid, started=getattr(running, "start_marker", None),
@@ -1253,7 +1253,7 @@ def start_app_command(
     run_request: Any | None = None,
     lease: Any = None,
 ) -> None:
-    # The lease this run is started under (2.7.0.20): the holder's for a command of the lease holder,
+    # The lease this run is started under: the holder's for a command of the lease holder,
     # none for a command every node runs. A command of the holder is not started by a node whose own
     # clock no longer lets it believe it holds the lease - the pass may have outlived it.
     lease_token = lease.token_for(app_command) if lease is not None else None
@@ -1271,6 +1271,8 @@ def start_app_command(
     stderr_file = tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace")
     env = os.environ.copy()
     env[LOG_SCOPE_ENV_VAR] = app_command.log_scope
+    # Which command it is a run of: one that goes on from pass to pass asks again whether it may (db.another_pass).
+    env[app_schedule.COMMAND_ID_ENV_VAR] = app_command.app_command_id
     # The timeout this child will be killed at, so it can stop on its own first - see
     # dbabrain.lib.app_timeout. Never inherited: a daemon started from inside another app's child
     # must not pass that child's number on as this command's.
@@ -1284,7 +1286,7 @@ def start_app_command(
         env[scheduler_lease_rule.ENV_VAR] = lease_token.as_env()
     if broker_running():
         # The child asks the broker (DBABRAIN_SECRET_SOCKET, inherited): no passphrase in its
-        # environment, whatever this daemon was started with (2.0.0, E2).
+        # environment, whatever this daemon was started with (2.0.0).
         env.pop(SECRET_KEY_ENV_VAR, None)
     elif forwarded_key_args and forwarded_key_args.supplied:
         # **Assigned, not `setdefault`.** The daemon was started with `--key-base64`, which is a
@@ -1300,7 +1302,7 @@ def start_app_command(
     # The key travels in the environment only (DBABRAIN_SECRET_KEY above), never on the command
     # line: argv is readable by every user on the host (`ps`, /proc/<pid>/cmdline), and with the
     # Telegram and metrics commands starting every second the passphrase was in the process table
-    # almost permanently (review 0.25.0, B2.4). Every key-aware CLI falls back to the variable.
+    # almost permanently. Every key-aware CLI falls back to the variable.
     command_text = use_this_interpreter(app_command.command_text)
     try:
         process = subprocess.Popen(
@@ -1312,7 +1314,7 @@ def start_app_command(
             stderr=stderr_file,
             env=env,
             # The head of a tree of its own, so a timeout stops the app and everything it started,
-            # not only the shell that launched it (review 0.25.0, B2.3).
+            # not only the shell that launched it.
             **own_group_kwargs(),
         )
     except Exception:
@@ -1367,7 +1369,7 @@ def start_app_command(
         # of a daemon that was restarted while the child kept working. The child just spawned is
         # the duplicate, so it is the one that stops: a claim that arrives second must never turn
         # into two processes doing the same work, which is the whole point of the index.
-        # The same when the store says the lease is no longer this node's (2.7.0.20): the node that
+        # The same when the store says the lease is no longer this node's: the node that
         # holds it runs the command, and this one asks the store again before it starts anything else.
         if lease is not None and isinstance(exc, scheduler_lease_store.LeaseNotHeld):
             lease.refused()
@@ -1383,7 +1385,7 @@ def start_app_command(
         return
     except Exception:
         # A run whose row could not be written is not a run: nothing would collect it, time it out or
-        # stop it with the lease, and the next pass would start a second beside it (2.7.0.20).
+        # stop it with the lease, and the next pass would start a second beside it.
         stop_process_tree(process.pid, started=start_marker, process=process)
         close_file_quietly(stdout_file)
         close_file_quietly(stderr_file)
@@ -1545,7 +1547,7 @@ def close_running_on_shutdown(
     """
     closed = 0
     for app_command_id, running in list(running_commands.items()):
-        # Stopped before its row is closed (review 0.25.0, B2.5): the row says "interrupted, resumes
+        # Stopped before its row is closed: the row says "interrupted, resumes
         # on the next scan" and releases the claim, so a child left running would be the duplicate
         # the next daemon starts beside it.
         try:
@@ -1610,11 +1612,11 @@ def recover_stale_running_jobs(
     status would read as "finished successfully, never repeat" and the service would never come
     back up.
 
-    **Only this node's rows** (0.27.0 item 1.96). ``node_role`` names the commands this daemon runs;
-    a row of a command for another role is another node's, and is left to it. On 2026-09-30 a
-    daemon started on the master against the worker's store closed the worker's live web host and
-    two runs that had started two seconds earlier. A row of a command this file no longer holds is
-    left alone when its claim names another node, for the same reason.
+    **Only this node's rows** (0.27.0). ``node_role`` names the commands this daemon runs; a row of
+    a command for another role is another node's, and is left to it. On 2026-09-30 a daemon started
+    on the master against the worker's store closed the worker's live web host and two runs that had
+    started two seconds earlier. A row of a command this file no longer holds is left alone when its
+    claim names another node, for the same reason.
     """
     now = datetime.now(timezone.utc)
     this_host = socket.gethostname()
@@ -1633,7 +1635,7 @@ def recover_stale_running_jobs(
         if app_command is None:
             # A daemon row (its metadata names the app command) whose command is gone from
             # app_commands.json. The comment here promised a sweep that would close it; none
-            # existed, so it stayed `running` until it was archived (review 0.25.0, B2.5). This is
+            # existed, so it stayed `running` until it was archived. This is
             # start-up - its daemon is gone - so it is closed now. Rows other apps write into
             # job_runs (a backup's, a restore's) carry no `app_command_id` and are left to them.
             # A row whose claim names ANOTHER node is that node's: a master's file need not hold
@@ -1690,7 +1692,7 @@ def recover_stale_running_jobs(
         # A service (timeout 0) left by THIS host is closed whatever its age: this is startup, and
         # its daemon is gone - the verdict says so. Only a live pid holds it, and another host's
         # row is that host's: closing a service regardless of the verdict is what closed the
-        # worker's live web host from the master's daemon (0.27.0 item 1.96).
+        # worker's live web host from the master's daemon (0.27.0).
         if not verdict.reap:
             log_app_event(
                 logger,
@@ -1900,9 +1902,8 @@ def use_this_interpreter(command_text: str) -> str:
 
     The symptom is the worst kind. Every command a reader ran by hand works; the moment the daemon
     runs the same commands they all fail with ``ModuleNotFoundError: No module named 'dbabrain'``,
-    once a minute, in a child process whose output nobody is watching. Measured on 2026-08-23 in a
-    clean `pip install`: three scheduled commands, three failures, and a manual run of each that
-    succeeded.
+    once a minute, in a child process whose output nobody is watching. Measured in a clean `pip
+    install`: three scheduled commands, three failures, and a manual run of each that succeeded.
 
     `sys.executable` is the answer to the question the config was really asking. A command naming
     a *specific* interpreter — an absolute path, or a different runtime — is left exactly as
@@ -1927,7 +1928,7 @@ def use_this_interpreter(command_text: str) -> str:
 
 
 def append_forwarded_key_args(command_text: str, forwarded_key_args: ForwardedKeyArgs) -> str:
-    """The command with the key added to its argv. **Not used by the scheduler any more** (B2.4):
+    """The command with the key added to its argv. **Not used by the scheduler any more**:
     kept for callers outside it; the daemon hands the key over in ``DBABRAIN_SECRET_KEY``."""
     if not forwarded_key_args.supplied:
         return command_text

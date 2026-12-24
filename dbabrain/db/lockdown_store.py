@@ -1,12 +1,12 @@
-"""Lockdown - when an attack shows, dbabrain stops deleting (0.35.0, 1.220 - the plan of 2026-10-29, A3.5).
+"""Lockdown - when an attack shows, dbabrain stops deleting (0.35.0).
 
 While a lockdown is on, nothing that destroys or overwrites runs: no prune, no delete of a backup
 file, no restore over a database that is there, no SQL that writes. Backups, the scrub, the
 metrics and the alerts keep running, so the evidence keeps accumulating while somebody looks.
 
 It is turned on by hand (``control.cli lockdown on``) or by the scrub itself: a backup run that
-finds :data:`AUTO_ENGAGE_FILES` or more stored backups changed or gone engages it (decision D6, the
-plan's proposal: an attack is not waited out). **It is turned off by hand only** - nothing that
+finds :data:`AUTO_ENGAGE_FILES` or more stored backups changed or gone engages it (an
+attack is not waited out). **It is turned off by hand only** - nothing that
 was attacked decides that the attack is over.
 
 One table, ``lockdowns``: one row per lockdown, open while ``ended_at`` is NULL. A partial unique
@@ -26,7 +26,7 @@ from dbabrain.lib import errors
 
 #: Bumped when this table changes.
 LOCKDOWN_SCHEMA_VERSION = 1
-#: Files changed or gone in one scrub that engage a lockdown by themselves (D6).
+#: Files changed or gone in one scrub that engage a lockdown by themselves.
 AUTO_ENGAGE_FILES = 3
 
 SCHEMA_SQL = """
@@ -106,7 +106,7 @@ class LockdownStore:
             conn.execute("UPDATE lockdowns SET ended_at = ?, ended_by = ?, end_note = ? WHERE lockdown_id = ?",
                          (ended["ended_at"], ended["ended_by"], ended["end_note"], int(current["lockdown_id"])))
         # The row as it now stands: answering the row read before the update printed `ended_at: null`
-        # under "released", which reads as a lockdown that did not end (2026-11-03).
+        # under "released", which reads as a lockdown that did not end.
         return {**current, **ended}
 
     def refuse_if_on(self, action: str) -> None:
@@ -136,7 +136,7 @@ _NOTICE: list[str] = []
 
 
 def watch_for_pages(source: Any) -> None:
-    """Name the store the pages this process publishes read the lockdown from (1.509) - the reports
+    """Name the store the pages this process publishes read the lockdown from - the reports
     and SLA commands call it once, after their config is loaded. Until then :func:`page_notice` is
     empty, so a page rendered in a test or by hand reads no store."""
     _PAGE_SOURCE[:] = [source]
@@ -145,14 +145,14 @@ def watch_for_pages(source: Any) -> None:
 
 def page_source() -> Any:
     """The store :func:`watch_for_pages` named, or ``None`` - for the other notices a page leads with
-    (``db.restart_notice``, 1.557), so every one reads the same store or none."""
+    (``db.restart_notice``), so every one reads the same store or none."""
     return _PAGE_SOURCE[0] if _PAGE_SOURCE else None
 
 
 def page_notice() -> str:
-    """The sentence every published page leads with while a lockdown is on, else ``""`` (2.1.0, 1.509).
+    """The sentence every published page leads with while a lockdown is on, else ``""`` (2.1.0).
 
-    Lockdown 3 (2026-12-03) held for 34 hours with nothing on any report page. Read once per process
+    Lockdown 3 held for 34 hours with nothing on any report page. Read once per process
     - a report run writes many pages in a minute. A store that cannot be read says nothing here: a page
     is not the guard, :func:`refuse_if_locked` is.
     """

@@ -193,7 +193,8 @@ def test_the_original_xlsx_keys_still_name_the_file():
     """`file_base64` is the name now that a text file is accepted too, but `xlsx_base64` is what
     the shipped Telegram command config and every saved shell payload still say. Dropping it
     would have broken the deployed worker at the moment the image was replaced."""
-    parsed = table_load._parse_request({"target": "ACME-1", "connection": CONNECTION, "xlsx_base64": "UEsDBBQ="})
+    parsed = table_load._parse_request({"target": "ACME-1", "connection": CONNECTION, "xlsx_base64": "UEsDBBQ=",
+                                         "max_unpacked_mb": 8})
 
     assert parsed["payload"] == "UEsDBBQ="
 
@@ -205,7 +206,8 @@ def test_an_unknown_if_exists_is_refused_with_the_choices_listed():
 
 def test_load_rows_defaults_to_true_because_that_is_why_a_file_was_attached(tmp_path):
     parsed = table_load._parse_request(
-        {"target": "ACME-1", "connection": CONNECTION, "xlsx_base64": _sample_xlsx_base64(tmp_path)})
+        {"target": "ACME-1", "connection": CONNECTION, "xlsx_base64": _sample_xlsx_base64(tmp_path),
+         "max_unpacked_mb": 8})
 
     assert parsed["load_rows"] is True
     assert parsed["if_exists"] == "error"       # never destroys without being asked

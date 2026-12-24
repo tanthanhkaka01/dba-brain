@@ -1,10 +1,10 @@
-"""How a report page reads and judges what is stored: ``reports_config.json`` ``page_rules`` (2.5.0.11).
+"""How a report page reads and judges what is stored: ``reports_config.json`` ``page_rules``.
 
-The operator, 2026-12-19: *remember, nothing on this report page is hard-coded*; *nor how much time is taken, counted from
-the newest*. The spans a figure is read over, the thresholds the page grades by, how far back a section reads, when a
-server counts as stale and how many points a chart draws were constants of six modules, and the same three spans were
-written twice. They are one object now, and the code states none of them: a file without it stops the page, naming
-``upgrade-config`` (step ``report-texts``), which writes the shipped one.
+Nothing on a report page is hard-coded, nor how much time a figure is read over. The spans a figure is read over, the
+thresholds the page grades by, how far back a section reads, when a server counts as stale and how many points a chart
+draws were constants of six modules, and the same three spans were written twice. They are one object now, and the code
+states none of them: a file without it stops the page, naming ``upgrade-config`` (step ``report-texts``), which writes
+the shipped one.
 
 * ``windows`` - the spans a figure is read over, **each counted back from the newest sample**, in the order printed:
   ``{key, label, short, seconds, min_fraction}``; a span with less than ``min_fraction`` of itself covered is not shown.
@@ -13,10 +13,10 @@ written twice. They are one object now, and the code states none of them: a file
 * ``judged_metrics`` - the metrics a page judges over the windows, not by their newest row, and ``how``: ``counter``
   (disk latency: the counters differenced for the figure, a direction with under ``min_ios`` I/Os left out; the severity
   is the collector's own that held. The latency that lasts is graded once, by the interval metrics that difference the
-  same counters - until 2.7.0.39 the page graded them a second time, by a rule of its own that one burst could fill),
-  ``gauge`` (the average, graded by ``warning`` / ``critical``), ``held`` (the severity the collector gave that held) and
-  ``held_per_collection`` (the same across the metric's items, only ever lowering). ``items`` / ``item_suffix`` narrow
-  one to some of its items; ``lowest_is_worst`` reads the thresholds downwards.
+  same counters - until 2.7 the page graded them a second time, by a rule of its own that one burst could fill),
+  ``gauge`` (the average, graded by ``warning`` / ``critical``), ``held`` (the severity the collector gave that held)
+  and ``held_per_collection`` (the same across the metric's items, only ever lowering). ``items`` / ``item_suffix``
+  narrow one to some of its items; ``lowest_is_worst`` reads the thresholds downwards.
 * ``held`` - ``share`` of the window's samples a severity must hold, and the fewest samples (``min_samples``).
 * ``engine_cpu_percent`` - ``warning`` / ``critical`` of the database's own CPU where the host's is not read.
 * ``read_back_seconds`` - how far back ``workload``, ``latency``, ``probe``, ``diagnostics`` and
@@ -37,7 +37,7 @@ written twice. They are one object now, and the code states none of them: a file
 * ``score`` - what a ``critical`` and a ``warning`` take off 100, the most each may take, and the most a stale server has.
 * ``standing_debt`` - the ``metrics`` whose finding is a debt of the estate and not something to act on today: listed and
   scored at its grade, in one card of the fleet page, while a server's verdict takes no more than ``verdict_at_most`` from
-  it. Empty as shipped: which finding is a debt is the operator's to say (2.7.0.47).
+  it. Empty as shipped: which finding is a debt is the operator's to say.
 """
 
 from __future__ import annotations
@@ -206,7 +206,7 @@ def state_page_rules(document: dict[str, Any], shipped: dict[str, Any]) -> list[
     for name in missing:
         stated[name] = ours[name]
     changes = [{"where": PAGE_RULES, "field": name, "value": "the shipped setting"} for name in missing]
-    # A counter states no threshold since 2.7.0.39: the interval metrics grade it, by their own collector_env.
+    # A counter states no threshold since 2.7: the interval metrics grade it, by their own collector_env.
     for metric in stated["judged_metrics"] if isinstance(stated.get("judged_metrics"), list) else []:
         if not isinstance(metric, dict) or metric.get("how") != "counter":
             continue

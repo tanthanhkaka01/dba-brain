@@ -47,7 +47,7 @@ def read_file(request: dict[str, Any]) -> dict[str, Any]:
     if not request.get("host") and sys.platform == "win32":
         # No host is this machine, and this machine is Windows: read as Windows. Taken as Linux, every
         # path here was refused "must be absolute" - the assistant's read of `data/...` on a Windows
-        # node among them (ORD 535 P06, 2026-12-15).
+        # node among them.
         host = replace(host, runtime=WINDOWS)
     path = str(request.get("path") or "")
     if not path or path != path.strip() or any(ord(c) < 32 for c in path):

@@ -79,7 +79,7 @@ def test_the_shell_scripts_own_lines_build_the_statement_each_edition_takes(edit
     block = text[text.index('if [ "$engine_edition" = "4" ]; then'):]
     block = block[:block.index("\nfi\n") + 4]
     statement = next(line.strip() for line in text.splitlines() if 'statement="BACKUP DATABASE ' in line)
-    script = (f'engine_edition="{edition}"\n{block}\ndb=D; target_file=F; clause=""; encrypt_clause=""\n{statement}\n'
+    script = (f'engine_edition="{edition}"\n{block}\nname_sql=D; file_sql=F; clause=""; encrypt_clause=""\n{statement}\n'
               'printf "%s" "$statement"\n')
 
     done = subprocess.run([bash, "-c", script], capture_output=True, text=True, timeout=30)

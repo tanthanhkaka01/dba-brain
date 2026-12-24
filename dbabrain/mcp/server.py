@@ -1,7 +1,7 @@
 """The MCP server: every ``common.cli`` command and the runtime store, as tools for Claude (0.38.0).
 
 ``dbabrain mcp serve`` speaks MCP over stdio to Claude Desktop or Claude Code on the same machine
-(way 1 of ``audits/20261110_plan_mcp_connector.md``). What it offers and on what terms is
+(the other way, through dbabrain.dev, is ``mcp.relay``). What it offers and on what terms is
 ``lib.mcp_tools``' and ``data/mcp_tools.json``'s; this module runs a call:
 
 * a **command tool** takes ``request`` - the command's own JSON request - completes it from the
@@ -15,9 +15,8 @@
   row ``mcp.<tool>`` (who asked is the node's user; which tool, which server_id, how long, ok or not),
   which the console's runs page shows.
 
-**A relayed call runs as its user** (2.3, item 2.3.0.1, steps A5, A5b, A6; plan
-``audits/20261217_plan_mcp_users_levels_grants.md`` section 3). A call whose frame carried a verified pass
-(``PASS``) is checked, in this order, and every step is "refused unless":
+**A relayed call runs as its user** (since 2.3). A call whose frame carried a verified pass (``PASS``) is
+checked, in this order, and every step is "refused unless":
 
 1. the pass's account is tied to a user of the store - an email of no user is refused before any tool is looked
    up and kept apart (``mcp_unknown_account_frames``);
@@ -25,30 +24,28 @@
    (``db.mcp_requests.key_seen``, its lifetime the shorter of the node's and dbabrain.dev's word);
 3. the request row is written (``mcp_requests``, status ``received``) - **a row that cannot be written refuses the
    call**: every MCP request is stored before it runs;
-4. the set of users holds (T08), the user is active, calls from an app they may use, and their level and grants
-   reach the operation the call **resolves to** on every server its request names (``lib.mcp_access.decide``, T03,
-   T05, T07, T29); a tool below admin never writes or deletes a node configuration file (T06) - this step's order is
-   ``lib.mcp_held``, which the AI assistant's calls go through too (2.7.0.75);
+4. the set of users holds, the user is active, calls from an app they may use, and their level and grants reach the
+   operation the call **resolves to** on every server its request names (``lib.mcp_access.decide``); a tool below
+   admin never writes or deletes a node configuration file - this step's order is ``lib.mcp_held``, which the AI
+   assistant's calls go through too;
 5. a call that carries a signature holds it, whatever the node's level and the tool; at ``security_level`` ``signed`` an
-   operation that changes something, of a tool not in ``unsigned_tools``, runs only with one (2.7.0.31,
-   :func:`_check_signature`) - an admin's too, for whoever holds dbabrain.dev can sign a pass for the admin's email. Its
-   nonce is spent here, before the run, and never given back;
+   operation that changes something, of a tool not in ``unsigned_tools``, runs only with one (:func:`_check_signature`)
+   - an admin's too, for whoever holds dbabrain.dev can sign a pass for the admin's email. Its nonce is spent here,
+   before the run, and never given back;
 6. today's refusals (secrets, routes, limits, the key) - then it runs, and the row gets the whole answer sent.
 
-A refusal names only the call (T13), ends the row ``refused`` and is a ``job_runs`` row ``REFUSED`` with the user and
-the rule, never the request's values (T19). ``list-targets`` answers a user below admin only their servers, and the
-tool list a relayed client receives holds only the tools that user may call somewhere (A6, T11).
+A refusal names only the call, ends the row ``refused`` and is a ``job_runs`` row ``REFUSED`` with the user and the
+rule, never the request's values. ``list-targets`` answers a user below admin only their servers, and the tool list a
+relayed client receives holds only the tools that user may call somewhere.
 
 A **local** caller (stdio, no pass) runs as ``local_user_id`` of ``mcp_tools.json`` - an admin user of the node, tied
 to an email - checked and stored in ``mcp_requests`` as a relayed call is; ``local_user_id`` null refuses every local
-call, naming the field (the operator, 2026-12-17: *no exceptions, no fallback* - until 2.3 a local call was the
-machine's owner's and ran unrecorded).
+call, naming the field (no fallback - until 2.3 a local call was the machine's owner's and ran unrecorded).
 
-**Nothing runs unrecorded** (the operator, 2026-12-17): a request row, a verdict, a result or a ``job_runs`` row that
-cannot be written answers the failure - before the run the call does not run; after it, the caller reads that its
-result could not be recorded. A secret store that cannot be read, a request that cannot be stored whole, a data
-manifest that cannot be read - each refuses the call, saying why. The certificate's door is asked on every call,
-never kept.
+**Nothing runs unrecorded**: a request row, a verdict, a result or a ``job_runs`` row that cannot be written answers
+the failure - before the run the call does not run; after it, the caller reads that its result could not be recorded.
+A secret store that cannot be read, a request that cannot be stored whole, a data manifest that cannot be read - each
+refuses the call, saying why. The certificate's door is asked on every call, never kept.
 
 Nothing here prints to stdout: in ``serve`` stdout IS the MCP channel.
 """
@@ -83,20 +80,19 @@ SERVER_NAME = "dbabrain"
 #: ``x-dbabrain-user`` (behind the origin's token, or on the node's own connection). Recorded on the
 #: call's job_runs row; empty for a local Claude.
 ASKED_BY: contextvars.ContextVar[str] = contextvars.ContextVar("dbabrain_mcp_asked_by", default="")
-#: The frame's pass as ``lib.frame_pass`` verified it, for a call relayed by dbabrain.dev (2.3 A8): ``user`` (who
+#: The frame's pass as ``lib.frame_pass`` verified it, for a call relayed by dbabrain.dev (2.3): ``user`` (who
 #: asked), ``account`` (whose node), and from a Worker of 2.3 the app, the key and the machine - signed. Empty for a
 #: local caller. Set by ``mcp.relay`` inside the frame's own task, so two people's frames never see each other's.
 PASS: contextvars.ContextVar[dict[str, Any]] = contextvars.ContextVar("dbabrain_mcp_pass", default={})  # noqa: B039 - never mutated
 #: The ``mcp_requests`` rows a relayed frame made, in order - a list ``mcp.relay`` sets around the frame, beside
 #: ``PASS``, so the frame's answer can name the node's own request id back to dbabrain.dev, which writes it on its row
-#: (``DBB_REQUESTS.node_request_id``, oracle/0005; the operator, 2026-12-17: *store both ids in both places*). None
-#: outside a relayed frame.
+#: (``DBB_REQUESTS.node_request_id``): each side keeps both ids. None outside a relayed frame.
 FRAME_REQUESTS: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar("dbabrain_mcp_frame_requests",
                                                                                    default=None)
 
 #: The ``params`` of the ``tools/call`` a relayed frame's body states - ``name``, ``arguments``, ``_meta`` as they arrived
-#: (``mcp.relay.stated_call``) - where a signed call's signature rides (2.7.0.31). Set by ``mcp.relay`` in the frame's
-#: own task from the text the SDK is handed; None for a local call and for a frame that states no one call.
+#: (``mcp.relay.stated_call``) - where a signed call's signature rides. Set by ``mcp.relay`` in the frame's own task
+#: from the text the SDK is handed; None for a local call and for a frame that states no one call.
 FRAME_CALL: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar("dbabrain_mcp_frame_call",
                                                                                  default=None)
 
@@ -123,8 +119,8 @@ INSTRUCTIONS = (
 )
 
 
-#: A call the server refuses before running anything - ``lib.mcp_calls``' since 2.1 (1.569), the assistant's tools
-#: refuse with it too; the name stays importable from here.
+#: A call the server refuses before running anything - ``lib.mcp_calls``' since 2.1, the assistant's tools refuse
+#: with it too; the name stays importable from here.
 McpToolError = mcp_calls.McpToolError
 
 
@@ -178,7 +174,7 @@ class Node:
 
     def data_recipient(self) -> str:
         """This node's data recipient (``age1...``) - its age identity made in the store the first time it is asked
-        (``db.data_keys.recipient``; 2.4.0.1), what dbabrain.dev wraps each certificate's data key to."""
+        (``db.data_keys.recipient``), what dbabrain.dev wraps each certificate's data key to."""
         from dbabrain.db import data_keys
 
         return data_keys.recipient(self.users().store())
@@ -213,10 +209,10 @@ class Node:
         return stat.st_mtime_ns, stat.st_size
 
     def secrets(self) -> dict[str, str]:
-        # Read again when the file changed (2026-11-17): the node runs for days as a service, and
-        # the secrets a config push brought were refused as "not found" until it was restarted -
-        # while the inventory beside them, read per request, already named the servers. One stat
-        # per call; the decryption only when the file is another one.
+        # Read again when the file changed: the node runs for days as a service, and the secrets
+        # a config push brought were refused as "not found" until it was restarted - while the
+        # inventory beside them, read per request, already named the servers. One stat per call;
+        # the decryption only when the file is another one.
         stamp = self._store_stamp()
         if self._secrets is None or stamp != self._secrets_stamp:
             from dbabrain.lib.secret_text import load_secret_text
@@ -233,11 +229,11 @@ class Node:
         return self._secrets
 
     def key_decision(self) -> Any:
-        """May a tool that changes something run now (1.1.0, 1.425) - ``db.node_certificate.gate_here``, the door
-        every gated command asks: since 2.3 the node's registration certificate, not the dbabrain key - for a local
-        call and a relayed one alike, on top of the user's own rights. Decided on **every** call (the operator,
-        2026-12-17): until 2.3 the answer was kept for a minute, so a certificate revoked or past its contact window
-        still opened the tools for up to that minute."""
+        """May a tool that changes something run now (1.1.0) - ``db.node_certificate.gate_here``, the door every
+        gated command asks: since 2.3 the node's registration certificate, not the dbabrain key - for a local call
+        and a relayed one alike, on top of the user's own rights. Decided on **every** call: until 2.3 the answer
+        was kept for a minute, so a certificate revoked or past its contact window still opened the tools for up to
+        that minute."""
         from dbabrain.db import node_certificate
 
         return node_certificate.gate_here("mcp", data_dir=self.data_dir)
@@ -277,7 +273,7 @@ _BEFORE_RUN: contextvars.ContextVar[Callable[[], None] | None] = contextvars.Con
     "dbabrain_mcp_before_run", default=None)
 
 #: The verdict words of the server's own refusals (``lib.mcp_access`` has the decision's; ``db.mcp_requests`` the
-#: key's). Each is the plan's (2.4) - a stored row and a job_runs row say the same word.
+#: key's). Since 2.4 a stored row and a job_runs row say the same word.
 REFUSED_REQUEST = H.REFUSED_REQUEST
 REFUSED_USERS_FILE = H.REFUSED_USERS_FILE
 REFUSED_NOT_STORED = "refused_not_stored"
@@ -312,14 +308,14 @@ def _run(node: Node, tool: str, arguments: dict[str, Any], resolved: Any, failur
         spec, operation, request, outcome.server_id = resolved
         outcome.command = operation.command
         if M.operation_needs_key(operation, node.operations):
-            # 1.1.0, 1.425: the server starts with no key; the line is per call - an operation that only reads
-            # answers, one marked destructive needs the key, and nothing of it runs without one. 2.3: the node's
-            # registration certificate, not the key - for a local call and a relayed one alike.
+            # The server starts with no key; the line is per call - an operation that only reads answers, one
+            # marked destructive needs the key, and nothing of it runs without one. 2.3: the node's registration
+            # certificate, not the key - for a local call and a relayed one alike.
             decision = node.key_decision()
             if not decision.allowed:
                 raise McpToolError(f"{tool} is marked destructive, so it needs this node's registration certificate "
                                    f"(the tools that only read answer without one): {decision.sentence}")
-        # Its own model (2.7.0.27), once the node has said what it would refuse first.
+        # Its own model, once the node has said what it would refuse first.
         mcp_calls.hold(node.settings, M.tool_entries(node.reference), tool, arguments)
         if spec.kind == "store":
             gate()
@@ -335,7 +331,7 @@ def _run(node: Node, tool: str, arguments: dict[str, Any], resolved: Any, failur
                 _BEFORE_RUN.reset(token)
             # A command tool that answered without starting a process (a test's stand-in) passes it here.
             gate()
-        # Its own answers (2.7.0.27): one that succeeded and is not theirs is never sent as a success.
+        # Its own answers: one that succeeded and is not theirs is never sent as a success.
         outcome.answer = mcp_answers.held(M.operation_key_of(operation), outcome.answer)
         outcome.ok = outcome.ok and mcp_answers.succeeded(outcome.answer)
     except McpRequestNotStored:
@@ -377,8 +373,8 @@ def call_tool(node: Node, tool: str, arguments: dict[str, Any] | None) -> str:
 
 def _refusal(node: Node, tool: str, verdict: str, detail: str, *, started_at: str, clock: float, user_id: str = "",
              command: str = "", server_ids: list[str] | None = None) -> str:
-    """The answer and the ``job_runs`` row of a refusal: names only the call (T13), never the request's values (T19).
-    A row that cannot be written answers that failure instead."""
+    """The answer and the ``job_runs`` row of a refusal: names only the call, never the request's values. A row that
+    cannot be written answers that failure instead."""
     text = _sent(node, {"success": False, "tool": tool, "refused": verdict, "error": detail})
     if node.settings.log_calls:
         try:
@@ -511,7 +507,7 @@ def _not_stored(node: Node, tool: str, why: str, *, started_at: str, clock: floa
 
 
 def _redirect_refusal(host: Any, allowed: tuple[str, ...], required: bool) -> str:
-    """Why a pass's ``redirect_host`` is refused, or "" (ORD 568): compared without case, port or a trailing dot."""
+    """Why a pass's ``redirect_host`` is refused, or "": compared without case, port or a trailing dot."""
     name = str(host or "").strip().lower()
     if not name:
         return ("the pass does not say where the key's sign-in sent its code; sign in again (dbabrain.dev signs it "
@@ -528,14 +524,14 @@ def _redirect_refusal(host: Any, allowed: tuple[str, ...], required: bool) -> st
 
 
 def _relayed_call(node: Node, tool: str, arguments: dict[str, Any], passed: dict[str, Any]) -> str:
-    """A call dbabrain.dev relayed: the check of the plan's section 3, in order, each step stored (A5, A5b)."""
+    """A call dbabrain.dev relayed: the checks the module docstring lists, in order, each step stored."""
     from dbabrain.db import mcp_requests as R
     from dbabrain.lib import mcp_access as A
     from dbabrain.lib.mcp_users import McpUsersError
     from dbabrain.mcp.users import SET_REFUSED, KeyTermNotHeld
 
     started_at, clock = _now_text(), time.monotonic()
-    # Nothing of the tool is looked up until the account is a user's and the key is live (T01).
+    # Nothing of the tool is looked up until the account is a user's and the key is live.
     names: dict[str, str | None] = H.resolved_names(None)
     account = str(passed.get("user") or "").strip()
     # Both ids (oracle/0005): the frame's and dbabrain.dev's request row, each as the verified pass names it.
@@ -561,7 +557,7 @@ def _relayed_call(node: Node, tool: str, arguments: dict[str, Any], passed: dict
                                clock=clock, user_id=user_id)
         return refuse(verdict, detail, user_id=user_id)
 
-    # 1. The account: one user of the store, or refused before any tool is looked up (T01).
+    # 1. The account: one user of the store, or refused before any tool is looked up.
     try:
         users.server_started()
         raw_user = users.raw_user_of(account)
@@ -571,9 +567,9 @@ def _relayed_call(node: Node, tool: str, arguments: dict[str, Any], passed: dict
         return apart(A.REFUSED_UNKNOWN_ACCOUNT, f"{tool} refused - the account is no user of this node.")
     user_id = str(raw_user["user_id"])
 
-    # 1b. Where the key's sign-in sent its code (ORD 568, 2.90.07): dbabrain.dev signs the redirect_uri's host into the
-    # pass; a key an app got by sending the code anywhere but the node's redirect_hosts runs nothing, whatever it calls
-    # itself. Before the key is recorded, so such a key never becomes the tie's.
+    # 1b. Where the key's sign-in sent its code: dbabrain.dev signs the redirect_uri's host into the pass; a key an app
+    # got by sending the code anywhere but the node's redirect_hosts runs nothing, whatever it calls itself. Before the
+    # key is recorded, so such a key never becomes the tie's.
     try:
         relay = users.settings()
     except McpUsersError:
@@ -612,13 +608,13 @@ def _relayed_call(node: Node, tool: str, arguments: dict[str, Any], passed: dict
         return apart(R.KEY_UNKNOWN, f"{user_id}: {tool} refused - the tunnel key is not this user's for this app.",
                      user_id=user_id)
     if key == R.KEY_CLIENT_NOT_ALLOWED:
-        # ORD 568: an app's name is its own word, so a tie is held to the client_ids it allowed - a connector added
-        # again, or an app nobody allowed, waits for the admin. Kept apart, so `client-list` shows the client_id.
+        # An app's name is its own word, so a tie is held to the client_ids it allowed - a connector added again,
+        # or an app nobody allowed, waits for the admin. Kept apart, so `client-list` shows the client_id.
         return apart(R.KEY_CLIENT_NOT_ALLOWED,
                      f"{user_id}: {tool} refused - the app {client} is not one this user's tie may call from; the "
                      f"node's admin allows it with `dbabrain mcp client-allow`.", user_id=user_id)
 
-    # 3. The request row, before anything is decided (A5b) - what the call resolves to (pure: nothing runs) on it.
+    # 3. The request row, before anything is decided - what the call resolves to (pure: nothing runs) on it.
     arguments, resolved, failure = H.resolved(node.settings, node.reference, tool, arguments)
     servers: list[str] = []
     if resolved is None:
@@ -729,7 +725,7 @@ SIGNED_ONLY_SAID = "On this node it runs only signed by the caller's own key (`d
 
 def _home_of(operation: M.Operation) -> str:
     """The one by-object tool ``operation`` belongs to - what ``unsigned_tools`` and a key's ``function_call`` permission
-    are read against, never the name a call was sent under (T05)."""
+    are read against, never the name a call was sent under."""
     homes = {home for home, _value in M._by_object_homes(operation)}
     if len(homes) != 1:
         raise McpToolError(f"{operation.command} belongs to {len(homes)} tools - which one's signature rule holds cannot "
@@ -799,7 +795,7 @@ def _check_signature(node: Node, tool: str, operation: M.Operation, arguments: d
 
 
 def _entry_tool(node: Node, command: str, request: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-    """A restore by its entry (2.2, 1.593) - ``dbabrain.mcp.entry_restore``, on this node's tool root and config."""
+    """A restore by its entry (2.2) - ``dbabrain.mcp.entry_restore``, on this node's tool root and config."""
     from dbabrain.mcp import entry_restore
 
     root = Path(node.data_dir).parent
@@ -824,7 +820,7 @@ def _command_tool(node: Node, command: str, request: dict[str, Any], *, admin: b
 
 def _store_tool(node: Node, tool: str, arguments: dict[str, Any], *, admin: bool) -> dict[str, Any]:
     """``read-store``: an admin reads every table but the blocked ones; below the admin level only the tables
-    ``store_open_tables`` names, without ``store_rows_held_back`` (2.6.0.2)."""
+    ``store_open_tables`` names, without ``store_rows_held_back``."""
     from dbabrain.db.backend import StoreTarget
     from dbabrain.db.read_only_query import store_query, store_schema
 
@@ -835,7 +831,7 @@ def _store_tool(node: Node, tool: str, arguments: dict[str, Any], *, admin: bool
         return M.marked_untrusted(tool, store_schema(target, table=str(arguments.get("table") or ""),
                                                      blocked_tables=settings.store_blocked_tables, reading=reading))
     asked = arguments.get("max_rows") or settings.store_query_max_rows
-    # The store keeps what servers said - a job's message, a remote error_text: the estate's text (ORD 526, I1).
+    # The store keeps what servers said - a job's message, a remote error_text: the estate's text.
     return M.marked_untrusted("store-query", store_query(target, str(arguments.get("sql") or ""),
                        max_rows=min(int(asked), settings.store_query_max_rows),
                        timeout_seconds=settings.store_query_timeout_seconds,
@@ -845,10 +841,9 @@ def _store_tool(node: Node, tool: str, arguments: dict[str, Any], *, admin: bool
 def _log(node: Node, *, tool: str, command: str = "", server_id: str, ok: bool, started_at: str, duration_ms: int,
          text: str, user_id: str = "", verdict: str = "", rule: str = "") -> int | None:
     """A ``job_runs`` row per call, its ``log_id`` answered; :class:`NotRecorded` when it cannot be written - the caller
-    answers that failure (the operator, 2026-12-17: until 2.3 a row that could not be written was dropped in silence).
-    ``command``: what a tool of several operations ran (ORD 516) - the job code stays the tool's. A refused call
-    (``verdict`` ``refused_*``) is a row ``REFUSED`` with the user and the rule - never the request's values or the
-    answer's text (T19)."""
+    answers that failure (until 2.3 a row that could not be written was dropped in silence). ``command``: what a tool of
+    several operations ran - the job code stays the tool's. A refused call (``verdict`` ``refused_*``) is a row
+    ``REFUSED`` with the user and the rule - never the request's values or the answer's text."""
     try:
         from dbabrain.db.job_runs import JobRun
         from dbabrain.db.store import DbaBrainStore
@@ -877,17 +872,16 @@ def _log(node: Node, *, tool: str, command: str = "", server_id: str, ok: bool, 
 # --------------------------------------------------------------------------- #
 def tool_list(node: Node) -> list[dict[str, Any]]:
     """Every tool the node offers (``lib.mcp_tools.TOOLS``): its name, its description, the hints the client shows,
-    and its request's schema - only the operations the node offers in its enum (D12, ORD 516).
-    ``lib.mcp_calls.offered_tools`` since 2.1 (1.569): the assistant offers the read-only ones from the same list."""
+    and its request's schema - only the operations the node offers in its enum. ``lib.mcp_calls.offered_tools`` since
+    2.1: the assistant offers the read-only ones from the same list."""
     return mcp_calls.offered_tools(node.settings, node.commands(), node.operations)
 
 
 def catalogue_document() -> dict[str, Any]:
-    """Everything the MCP tools this version ships are, for the people who read about them (2.89.02, the operator
-    2026-12-09: *code that carries dbabrain's MCP into the MCP docs on dbabrain.dev* - *the JSON with every piece of
-    information, nothing missing, the descriptions too*). dbabrain.dev's ``/mcp/docs/`` page was written by hand from
-    ``mcp tools --json`` of one node, so a tool, an operation or a hint changed here reached the page only when someone
-    remembered; the site now builds its tool sections from this document and refuses a page that says otherwise.
+    """Everything the MCP tools this version ships are, for the people who read about them (every field, the
+    descriptions too). dbabrain.dev's ``/mcp/docs/`` page was written by hand from ``mcp tools --json`` of one node, so
+    a tool, an operation or a hint changed here reached the page only when someone remembered; the site now builds its
+    tool sections from this document and refuses a page that says otherwise.
 
     The shipped catalogue on an empty tool root - never a node's own ``data/mcp_tools.json`` (its switched-off tools,
     its tool set) nor its inventory: the document is the product's, the same on every machine. It is read off the
@@ -921,7 +915,7 @@ def catalogue_document() -> dict[str, Any]:
             operations = []
             for value in listed["operations"]:
                 operation = spec.operations[value]
-                # The operation's own fields, the choosing one aside: of its model, as the tool's schema is (2.7.0.38).
+                # The operation's own fields, the choosing one aside: of its model, as the tool's schema is.
                 own = mcp_schema.request_model(name, (value,), tools=catalogue, choosing=False).model_json_schema()
                 operations.append({
                     "value": value, "description": lines.get(value, ""), "command": operation.command,
@@ -980,7 +974,7 @@ def _operation_lines(description: str) -> dict[str, str]:
 def _tool_function(node: Node, name: str) -> Any:
     """The function the SDK registers for one tool - its parameters are the tool's input schema, so
     nothing else may be one (a bound name as a default argument would be offered to the model)."""
-    # Every tool answers its text and, when it succeeded, the same answer as structuredContent (2.7.0.27).
+    # Every tool answers its text and, when it succeeded, the same answer as structuredContent.
     names = mcp_answers.tool_answers(name, node.settings.tools)
     if name == "read-store":
         def read_store_tool(view: str, table: str = "", sql: str = "", max_rows: int = 0) -> Any:
@@ -1009,9 +1003,8 @@ def output_contract(names: tuple[str, ...]) -> tuple[Any, dict[str, Any]]:
 
 
 def structured_answer(names: tuple[str, ...], text: str) -> Any:
-    """A tool answers its text and the same answer as ``structuredContent`` (2.7.0.25: run-select; 2.7.0.27: every
-    tool), which the SDK holds to the tool's ``outputSchema`` - ``names``, its operations' answers - before it is
-    sent.
+    """Every tool answers its text and the same answer as ``structuredContent``, which the SDK holds to the
+    tool's ``outputSchema`` - ``names``, its operations' answers - before it is sent.
 
     Only an answer that succeeded and holds to the model is that object. Anything else - a refusal, a failure, an
     answer cut at max_chars, which is no longer JSON - is sent as its text with ``isError``: the client reads it as
@@ -1050,16 +1043,16 @@ def build_server(node: Node) -> Any:
         # and a client handing the structured content to the model sent every quote and newline escaped once more.
         server.add_tool(fn, name=name, description=spec["description"], annotations=annotations,
                         structured_output=False)
-        # The answers' own models (2.7.0.27: every tool's - those of the operations this node offers): advertised
-        # as outputSchema, and every structuredContent the tool sends is validated against them by the SDK.
+        # The answers' own models (every tool's - those of the operations this node offers): advertised as
+        # outputSchema, and every structuredContent the tool sends is validated against them by the SDK.
         offered = tuple(dict.fromkeys(answer for value in spec["operations"]
                                       for answer in mcp_answers.answer_objects(
                                           M.operation_key(name, value, node.settings.tools))))
         metadata = server._tool_manager.get_tool(name).fn_metadata
         metadata.output_model, metadata.output_schema = output_contract(offered)
         # The SDK builds the advertised schema from the function's signature - one `request` of any shape. The model's
-        # own replaces it, every tool's (lib.mcp_schema, 2.7.0.38); the call is held to its operation's model, which
-        # that one is made of (lib.mcp_calls.hold, 2.7.0.27).
+        # own replaces it, every tool's (lib.mcp_schema); the call is held to its operation's model, which that one is
+        # made of (lib.mcp_calls.hold).
         server._tool_manager.get_tool(name).parameters = spec["input_schema"]
     _answer_names_not_registered(server, node)
     _list_per_user(server, node)
@@ -1067,9 +1060,9 @@ def build_server(node: Node) -> Any:
 
 
 def tools_of_caller(node: Node, names: list[str]) -> list[str]:
-    """The tool names of ``names`` the caller may call somewhere (A6, T11): every one for a local caller; for a
-    relayed one, those of its user's level and grants (``lib.mcp_access.tools_reachable``) - none at all when the
-    account is no user's, the user is switched off, or the node's users do not hold (T08). Where the node states
+    """The tool names of ``names`` the caller may call somewhere: every one for a local caller; for a relayed
+    one, those of its user's level and grants (``lib.mcp_access.tools_reachable``) - none at all when the account
+    is no user's, the user is switched off, or the node's users do not hold. Where the node states
     ``tools_listed`` ``all``, its every user sees every tool. A convenience: the call check is what holds."""
     passed = PASS.get()
     if not passed:
@@ -1082,7 +1075,7 @@ def tools_of_caller(node: Node, names: list[str]) -> list[str]:
         if user is None or not user.active:
             return []
         if snapshot.settings.tools_listed == "all":
-            # Shown, not given (2.7.0.68; the operator, 2026-12-22: a directory's account *sees every tool and runs none*).
+            # Shown, not given (a directory's account *sees every tool and runs none*).
             return list(names)
         reachable = A.tools_reachable(user, levels=snapshot.levels, tools=node.settings.tools)
     except Exception as exc:  # noqa: BLE001 - nothing listed rather than everything
@@ -1102,8 +1095,8 @@ def tools_run_signed(node: Node, names: set[str]) -> set[str]:
 
 def _list_per_user(server: Any, node: Node) -> None:
     """``tools/list`` answered per caller: the SDK's handler asks ``server.list_tools`` on each request, inside the
-    frame's own task - so the ``PASS`` read here is that frame's (T12). A tool that runs only signed says so to a relayed
-    caller (2.7.0.31), so the model says it before it tries; at ``account`` the text is the catalogue's, unchanged."""
+    frame's own task - so the ``PASS`` read here is that frame's. A tool that runs only signed says so to a relayed
+    caller, so the model says it before it tries; at ``account`` the text is the catalogue's, unchanged."""
     listed = server.list_tools
 
     async def list_tools() -> Any:
@@ -1121,11 +1114,11 @@ def _answer_names_not_registered(server: Any, node: Node) -> None:
 
     1.3.0 renamed and grouped tools and promised that a call by an old name answers which tool to call; ``call_tool``
     says it, but the SDK refused every name it had not registered before ``call_tool`` was reached - so over MCP the
-    promise held nowhere (1.4.0, 1.447: a client opened before a node's upgrade still lists the old names, and got
-    ``Unknown tool: store_query``). Only names with no registered tool come here; ``call_tool`` refuses each of them
-    with why - a former name, a covered or terminal command, a tool switched off, or no such command - and runs
-    nothing. A registered tool goes the SDK's own way - but for an argument the tool does not take, which the SDK
-    drops without a word: that call goes to ``call_tool`` as it was sent, to be refused by name (2.7.0.38)."""
+    promise held nowhere (1.4.0: a client opened before a node's upgrade still lists the old names, and got ``Unknown
+    tool: store_query``). Only names with no registered tool come here; ``call_tool`` refuses each of them with why -
+    a former name, a covered or terminal command, a tool switched off, or no such command - and runs nothing. A
+    registered tool goes the SDK's own way - but for an argument the tool does not take, which the SDK drops without
+    a word: that call goes to ``call_tool`` as it was sent, to be refused by name."""
     from mcp.types import CallToolResult, TextContent
 
     registered = server.call_tool
@@ -1194,8 +1187,8 @@ async def _plain(send: Any, status: int, body: bytes) -> None:
 
 
 def _http_closed(node: Node) -> str:
-    """Why the HTTP origin serves nothing now ('' while it may): the node is at ``signed`` (2.7.0.31). A call here
-    carries no pass, so it would run as ``local_user_id`` - the admin - on the origin's token alone, unsigned."""
+    """Why the HTTP origin serves nothing now ('' while it may): the node is at ``signed``. A call here carries no
+    pass, so it would run as ``local_user_id`` - the admin - on the origin's token alone, unsigned."""
     from dbabrain.lib.mcp_users import SIGNED
 
     if node.users().settings().security_level != SIGNED:

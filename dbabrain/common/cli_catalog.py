@@ -96,7 +96,7 @@ CREATE_TABLE_USAGE = (
     "detected from the bytes rather than the file name.\n"
     "\n"
     '  {"target": "ACME-192-0-2-248", "database": "Staging", "schema": "dbo",\n'
-    '   "file_base64": "UEsDBBQ..."}\n'
+    '   "file_base64": "UEsDBBQ...", "max_unpacked_mb": 256}\n'
     "  // the request also carries \"connection\" - see Fields\n"
     "\n"
     "Fields:\n"
@@ -110,7 +110,9 @@ CREATE_TABLE_USAGE = (
     "  if_exists     error (default) | drop | append\n"
     "  load_rows     false to create the structure only (default: true)\n"
     "  text_length   column width (default: 4000)\n"
-    "  max_rows      cap on rows read from the sheet (default: 100000)\n"
+    "  max_unpacked_mb  (required) the megabytes the file may come to when it is read: a workbook's\n"
+    "                parts unpacked and the table read from them; past it nothing is loaded\n"
+    "  max_rows      cap on rows read from the sheet (default: 1000000)\n"
     "  timeout_seconds  connect/statement timeout\n"
 )
 
@@ -201,7 +203,7 @@ def _list(command: str, request: dict[str, Any]) -> int:
                         f'(set "enabled_only": false to show them).')
     else:
         # `database_name` since 0.22.0 renamed the answer's key; this line kept the old one, and
-        # every list-schemas that succeeded answered `KeyError: 'database'` instead (0.25.0, 1.68).
+        # every list-schemas that succeeded answered `KeyError: 'database'` instead (0.25.0).
         message = (f"{data['count']} schema{'' if data['count'] == 1 else 's'} in "
                    f"{data['database_name']} on {data['server_id']}.")
     if data.get("system_hidden"):

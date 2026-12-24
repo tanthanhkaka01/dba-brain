@@ -1,4 +1,4 @@
-"""``backup-stop`` - stop one running backup on its host, the right way round (0.34.0, 1.238)."""
+"""``backup-stop`` - stop one running backup on its host, the right way round (0.34.0)."""
 
 from __future__ import annotations
 

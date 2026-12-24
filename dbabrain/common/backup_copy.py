@@ -3,7 +3,7 @@
 Library tier: SSH clients arrive already open, from values the caller resolved. The CLI face is
 :mod:`dbabrain.common.cli_backup_copy` (``prepare-staging``, ``finish-staging``).
 
-**It moves no byte and deletes nothing** (0.38.0, 1.329). Until then this module was the copy
+**It moves no byte and deletes nothing** (0.38.0). Until then this module was the copy
 itself (``copy-backup-dir``): it chose the files, streamed them as one ``tar`` (or file by file
 over SFTP), and mirrored - removing from the staging whatever the source no longer had. Three jobs
 in one command, two of them now somebody else's:
@@ -59,7 +59,7 @@ class CopySpaceError(errors.Refused):
 class TransferResult:
     skipped: int = 0
     # What the staging holds that the source no longer has - files, and folders - as relative paths.
-    # Named, never removed (0.38.0, 1.329): until then this copy MIRRORED, deleting each over SFTP
+    # Named, never removed (0.38.0): until then this copy MIRRORED, deleting each over SFTP
     # with nothing held to anything. The restore deletes them by verified commands, or does not run.
     absent: list[str] = field(default_factory=list)
     absent_dirs: list[str] = field(default_factory=list)
@@ -108,7 +108,7 @@ def _walk_remote(sftp, root: str, mtimes: dict[str, int] | None = None) -> tuple
             # than one that failed: the restore then fails far away from the real cause.
             # A folder that is not there is not one that cannot be read, and saying so matters: a
             # restore scheduled before its first backup was told the SSH user could not read a
-            # folder no backup had created yet (the 0.25.0 soak, 2026-09-29).
+            # folder no backup had created yet.
             if _is_missing(exc):
                 if current == root:
                     raise FileNotFoundError(
@@ -197,7 +197,7 @@ def _mkdirs(sftp, directory: str) -> None:
 #: The file a staging directory carries once this module owns it. The cleanup of a staging and the
 #: delete of what its source no longer has act only where this file says the directory is theirs: a
 #: `target_backup_dir` pointed at the target host's own backups, at a shared folder or at another
-#: entry's staging used to be emptied without a word (review 0.25.0, B4.7).
+#: entry's staging used to be emptied without a word.
 #:
 #: The name is the request's to state (``staging_marker``); this is what it is when the request
 #: states none. A node that marked its staging folders before 0.29.0 states the name they carry -
@@ -243,13 +243,13 @@ def _not_a_staging_dir(target_dir: str, marker: str = STAGING_MARKER, *, windows
 
 
 def _is_winrm(session: Any) -> bool:
-    """Was ``session`` opened over WinRM (1.510)? Its login said so; read off the session the command opened."""
+    """Was ``session`` opened over WinRM? Its login said so; read off the session the command opened."""
     access = getattr(session, "access", None)
     return str(getattr(access, "method", "") or "").strip().lower() == "winrm"
 
 
 def _files(session: Any):
-    """The SFTP calls of a staging: SFTP itself over SSH, :class:`remote_exec.WinrmFiles` over WinRM (1.510) -
+    """The SFTP calls of a staging: SFTP itself over SSH, :class:`remote_exec.WinrmFiles` over WinRM -
     a Windows host reached by WinRM alone has no SFTP, and its staging is walked, made and marked the same way."""
     return session.staging_files() if _is_winrm(session) else session.sftp()
 
@@ -298,9 +298,9 @@ def check_room(target_session, target_dir: str, pending: list[tuple[str, int]],
     ``free >= bytes to copy x factor``. It has stopped the copy of a share-driven SQL Server
     restore since 2026-09-19; the copy between two hosts - every script-driven restore onto
     another machine - asked nothing, while the entry's ``space_check`` was read by nobody and its
-    reference said *absent means on* (found 2026-10-02, review notes R8). The operator's rule for
-    it: the restore script checks nothing itself - the tool has checked before the script runs.
-    ``pending`` is what this copy will write: a file the target already holds is not in it.
+    reference said *absent means on*. The rule for it: the restore script checks nothing itself -
+    the tool has checked before the script runs. ``pending`` is what this copy will write: a file
+    the target already holds is not in it.
 
     Returns what it measured; raises :class:`CopySpaceError` on a shortfall, and on a target whose
     free space cannot be read unless the rule says ``on_unknown: proceed``.
@@ -353,7 +353,7 @@ def _selected(files: list[tuple[str, int]], dirs: list[str], mtimes: dict[str, i
 
     from dbabrain.lib.integrity import is_certificate_file
 
-    # Nor an encryption's partial (`<file>.age.<pid>.partial`, 0.38.0 1.331): a killed one is left on
+    # Nor an encryption's partial (`<file>.age.<pid>.partial`, 0.38.0): a killed one is left on
     # the repository for the operator, and selected it refused the restore as a file nobody proved.
     files = [(rel, size) for rel, size in files
              if not rel.endswith(PARTIAL_SUFFIX) and not _AGE_PARTIAL.search(rel)]
@@ -447,26 +447,26 @@ def prepare_staging(
         # No marker. An empty directory becomes ours. One that already holds files is adopted when
         # it is plainly an earlier staging copy of THIS source - at least one of its files is also
         # at the source, under the same relative path - so a staging folder from before the marker
-        # needs no manual step (owner, 2026-10-01: a fix must not make the tool harder to use).
-        # Anything else is refused: what the source does not have is named for deletion, and a
-        # folder sharing nothing with the source is someone else's (B4.7).
+        # needs no manual step (a fix must not make the tool harder to use). Anything else is
+        # refused: what the source does not have is named for deletion, and a folder sharing
+        # nothing with the source is someone else's.
         if existing and not any(rel.replace("\\", "/") in at_source for rel in existing):
             raise _not_a_staging_dir(target_dir, marker, windows=_is_windows(target_session))
         if existing and log:
             log(f"{target_dir}: adopted as this source's staging directory (marked {marker})")
         with target_sftp.open(posixpath.join(target_dir, marker), "w") as handle:
             handle.write(b"dbabrain restore staging directory - filled and cleaned by dbabrain.\n")
-    # What the source no longer has is NAMED here and removed by nobody in this command (0.38.0,
-    # 1.329). It used to be a mirror - each such file removed over SFTP, each such folder by rmdir -
+    # What the source no longer has is NAMED here and removed by nobody in this command (0.38.0).
+    # It used to be a mirror - each such file removed over SFTP, each such folder by rmdir -
     # for two reasons that still hold and are now the caller's to keep: a source rebuilt under the
     # same name left its previous life's pieces beside the new ones, and a gvenzl Oracle lab has the
     # image's DBID and incarnation in every life, so RMAN could not tell them apart (RMAN-06054, the
-    # point-in-time drill, 2026-09-25); and the husk of a removed PostgreSQL base backup
-    # (`base/<stamp>_FULL`, empty) read as the newest full ("could not open file .../global/pg_control",
-    # the 0.26 node, 2026-10-03). So the restore deletes each named file by a verified command, each
-    # emptied folder by delete-empty-folder, and does not run while one is left. Judged against the
-    # WHOLE source listing, not the `include`d part - an older point in time may need pieces a
-    # newest-chain copy skips. Folders deepest first, the order they have to be removed in.
+    # point-in-time drill); and the husk of a removed PostgreSQL base backup (`base/<stamp>_FULL`,
+    # empty) read as the newest full ("could not open file .../global/pg_control", the 0.26 node). So
+    # the restore deletes each named file by a verified command, each emptied folder by
+    # delete-empty-folder, and does not run while one is left. Judged against the WHOLE source listing,
+    # not the `include`d part - an older point in time may need pieces a newest-chain copy skips.
+    # Folders deepest first, the order they have to be removed in.
     result.absent = sorted(rel.replace("\\", "/") for rel in existing
                            if rel.replace("\\", "/") not in at_source)
     result.absent_dirs = sorted(
@@ -489,8 +489,8 @@ def prepare_staging(
         # rebuilt source cluster starts its WAL names again at ...0001 - 16 MB each, the
         # size of the previous cluster's files still staged here - and skipping them
         # replayed the old cluster's WAL: "WAL file is from different database system",
-        # a target crash-looping (2026-09-24). finish_staging gives each copied file its
-        # source's time, so a repeat run still skips what it sent before.
+        # a target crash-looping. finish_staging gives each copied file its source's
+        # time, so a repeat run still skips what it sent before.
         if (rel.replace("\\", "/") not in forced and existing.get(rel) == size
                 and not _older(target_mtimes.get(rel), source_mtimes.get(rel))):
             result.skipped += 1
@@ -508,7 +508,7 @@ def prepare_staging(
 def prepare_target(*, target_session, target_dir: str, incoming: list[tuple[str, int]], log: Any = None,
                    space_check: restore_space.SpaceCheck | None = None,
                    marker: str = STAGING_MARKER) -> TransferResult:
-    """:func:`prepare_staging`'s target half, for files the caller names (0.39.0, 1.355).
+    """:func:`prepare_staging`'s target half, for files the caller names (0.39.0).
 
     A restore from an encrypted repository copy does not read a source folder for its files: each
     ``.age`` is decrypted on its way, and the plain file's name and bytes are the store's. It used to
@@ -545,7 +545,7 @@ def prepare_target(*, target_session, target_dir: str, incoming: list[tuple[str,
 def measure_target(*, target_session, target_dir: str, incoming: list[tuple[str, int]],
                    space_check: restore_space.SpaceCheck | None = None,
                    marker: str = STAGING_MARKER) -> dict[str, Any]:
-    """What :func:`prepare_target` would find, read and nothing written (0.39.0, 1.356).
+    """What :func:`prepare_target` would find, read and nothing written (0.39.0).
 
     A restore's dry run on a target that has never been restored to: whether the staging folder is
     there and whose it is, which of the files are there already, and whether the rest fit - each a
@@ -626,10 +626,10 @@ def open_for_the_engine(target_session, directory: str, *, log: Any = None) -> b
 
     The copy lands owned by the SSH user with the source's mode - `0660` for a SQL Server backup -
     and the engine reading it runs as someone else inside the target container: SQL Server as uid
-    10001, which got "Operating system error 5 (Access is denied)" (Msg 3201) on every piece of the
-    2026-09-24 lab drill. The SSH user owns what it has just written, so no sudo is needed. Not
-    fatal when it fails - a piece left from an older run may belong to another user - but said,
-    because the engine's own error then names the file.
+    10001, which got "Operating system error 5 (Access is denied)" (Msg 3201) on every piece of a
+    lab drill. The SSH user owns what it has just written, so no sudo is needed. Not fatal when it
+    fails - a piece left from an older run may belong to another user - but said, because the
+    engine's own error then names the file.
 
     **On Windows nothing is changed** (0.39.0): SQL Server's service account reads the staging through
     the folder's ACL, granted once by the operator and inherited by every file written under it; a
@@ -654,12 +654,12 @@ def chain_include(db_type: str, source_session, *, source_dir: str, backup_dir: 
 
     **Only Oracle's RMAN is asked here.** PostgreSQL's and SQL Server's chains are never chosen from a folder: the
     restore reads them by LSN from the backup catalog (``lib.restore.position_chain``) and states them as
-    ``include`` (2.2.0, 1.592). The rules this function had are gone - PostgreSQL's newest ``_FULL`` and every
+    ``include`` (2.2.0). The rules this function had are gone - PostgreSQL's newest ``_FULL`` and every
     ``_INCR`` sorting after it BY NAME with ``wal/`` whole, SQL Server's newest FULL / DIFF / LOGs by the stamp in
     each name (or the file's mtime) under ``<database>/FULL|DIFF|LOG/``, and the whole folder for a layout it could
-    not read: a name is whatever wrote the file, and drill 5 of ORD 531 (2026-12-13) copied a log named after its
-    differential whose LSNs ended where the differential ended. The operator, 2026-12-14: *remove the rule by
-    name*, *never a fallback*. Asked for either chain, this refuses.
+    not read: a name is whatever wrote the file, and a drill copied a log named after its differential whose LSNs
+    ended where the differential ended. The rule: *remove the rule by name*, *never a fallback*. Asked for either
+    chain, this refuses.
 
     An RMAN directory names nothing either - level 0, level 1, archivelogs, controlfile autobackups and spfiles side
     by side under generated names - so it is narrowed by *asking RMAN*, never by parsing those names
@@ -681,9 +681,9 @@ def chain_include(db_type: str, source_session, *, source_dir: str, backup_dir: 
         return ()
     if engine == "oracle":
         if not container and not oracle_home:
-            # RMAN is asked inside the source container, or on the host itself with the instance's home (2.2, 1.608:
-            # rac01's Oracle is installed on its host, and this asked only a container). Without either the chain is
-            # unknown, and copying the whole directory instead was a fallback (review 0.25.0, G2.9).
+            # RMAN is asked inside the source container, or on the host itself with the instance's home (2.2:
+            # an Oracle may be installed on its host, and this asked only a container). Without either the
+            # chain is unknown, and copying the whole directory instead was a fallback.
             raise ChainUnknownError("the Oracle source names no container to ask RMAN in, and no oracle_home to ask it "
                                     "on the host itself.")
         return oracle_chain_include(source_session, backup_dir=backup_dir or source_dir, container=container,
@@ -697,7 +697,7 @@ ORACLE_QUERY_TIMEOUT_SECONDS = 600
 
 def _oracle_prefix(oracle_home: str, oracle_sid: str) -> str:
     """What every RMAN / sqlplus call runs after the login profile: the instance's home with its ``bin`` first on
-    ``PATH`` (on the host itself) and its SID - as the backup scripts export them (2.2, 1.606 / 1.608)."""
+    ``PATH`` (on the host itself) and its SID - as the backup scripts export them (2.2)."""
     home, sid = str(oracle_home or "").strip(), str(oracle_sid or "").strip()
     if home and (not home.startswith("/") or not re.fullmatch(r"[A-Za-z0-9_./-]+", home)):
         raise ChainUnknownError(f"oracle_home must be an absolute path of letters, digits, _ . / -: {home!r}.")
@@ -710,7 +710,7 @@ def _oracle_prefix(oracle_home: str, oracle_sid: str) -> str:
 class ChainUnknownError(errors.OperationFailed):
     """The source cannot say which pieces form the restore chain, so nothing is copied.
 
-    It used to copy the whole directory instead. Owner decision 2026-10-01 (review 0.25.0, G2.9):
+    It used to copy the whole directory instead. Owner decision 2026-10-01:
     no fallback - a set nobody chose is not copied, and the restore fails with the reason.
     """
 
@@ -732,7 +732,7 @@ _ORACLE_PREVIEW = "RESTORE DATABASE PREVIEW;\nEXIT;\n"
 # No `%` anywhere in it: the text reaches sqlplus through `printf`, which reads `%` as a format, and
 # a `LIKE '<dir>/%'` failed the query on the lab - the chain then quietly fell back to the newest
 # level 0. INSTR says "starts with" without one.
-# The answer is the declared object output_oracle_newest_log_scn, built by the database (2.2, 1.615): read as a
+# The answer is the declared object output_oracle_newest_log_scn, built by the database (2.2): read as a
 # line of digits, an SCN sqlplus printed in E-notation (a NUMWIDTH too narrow) was no SCN at all. TM9 is
 # Oracle's own text of the number, whole.
 _ORACLE_NEWEST_LOG_SQL = """set pagesize 0 feedback off heading off linesize 200
@@ -779,8 +779,8 @@ def oracle_chain_include(source_session, *, backup_dir: str, container: str, pre
     the pieces present allow, so a chain missing its incrementals still "succeeds", just at an older
     point than the operator believes.
 
-    An unusable answer raises :class:`ChainUnknownError` rather than copying the whole directory
-    (review 0.25.0, G2.9): RMAN could not name the chain, so neither can this.
+    An unusable answer raises :class:`ChainUnknownError` rather than copying the whole
+    directory: RMAN could not name the chain, so neither can this.
     """
     directory = backup_dir.rstrip("/")
     until_scn = _oracle_newest_log_scn(source_session, container, directory, prefix=prefix)
@@ -833,7 +833,7 @@ def _oracle_preview_handles(source_session, container: str, *, until_scn: int | 
     out = _run_in_container(
         source_session, container,
         # The exports come first: piped into `export ...; rman`, the script went to `export` and rman sat on
-        # an empty stdin for ever (rac01, 2026-12-15 - the first chain on the host itself never recorded).
+        # an empty stdin for ever (the first chain on the host itself was never recorded).
         f"{prefix}printf {shlex.quote(script)} | rman target / log /dev/stdout 2>&1",
     )
     handles = []
@@ -856,7 +856,7 @@ def _oracle_sql(source_session, container: str, script: str, *, prefix: str = ""
 
 def _run_in_container(source_session, container: str, command: str) -> str:
     """Run a read-only query inside the source database container over the host's SSH access - or, with no
-    container, on the host itself under the login shell (2.2, 1.608), as the SSH user that owns the engine."""
+    container, on the host itself under the login shell (2.2), as the SSH user that owns the engine."""
     from dbabrain.lib.shell import docker_cli
 
     if not container:
@@ -865,8 +865,8 @@ def _run_in_container(source_session, container: str, command: str) -> str:
         # Plain docker first, sudo only as the fallback (dbabrain.lib.shell.docker_cli): `sudo` alone fails
         # where sudo wants a password, and the SSH user is usually in the docker group.
         inner = f"{docker_cli(True)} exec -i {shlex.quote(container)} bash -lc {shlex.quote(command)}"
-    # Bounded (2.2, 1.611): a query that hangs - rac01's rman, waiting on a stdin nothing wrote to - held the
-    # backup run with it; past the bound the chain is unknown, said so, and the run goes on to catalogue.
+    # Bounded (2.2): a query that hangs - an rman, waiting on a stdin nothing wrote to - held the backup
+    # run with it; past the bound the chain is unknown, said so, and the run goes on to catalogue.
     stdin, stdout, _stderr = source_session.open_stream(inner, timeout_seconds=ORACLE_QUERY_TIMEOUT_SECONDS)
     if stdin is not None:
         stdin.close()

@@ -25,8 +25,8 @@
   }
   html{ -webkit-print-color-adjust:exact; print-color-adjust:exact; }
   /* The whole window, not a centred 1180px column: on a desktop screen a third of the width was
-     margin while the tables scrolled sideways (the operator, 2026-10-03). lib/page_style.py says
-     the same for the pages built on it. */
+     margin while the tables scrolled sideways. lib/page_style.py says the same for the pages
+     built on it. */
   .wrap{max-width:none; margin:0; padding:0 24px 64px;}
 
   /* ---------- Header ---------- */
@@ -317,13 +317,13 @@ const diskText = d => {
   const value = capacity && percent ? `${capacity} (${percent})` : capacity || percent || d.flag || "unknown";
   return `${d.m} ${value}${d.failing ? " — " + d.failing : ""}`;
 };
-/* The shared PLE rule, graded where the page is built (pleSev, page_rules.judged_metrics; A10). */
+/* The shared PLE rule, graded where the page is built (pleSev, page_rules.judged_metrics). */
 const pleClass = s => s.ple==null?"b-idle" : s.pleSev==="CRITICAL"?"b-crit" : s.pleSev==="WARNING"?"b-warn" : "b-ok";
 
 /* ---------- Scope KPIs ---------- */
 const critCount = SERVERS.filter(s=>s.status==="crit").length;
 const warnCount = SERVERS.filter(s=>s.status==="warn").length;
-/* Critical, and every critical of it one whose alert a severity_map lowers: nobody is told of it (2.7.0.51). */
+/* Critical, and every critical of it one whose alert a severity_map lowers: nobody is told of it. */
 const quietCount = SERVERS.filter(s=>s.status==="crit"&&s.silencedOnly).length;
 const idleCount = SERVERS.filter(s=>s.status==="idle").length;
 const onlineDBs = SERVERS.reduce((a,s)=>a+(s.online||0),0);
@@ -363,9 +363,9 @@ const freshBadge = s => {
   if(f.stale) return `<span class="badge b-warn" title="Showing the last values collected, not current ones">⚠ stale${f.lastChecked?' · last '+esc(f.lastChecked):''}</span>`;
   return '';
 };
-/* A collector's verdict as a colour (A15): the OS tiles were coloured on 80 / 90 % of the page's own. */
+/* A collector's verdict as a colour: the OS tiles were coloured on 80 / 90 % of the page's own. */
 const stColor = st => st==='CRITICAL' ? 'var(--crit)' : st==='WARNING' ? 'var(--warn)' : 'inherit';
-/* A fact from the canonical inventory file, not a reading (A9 / A15): said beside it. */
+/* A fact from the canonical inventory file, not a reading: said beside it. */
 const staticTag = (s, field) => (s.staticFields||[]).includes(field)
   ? ' <span style="color:var(--faint);font-size:10.5px" title="From the canonical inventory file, not a metric">static</span>' : '';
 /* ---------- Fleet matrix ---------- */
@@ -376,7 +376,7 @@ const statusBadge = s => ({crit:'<span class="badge b-crit">Critical</span>',
   warn:'<span class="badge b-warn">Warning</span>', ok:'<span class="badge b-ok">Healthy</span>',
   idle:'<span class="badge b-idle">No data</span>'}[s.status])
   + (s.status==="crit"&&s.silencedOnly ? ' <span class="badge b-idle" title="graded critical; a severity_map in db_instances.json lowers the alert of every critical finding it has">all silenced</span>' : "");
-/* A disk its host's own log reports errors of comes first in the cell: how full it is says nothing of it (2.5.0.6). */
+/* A disk its host's own log reports errors of comes first in the cell: how full it is says nothing of it. */
 const failingDisk = s => !s.failingDisk ? "" : `<span class="badge ${s.failingDisk.status==='CRITICAL'?'b-crit':'b-warn'}" title="${esc(s.failingDisk.said)}">${
   esc(Object.keys(s.failingDisk.volumes).join(", ") || "a disk")} ${s.failingDisk.status==='CRITICAL'?'disk failing':'disk errors'}</span> `;
 const lowestDisk = s => {
@@ -401,7 +401,7 @@ const osMatrixCells = s => {
     <td class="num-cell">${num(o.cpuPct,'% CPU')}</td>
     <td class="num-cell">${num(o.memPct,'% mem')}</td>`;
 };
-/* 2.4.0.2: backup files its server can no longer read, inside their restore window - each named on hover with its
+/* Backup files its server can no longer read, inside their restore window - each named on hover with its
    sentence; and an OS nobody watches, with what is off, since when and why. */
 const damagedCell = s => (s.damaged||[]).length
   ? `<span class="badge b-crit" title="${esc(s.damaged.map(d=>d.said).join('\n'))}">${s.damaged.length} damaged</span>`
@@ -451,8 +451,8 @@ const bkAssess = s => {
 const backupStamp = (value, stale=false) => value
   ? (stale ? `<b style="color:var(--crit)">${esc(value)}</b>` : esc(value))
   : '<span style="color:var(--faint)">—</span>';
-/* Every engine (2.7.0.43): an Oracle and a PostgreSQL server were left out, so a missing backup of one was on no
-   row here. A host with no database has nothing to back up. */
+/* Every engine: an Oracle and a PostgreSQL server were left out, so a missing backup of one was on no row here.
+   A host with no database has nothing to back up. */
 document.querySelector("#backup tbody").innerHTML = sorted.filter(s=>s.dbType).map(s=>`
   <tr>
     <td class="srv"><span class="role">${esc(s.role)}</span><span class="ip">${esc(s.ip)}</span></td>
@@ -490,7 +490,7 @@ const ageH = h => h==null ? '<span style="color:var(--faint)">—</span>'
 /* A blank DIFF column on a database whose policy does not require one is not a gap. Saying
    "n/r" is the difference between "we are not taking this backup" and "we do not need to". */
 /* Coloured by the backup policy's verdict on this type, never by hours of the page's own: 26/48 h
-   painted a weekly FULL red at five days while the policy called it in time (audit 2026-11-05, A5). */
+   painted a weekly FULL red at five days while the policy called it in time. */
 const bkTypeCell = (d, type, h) => {
   const required = d.requiredTypes;
   const state = (d.typeStates || {})[type];
@@ -504,7 +504,7 @@ const gb = v => v==null ? '—' : (v>=1024 ? (v/1024).toFixed(2)+' TB' : v.toFix
 const logCell = d => {
   if(d.logGB==null && d.logUsedPct==null) return '—';
   const pct = d.logUsedPct;
-  /* LOG_FILE_SPACE's verdict: it grades fullness only when the log cannot grow (A6). */
+  /* LOG_FILE_SPACE's verdict: it grades fullness only when the log cannot grow. */
   const st = d.logUsedStatus;
   const col = st==='CRITICAL' ? 'var(--crit)' : st==='WARNING' ? 'var(--warn)' : 'inherit';
   return `${gb(d.logGB)}${pct==null?'':` · <span style="color:${col};font-weight:${st==='CRITICAL'||st==='WARNING'?'600':'400'}">${pct}%</span>`}`;
@@ -554,7 +554,7 @@ const dbTable = s => {
   const rows = s.databases||[];
   if(!rows.length) return '';
   const asOf = rows.map(d=>d.asOf).filter(Boolean).sort().pop();
-  /* A row is as current as its oldest input: a daily size beside a 15-minute log % (A15). */
+  /* A row is as current as its oldest input: a daily size beside a 15-minute log %. */
   const oldest = rows.map(d=>d.oldestAsOf).filter(Boolean).sort()[0];
   return `<div class="f" style="margin-top:12px">
     <div class="k" style="color:var(--muted);font-size:11px;text-transform:uppercase">Databases (${rows.length})
@@ -594,7 +594,7 @@ const securityBlock = s => {
   if(sec.failed24h!=null){
     bits.push(`<span class="dbchip"${secChip(sec.failed24hStatus)}>failed logins 24h: ${fmt(sec.failed24h)}</span>`);
   }
-  /* The collector's verdict on each principal (A11), not a count of the page's own. */
+  /* The collector's verdict on each principal, not a count of the page's own. */
   (sec.principals||[]).slice(0,5).forEach(p=>{
     bits.push(`<span class="dbchip"${secChip(p.status)}>${esc(p.login)}: ${fmt(p.attempts)} attempts</span>`);
   });
@@ -798,7 +798,7 @@ const osBlocks = s => {
   const procLine = p => `${esc(p.process)}${p.cpu_percent!=null?' · CPU '+p.cpu_percent+'%':''}${p.memory_mb!=null?' · RAM '+(p.memory_mb>=1024?(p.memory_mb/1024).toFixed(1)+' GB':p.memory_mb+' MB'):''}`;
   const cpuProcs = (o.topCpu||[]).map(p=>`<span class="dbchip">${procLine(p)}</span>`).join("");
   const memProcs = (o.topMemory||[]).map(p=>`<span class="dbchip">${procLine(p)}</span>`).join("");
-  // By the row's own status, and a signal row says what it found (2.5.0.2): a bad block is not one more amber count.
+  // By the row's own status, and a signal row says what it found: a bad block is not one more amber count.
   const evtTone = e => { const st = String(e.status||'').toUpperCase();
     return st==='CRITICAL' ? 'crit' : (st==='WARNING' || (!e.signal && e.count)) ? 'warn' : ''; };
   const evt = (o.events||[]).map(e=>{ const t = evtTone(e);

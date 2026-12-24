@@ -50,10 +50,10 @@ case "$target_group" in
     ;;
 esac
 
-# The nodes come from configuration, never from this file (the operator: no address is written into the logic - the copy
-# kept here had drifted from the inventory, naming the SQL Server nodes mssql-0N where hosts.yml names sql-0N).
-# DB_SRE_TARGET_NODES, injected by `sre.cli run-bastion-script` from the SRE config's inventory ("name1:ip1 name2:ip2
-# ..."), wins; without it they are read from the group's inventory file once ansible is installed (below).
+# The nodes come from configuration, never from this file (the copy kept here had drifted from the inventory, naming the
+# SQL Server nodes mssql-0N where hosts.yml names sql-0N). DB_SRE_TARGET_NODES, injected by `sre.cli run-bastion-script`
+# from the SRE config's inventory ("name1:ip1 name2:ip2 ..."), wins; without it they are read from the group's inventory
+# file once ansible is installed (below).
 target_nodes=()
 if [ -n "${DB_SRE_TARGET_NODES:-}" ]; then
   IFS=' ' read -ra target_nodes <<< "$DB_SRE_TARGET_NODES"

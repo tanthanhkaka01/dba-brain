@@ -84,7 +84,7 @@ class SqlCommand:
     parameters: tuple[dict[str, Any], ...] = ()
     # When true, run the script with the connection in autocommit mode (no wrapping
     # transaction). Required for procedures that refuse to run inside an open transaction
-    # (e.g. schedule.usp_Run_V2 raises "must not be called inside an active transaction").
+    # (e.g. pay.usp_CloseMonth raises "must not be called inside an active transaction").
     # Default false keeps the transactional/atomic behavior for ordinary DML scripts.
     autocommit: bool = False
     #: One Telegram message per finished file, on top of the start and done messages.
@@ -466,10 +466,10 @@ def load_sql_targets(path: Path, *, on_warning: Callable[[str], None] | None = N
                 db_type=_opt_str(item.get("db_type")),
                 service_name=_opt_str(item.get("service_name")),
                 instance_name=_opt_str(item.get("instance_name")),
-                # The target's own login, and only it (2.7.0.28, the operator 2026-12-21: *no fallback in
-                # dbabrain*): until then a target that named none ran with its instance's
-                # default_credential_name, a login nobody had chosen for the task. upgrade-config
-                # (stated-sql-target-login) writes it on each target once, where it can be read.
+                # The target's own login, and only it (*no fallback in dbabrain*): until then a
+                # target that named none ran with its instance's default_credential_name, a login
+                # nobody had chosen for the task. upgrade-config (stated-sql-target-login) writes
+                # it on each target once, where it can be read.
                 credential_name=_opt_str(item.get("credential_name")),
                 time_window=parsed_time_window.time_window,
                 active=bool(item.get("active", True)),

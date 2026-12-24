@@ -83,7 +83,7 @@ def test_no_password_is_made_and_the_schemas_are_named_never_full():
     assert 'userid="/ as sysdba"' in par and "fromuser=(APPOWNER)" in par and "touser=(APPOWNER)" in par
     assert "full" not in par and "password" not in par.lower()
     assert "NO AUTHENTICATION" in I.prepare_sql(plan) and "DROP USER" not in I.prepare_sql(plan)
-    assert "ORACLE_PDB_SID=FREEPDB1" in I.import_command(plan)
+    assert "ORACLE_PDB_SID=FREEPDB1" in I.import_command(plan).command
 
 
 def test_a_schema_is_dropped_first_only_on_the_entry_s_word():
@@ -107,18 +107,21 @@ def test_a_request_that_would_import_the_wrong_thing_is_refused(over, refused):
 # --------------------------------------------------------------------------- #
 # The step, against a target that answers by the command it is sent
 # --------------------------------------------------------------------------- #
+#: The folder the target says imp's log is in: a name of its own each time.
+IMP_LOG = "/tmp/dbabrain_import.Xb12Cd34Ef"
+
+
 @pytest.fixture
 def target(monkeypatch):
-    seen = {"commands": [], "holds": "", "counted": "ROWS|APPOWNER.EMPLOYEE|1200\nROWS|APPOWNER.PAYROLL|3400\n"
+    seen = {"commands": [], "sent": [], "holds": "", "counted": "ROWS|APPOWNER.EMPLOYEE|1200\nROWS|APPOWNER.PAYROLL|3400\n"
             "ROWS|APPOWNER.ATTEND|25\nINVALID|0\nOBJECTS|40\nFRESH|APPOWNER|1\n", "removed": []}
 
-    def run(_host, command, timeout=0):
+    def run(_host, command, timeout=0, stdin=None):
         seen["commands"].append(command)
+        seen["sent"].append((command, stdin or ""))
         if "imp parfile" in command:
-            return {"exit_code": 0, "stdout": seen.get("log", LOG), "stderr": ""}
-        if "printf %s " not in command:
-            return {"exit_code": 0, "stdout": "", "stderr": ""}
-        decoded = I.base64.b64decode(command.split("printf %s ", 1)[1].split(" ", 1)[0].strip("'")).decode()
+            return {"exit_code": 0, "stdout": f"DBABRAIN_IMP_LOG_IN={IMP_LOG}\n" + seen.get("log", LOG), "stderr": ""}
+        decoded = stdin or ""
         if "HOLDS|" in decoded:
             return {"exit_code": 0, "stdout": "PDB|READ WRITE\n" + seen.get("temp", "TEMP|1\n") + seen["holds"],
                     "stderr": ""}
@@ -316,29 +319,23 @@ def test_a_failed_import_keeps_imp_s_log_and_says_every_error_code(target):
     with pytest.raises(RestoreStepError) as raised:
         I.apply_import("full", dict(_REQUEST), [DUMP])
     said = str(raised.value)
-    assert "kept inside the target at /tmp/dbabrain_import.log" in said
+    assert f"kept inside the target at {IMP_LOG}/imp.log" in said
     assert "IMP-00003 x1, IMP-00019 x1, IMP-00041 x1, ORA-01187 x1" in said
-    assert not any(c.startswith("rm -f /tmp/dbabrain_import.log") for c in target["commands"])
+    assert not any(c.startswith("rm ") for c in target["commands"])
 
 
 def test_a_done_import_removes_imp_s_log(target):
     I.apply_import("full", dict(_REQUEST), [DUMP])
-    assert any(c == "rm -f /tmp/dbabrain_import.log" for c in target["commands"])
-    assert not any("dbabrain_import.log" in c and "imp parfile" in c and "rm -f" in c.split("imp parfile")[1]
-                   and ".log" in c.split("imp parfile")[1].split("rm -f")[1] for c in target["commands"])
+    assert target["commands"].count(f"rm -rf {IMP_LOG}") == 1
 
 
 # --------------------------------------------------------------------------- #
 # length_semantics CHAR: a pre-9i dump's columns made CHAR-length before its rows
 # --------------------------------------------------------------------------- #
-def _parfile_of(command: str) -> str:
-    return I.base64.b64decode(command.split("printf %s ", 1)[1].split(" ", 1)[0].strip("'")).decode()
-
-
 def test_a_byte_dump_into_a_multibyte_database_is_loaded_in_two_passes_and_nothing_is_deleted(target):
     target["widen"] = "HELD|APPOWNER|TRG_PAY\nWIDENED|4\n"
     answer = I.apply_import("full", {**_REQUEST, "length_semantics": "CHAR", "imp_params": ["indexes=n"]}, [DUMP])
-    sent = [(c, _parfile_of(c)) for c in target["commands"] if "printf %s " in c]
+    sent = target["sent"]
     order = [("imp-structure" if "rows=n" in text else "imp-rows") if "imp parfile" in c
              else "widen" if "MODIFY" in text else "triggers-on" if "ENABLE;" in text else None for c, text in sent]
     assert [step for step in order if step] == ["imp-structure", "widen", "imp-rows", "triggers-on"]
@@ -358,16 +355,15 @@ def test_the_triggers_held_for_the_rows_are_turned_back_on_even_when_the_rows_fa
     target["widen"] = "HELD|APPOWNER|TRG_PAY\nWIDENED|4\n"
     real = I.run
 
-    def run(host, command, timeout=0):
-        if "imp parfile" in command and "ignore=y" in _parfile_of(command):
-            target["commands"].append(command)
+    def run(host, command, timeout=0, stdin=None):
+        if "imp parfile" in command and "ignore=y" in stdin:
             raise RuntimeError("the connection dropped")
-        return real(host, command, timeout)
+        return real(host, command, timeout, stdin)
 
     monkeypatch.setattr(I, "run", run)
     with pytest.raises(RuntimeError, match="connection dropped"):
         I.apply_import("full", {**_REQUEST, "length_semantics": "CHAR"}, [DUMP])
-    assert any("ENABLE;" in _parfile_of(c) for c in target["commands"] if "printf %s " in c)
+    assert any("ENABLE;" in script for _c, script in target["sent"])
     assert target["removed"]       # the copy still goes
 
 
@@ -429,7 +425,7 @@ def test_imp_s_last_word_behind_imp_00000_is_read_as_a_failure():
 def test_an_empty_schema_left_by_a_stopped_run_is_taken_and_one_holding_objects_is_not(target):
     target["holds"] = "HOLDS|APPOWNER|0\n"
     I.apply_import("full", dict(_REQUEST), [DUMP])
-    prepared = [_parfile_of(c) for c in target["commands"] if "printf %s " in c and "USER APPOWNER" in _parfile_of(c)]
+    prepared = [script for _c, script in target["sent"] if "USER APPOWNER" in script]
     assert prepared and "ALTER USER APPOWNER" in prepared[0] and "CREATE USER" not in prepared[0]
     assert "DROP" not in prepared[0]
 

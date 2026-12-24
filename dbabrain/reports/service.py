@@ -36,11 +36,10 @@ def force_hourly_report(
 ) -> dict[str, Any]:
     """Report a target from the metric results already stored, and push the alerts.
 
-    **It collects nothing** (the operator, 2026-09-26: *a report does not run metrics*). Until
-    0.24.0 it started `metrics.cli collect --force` for the target first - one app running another's
-    CLI (rules R42), and on-demand work against a production instance at whatever hour someone
-    typed the command. Collecting is `metrics`' job, on its own schedule; the report reads what that
-    schedule stored, so it is at most one collection cycle old.
+    **It collects nothing**. Until 0.24.0 it started `metrics.cli collect --force` for the target
+    first - one app running another's CLI (rules R42), and on-demand work against a production
+    instance at whatever hour someone typed the command. Collecting is `metrics`' job, on its own
+    schedule; the report reads what that schedule stored, so it is at most one collection cycle old.
     """
     if include_windowed:
         # Refused rather than ignored: a node whose bot catalogue predates 0.24.0 still sends it

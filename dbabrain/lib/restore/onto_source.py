@@ -1,10 +1,10 @@
-"""A restore onto its source instance itself, under new names - stated, and held (1.510, G-03).
+"""A restore onto its source instance itself, under new names - stated, and held.
 
-ORD 504 (2026-12-05): APP-DB lost rows in SALESDB_STG, and what the requester needed was the database as it
+2026-12-05: APP-DB lost rows in SALESDB_STG, and what the requester needed was the database as it
 was at 09:25, beside the live one on the same instance, under another name - restored by hand, because
-every restore whose target is the source instance was refused ("would overwrite production"). The operator,
-2026-12-08: allow it **only when the entry states it**, with guards. ``restore_onto_source: true`` says so;
-then, all of it before a file is copied:
+every restore whose target is the source instance was refused ("would overwrite production"). Allow it
+**only when the entry states it**, with guards. ``restore_onto_source: true`` says so; then, all of it
+before a file is copied:
 
 * SQL Server only - it lands database by database. PostgreSQL and Oracle lay a whole instance down: onto the
   source that is the production instance replaced;

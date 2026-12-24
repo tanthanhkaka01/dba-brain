@@ -1,11 +1,11 @@
-"""Who a SQL Server restore's SQL runs as - stated on the entry, never assumed (1.510, 2026-12-08).
+"""Who a SQL Server restore's SQL runs as - stated on the entry, never assumed.
 
-The operator, 2026-12-08 (translated): *the config must say clearly whether the restore's SQL (mssql) runs
-as an OS user or a SQL Server user, and as which user.* Until then a SQL Server restore entry said it in
-two environment variables a reader had to know about - ``env.MSSQL_USER`` and
-``env_secrets.MSSQL_PASSWORD`` - and that was the only way: every statement went over TCP from the node
-as that SQL Server login. APP-DB (ORD 504) has no SQL login with the rights to restore, only its
-Windows administrator, so SALESDB_STG was restored by hand with ``sqlcmd -E`` over WinRM.
+The rule: *the config must say clearly whether the restore's SQL (mssql) runs as an OS user or a SQL
+Server user, and as which user.* Until then a SQL Server restore entry said it in two environment
+variables a reader had to know about - ``env.MSSQL_USER`` and ``env_secrets.MSSQL_PASSWORD`` - and that
+was the only way: every statement went over TCP from the node as that SQL Server login. APP-DB has no SQL
+login with the rights to restore, only its Windows administrator, so SALESDB_STG was restored by hand with
+``sqlcmd -E`` over WinRM.
 
 ``sql_runs_as`` is one object, and every SQL statement of the restore runs as what it says:
 

@@ -11,7 +11,7 @@
 -- a long batch reads high and the ones before it low. Over the hour and the day that evens out.
 -- There is no host figure at all from 8i. And with timed_statistics off the instance times nothing:
 -- CPU used by this session stays 0 however busy it is, so the parameter rides in the message and
--- the page says the CPU was not timed rather than that it was idle (2026-10-26).
+-- the page says the CPU was not timed rather than that it was idle.
 --
 -- Written for 8i: old-style joins, DECODE, no WITH, no column 9i added. No comment here holds a
 -- semicolon or a quote, so no client between this file and the server has to read one correctly

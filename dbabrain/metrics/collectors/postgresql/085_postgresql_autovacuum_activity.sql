@@ -4,8 +4,8 @@
 -- autovacuum_max_workers (3 by default) is all the cleaning a cluster gets at once. When every worker
 -- is held by long vacuums of big tables - an anti-wraparound pass over a large table runs for hours,
 -- as it should - nothing else is vacuumed meanwhile, and the other tables fall behind their triggers
--- (POSTGRES_VACUUM_HEALTH sees that a day later). Audit 2026-12-11, gap 6; and the place D5 sent
--- autovacuum to: POSTGRES_LONG_TRANSACTIONS graded a long autovacuum CRITICAL as if it were a client.
+-- (POSTGRES_VACUUM_HEALTH sees that a day later). Autovacuum is read here and not in
+-- POSTGRES_LONG_TRANSACTIONS, which graded a long one CRITICAL as if it were a client.
 --
 --   "autovacuum_workers"           one row always: the workers running the value; WARNING when all
 --                                  autovacuum_max_workers are running and even the newest has run

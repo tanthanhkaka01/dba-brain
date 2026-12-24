@@ -36,6 +36,12 @@ def _bundle(root: Path) -> Path:
     return root
 
 
+def _exported(root: Path, server_id: str = "SRV-01") -> Path:
+    """A bundle as an export leaves it: signed for the server it was read from."""
+    B.sign_bundle(_bundle(root), server_id=server_id)
+    return root
+
+
 # --------------------------------------------------------------------------- #
 # The field, stated
 # --------------------------------------------------------------------------- #
@@ -153,7 +159,7 @@ def test_the_backup_carries_only_the_sealed_bundle_and_its_manifest(tmp_path, mo
     repo = _Repository(tmp_path / "repo")
     monkeypatch.setattr(B.common_cli, "run", repo.run)
 
-    carried = B.carry_to_repository(SimpleNamespace(server_id="SRV-01"), bundle_dir=_bundle(tmp_path / "b"),
+    carried = B.carry_to_repository(SimpleNamespace(server_id="SRV-01"), bundle_dir=_exported(tmp_path / "b"),
                                     repository_path="/mnt/nas/SRV-01/_instance", repository_host={"host": "repo"},
                                     app_config=None, secrets={}, passphrase="p")
 
@@ -168,7 +174,7 @@ def test_a_restore_from_the_repository_decrypts_on_the_node_and_removes_its_plai
     repo = _Repository(tmp_path / "repo")
     monkeypatch.setattr(B.common_cli, "run", repo.run)
     monkeypatch.setattr(B, "_host_of", lambda server_id, **_k: {"host": server_id})
-    B.carry_to_repository(SimpleNamespace(server_id="SRV-01"), bundle_dir=_bundle(tmp_path / "b"),
+    B.carry_to_repository(SimpleNamespace(server_id="SRV-01"), bundle_dir=_exported(tmp_path / "b"),
                           repository_path="/mnt/nas/SRV-01/_instance", repository_host={"host": "repo"},
                           app_config=None, secrets={}, passphrase="p")
     plan = SimpleNamespace(source="repository", server_id="", path="/mnt/nas/SRV-01/_instance")
@@ -186,7 +192,7 @@ def test_a_sealed_bundle_that_is_not_its_manifests_bytes_is_refused(tmp_path, mo
     repo = _Repository(tmp_path / "repo")
     monkeypatch.setattr(B.common_cli, "run", repo.run)
     monkeypatch.setattr(B, "_host_of", lambda server_id, **_k: {"host": server_id})
-    B.carry_to_repository(SimpleNamespace(server_id="S"), bundle_dir=_bundle(tmp_path / "b"),
+    B.carry_to_repository(SimpleNamespace(server_id="S"), bundle_dir=_exported(tmp_path / "b", "S"),
                           repository_path="/r/S", repository_host={}, app_config=None, secrets={}, passphrase="p")
     (tmp_path / "repo" / "r" / "S" / B.SEALED_NAME).write_bytes(b"changed")
 
@@ -197,7 +203,7 @@ def test_a_sealed_bundle_that_is_not_its_manifests_bytes_is_refused(tmp_path, mo
 
 def test_a_restore_from_a_server_reads_its_folder(tmp_path, monkeypatch):
     repo = _Repository(tmp_path / "host")
-    _bundle(tmp_path / "host" / "bundles" / "SRV-01")
+    _exported(tmp_path / "host" / "bundles" / "SRV-01")
     monkeypatch.setattr(B.common_cli, "run", repo.run)
     monkeypatch.setattr(B, "_host_of", lambda server_id, **_k: {"host": server_id})
 
@@ -205,7 +211,8 @@ def test_a_restore_from_a_server_reads_its_folder(tmp_path, monkeypatch):
                                                 listing_timeout_seconds=600),
                                 source_server_id="SRV-01", secrets={})
 
-    assert (opened.path / "server" / "logins.sql").is_file() and opened.said == "FILES-01:/bundles/SRV-01"
+    assert (opened.path / "server" / "logins.sql").is_file()
+    assert opened.said.startswith("FILES-01:/bundles/SRV-01 (exported 20")
     opened.close()
 
 

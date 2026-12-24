@@ -1,15 +1,14 @@
 """The one stylesheet the published report pages share: tokens, and the parts every page is built of.
 
-The operator asked (2026-10-02) for the report pages to follow one common, widely used model. The
-model is the admin-dashboard family most internal tools are built on - Tabler beside AdminLTE and
-CoreUI - taken as a *vocabulary*, not as a library: a page is one self-contained file served from a
-node that may have no internet, so nothing is fetched. What is taken: a masthead with the title and
-the page's verdict, a strip of stat cards, section heads, bordered card tables with status badges
-and dots, a picker, a callout for the one sentence that qualifies the numbers. The palette is the
-inventory page's, which already followed it, so the pages read as one product.
+The report pages follow one common, widely used model. The model is the admin-dashboard family most
+internal tools are built on - Tabler beside AdminLTE and CoreUI - taken as a *vocabulary*, not as a
+library: a page is one self-contained file served from a node that may have no internet, so nothing
+is fetched. What is taken: a masthead with the title and the page's verdict, a strip of stat cards,
+section heads, bordered card tables with status badges and dots, a picker, a callout for the one
+sentence that qualifies the numbers. The palette is the inventory page's, which already followed
+it, so the pages read as one product.
 
-Since 2026-10-30 the library itself is on every page (``lib.page_kit``: Tabler, vendored and
-inlined - the operator, *petweb's style, open-source libraries, nothing by hand*). The vocabulary
+The library itself is on every page (``lib.page_kit``: Tabler, vendored and inlined). The vocabulary
 stayed; its look is now Tabler's rules, and what is left here is the layout Tabler has no class for,
 with every token one of Tabler's variables.
 
@@ -20,10 +19,10 @@ plain (``.masthead``, ``.kpi``, ``.badge.b-crit``) because each page is its own 
 from __future__ import annotations
 
 #: Colours, type and the status palette: ok / warn / crit / idle, the four every page speaks in.
-#: Since 2026-10-30 every token is Tabler's own variable (``lib.page_kit`` puts the library on the
-#: page): the pages keep their names for the four states, and Tabler says what they look like - all but the three
-#: states, which are the site kit's ``--k-ok`` / ``--k-warn`` / ``--k-bad`` since kit 1.22.0 (the operator,
-#: 2026-12-16: one set of colours, not two nearly alike); each has its light and its dark value.
+#: Every token is Tabler's own variable (``lib.page_kit`` puts the library on the page): the pages keep their
+#: names for the four states, and Tabler says what they look like - all but the three states, which are the site
+#: kit's ``--k-ok`` / ``--k-warn`` / ``--k-bad`` since kit 1.22.0 (one set of colours, not two nearly alike);
+#: each has its light and its dark value.
 TOKENS = """
 :root{
   --bg:var(--tblr-bg-surface-secondary); --surface:var(--tblr-bg-surface); --surface-2:var(--tblr-bg-surface-tertiary);
@@ -44,12 +43,11 @@ TOKENS = """
 #: is used by at least two pages; a page's own rules stay in the page.
 #:
 #: ``.wrap`` takes the whole window - the *fluid* layout of the same family (Bootstrap's and
-#: Tabler's ``container-fluid``), not their fixed container. It was capped at 1180px and centred
-#: until 2026-10-03, so on an ordinary desktop screen a third of the width was margin while the
-#: tables inside scrolled sideways - the operator: *why not use 100% of the client?* A table still
-#: scrolls inside its own box when it truly cannot fit (``.tbl-scroll``, their
-#: ``table-responsive``). The two report templates that keep their own stylesheet (inventory,
-#: server metrics) state the same rule.
+#: Tabler's ``container-fluid``), not their fixed container. It was once capped at 1180px and
+#: centred, so on an ordinary desktop screen a third of the width was margin while the tables
+#: inside scrolled sideways. A table still scrolls inside its own box when it truly cannot
+#: fit (``.tbl-scroll``, their ``table-responsive``). The two report templates that keep
+#: their own stylesheet (inventory, server metrics) state the same rule.
 PARTS = """
 html{-webkit-print-color-adjust:exact; print-color-adjust:exact}
 .wrap{max-width:none; margin:0; padding:0 24px 64px}

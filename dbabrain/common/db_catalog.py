@@ -178,9 +178,9 @@ _SCHEMAS_SQL = {
 #: * PostgreSQL has none built in. ``pg_cron`` is the common add-on; when it is not installed the
 #:   query fails and the caller reports that rather than an empty list, which would read as
 #:   "no jobs" and is a different fact entirely.
-#: * MySQL has events (ORD 516, E5): named ``schema.event``, the schedule as the category, the
+#: * MySQL has events: named ``schema.event``, the schedule as the category, the
 #:   definer as the owner - ``disable-job`` restates it, because ``ALTER EVENT`` otherwise makes
-#:   the altering login the definer (seen on the MySQL 8.4 lab, 2026-12-08).
+#:   the altering login the definer (seen on the MySQL 8.4 lab).
 _JOBS_SQL = {
     "sqlserver": """
         SELECT j.name AS name,

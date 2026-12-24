@@ -1,14 +1,14 @@
-"""One head, identical on every page dbabrain publishes - since 2.1 (1.523) the kit's app frame.
+"""One head, identical on every page dbabrain publishes - since 2.1 the kit's app frame.
 
 Pure: the caller passes the title, the scope and the moment, and gets markup back. Reading a clock
 or a config file is an operation and belongs to the caller.
 
-Asked for on 2026-09-10. The four page families this tool publishes had grown four different heads:
-`server-metrics.html` and `database-inventory.html` each carried a subtitle with a snapshot stamp,
-in two different wordings; `sla.html` had a third; and `index-usage_<server>.html` had **no head at
-all** — it opened straight on a server picker, so a reader could not tell what they were looking at,
-which machine it was about, or how old it was. "How old is this page" is the first question anyone
-asks of a generated report and the one it was cheapest to answer wrong.
+The four page families this tool publishes had grown four different heads: `server-metrics.html` and
+`database-inventory.html` each carried a subtitle with a snapshot stamp, in two different wordings;
+`sla.html` had a third; and `index-usage_<server>.html` had **no head at all** — it opened straight
+on a server picker, so a reader could not tell what they were looking at, which machine it was
+about, or how old it was. "How old is this page" is the first question anyone asks of a generated
+report and the one it was cheapest to answer wrong.
 
 Two rules the banner keeps, both learned the same week:
 
@@ -17,7 +17,7 @@ Two rules the banner keeps, both learned the same week:
   say the same hour to everyone who opens it.
 * **Every link here is relative.** These pages sit together under one mount, so a relative href
   resolves against whatever host served the page. An absolute one goes stale the moment the estate
-  moves - which is exactly what `report_base_url` did for two days after the 2026-09-08 move.
+  moves - which is exactly what `report_base_url` did for two days after one move.
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ PRODUCT = "DBA Brain"
 #: per-server page carries a slug, and naming one estate's server in shipped code is what
 #: `check-identifiers` refuses.
 SIBLING_PAGES: tuple[tuple[str, str], ...] = (
-    # The landing page (2.1, 1.523): the frame's first menu entry, as every app of the family opens on one.
+    # The landing page (2.1): the frame's first menu entry, as every app of the family opens on one.
     ("Overview", "index.html"),
     ("Fleet inventory", "database-inventory.html"),
     ("Server metrics", "server-metrics.html"),
@@ -44,8 +44,8 @@ SIBLING_PAGES: tuple[tuple[str, str], ...] = (
     # 2.0.0 (backup-restore.html was one, and is now only a pointer to the first).
     ("Backups", "backup.html"),
     ("Restores", "restore.html"),
-    # The list of the per-server index reports (2.7.0.52). Until then this entry opened one of them - the first by name,
-    # which on 2026-12-22 was twelve days old: that server's index metric had stopped, and its page stayed.
+    # The list of the per-server index reports. This entry once opened one of them - the first by name, which was
+    # once twelve days old: that server's index metric had stopped, and its page stayed.
     ("Index usage", "index-usage.html"),
 )
 
@@ -60,14 +60,14 @@ MARK_SVG = (
     '<g fill="none" stroke="#fff" stroke-width="4"><ellipse cx="32" cy="18" rx="14" ry="5"/>'
     '<path d="M18 18v28c0 2.8 6.3 5 14 5s14-2.2 14-5V18M18 32c0 2.8 6.3 5 14 5s14-2.2 14-5"/></g></svg>')
 
-#: The kit's Phosphor icon (``lib/vendor/site_kit/icons``) each page's menu entry shows, by label (2.1, 1.523).
+#: The kit's Phosphor icon (``lib/vendor/site_kit/icons``) each page's menu entry shows, by label (2.1).
 ICONS: dict[str, str] = {
     "Overview": "squares-four", "Fleet inventory": "hard-drives", "Server metrics": "chart-line-up",
     "SLA": "gauge", "Backups": "database", "Restores": "clock-counter-clockwise", "Index usage": "list-checks",
 }
 
-#: The frame's own few rules (2.1, 1.523): the rest is the kit's app frame (``lib.page_frame``). The snapshot sits
-#: at the top bar's right, before the theme switch; the mark is dbabrain.dev's, at the kit's brand size.
+#: The frame's own few rules (2.1): the rest is the kit's app frame (``lib.page_frame``). The snapshot sits at the
+#: top bar's right, before the theme switch; the mark is dbabrain.dev's, at the kit's brand size.
 CSS = """
 .k-topbar .dbo-stamp{margin-left:auto;white-space:nowrap;color:var(--k-muted,var(--tblr-secondary));font-size:12px}
 .k-topbar .dbo-stamp+.k-theme{margin-left:0}
@@ -84,11 +84,11 @@ CSS = """
 @media print{.k-app .table-responsive{overflow:visible!important}.k-app table{max-width:100%!important}
 .k-app th,.k-app td{white-space:normal!important;overflow-wrap:anywhere}}
 """
-# A report printed in A4 landscape, its tables wrapping inside the paper (2.1, 1.565). The operator, 2026-12-11: the
-# restore page "cannot print". Printed in portrait, 12 of its tables (Restores 1,483 px, the drills, each file chain)
-# were wider than the paper and sat in an overflow:auto box, so the paper held their left half only; wrapping alone
-# still left 51 nested chain tables past 718 px and made the page 2.3 times longer. At landscape's 1,047 px with the
-# cells wrapping, none passes the edge. The Restores page was measured live in headless Chromium.
+# A report printed in A4 landscape, its tables wrapping inside the paper (2.1). The restore page could not be
+# printed: in portrait, 12 of its tables (Restores 1,483 px, the drills, each file chain) were wider than the paper
+# and sat in an overflow:auto box, so the paper held their left half only; wrapping alone still left 51 nested chain
+# tables past 718 px and made the page 2.3 times longer. At landscape's 1,047 px with the cells wrapping, none passes
+# the edge. The Restores page was measured live in headless Chromium.
 
 
 def _icon(name: str, extra: str = "") -> str:
@@ -123,11 +123,10 @@ def version_line() -> str:
 
 def restart_block(hours: float, loud: Iterable[tuple[str, Iterable[str]]], quiet: Iterable[tuple[str, Iterable[str]]] = ()) -> str:
     """The restarts of the last ``hours``, each server one line with its earlier ones folded under it; "" when none. The
-    inventory page leads with every server's, the server page shows the one server picked (the
-    operator, 2026-12-11: *on the inventory and the server_id of that critical only*).
+    inventory page leads with every server's, the server page shows the one server picked.
 
     ``loud`` is the red block. ``quiet`` - clean, asked for, of a quiet environment (``db.restart_notice``) - is one folded
-    line under it: they happened, and nobody has to act on them (2.7.0.53)."""
+    line under it: they happened, and nobody has to act on them."""
     def listed(entries: list[tuple[str, tuple[str, ...]]]) -> str:
         return "<ul>" + "".join(
             f"<li>{_escape(line)}" + (
@@ -151,8 +150,8 @@ def render(*, title: str, snapshot_at: str = "", scope: str = "",
     """The page's frame parts - side menu, top bar, alert - each between ``<!--dbo:NAME-->`` markers.
 
     ``lib.page_frame.wrap`` (through ``lib.page_kit.inline``, which every page passes) moves them out of wherever
-    the page placed them and builds the kit's app frame around the page (2.1, 1.523): a page that is not inlined
-    keeps them in place, a plain column of links and a title.
+    the page placed them and builds the kit's app frame around the page (2.1): a page that is not inlined keeps
+    them in place, a plain column of links and a title.
 
     ``snapshot_at`` is already-rendered display text (``2026-09-10 10:57:00 +07``) — this module
     never reads a clock, because a pure function of its arguments is what lets the page be
@@ -164,15 +163,15 @@ def render(*, title: str, snapshot_at: str = "", scope: str = "",
     ``console`` is the console's relative href (``lib.data_sources.console_href``): a node whose own web host
     serves the pages offers it at the menu's foot; empty offers nothing (the showcase drops it too).
 
-    ``alert`` is a sentence every page must lead with while it holds - a lockdown (2.1.0, 1.509): lockdown
-    3 held for 34 hours with nothing on any page. The caller reads it; empty prints nothing.
+    ``alert`` is a sentence every page must lead with while it holds - a lockdown (2.1.0): lockdown 3 held
+    for 34 hours with nothing on any page. The caller reads it; empty prints nothing.
 
     ``state`` is ``(level, sentence)`` - what the page says as a whole, ``CRITICAL`` / ``WARNING`` / ``OK`` or no level: the
     landing page prints it on this page's card (:func:`page_state`), so it is on the stamp and not drawn here.
 
     ``restarts`` is ``(hours, loud, quiet)`` - the hosts and instances that restarted in the last ``hours``, one
-    line per server (``db.restart_notice.page_restarts``, 1.557): :func:`restart_block` under the alert, so a page
-    read the day after a host's two Windows Update restarts still says so. No server prints nothing.
+    line per server (``db.restart_notice.page_restarts``): :func:`restart_block` under the alert, so a page read
+    the day after a host's two Windows Update restarts still says so. No server prints nothing.
     """
     entries = SIBLING_PAGES if links is None else tuple(links)
     overview = next((href for label, href in entries if label == "Overview"), "")
@@ -207,9 +206,9 @@ def render(*, title: str, snapshot_at: str = "", scope: str = "",
            f'<button class="k-icon-btn" type="button" data-k-side-fold aria-label="Fold the menu">{_icon("sidebar-simple")}</button>'
            f'<div class="k-topbar__title"><small>{_escape(scope or PRODUCT)}</small><b>{_escape(title)}</b></div>'
            + stamp
-           # Print / save as PDF and save as a picture on every page (2.1, 1.563; the kit's [data-k-print] and
-           # [data-k-capture], 1.18.0). The operator, 2026-12-11: the inventory had a print button and the restore
-           # page none - put it in the shared header, and a picture too, as the engine viewer has.
+           # Print / save as PDF and save as a picture on every page (2.1; the kit's [data-k-print] and
+           # [data-k-capture], 1.18.0). The inventory had a print button and the restore page none, so it is in
+           # the shared header.
            + f'<button class="k-icon-btn" type="button" data-k-print aria-label="Print or save as PDF" title="Print / Save as PDF">{_icon("printer")}</button>'
            + f'<button class="k-icon-btn" type="button" data-k-capture aria-label="Save the page as a picture" title="Save as picture (PNG)">{_icon("camera")}</button>'
            + '<button class="k-icon-btn k-theme" type="button" data-theme-toggle aria-label="Switch theme">'

@@ -1,11 +1,10 @@
-"""One statement as the engine that runs it reads it: what is code, what is a string, a quoted name, a comment (2.7.0.33).
+"""One statement as the engine that runs it reads it: what is code, what is a string, a quoted name, a comment.
 
 The read-only check took strings and comments out with one set of patterns for every engine, and each engine reads them
 its own way. Where the two disagreed, a write stood in what the check took for a string: ``SELECT [a'b] FROM t DELETE
 FROM u COMMIT SELECT '1'`` is three statements to SQL Server and one harmless SELECT to the pattern; PostgreSQL's
 ``E'\\''``, Oracle's ``q'[...]'`` and MySQL's `` `a'b` `` hid the same. A COMMIT hidden so also outlives the rollback
-every run ends with. Found 2026-12-22, reading run-select at the operator's word: *trim it, upper it, it must have SELECT
-at its head, and catch what may be DML or DDL*.
+every run ends with. So the text is trimmed, must have SELECT at its head, and whatever may be DML or DDL is caught.
 
 So the text is read here once, by the rules of the engine that will run it, and the checks (``lib.read_only_sql``) are
 asked of what is left: strings empty, comments gone, quoted names as plain names. **What could be read two ways is
@@ -279,6 +278,35 @@ def statement(sql: str, db_type: str) -> Statement:
     return Statement(text=text, codes=tuple(unicodedata.normalize("NFKC", code).strip() for code in codes))
 
 
+_COMMIT = re.compile(r"(?<![\w$#@])COMMIT(?![\w$#])", re.IGNORECASE)
+#: PostgreSQL's other word for it, where a statement begins - the END of a CASE stands inside one, and that of a
+#: function's body closes its BEGIN ATOMIC.
+_PG_END = re.compile(r"(?:^|;)\s*END(?![\w$#])", re.IGNORECASE)
+_PG_BODY = re.compile(r"(?<![\w$#])BEGIN\s+ATOMIC(?![\w$#]).*?;\s*END(?![\w$#])", re.IGNORECASE | re.DOTALL)
+_GO_LINE = re.compile(r"^[ \t]*GO[ \t]*(?:\d+[ \t]*)?$", re.IGNORECASE | re.MULTILINE)
+
+
+def commits(sql: str, db_type: str) -> bool:
+    """Whether ``sql`` ends its transaction by a COMMIT of its own, so that no rollback after it undoes what it did.
+
+    A text that says the word and cannot be read for sure counts as one that commits. A COMMIT inside a procedure it
+    calls, or in a string it runs (``EXEC('COMMIT')``), is not in the text and is not seen."""
+    for batch in _GO_LINE.split(plain_lines(sql)):
+        if "commit" not in batch.lower() and not (db_type == POSTGRESQL and _PG_END.search(batch)):
+            continue
+        try:
+            codes = statement(batch, db_type).codes
+        except ReadOnlyRefusal:
+            return True
+        for code in codes:
+            code = re.sub(r'"[^"]*"', '""', code)  # a name in quotes is a name
+            if _COMMIT.search(code) or any(found[1].upper() == "COMMIT" for found in _GLUED.finditer(code)):
+                return True
+            if db_type == POSTGRESQL and _PG_END.search(_PG_BODY.sub(" ", code)):
+                return True
+    return False
+
+
 def _refuse_all_but_a_select(code: str, db_type: str) -> None:
     if not _HEAD.match(code):
         first = (code.split(None, 1) or ["nothing"])[0].upper()[:40]
@@ -304,9 +332,9 @@ def _refuse_all_but_a_select(code: str, db_type: str) -> None:
 def one_select(sql: str, db_type: str) -> str:
     """The text to run when it is one SELECT and nothing else - else :class:`ReadOnlyRefusal` naming why.
 
-    **SELECT is its first word** (the operator, 2026-12-22: *no DECLARE, no WITH, nothing of the kind - it must run as a
-    select*): not ``WITH``, ``DECLARE``, ``VALUES`` or a bracket, which passed until 2.7.0.33, and no WITH query further
-    in. A comment before it is not a word."""
+    **SELECT is its first word** (*no DECLARE, no WITH, nothing of the kind - it must run as a select*): not ``WITH``,
+    ``DECLARE``, ``VALUES`` or a bracket, which passed until 2.7, and no WITH query further in. A comment before it is
+    not a word."""
     read = statement(sql, db_type)
     for code in read.codes:
         _refuse_all_but_a_select(code, db_type)
@@ -314,4 +342,4 @@ def one_select(sql: str, db_type: str) -> str:
     return read.text
 
 
-__all__ = ["ENGINES", "SQLSERVER_STATEMENTS", "Statement", "one_select", "plain_lines", "statement"]
+__all__ = ["ENGINES", "SQLSERVER_STATEMENTS", "Statement", "commits", "one_select", "plain_lines", "statement"]

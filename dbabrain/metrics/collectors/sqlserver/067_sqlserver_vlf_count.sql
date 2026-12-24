@@ -24,10 +24,9 @@ IF OBJECT_ID('tempdb..#vlf') IS NOT NULL DROP TABLE #vlf;
 CREATE TABLE #vlf (db_name sysname, vlf_count int, log_mb decimal(18, 1),
                    growth_mb decimal(18, 1), is_percent_growth bit);
 
--- The thresholds (2.1.0, the 2026-12-11 SQL Server audit, (d) 7): WARNING at 1000 is sp_Blitz's check
--- 69 (> 999); CRITICAL was 10 000, harsher than any source - Microsoft places the symptoms at "several
--- hundred thousand" VLFs and the healthy ceiling at "several thousand" (transaction log architecture
--- guide) - and is 100 000 now.
+-- The thresholds (2.1.0): WARNING at 1000 is sp_Blitz's check 69 (> 999); CRITICAL was 10 000, harsher
+-- than any source - Microsoft places the symptoms at "several hundred thousand" VLFs and the healthy
+-- ceiling at "several thousand" (transaction log architecture guide) - and is 100 000 now.
 DECLARE @vlf_warning_count int = 1000;
 DECLARE @vlf_critical_count int = 100000;
 DECLARE @db sysname, @sql nvarchar(max);

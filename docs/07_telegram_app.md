@@ -6,7 +6,7 @@ The Telegram App sends pending queue rows through the Telegram Bot API, saves up
 
 ## Package / Files
 
-- `dbabrain/telegram/` - the support commands are `command_processor.py` (the claim, the dispatch and the conversation loop) over modules split out of it on 2026-10-03, in import order: `command_base.py` (the command record, its error, the dispatch log, masking), `command_replies.py`, `command_permissions.py` (levels, who may run what, the refusal), `command_cli.py` (a `cli_execute` action: argv, the request finished from this app's data, the result parsed and masked), `command_conversation.py` (prompts, answers, workflow state), `command_background.py` (a background run started, watched and judged complete), `command_listing.py` and `command_sql.py` (the built-in actions). `command_processor` re-exports every name; a test replaces a collaborator with `conftest.patch_telegram`, which reaches every module that binds it
+- `dbabrain/telegram/` - the support commands are `command_processor.py` (the claim, the dispatch and the conversation loop) over these modules, in import order: `command_base.py` (the command record, its error, the dispatch log, masking), `command_replies.py`, `command_permissions.py` (levels, who may run what, the refusal), `command_cli.py` (a `cli_execute` action: argv, the request finished from this app's data, the result parsed and masked), `command_conversation.py` (prompts, answers, workflow state), `command_background.py` (a background run started, watched and judged complete), `command_listing.py` and `command_sql.py` (the built-in actions). `command_processor` re-exports every name; a test replaces a collaborator with `conftest.patch_telegram`, which reaches every module that binds it
 - `data/telegram_groups.json`
 - `data/telegram_users.json`
 - `data/bot_telegram.json`
@@ -127,11 +127,8 @@ already landed; duplicated output on a rare failure beats a result with a silent
 
 ## Telegram's own rate limit
 
-Splitting a body creates the burst that the limit refuses. On 2026-09-09 the hourly warning report
-went out as a dozen-plus messages at once, Telegram answered **HTTP 429**, and the parts that met
-it ended at `send_status = -1`. Nothing was wedged and nothing retried for ever, so every pass
-condition read clean — and the failure reached **no log file at all**. The only record was
-`metadata_json` on the row.
+Splitting a body creates the burst that the limit refuses: a report of a dozen messages at once meets
+**HTTP 429** part way.
 
 A 429 is Telegram asking for a pause, not refusing the message, and it says for how long in
 `parameters.retry_after`. Three things follow from that:
@@ -185,25 +182,18 @@ other chat's counts and any pause Telegram imposed are kept.
 ## Every chat gets its own share of a pass (0.25.0)
 
 **A pass takes the oldest `send_per_chat` rows of each chat (5, from `telegram_config.json`), every
-chat in turn** - each chat's oldest first, then each chat's second - and it runs every second. Until
-0.25.0 it took the oldest 50 rows of the whole queue. On 2026-09-28 six failing lab drills sent
-~3,600 messages an hour into one group, which Telegram drains at ~1,250 an hour. Every other chat
-waited behind that group's backlog, the bot's replies to `/spbot_self_status` included: they were
-created, then queued behind ~46,000 lab alerts.
+chat in turn** - each chat's oldest first, then each chat's second - and it runs every second. So a chat
+flooded faster than Telegram drains it holds back no other chat, nor the bot's own replies.
 
 **A 429 pauses that chat, not the pass.** The row goes back to `send_status = 0` unchanged and the
 pass moves on to the next chat without sleeping. The chat's pause (Telegram's `retry_after`) is kept
 in `runtime/telegram_chat_pauses.json` for the passes that follow - each pass is a process of its
 own - and the chat is left alone until it is over. A message's *first* part is handed back that way,
 since nothing of it has been sent; a later part still waits, because part of the body has landed.
-Sleeping out a 429 inside the pass is what grew it from 11.5 s to 143.5 s on average during that
-flood, and the bot reads its commands once per pass.
 
 `send-one` still waits a limit out: it is a person sending one row.
 
-**A document's 429 is a pause too.** `sendDocument` answered it as a plain error until 0.25.0, so a
-report file met three immediate retries and a terminal `send_status = -1` - the fault messages lost
-on 2026-09-09, never fixed for documents.
+**A document's 429 is a pause too**, as a message's is.
 
 ## Three things that no longer go missing (0.26.0)
 
@@ -243,11 +233,8 @@ so an operator's change is no longer overwritten by a workflow pass that read th
 
 ## When the road to Telegram fails (1.2.0)
 
-Read on the worker on 2026-11-26: in 14 days the bot's run failed 835 times because Telegram could not be
-reached - its gateway answered HTTP 502 (484), a read timed out (184), a connection was reset (95), a TLS
-handshake timed out (61) - and in 30 days 69 queued messages were marked `send_status = -1` for it and never
-sent. A read timing out and a connection closed without a response were not even wrapped: they came out of
-`response.read()` as bare errors.
+Telegram's gateway answering HTTP 502, a read that times out, a reset or a failed TLS handshake is the road
+failing, not the message:
 
 - **`api.TelegramUnreachable`** (an `errors.Unreachable`) is what a 5xx, a timeout, a reset, a TLS failure or a
   connection closed mid-response raises, around the request only - a document missing on disk is not one. A
@@ -303,6 +290,12 @@ N or above (`commands.can_run_command`); 0 is the public tier.
   node filled from another node's bundle keeps that node's levels, and `upgrade-config` leaves
   them alone because a level is the operator's value: the 0.26 soak node ran `/spbot_add_sql` at
   10 where this version ships 100, with a warning in the log and a hand-edit as the only fix.
+
+**Free SQL stops at the node's own servers.** `/spbot_sql_to_xlsx`, `/spbot_sql_export` and `/spbot_xlsx_to_table` are refused
+below the admin level (100) on the store's server and on the node's host - `store_server_id` and `host_server_id` of
+`dbabrain_node` in `db_instances.json` - whether named by `server_id` or by address: the store holds the console's accounts and
+what the daemon runs. In a group the lower of the person's level and the group's counts. Over MCP the same servers are the
+admin's.
 
 `enabled` in `telegram_config.json` gates **alerts** to groups, not the bot: once a token is stored
 the bot answers commands whatever it says. **`init` writes it `true`**: shipping it
@@ -376,8 +369,7 @@ indistinguishable from broken routing, and the routing was fine. The three shape
 until 0.22.0; the old name is still read.) One order, used everywhere the
 commands are listed: `/spbot_list_all_command`, and all three listings in
 `data/telegram_support_commands.md` — the BotFather block, the Command Details table and the Usage
-sections. Before 2026-09-16 those were four different hand-made orders that had drifted apart
-independently, and the bot followed whichever order entries happened to be appended in.
+sections.
 
 The order is: **`spbot_status` first, `spbot_self_status` second, everything that only *lists*
 before everything that *runs***, and within the runnable half ascending by what a command can break
@@ -432,7 +424,7 @@ The three arguments select one exact server/metric pair and a UTC window from `n
 
 Runs a configured CLI command from `command_template` or `command_argv`. Values come from `defaults` merged with conversational `parameters`. `conditional_args` can append arguments based on parameter values. Set `background` or `detached` to `true` for long-running commands; otherwise execution remains synchronous. Start/success/failure/timeout messages are driven by generic templates in `action_config`. For a background command that records its own authoritative outcome in the runtime store (e.g. restore), add a `completion_probe` so the poller reports the real result from `job_runs` instead of relying only on the detached process staying alive and its stdout marker.
 
-This is how the Telegram app runs **other apps without coupling to them**: it spawns the target app's CLI as a subprocess and **never imports it or reads its config**. (Since 2026-08-15 that includes `common` itself: `spbot_add_sql`, `spbot_metric_toggle`, `spbot_xlsx_to_table` and `spbot_sql_to_xlsx` used to import their engine and call it in-process, and now run `python -m dbabrain.common.cli add-sql` / `metric-toggle` / `create-table-from-xlsx` / `run-sql` with one JSON object — the same command an operator types. What the bot still does in-process is *read* `db_instances.json` through `data_sources`, the one reader of the data folder, because the operator is never asked for the db_type, instance or credential the request needs. See `docs/05_sql_task_runner.md` and `docs/13_common.md`.) `success_text` may include `{stdout}` to return the command's output verbatim. Example — `spbot_list_restore_id` (no parameters) runs `dbabrain.backup_restore.cli list-restores` and replies with `{stdout}` (the restore IDs plus source/target IPs); the backup restore app owns and reads `restore_config.json`, the Telegram app does not. To expose another app's data through the bot, add a CLI subcommand to that app and call it here — do not import the app or read its config files.
+This is how the Telegram app runs **other apps without coupling to them**: it spawns the target app's CLI as a subprocess and **never imports it or reads its config**. (That includes `common` itself: `spbot_add_sql`, `spbot_metric_toggle`, `spbot_xlsx_to_table` and `spbot_sql_to_xlsx` run `python -m dbabrain.common.cli add-sql` / `metric-toggle` / `create-table-from-xlsx` / `run-sql` with one JSON object — the same command an operator types. What the bot still does in-process is *read* `db_instances.json` through `data_sources`, the one reader of the data folder, because the operator is never asked for the db_type, instance or credential the request needs. See `docs/05_sql_task_runner.md` and `docs/13_common.md`.) `success_text` may include `{stdout}` to return the command's output verbatim. Example — `spbot_list_restore_id` (no parameters) runs `dbabrain.backup_restore.cli list-restores` and replies with `{stdout}` (the restore IDs plus source/target IPs); the backup restore app owns and reads `restore_config.json`, the Telegram app does not. To expose another app's data through the bot, add a CLI subcommand to that app and call it here — do not import the app or read its config files.
 
 `spbot_restore` uses `cli_execute`, following the same generic CLI command pattern as `spbot_report_metric_history`. Its required parameters are collected through the conversational flow:
 
@@ -443,12 +435,12 @@ This is how the Telegram app runs **other apps without coupling to them**: it sp
 
 `reply_default` is `0`; the generic CLI action queues the configured messages. `spbot_restore` enables background execution. Its conditional arguments omit `--point-in-time` for `LATEST` and append it for a timestamp. `spbot_report_metric_history` remains synchronous because it does not enable background execution.
 
-**Completion detection (`completion_probe`).** A restore into a container can finish server-side while the dispatched workflow process still lingers, so relying on "process alive + stdout marker + hard `timeout_seconds`" wrongly reported a **timeout** for restores that actually succeeded. `spbot_restore` therefore configures a `completion_probe`: on each poll cycle, `check_cli_background_tasks` looks up `job_runs` for a terminal record whose `job_code` matches the probe (`backup_restore.restore-workflow.end` = success, `.error` = failure) and whose `metadata_json` matches `match_metadata` (`restore_id`), created at/after the task start. The store is authoritative — the newest matching record wins, and if found the poller stops any lingering process and reports the real success/failure immediately, never waiting out the timeout. The timeout still applies only when no terminal record exists yet.
+**Completion detection (`completion_probe`).** A restore into a container can finish server-side while the dispatched workflow process still lingers, so "process alive + stdout marker + hard `timeout_seconds`" would report a **timeout** for a restore that succeeded. `spbot_restore` therefore configures a `completion_probe`: on each poll cycle, `check_cli_background_tasks` looks up `job_runs` for a terminal record whose `job_code` matches the probe (`backup_restore.restore-workflow.end` = success, `.error` = failure) and whose `metadata_json` matches `match_metadata` (`restore_id`), created at/after the task start. The store is authoritative — the newest matching record wins, and if found the poller stops any lingering process and reports the real success/failure immediately, never waiting out the timeout. The timeout still applies only when no terminal record exists yet.
 
 **When the process vanishes (`completion_verdict`).** A finished process is judged from what it left behind, and *nothing at all* is a third answer beside success and failure. Which way it falls depends on whether the command declares evidence — a `completion_probe` or a `success_output_contains` marker:
 
-- **No contract declared** (`spbot_run_sql_task`): unknown is reported as finished. Reading it as failure is what reported a successful run as `Exit code: 1` on 2026-08-26, when the poller simply could not reopen the finished process's handle.
-- **A contract declared and every channel silent** (`spbot_restore`, `spbot_backup`): the run is reported as **failed**, with `exit_code` rendered as `unknown` rather than `1` and an `error_summary` saying the process ended without recording an outcome. On 2026-09-15 a restore killed by a daemon restart 14 minutes into a 33 GB copy wrote no `.end` job run, no marker and no exit code, and the chat said `Restore workflow completed` for a restore that never reached the target.
+- **No contract declared** (`spbot_run_sql_task`): unknown is reported as finished - a poller that cannot reopen a finished process's handle has read no failure.
+- **A contract declared and every channel silent** (`spbot_restore`, `spbot_backup`): the run is reported as **failed**, with `exit_code` rendered as `unknown` rather than `1` and an `error_summary` saying the process ended without recording an outcome. A restore killed by a daemon's restart in the middle of its copy leaves exactly that.
 
 Example JSON entry:
 
@@ -538,7 +530,7 @@ worker container, so the same config works on both. See
 When `action_type` requires more than one parameter and the initial command message does not include all arguments, the bot collects them one at a time across multiple messages:
 
 1. Command message arrives (`/spbot_restore`) — processor detects first missing parameter, queues prompt, creates `telegram_conversation_states` row with `status = 'waiting'`.
-2. User replies — `process-conversations` reads the reply, stores the value in the state's `args` array, checks for the next missing parameter. If one exists, it marks the current state `done`, queues the next prompt, and creates a new `waiting` state. If all parameters are collected, the action executes immediately.
+2. User replies — `process-conversations` reads the reply, stores the value in the state's `args` array, checks for the next missing parameter. If one exists, it marks the current state `done`, queues the next prompt, and creates a new `waiting` state. If all parameters are collected, the right to run the command is asked again (a question can wait for months, and levels change meanwhile): with it the action executes immediately, without it the refusal is said and the state closed.
 3. Cycle repeats until all parameters are filled.
 
 Important ordering rule: the current `waiting` state is updated to `done` **before** `upsert_telegram_conversation_state` is called for the next parameter, because the upsert first sets all existing `waiting` rows for the chat/user to `replaced`.
@@ -577,7 +569,8 @@ starting over.
 
 **All of them are recorded.** Answers typed ahead of the question are written to
 `telegram_workflow_steps` as `answer_kind='inline'` before the run proceeds, so a command answered
-entirely in one message still has a full step trail — with the same masking for `secret` steps.
+entirely in one message still has a full step trail — with the same masking for `secret` steps, in the trail and in
+the stored line.
 Without that, the trail would begin at the first *prompted* step and silently drop everything the
 operator had already supplied.
 
@@ -613,18 +606,10 @@ Three ways, and the first two are the ones to use:
 may only be the last one. It is how `sql_text` (`/spbot_add_sql` position 5, `/spbot_sql_to_xlsx`
 position 2) and `task_params` (`/spbot_run_sql_task` position 3) are declared.
 
-> **Fixed 2026-09-09.** That tail used to be rebuilt by joining the `shlex` tokens with single
-> spaces, which mangled pasted SQL twice over and said nothing either time:
->
-> | Pasted | Reached the CLI as |
-> | --- | --- |
-> | `WHERE name = 'Jane Doe'` | `WHERE name = Jane Doe` — shlex ate the quotes |
-> | `SELECT id`<br>`-- only the active ones`<br>`FROM users WHERE ok = 1` | `SELECT id -- only the active ones FROM users WHERE ok = 1` — flattened to one line, so the comment swallowed the query and it ran as `SELECT id` |
->
-> A `consume_rest` tail is now taken from the raw message text
-> (`split_with_verbatim_tail`), so quotes, line breaks and indentation arrive exactly as typed.
-> Head arguments are still read with quotes honoured, because `render_command_line` writes them
-> that way. Pinned by `tests/lib/test_telegram_command_line_round_trip.py`.
+> The tail is taken from the raw message text (`split_with_verbatim_tail`), so quotes, line breaks and
+> indentation arrive exactly as typed: rebuilt from its tokens, `WHERE name = 'Jane Doe'` would lose its quotes
+> and a `--` comment would swallow the lines after it. Head arguments are read with quotes honoured, because
+> `render_command_line` writes them that way. Pinned by `tests/lib/test_telegram_command_line_round_trip.py`.
 
 **A binary body cannot go inline at all.** `/spbot_xlsx_to_table`'s `xlsx_base64` declares
 `accept_file: true` with `file_encoding: "base64"`: a spreadsheet is a zip, and decoding it as
@@ -650,10 +635,6 @@ long command:
 The failure is quiet — a value that went into a slot the branch discards looks exactly like a
 value nobody gave — so for a branched command with many steps, **answering the prompts is the
 reliable form** and the inline form is for short, familiar commands.
-
-> `/spbot_create_db_docker` was renumbered on 2026-09-09 when `remote_auth` was inserted at
-> position 10. Any inline invocation of it written before that date has its later arguments
-> shifted by one and must be retyped — or, better, answered through the prompts.
 
 ### Spaces in an answer — what actually decides
 
@@ -726,6 +707,30 @@ answer matched one of the offered values and `text` when it did not, and claims 
 which finger produced it. Inline keyboards need `callback_query`, which `updates.py` does not
 store; that is a later change.
 
+**A question has an end.** It waits for its answer `question_timeout_seconds` (`telegram_config.json`; 3600 when the file
+states none, 60 at least), counted from the moment the bot asked to the moment the answer was sent - an answer given in time
+while the bot was away is in time. A later one closes the question (`cancelled`), runs nothing, and the person is told to
+send the command again; a password typed too late is taken out of the chat like any other.
+
+**A secret answer is used once and kept nowhere.** The answer to a step marked `secret` is deleted from the chat and masked
+where the message is stored. The run's state holds it only while the run waits for the next answer: when the run ends in
+any way - done, failed, cancelled, left for another command - it says `***` there, so `/spbot_list_my_commands`
+shows that there was a password and not which. A question nobody went on with for `question_timeout_seconds` gives up the
+secret answers before it; an answer sent in time and read later is asked for them again. A password given in the command's
+one line is treated the same: the line is stored with `***` in it and the message is deleted from the chat (in a group
+the bot needs the right to delete messages). A value in the place of a question this run does not ask counts as one, since a
+password typed one place too early lands there.
+
+What an earlier version kept is found and masked by one command, run on the node that runs the bot:
+
+```bash
+python -m dbabrain.telegram.cli --config config.json mask-stored-secrets          # counts the rows, changes nothing
+python -m dbabrain.telegram.cli --config config.json mask-stored-secrets --apply  # masks them
+```
+
+It masks the runs' states, the lines of commands, and the listings sent back to their person. A backup of the store and an
+old message of the bot in a chat still hold what they held, so change a password that was typed.
+
 ### The step schema
 
 Additive — a parameter that declares none of these behaves exactly as before.
@@ -752,11 +757,13 @@ pass that test and produce a flag with no value.
 deploy_target
    ├── worker            → 9 questions, no SSH question at all
    └── <ip>              → remote_user
-         └── remote_auth [Secret ref] [Password] [SSH key file]
+         └── remote_auth [Secret ref] [Password]
                ├── secret_ref → remote_password_ref   and nothing more
-               ├── password   → remote_password_text  (secret)
-               └── key_file   → remote_key_name
+               └── password   → remote_password_text  (secret)
 ```
+
+A stored SSH key is not offered: the command runs with `--stored-login-of-its-host`, which refuses one for a host named in a
+chat. A host that takes a key gets its lab from a shell of the node: `sre create-db-docker --remote-key`.
 
 Before this, all fourteen questions were asked every time and the operator answered `-` to the
 ones that did not apply — including, after giving a stored secret ref, to both the password and
@@ -814,7 +821,7 @@ payload and the Telegram path and the shell path cannot drift. It is also why
 `/spbot_xlsx_to_table` can take a text file without a second parameter: the action gets bytes and
 decides for itself what they are.
 
-The download itself is **not size-capped by dbabrain** (the 1 MB cap was removed on 2026-08-15).
+The download itself is **not size-capped by dbabrain**.
 Telegram's own 20 MB ceiling on what a bot may fetch still applies and is reported as Telegram's.
 
 ### `/spbot_xlsx_to_table`
@@ -847,8 +854,14 @@ still produces plausible-looking columns. A row carrying *more* values than the 
 refused with its line number rather than clipped. `dbabrain/lib/delimited_import.py` has the
 detail; `"delimiter"` in `action_config` overrides the guess.
 
-**There is no dbabrain size limit on the attachment.** There was a 1 MB cap until 2026-08-15, which
-refused the ordinary 5 MB export this command exists for. What remains is Telegram's own: the Bot
+**What the file comes to when it is read is limited; the attachment itself is not.** A workbook of 100 KB can unpack to
+gigabytes, so the command states `max_unpacked_mb` in its `action_config` (256 as shipped): the megabytes of the parts that
+are read - the first sheet, the texts, the styles - unpacked, and of the table made from them, whose short rows are filled out to
+the header. Past it nothing is loaded and the reply names the part. The workbook's other sheets are not counted. Reading takes
+up to five times the limit of the node's memory while it lasts. There is no default: a command that states none is
+refused, and `upgrade-config` (`table-file-limit`) writes the shipped value.
+
+On the attachment what remains is Telegram's own limit: the Bot
 API serves a bot at most **20 MB** per file however large the upload was, and no setting here can
 lift it — `get_file_bytes` says so in those words rather than passing "file is too big" through.
 Above that, put the file where the worker can read it and call the `common` CLI with
@@ -880,9 +893,8 @@ Five of these exist so an incident can be handled from a phone rather than from 
 
 `/spbot_run_sql_task` is not an incident command, and it is on this list anyway: a forced run
 skips the schedule *and the active flag*, so it writes to production outside every window that was
-agreed. It is the case that shows why the two questions are separate — it was raised to clearance
-50 on 2026-09-04 and still cost nothing to run, because clearance answers who may ask and nothing
-else.
+agreed. It is the case that shows why the two questions are separate: clearance (50) answers who may
+ask, and nothing else.
 
 Where its `yes` sits is worth reading before adding a confirmation to any other command. The
 command already had a `consume_rest` parameter (`task_params`, the values the task itself
@@ -1085,8 +1097,7 @@ asker go in the question's `<dbabrain_context>`. Each call is priced by the mode
 `prices[]`.
 
 **Preserved thinking.** A thinking block is bound to the system prompt and the tools it was written
-under; a conversation kept across a deploy that changed either was refused whole (the first question
-after 2.87.59). Every call goes through the beta `thinking-binding-controls-2026-08-01`
+under, and a conversation kept across a deploy that changed either would be refused whole. Every call goes through the beta `thinking-binding-controls-2026-08-01`
 with `thinking.block_binding.prefix_mismatch_behavior: "drop_block"`: the API drops the stale blocks
 and answers, and the response's `input_transformations` (kept in `ai_api_calls.response_json`) names
 them. The system prompt carries nothing a deploy changes - no version, no time - so a deploy that
@@ -1162,7 +1173,8 @@ tools used and the user's month so far. `ack_message` queues *Working on it* fir
 Shipped: the name `Phanes`, `provider: dbabrain`, `claude-haiku-5-5`, effort `medium`, a limit in USD for the system, a
 user and a question, the MCP tools on, nobody in `users[]` and `web_users[]`. A file missing a field is refused by its
 name until `upgrade-config` has run, and so is one still stating a field of the dropped tools - that
-step takes them out. The SDK is the `anthropic` package (`requirements.txt`, extra `ai`); a node without it
+step takes them out. The SDK is the `anthropic` package (`requirements.txt`, extra `ai`), loaded by a run that
+finds a message waiting, before it takes one; a node without it
 skips with *not installed*.
 
 **Commands written for the node it runs on** (0.35.0). The system prompt carries how the node
@@ -1214,10 +1226,8 @@ must be in English, name what its question needs, and name only `dbabrain <app> 
 `/spbot_` commands this version has. Eleven questions with the shipped model; every answer with its
 tokens and cost lands in `runtime/live_ai/<stamp>.md` for a person to read.
 
-**Asked at the command line: `dbabrain telegram ai-ask "<question>"`** (0.36.0). On a new
-install the assistant could be reached only through Telegram, which is step 6 of the setup it
-guides. The operator's test on 2026-11-06 was: a clean install, the AI key added, then ask the CLI
-what to set up next. `ai_assist.ask_from_cli` needs only `ai_assist.json`'s `enabled`, the key in
+**Asked at the command line: `dbabrain telegram ai-ask "<question>"`** (0.36.0) - on a new install, before
+Telegram is set up: add the AI key, then ask the CLI what to set up next. `ai_assist.ask_from_cli` needs only `ai_assist.json`'s `enabled`, the key in
 the store - the node's `DBABRAIN_KEY` with `provider: dbabrain`, the `api_key_ref` it names with
 `provider: anthropic`, and a dbabrain key that allows it either way - and the `ai` extra. It needs no chat level and no `users[]` row:
 whoever runs the node's CLI already holds its passphrase. Its tools run as `local_user_id` of `mcp_tools.json`:
@@ -1231,20 +1241,18 @@ Five questions on the clean install were answered for about $0.15 in all.
 **How to run a backup or a restore by hand** - the guide (`ai_assist_guide.md`, *Running a backup or a restore
 by hand*) has the model read the entry (`data/restore_config.json` with `read-file`, its fields with
 `read-config-reference`) and the commands in AGENTS.md (`read-guide`), answer from them, and say what to read
-when they do not give the line - never a line from memory. The `backup_runbook` tool that built those lines
-(0.38.0) went with the assistant's own tools in 2.6.0.5; `lib.backup_runbook` stays, read by `list-backups`
-(`LOG_STREAM_JOBS`).
+when they do not give the line - never a line from memory.
 
 **Reading what it did**: `telegram.cli ai-usage --days 30 --by day|user|model` and
 `telegram.cli ai-show --id <ai_request_id>`, or the console's *AI assistant* page (0.35.0, admins;
 `docs/12_webhost_app.md`), which reads the same `AiAssistStore.usage_since` and `transcript`.
 
-**How an MCP tool runs for the assistant** (2.1; its only tools since 2.6.0.5). Each is held to its asker's user by `lib.mcp_held` (above) and run by
-`lib.mcp_calls` - the same functions the MCP server runs, moved down from `mcp/server.py` so the two cannot differ
+**How an MCP tool runs for the assistant** (its only tools). Each is held to its asker's user by `lib.mcp_held` (above) and run by
+`lib.mcp_calls` - the same functions the MCP server runs, so the two cannot differ
 (rules R11, R42): its refusals (no
 secret in a request or out of a file, a route the server must state, a read that writes only under its output
 folders) hold here too, a call is held to its operation's own request entry before it runs (`mcp_calls.hold`,
-2.7.0.27; [16](./16_mcp_app.md)), and a command starts through `transport.common_cli`; `read-store` reads the store
+[16](./16_mcp_app.md)), and a command starts through `transport.common_cli`; `read-store` reads the store
 through `db.read_only_query` as the server's `_store_tool` does, its answer marked untrusted. A tool that changes
 something is never in the list, and one the model names anyway is refused before anything starts
 (`tests/telegram/test_the_assistant_takes_only_the_mcp_tools_that_read.py`). `mcp_read_tools_enabled` (shipped
@@ -1303,9 +1311,7 @@ the file the day it was added, it had been taken for `/spbot_restore`, its level
 ## The bot's menu: `telegram set-menu` (0.39.0)
 
 What Telegram offers under "/" is the bot's own menu (`setMyCommands`), not anything the node
-answers. It used to be pasted into BotFather's `/setcommands` from the block at the top of
-`data/telegram_support_commands.md`, and nothing compared the two: on 2026-11-13 the menu had 29
-commands while the node ran 31 (`/spbot_copy_backup` and `/spbot_lockdown` were never pasted).
+answers. This command compares the two and sets it:
 
 ```bash
 python -m dbabrain.telegram.cli set-menu --dry-run    # what would change
@@ -1337,10 +1343,6 @@ operator). Every level that pointed at the old chat now resolves to the new one:
 reports, SQL tasks and the AI assistant follow without an edit. `telegram group-migrate --from-id
 <old> --to-id <new>` does the same for a move the intake did not see. `group-level --group <title>`
 means the live row when a retired twin shares its title.
-
-Found 2026-10-31: *System - AI assists* became a supergroup with a new id; the new chat was discovered as an
-inert row and a question waited under it, unread. Before this, an alert group that moved would have
-lost its alerts the same way.
 
 ## Common Issues
 

@@ -7,6 +7,8 @@
     - ../group_vars/mysql.yml
   vars:
     mysql_primary_inventory_host: "{{ groups['mysql'][0] }}"
+    # A name for the character: inside {{ }} Ansible doubles the backslashes of a text, so none stands there for one of them.
+    backslash: '\'
     mysql_server_id: "{{ 100 + groups['mysql'].index(inventory_hostname) + 1 }}"
     mysql_group_seeds: >-
       {{ groups['mysql']
@@ -21,6 +23,12 @@
       {{ 'mysql --protocol=socket'
          if (mysql_root_password | default('') | length == 0)
          else 'mysql --protocol=socket -uroot' }}
+
+  pre_tasks:
+    - name: The passwords are this lab's own
+      ansible.builtin.include_tasks: ../tasks/refuse-shipped-passwords.yml
+      vars:
+        passwords: [mysql_cluster_admin_password]
 
   tasks:
     - name: Install prerequisite packages
@@ -132,29 +140,30 @@
       register: mysql_cluster_bootstrap_marker
 
     - name: Create cluster admin user on every MySQL node
-      ansible.builtin.shell: |
-        {{ mysql_root_cli }} <<'SQL'
-        CREATE USER IF NOT EXISTS '{{ mysql_cluster_admin_user }}'@'%' IDENTIFIED BY '{{ mysql_cluster_admin_password }}';
-        ALTER USER '{{ mysql_cluster_admin_user }}'@'%' IDENTIFIED BY '{{ mysql_cluster_admin_password }}';
-        GRANT ALL PRIVILEGES ON *.* TO '{{ mysql_cluster_admin_user }}'@'%' WITH GRANT OPTION;
-        FLUSH PRIVILEGES;
-        SQL
-      args:
+      ansible.builtin.shell:
+        # Every password of this playbook goes on stdin, root's on its first line and then the SQL. In the command, and in a
+        # task's `environment:` - which Ansible writes before the command - the node's process list shows it.
+        cmd: IFS= read -r MYSQL_PWD; export MYSQL_PWD; exec {{ mysql_root_cli }}
+        # In the password a
+        # quote is doubled and so is a backslash, which MySQL reads as an escape - else the rest of it is SQL.
+        stdin: |
+          {{ mysql_root_password }}
+          CREATE USER IF NOT EXISTS '{{ mysql_cluster_admin_user }}'@'%' IDENTIFIED BY '{{ mysql_cluster_admin_password | replace(backslash, backslash ~ backslash) | replace("'", "''") }}';
+          ALTER USER '{{ mysql_cluster_admin_user }}'@'%' IDENTIFIED BY '{{ mysql_cluster_admin_password | replace(backslash, backslash ~ backslash) | replace("'", "''") }}';
+          GRANT ALL PRIVILEGES ON *.* TO '{{ mysql_cluster_admin_user }}'@'%' WITH GRANT OPTION;
+          FLUSH PRIVILEGES;
         executable: /bin/bash
-      environment:
-        MYSQL_PWD: "{{ mysql_root_password }}"
       no_log: true
       when: not mysql_cluster_bootstrap_marker.stat.exists
 
     - name: Verify MySQL version
-      ansible.builtin.shell: |
-        {{ mysql_root_cli }} -NBe "SELECT VERSION();"
-      register: mysql_version
-      changed_when: false
-      args:
+      ansible.builtin.shell:
+        cmd: IFS= read -r MYSQL_PWD; export MYSQL_PWD; exec {{ mysql_root_cli }} -NBe "SELECT VERSION();"
+        stdin: "{{ mysql_root_password }}"
         executable: /bin/bash
-      environment:
-        MYSQL_PWD: "{{ mysql_root_password }}"
+      register: mysql_version
+      no_log: true
+      changed_when: false
 
   handlers:
     - name: Restart mysql
@@ -198,12 +207,16 @@
       run_once: true
 
     - name: Bootstrap MySQL InnoDB Cluster
-      ansible.builtin.command: mysqlsh --js --file /tmp/bootstrap-mysql-cluster.js
+      ansible.builtin.shell:
+        cmd: >-
+          IFS= read -r MYSQL_CLUSTER_ADMIN_PASSWORD; export MYSQL_CLUSTER_ADMIN_PASSWORD;
+          exec mysqlsh --js --file /tmp/bootstrap-mysql-cluster.js
+        stdin: "{{ mysql_cluster_admin_password }}"
+        executable: /bin/bash
+      no_log: true
       delegate_to: "{{ mysql_primary_inventory_host }}"
       run_once: true
       register: mysql_cluster_bootstrap
-      environment:
-        MYSQL_CLUSTER_ADMIN_PASSWORD: "{{ mysql_cluster_admin_password }}"
       when: mysql_cluster_force_rebootstrap or not mysql_cluster_marker.stat.exists
 
     - name: Create cluster bootstrap marker

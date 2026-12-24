@@ -1,7 +1,7 @@
 -- MAINTENANCE_INDEX_USAGE (PostgreSQL): every index in the connected database with its usage
 -- counters, so "should this index exist at all" can be answered.
 --
--- PostgreSQL is the one engine in this estate whose catalog answers the question properly.
+-- PostgreSQL is the one engine here whose catalog answers the question properly.
 -- pg_stat_user_indexes.idx_scan is a real per-index read counter, and from PG 16 last_idx_scan
 -- says *when* it was last read - which SQL Server cannot tell you at all.
 --
@@ -12,7 +12,7 @@
 --    accumulate until someone calls pg_stat_reset() or a crash discards the stats file, and
 --    pg_stat_database.stats_reset is the clock that says which. A NULL there means never reset:
 --    the sample covers the whole life of the statistics, which is the strongest evidence for a
---    drop this estate can produce. It is reported either way so nobody has to assume.
+--    drop there is. It is reported either way so nobody has to assume.
 --
 -- 2. **There is no per-index write counter.** SQL Server's user_updates is the maintenance cost of
 --    an index; PostgreSQL keeps write counters per *table* only. So the cost is reported as the

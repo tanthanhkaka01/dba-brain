@@ -33,7 +33,7 @@ Three entry points, each taking one JSON object (:mod:`dbabrain.common.cli` fron
 What is portable between two instances is a per-estate decision, so it lives in
 ``data/sqlserver_instance_policy.json``, not here.
 
-**PostgreSQL, Oracle and MySQL** (ORD 516, E6): each entry point hands a request for one of them to
+**PostgreSQL, Oracle and MySQL**: each entry point hands a request for one of them to
 :mod:`dbabrain.common.instance_principals` - their logins, roles and grants, for a logical copy or a check; the
 same report, the same bundle layout.
 """
@@ -335,7 +335,7 @@ SELECT r.name AS role_name, r.is_fixed_role, m.name AS member_name, o.name AS ow
 #: SQL Server 2008 R2 and older (major 10 and below): ``sys.server_principals`` has neither
 #: ``is_fixed_role`` nor ``owning_principal_id`` - both came with user-defined server roles in 2012 -
 #: so the query above is refused at compile time (``Invalid column name 'owning_principal_id'``, 207)
-#: and the whole gate was skipped: a SQL Server 2008 source's bundle had no server roles at all (1.5.0, 1.450).
+#: and the whole gate was skipped: a SQL Server 2008 source's bundle had no server roles at all (1.5.0).
 #: Before 2012 every server role is fixed and owned by sa; only the memberships are the instance's own.
 _SERVER_ROLES_SQL_BEFORE_2012 = """
 SELECT r.name AS role_name, CAST(1 AS bit) AS is_fixed_role, m.name AS member_name,
@@ -694,12 +694,12 @@ SELECT js.job_id, s.name AS schedule_name
 """
 
 
-#: The record of the Agent jobs beside ``agent_jobs.sql`` (2.7.0.9): the same jobs as data, so a replay renders them
+#: The record of the Agent jobs beside ``agent_jobs.sql``: the same jobs as data, so a replay renders them
 #: for the target it lands on - each step's database through the restore's mappings, the jobs created enabled or
 #: disabled as the restore entry states. The ``.sql`` is the source's jobs as they are, for a person to read.
 AGENT_JOBS_RECORD = "agent_jobs.json"
 
-#: The databases every instance has: a job step in one of them needs nothing restored (2.7.0.9).
+#: The databases every instance has: a job step in one of them needs nothing restored.
 SYSTEM_DATABASES = ("master", "model", "msdb", "tempdb")
 
 
@@ -806,12 +806,12 @@ def jobs_for_restore(jobs: list[dict[str, Any]], mappings: list[dict[str, Any]] 
                      ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """``(carried, left_out)``: the jobs a replay creates, each step's database taken through ``mappings``
     (``[{source_database, target_database}]``, any case), and the jobs it leaves out - each ``{name, databases}``,
-    the databases it names that the restore does not land (2.7.0.9).
+    the databases it names that the restore does not land.
 
-    Restore run 23953 (2026-12-19) replayed every job of the bundle onto a target that held its databases under new
-    names: 8 jobs naming DtradeProduction and Hr failed with 14262, and the 14 it made pointed at nothing the
-    restore had landed. A step with no database, or in a database every instance has (:data:`SYSTEM_DATABASES`),
-    needs nothing restored. ``mappings`` ``None``: no restore is said - every job, as the bundle has it."""
+    A restore once replayed every job of the bundle onto a target that held its databases under new names: 8 jobs
+    naming two of them failed with 14262, and the 14 it made pointed at nothing the restore had landed. A step
+    with no database, or in a database every instance has (:data:`SYSTEM_DATABASES`), needs nothing restored.
+    ``mappings`` ``None``: no restore is said - every job, as the bundle has it."""
     if mappings is None:
         return [job for job in jobs if not job.get("skipped")], []
     lands = {str(item["source_database"]).lower(): str(item["target_database"]) for item in mappings}
@@ -1139,7 +1139,7 @@ def export_instance(
                 outcome = exporter(cursor, policy, info, prefix)
                 record = None
                 if name == "agent_jobs":
-                    # The jobs as data beside their SQL (2.7.0.9): what a restore's replay renders them from.
+                    # The jobs as data beside their SQL: what a restore's replay renders them from.
                     text, record = outcome
                 elif returns_refs:
                     text, extra = outcome
@@ -1283,7 +1283,7 @@ def replay_instance(
         )
     dry_run = bool(request.get("dry_run"))
     strict = str(request.get("on_unsupported") or "skip").lower() == "fail"
-    # Read before anything is connected to (2.7.0.9): a malformed one is refused by name.
+    # Read before anything is connected to: a malformed one is refused by name.
     _database_mappings(request)
     if request.get("agent_jobs_enabled") is not None and not isinstance(request.get("agent_jobs_enabled"), bool):
         raise SqlServerInstanceError("agent_jobs_enabled must be true or false.")
@@ -1349,7 +1349,7 @@ def replay_instance(
         agent = _has_agent(info)
         secrets = _load_secrets(request)
         names = artifacts_in_order(policy, phase="" if phase == "all" else phase)
-        # `include` narrows the replay as it narrows the export (1.5.0, 1.486). A restore reads the
+        # `include` narrows the replay as it narrows the export (1.5.0). A restore reads the
         # bundle its source's FULL wrote - every artifact - and states what IT wants back: the lab
         # drill of 2026-12-01 asked for logins, server roles and permissions and got sp_configure,
         # credentials and endpoints too, with linked servers held back only by 15 missing secrets.
@@ -1370,7 +1370,7 @@ def replay_instance(
                        blocking=False)
         results: list[dict[str, Any]] = []
         missing_all: set[str] = set()
-        # The target's logins BEFORE this replay touches it (2.0.0, 1.497): a login of the bundle's
+        # The target's logins BEFORE this replay touches it (2.0.0): a login of the bundle's
         # that is already there is the target's own - the drill of 2026-12-02 found the bundle's
         # DISABLE, server role memberships (sysadmin among them) and GRANT / DENY landing on it. Read
         # here, once, so a login this replay creates is not mistaken for one that was there.
@@ -1452,10 +1452,10 @@ def replay_instance(
             results.append({"artifact": name, **outcome, **({"left_for_existing_logins": left} if left else {})})
             detail = f"{outcome['succeeded']} ok, {outcome['failed']} failed"
             if name == "agent_jobs" and request.get("agent_jobs_enabled") is not None:
-                # As the restore entry states it (2.7.0.9) - run 23953's 14 jobs came enabled, on their source schedules.
+                # As the restore entry states it - once 14 jobs came enabled, on their source schedules.
                 detail += f", created {'enabled' if request['agent_jobs_enabled'] else 'disabled'}"
             if name == "logins" and before is not None:
-                # 1.499: a guarded CREATE LOGIN whose login is there runs as a no-op and counted "ok" -
+                # A guarded CREATE LOGIN whose login is there runs as a no-op and counted "ok" -
                 # a rerun read "36 ok" and created nothing. Created and already-there, said apart.
                 refused = {_named_in(item).lower() for item in outcome["errors"] + outcome["unsupported"]}
                 created = [login for login in to_create if login.lower() not in refused]
@@ -1464,9 +1464,9 @@ def replay_instance(
                 outcome["created"] = created
             elif left:
                 detail += f", {len(left)} left out for logins already on the target"
-            # Two kinds of skip, said apart (1.5.0, 1.493): a Windows login local to the SOURCE machine
+            # Two kinds of skip, said apart (1.5.0): a Windows login local to the SOURCE machine
             # cannot exist anywhere else - it is not this edition's fault - and "1 unsupported on this
-            # edition" sent the reader of the 2026-12-01 drill looking for an edition limit that was none.
+            # edition" sent the reader of a drill looking for an edition limit that was none.
             local = [item for item in outcome["unsupported"] if _is_not_resolvable(item)]
             edition = [item for item in outcome["unsupported"] if item not in local]
             if edition:
@@ -1495,16 +1495,16 @@ def replay_instance(
 
 def _agent_jobs_for_target(root: Path, manifest: dict[str, Any], request: dict[str, Any],
                            report: GateReport) -> str | None:
-    """The ``agent_jobs`` SQL this replay runs, rendered from the bundle's :data:`AGENT_JOBS_RECORD` for the target
-    (2.7.0.9): each step's database through the request's ``database_mappings``, a job naming a database the restore
+    """The ``agent_jobs`` SQL this replay runs, rendered from the bundle's :data:`AGENT_JOBS_RECORD` for the target:
+    each step's database through the request's ``database_mappings``, a job naming a database the restore
     does not land left out and named, every job created as ``agent_jobs_enabled`` says. ``None`` - a FAIL said - when
     the bundle holds no record: it was exported before the record existed, and the source's SQL as it is was the
-    replay that failed 14262 on run 23953 and made 14 jobs enabled on their source schedules. Never rendered from it.
+    replay that failed 14262 and made 14 jobs enabled on their source schedules. Never rendered from it.
     """
     path = root / SERVER_DIR / AGENT_JOBS_RECORD
     if not path.exists():
         report.add("replay.agent_jobs", FAIL,
-                   f"the bundle holds no {AGENT_JOBS_RECORD} - it was exported before 2.7.0.9 wrote one. Export the "
+                   f"the bundle holds no {AGENT_JOBS_RECORD} - it was exported before 2.7.0 wrote one. Export the "
                    "source's bundle again (its next FULL backup, or backup_restore.cli export-instance-bundle)")
         return None
     jobs = list((load_json_file(path) or {}).get("jobs") or [])
@@ -1525,7 +1525,7 @@ def _agent_jobs_for_target(root: Path, manifest: dict[str, Any], request: dict[s
 
 def _database_mappings(request: dict[str, Any]) -> list[dict[str, str]] | None:
     """The request's ``database_mappings`` - ``[{source_database, target_database}]``, each a name - or ``None`` when it
-    states none. Refused by name when malformed, before anything is connected to (2.7.0.9)."""
+    states none. Refused by name when malformed, before anything is connected to."""
     raw = request.get("database_mappings")
     if raw is None:
         return None
@@ -1563,7 +1563,7 @@ def _split_batches(text: str) -> list[str]:
 
         EXEC msdb.dbo.sp_add_jobstep ..., @command = 'USE APPDB_Prod
         GO
-        EXEC [emp].[usp_EmployeeContract_ChangeContractStatus]
+        EXEC [shop].[usp_Order_Close]
         ', @on_success_action = 1, ...;
 
     Splitting on every line that reads ``GO`` cut that statement in half, so the first batch ended
@@ -1674,7 +1674,7 @@ def _names_said(names: list[str], limit: int = 8) -> str:
 
 
 def _fit_logins_to_target(cursor, text: str, report: GateReport, *, existing: dict[str, str] | None = None) -> str:
-    """The logins file as THIS target can take it, and what it cannot take, said (1.5.0, 1.487).
+    """The logins file as THIS target can take it, and what it cannot take, said (1.5.0).
 
     A login's default database is the source's, and a restore replays logins BEFORE its databases
     (that is what keeps their users from being orphaned) - so a login whose default is a database
@@ -1684,7 +1684,7 @@ def _fit_logins_to_target(cursor, text: str, report: GateReport, *, existing: di
 
     A login already on the target under the same name is left alone (the guard), but when its SID
     differs the restored users of that name are orphaned all the same - said, never silent. Its
-    default database is not touched nor counted: it is not created here (2.0.0, 1.498 - the drill
+    default database is not touched nor counted: it is not created here (2.0.0 - the drill
     of 2026-12-02 said "9 login(s) created with default database master" and created none).
 
     ``existing`` is the target's logins as the replay read them before it ran anything; without
@@ -1742,7 +1742,7 @@ _TARGET_LOGINS_SQL = ("SELECT name, CONVERT(varchar(200), sid, 1) AS sid FROM sy
                       "WHERE type IN ('S', 'U', 'G');")
 
 #: The artifacts whose statements name a login: its CREATE and DISABLE, its server role memberships,
-#: its server permissions. A login already on the target takes none of them (1.497).
+#: its server permissions. A login already on the target takes none of them.
 _ABOUT_A_LOGIN = ("logins", "server_roles", "permissions")
 
 _DISABLE_LOGIN = re.compile(r"^ALTER LOGIN \[((?:[^\]]|\]\])+)\] DISABLE;$")
@@ -1783,7 +1783,7 @@ def _statement_login(batch: str) -> str:
 
 def _leave_logins_already_there(text: str, existing: dict[str, str]) -> tuple[str, list[str]]:
     """``text`` without the statements about a login that was on the target before the replay, and
-    those logins, each once (1.497). The header comment rides with the first batch and is kept."""
+    those logins, each once. The header comment rides with the first batch and is kept."""
     kept, left = [], []
     for batch in _split_batches(text):
         login = _statement_login(batch)

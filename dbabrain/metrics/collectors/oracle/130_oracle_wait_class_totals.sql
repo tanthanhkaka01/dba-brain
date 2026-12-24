@@ -1,5 +1,5 @@
 -- ORACLE_WAIT_CLASS_TOTALS (Oracle 10g+): the instance's wait time per wait class and its DB time, raw.
--- Gap 26 of audits/20261211_audit_metrics_oracle_gap.md (2.1.0).
+-- Since 2.1.
 --
 -- Where the database's time goes - User I/O, Concurrency, Commit, Configuration - is Enterprise
 -- Manager's "Database Time Spent Waiting (%)" per class: a class's wait time as a share of DB time.

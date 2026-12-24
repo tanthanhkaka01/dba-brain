@@ -1,11 +1,11 @@
 -- PERFORMANCE_WORKER_THREADS (SQL Server, every version): the worker threads in use against the
 -- instance's ceiling, and the runnable queue - read before THREADPOOL starts.
 --
--- The 2026-12-11 SQL Server audit, gap 2: PERFORMANCE_WAIT_STATS grades THREADPOOL waits and the
--- schedulers' work queue, which is the failure itself - a login that waits for a worker, or is
--- refused. Nothing read how close the instance was to it. Azure SQL's recommended alert is workers
--- above 60 % of the limit, as the minimum over 5 minutes (Microsoft Learn, "Monitoring Azure SQL
--- Database with metrics and alerts"); Datadog collects the same counters from sys.dm_os_schedulers.
+-- PERFORMANCE_WAIT_STATS grades THREADPOOL waits and the schedulers' work queue, which is the
+-- failure itself - a login that waits for a worker, or is refused. Nothing read how close the
+-- instance was to it. Azure SQL's recommended alert is workers above 60 % of the limit, as the
+-- minimum over 5 minutes (Microsoft Learn, "Monitoring Azure SQL Database with metrics and
+-- alerts"); Datadog collects the same counters from sys.dm_os_schedulers.
 --
 -- What is read: SUM(current_workers_count) over the VISIBLE ONLINE schedulers against
 -- sys.dm_os_sys_info.max_workers_count (the 'max worker threads' in force), twice, 5 seconds apart

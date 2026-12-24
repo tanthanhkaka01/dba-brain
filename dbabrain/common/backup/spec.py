@@ -44,7 +44,7 @@ from dbabrain.lib.paths import resolve_tool_path
 LEVEL_ENV = "BACKUP_LEVEL"
 
 #: The receipt every backup script prints as its last line - the start of its declared
-#: ``{"result": {"status": "ok", ...}}`` (2.2, 1.620: it was the text ``RESULT=ok``), read by
+#: ``{"result": {"status": "ok", ...}}`` (2.2: it was the text ``RESULT=ok``), read by
 #: :func:`dbabrain.lib.script_receipt.ended_ok`.
 #:
 #: Exit 0 alone is not proof a backup ran. A script fed to ``bash -s`` can end early with a clean
@@ -66,7 +66,7 @@ class BackupSpec:
     env: dict[str, str] = field(default_factory=dict)
     #: Seconds the script may run; ``None`` - stated as 0 - no limit. Always stated by the request.
     timeout: int | None = None
-    #: Seconds the new files' hashing may take (1.518 phase 4) - the backup entry's hash_timeout_seconds.
+    #: Seconds the new files' hashing may take - the backup entry's hash_timeout_seconds.
     hash_timeout: int = 0
     dry_run: bool = False
     #: Where the script came from, for the answer. Not used to run anything.
@@ -87,7 +87,7 @@ def parse_backup_spec(request: dict[str, Any]) -> BackupSpec:
     if request.get("server_metadata") not in (None, {}, False):
         # Refused, not ignored: a caller that set it believes it is getting the export. It was a
         # branch that looked its target up in db_instances.json - the one read of configuration
-        # behind this command, found by the guard that holds backup to reading none (1.37).
+        # behind this command, found by the guard that holds backup to reading none.
         raise BackupSpecError("server_metadata is not part of backup-database since 0.23.0: exporting an instance's logins, roles and Agent jobs resolves that instance out of the inventory, and this command reads no configuration. Run sqlserver-export-instance after the backup - the backup_restore app does exactly that for an entry with a server_metadata block.")
 
     script, source = _script(request)
@@ -99,9 +99,9 @@ def parse_backup_spec(request: dict[str, Any]) -> BackupSpec:
         # engine that has no such level is refused before anything is shipped anywhere.
         env[LEVEL_ENV] = backup_level_for(db_type, level)
 
-    # Stated on every request, 0 meaning no limit (0.39.0; the operator, 2026-11-14: *no fallback
-    # anywhere*). An absent timeout was 3600 s, so a job whose window said 0 - no limit - was cut at an
-    # hour by a number written nowhere in its configuration.
+    # Stated on every request, 0 meaning no limit (0.39.0: *no fallback anywhere*). An absent timeout
+    # was 3600 s, so a job whose window said 0 - no limit - was cut at an hour by a number written
+    # nowhere in its configuration.
     timeout = request.get("timeout")
     if timeout in (None, "") or isinstance(timeout, bool):
         raise BackupSpecError("timeout is required: the seconds the script may run, or 0 for no limit.")
@@ -111,7 +111,7 @@ def parse_backup_spec(request: dict[str, Any]) -> BackupSpec:
         raise BackupSpecError(f"timeout must be a whole number of seconds; got {timeout!r}.") from exc
     if timeout_seconds < 0:
         raise BackupSpecError("timeout must be 0 (no limit) or more seconds.")
-    # The new files are hashed over the share once the script ends (1.518 phase 4): stated, never 3600 of the code's.
+    # The new files are hashed over the share once the script ends: stated, never 3600 of the code's.
     hash_timeout = request.get("hash_timeout_seconds")
     if isinstance(hash_timeout, bool) or not isinstance(hash_timeout, int) or not 10 <= hash_timeout <= 86400:
         raise BackupSpecError("hash_timeout_seconds is required: how long hashing the new files may take, a whole "

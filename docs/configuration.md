@@ -177,7 +177,7 @@ is a property of a machine, not its identity.
 | `app_commands.json` | **The scheduler's list.** Which apps run, how often, in which hours, with what timeout, on which node role - and, on an estate of two nodes, where: `on_standby` (every node runs it, not only the one that holds the scheduler lease) and `beside_another_node` (it may start while another node's run of it is still open). Both required, `true` or `false`; a record that leaves one out is not scheduled. |
 | `sql_commands.json` | Which SQL scripts exist, and their shape (one file, an ordered list, or a folder). The SQL itself is a reviewable file under `assets/`, never a string in configuration. |
 | `sql_targets.json` | Where and when each of those scripts runs, how its output comes back, and who hears about a failure. |
-| `reports_config.json` | Which reports are built, how often, and how stale a measurement may be before it stops being reported. |
+| `reports_config.json` | Which reports are built, how often, how stale a measurement may be before it stops being reported, and how long the dated pages are kept. |
 | `restore_config.json` | The backup jobs, and the restores that prove them. |
 | `maintenance_policy.json` | Timing budgets and refusal gates for host maintenance — restart-and-wait, service control, patching. |
 | `sqlserver_instance_policy.json` | What is portable between two SQL Server instances when one is rebuilt from the other. |
@@ -203,7 +203,7 @@ is a property of a machine, not its identity.
 | `config_catalog.json` | Which of the files above are mirrored into the store for the web console to read and edit, and how a record inside each is identified. A file missing from here is invisible to the console. |
 | `ai_assist.json` | The AI assistant: on or off (shipped on; it answers nothing until the node holds its registration certificate), `provider` (`anthropic` for your own key, which `ai-key` sets; `dbabrain` through dbabrain.dev, for the accounts it is offered to), its name (`assistant_name`), the API key's secret ref, `telegram_chat` (the notify level of its chat), the model and effort, every limit (per system and per user, in USD and tokens, per day, month and question; cooldown, rate window, duplicates), its tools and their switches, the prices per model, and who may ask: `users[]` for Telegram, each `"active": true`. **`mcp_user_id`** on each entry is the MCP user of this node that person is: their questions' tools run with that user's level and grants. `web_users[]` says the same of each console account that asks in the report pages' box; `ai-ask` runs as `local_user_id` of `mcp_tools.json`. Nobody named: answered without tools. Every field is mandatory; `upgrade-config` writes what is missing. See [`07_telegram_app.md`](./07_telegram_app.md#the-ai-assistant-0340). |
 | `mcp_tools.json` | The MCP server: on or off, its limits, the store tables a user below the admin reads, the tools switched off, how a caller through dbabrain.dev is proved (`security_level`), the terms of keys and invitations, and `local_user_id` - the admin a call from this machine runs as. Every field: [`16_mcp_app.md`](./16_mcp_app.md#the-settings---datamcp_toolsjson). |
-| `mcp_tool_levels.json` | Optional: the level a tool needs on this node, raised above the shipped one, never below ([`16_mcp_app.md`](./16_mcp_app.md#the-level-each-tool-needs)). |
+| `mcp_tool_levels.json` | Optional: the levels this node raises above the shipped ones, never below, and only those ([`16_mcp_app.md`](./16_mcp_app.md#the-level-each-tool-needs)). |
 | `sre_config.json` | How lab environments are built: hypervisor, templates, network, and per-engine install defaults. |
 | `shared_config_objects.json` | **Reference, not configuration.** Every field of the shared objects in §5 and of the records an operator edits (`sql_command`, `sql_target`, `db_instance`, `telegram_support_command`, `metric_definition` and the rest - from 0.22.0 every config file in `data/`, plus every request and answer of `common.cli`, and from 0.23.0 the reference's own shape) — required or not, range, default, and what its number is measured against. Identical on every node; read by `common.cli describe-object` and held to the estate by `check-objects`; editing it changes nothing an app does. |
 
@@ -221,7 +221,7 @@ per-app copy of any of them is a bug.
 | 2 | `notify` | object | 2 | 0 | `lib/notify.py` | `sql_targets`, `restore_config` |
 | 3 | `notify_rule` | object | 3 | 0 | `lib/notify.py` | inside `notify`, twice |
 | 4 | `output` | object | 4 | 0 | `lib/task_output.py` | `sql_targets` |
-| 5 | `cmd_access` | object | 13 | 1 (`method`) | `lib/cmd_access.py` | `db_instances` |
+| 5 | `cmd_access` | object | 20 | 1 (`method`) | `lib/cmd_access.py` | `db_instances` |
 | 6 | `sql_access` | object | 6 | 0 | `lib/sql_access.py` | `db_instances` |
 | 7 | `cleanup_retention` | **field** | 1 (+2 legacy spellings) | 1 | `lib/cleanup_retention.py` | `restore_config` (backups + restores) |
 | 8 | `integrity` | object | 6 | 6 | `lib/integrity.py` | `restore_config` (restores) |
@@ -427,7 +427,7 @@ does. `max_rows` (1–5000) caps what `plain` fetches; out of range is refused, 
 
 ### 5.3 `cmd_access` and `sql_access` — how a host and a database are reached
 
-`cmd_access` is the OS half (13 fields, `method` required: `local` | `ssh` | `winrm`) and
+`cmd_access` is the OS half (20 fields, `method` required: `local` | `ssh` | `winrm` | `wmi`) and
 `sql_access` the database half (6 fields, all optional, absent means `direct`). Two rules in them
 cost real time when they are missed:
 

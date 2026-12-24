@@ -68,7 +68,7 @@ def run_inventory_health(*, host: str, user: str, password: str | None, port: in
     password = resolve_password(password, host=host, user=user)
     client = ssh_connect(host, user, password, port)
     try:
-        # Quoted (review 0.25.0, F6.3): both names come from the operator's flags.
+        # Quoted: both names come from the operator's flags.
         cmd = (f"docker exec {shlex.quote(container)} python -m dbabrain.reports.cli build-inventory-health "
                f"--days {int(days)} --date {shlex.quote(str(stamp))} "
                f"--output-dir {shlex.quote(str(container_runtime))}")
@@ -88,7 +88,7 @@ def run_inventory_health(*, host: str, user: str, password: str | None, port: in
             if rc != 0:
                 raise SystemExit(f"cannot read {inside} in {container} (exit {rc}): {err.strip()[:400]}")
             local_overlay.write_text(out, encoding="utf-8")
-        # The daemon of a sealed worker seals a report file still for 2 s (plan S7): opened here.
+        # The daemon of a sealed worker seals a report file still for 2 s: opened here.
         from dbabrain.control import sealed_worker
 
         host = sealed_worker.worker_host(client, remote_dir=DEFAULT_REMOTE_DIR)

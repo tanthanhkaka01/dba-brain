@@ -10,8 +10,8 @@ Responsibilities:
 
 Symlinks are the preferred mechanism and neither one is required. On Linux they always work; on
 Windows both need `SeCreateSymbolicLinkPrivilege`, which an ordinary account does not hold, and
-until 2026-09-05 the failure was logged and shrugged off — the note here said the server "still
-serves the timestamped files directly", which was wrong twice over:
+the failure was once logged and shrugged off — the note here said the server "still serves the
+timestamped files directly", which was wrong twice over:
 
 * the **mount** symlink is what put the report directory under ``/<mount>/``. Without it the
   server served an empty ``webroot`` and *every* report URL was 404, timestamped or not;
@@ -25,7 +25,10 @@ prefix, and the latest link falls back to copying the newest report over it.
 from __future__ import annotations
 
 import datetime as _dt
+import email.utils
+import gzip
 import io
+import re
 import threading
 import time
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -35,6 +38,37 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 # Report stamps are ``YYYYMMDD_HHMMSS`` (15 chars) prefixing the filename; they sort by time.
 _STAMP_LEN = 15
+
+#: What is sent compressed to a browser that takes it. A report page is text that repeats itself: twenty megabytes of
+#: rows are one and a half on the wire. A picture and a font are compressed already.
+_COMPRESSED = (".html", ".json", ".css", ".js", ".svg", ".txt", ".md")
+#: Of the levels, the one that costs least from the click to the page on an office network. On the largest pages: level 6
+#: takes a sixth off the answer and half as much CPU again; level 1 sends a fifth more. No answer is kept compressed: a
+#: page is written every half hour and read a few times.
+_GZIP_LEVEL = 4
+#: Under this many bytes the answer is one packet either way.
+_GZIP_FROM = 1024
+
+
+def takes_gzip(accepted: str | None) -> bool:
+    """Whether an ``Accept-Encoding`` names gzip and does not refuse it (``gzip;q=0``)."""
+    for one in str(accepted or "").split(","):
+        name, _, weight = one.partition(";")
+        if name.strip().lower() == "gzip":
+            return not re.fullmatch(r"q=0(\.0*)?", weight.replace(" ", "").lower())
+    return False
+
+
+def unchanged_since(asked: str | None, modified: float) -> bool:
+    """Whether a file written at ``modified`` is the copy a browser holds (``If-Modified-Since``), to the second the
+    header carries. A header that is no date is not one."""
+    try:
+        held = email.utils.parsedate_to_datetime(str(asked or ""))
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return False
+    if held.tzinfo is None:
+        held = held.replace(tzinfo=_dt.timezone.utc)
+    return int(modified) <= held.timestamp()
 
 
 def _newest_match(root: Path, pattern: str) -> Path | None:
@@ -188,10 +222,10 @@ def make_handler(*, directory: str, mount: str, latest: str, latest_glob: str, r
 
             The TCP peer, as it always was - unless the console states a reverse proxy in front of it
             (``web.proxy_address``) **and the peer is that proxy**: then the address the proxy wrote in
-            its forwarded header (2.7.0.20, `lib.web_proxy`). Behind a proxy every peer is the proxy,
-            and one person's wrong passwords would refuse the whole office; believed from anybody
-            else, the header would let a caller be counted as whoever it names. A listener with no
-            console has no login to protect and reads no header.
+            its forwarded header (`lib.web_proxy`). Behind a proxy every peer is the proxy, and one
+            person's wrong passwords would refuse the whole office; believed from anybody else, the
+            header would let a caller be counted as whoever it names. A listener with no console has no
+            login to protect and reads no header.
             """
             peer = self.client_address[0] if self.client_address else ""
             proxy_address = getattr(getattr(console, "settings", None), "proxy_address", "")
@@ -207,10 +241,10 @@ def make_handler(*, directory: str, mount: str, latest: str, latest_glob: str, r
             return self._client_ip()
 
         def log_request(self, code: Any = "-", size: Any = "-") -> None:
-            """One line a request - and one line a **change** of the health path's answer (2.7.0.20).
+            """One line a request - and one line a **change** of the health path's answer.
 
             The proxy in front of two nodes asks each of them every ``check_seconds``: 43,000 lines a day on
-            each node that say what the one before said (the worker's first hour behind it, 2026-12-22)."""
+            each node that say what the one before said (the worker's first hour behind it)."""
             from dbabrain.lib import web_proxy
 
             if console is not None and self._console_path() == web_proxy.HEALTH_PATH and code != "-":
@@ -242,7 +276,7 @@ def make_handler(*, directory: str, mount: str, latest: str, latest_glob: str, r
             payload = response.body or b""
             # Head and body leave in one write. Two let a client that stops reading at the status line - the
             # proxy's health check, every other second - close between them, and each time was a traceback in
-            # the console's log (the worker, 2026-12-22).
+            # the console's log (the worker).
             whole, wire = io.BytesIO(), self.wfile
             self.wfile = whole
             try:
@@ -265,8 +299,8 @@ def make_handler(*, directory: str, mount: str, latest: str, latest_glob: str, r
                 self.wfile.write(payload)
 
         def _report_login_redirect(self) -> bool:
-            """Send an anonymous request for a report page to the console's login (B6.2), and refuse a signed-in one
-            below the level the console asks of its viewers (2.7.0.79).
+            """Send an anonymous request for a report page to the console's login, and refuse a signed-in one below
+            the level the console asks of its viewers.
 
             Returns True when it was answered here. Only with a console - without one there is no
             login to send anybody to, and the listener is the reports alone, as before.
@@ -299,9 +333,9 @@ def make_handler(*, directory: str, mount: str, latest: str, latest_glob: str, r
             return True
 
         def _root_to_reports(self) -> bool:
-            """``/`` opens the reports (2.1, 1.523; the operator, 2026-12-09: *:8080/ opens /report_dba/*): the
-            listener's address alone is what people are given, and its root was a 403 (no directory listing).
-            The reports' own login redirect applies there as on any page; the console stays at its mount."""
+            """``/`` opens the reports (2.1): the listener's address alone is what people are given, and its
+            root was a 403 (no directory listing). The reports' own login redirect applies there as on any
+            page; the console stays at its mount."""
             if self.path.split("?", 1)[0] != "/":
                 return False
             self.send_response(302)
@@ -311,7 +345,7 @@ def make_handler(*, directory: str, mount: str, latest: str, latest_glob: str, r
             return True
 
         def list_directory(self, path):  # noqa: ANN001, ANN201 - matches stdlib signature
-            """No directory listings: a report is reached by its link, not by browsing (B6.2)."""
+            """No directory listings: a report is reached by its link, not by browsing."""
             self.send_error(403, "Directory listing is disabled")
             return None
 
@@ -356,8 +390,8 @@ def make_handler(*, directory: str, mount: str, latest: str, latest_glob: str, r
             return opened if opened is not None else super().send_head()
 
         def _corner_box(self) -> dict[str, Any] | None:
-            """The assistant's corner box for this reader (2.1, 1.569), from the console - ``None`` without a
-            console, for a reader who is not signed in or below the level, or with the assistant not configured."""
+            """The assistant's corner box for this reader (2.1), from the console - ``None`` without a console, for
+            a reader who is not signed in or below the level, or with the assistant not configured."""
             if console is None or not hasattr(console, "corner_box"):
                 return None
             from dbabrain.webhost.app import Request
@@ -372,26 +406,35 @@ def make_handler(*, directory: str, mount: str, latest: str, latest_glob: str, r
                 return None
 
         def _sealed_head(self):  # noqa: ANN202 - a file object, as send_head returns
-            """A page sealed in place (a sealed worker, plan S7) opened in memory and served whole, and a report
-            page given the assistant's corner box for its reader (2.1, 1.569); ``None`` for anything else - the
-            standard handler serves a clear file, a folder, a missing name."""
-            import io
+            """A page sealed in place (a sealed worker) opened in memory and served whole, a report page given the
+            assistant's corner box for its reader (2.1), and any text compressed for a browser that takes it; ``None``
+            for anything else - the standard handler serves a clear file, a folder, a missing name."""
             import os
 
             from dbabrain.lib import corner_box, sealed_tree
 
             path = self.translate_path(self.path)
             if os.path.isdir(path):
+                if not urlsplit(self.path).path.endswith("/"):
+                    return None  # sent on to the address with its slash: a page's links are relative to it
                 path = os.path.join(path, "index.html")
             box = self._corner_box() if path.lower().endswith(".html") else None
+            packed = path.lower().endswith(_COMPRESSED) and takes_gzip(self.headers.get("Accept-Encoding"))
             try:
                 if not os.path.isfile(path):
                     return None
                 sealed = sealed_tree.file_is_sealed(path)
-                if not sealed and box is None:
+                if not sealed and box is None and not packed:
                     return None
-                data = sealed_tree.read_opened(path) if sealed else Path(path).read_bytes()
                 modified = os.stat(path).st_mtime
+                # As the standard handler answers for a clear file, and before a sealed one is opened. Not a page with
+                # the box, which no browser is told to keep.
+                if box is None and not self.headers.get("If-None-Match") and unchanged_since(
+                        self.headers.get("If-Modified-Since"), modified):
+                    self.send_response(304)
+                    self.end_headers()
+                    return io.BytesIO(b"")
+                data = sealed_tree.read_opened(path) if sealed else Path(path).read_bytes()
             except (OSError, sealed_tree.SealedTreeError) as exc:
                 self.send_error(500, f"the page is sealed and could not be opened here: {exc}"[:200])
                 return io.BytesIO(b"")
@@ -403,8 +446,14 @@ def make_handler(*, directory: str, mount: str, latest: str, latest_glob: str, r
                     data = boxed.encode("utf-8")
                 else:
                     box = None
+            packed = packed and len(data) >= _GZIP_FROM
+            if packed:
+                data = gzip.compress(data, _GZIP_LEVEL, mtime=0)
             self.send_response(200)
             self.send_header("Content-type", self.guess_type(path))
+            if packed:
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Vary", "Accept-Encoding")
             self.send_header("Content-Length", str(len(data)))
             if box is not None:
                 # The box is this reader's (their level, their console): never a copy cached for the next one.
@@ -420,7 +469,7 @@ def make_handler(*, directory: str, mount: str, latest: str, latest_glob: str, r
             if getattr(self, "_is_latest_link", False):
                 self.send_header("Cache-Control", "no-cache, must-revalidate")
             # On every answer of this listener, a report, a redirect, an error page too: the console's alone had them
-            # until 2.7.0.79, and a report could be laid under another site's page.
+            # until 2.7, and a report could be laid under another site's page.
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("X-Frame-Options", "DENY")
             super().end_headers()

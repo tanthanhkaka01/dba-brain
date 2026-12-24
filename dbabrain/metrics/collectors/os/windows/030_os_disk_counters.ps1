@@ -2,9 +2,9 @@ $ErrorActionPreference = 'Stop'
 # OS_DISK_COUNTERS (Windows): each volume's I/O totals since boot, raw and ungraded (2.1.0).
 #
 # OS_DISK_LATENCY reads two samples two seconds apart once an hour: a spot reading. These are the
-# totals Windows keeps, read once with no wait, so OS_DISK_LATENCY_INTERVAL (a store metric, plan
-# audits/20261211_plan_metrics_read_from_the_store.md) subtracts two collections and grades the whole
-# interval - reads and writes apart. Nothing here is graded: every row is LOGGING.
+# totals Windows keeps, read once with no wait, so OS_DISK_LATENCY_INTERVAL (a store metric)
+# subtracts two collections and grades the whole interval - reads and writes apart. Nothing here is
+# graded: every row is LOGGING.
 #
 # One row per volume of Win32_PerfRawData_PerfDisk_LogicalDisk (C:, L:, a mount point - _Total and
 # letterless HarddiskVolumeN left out, as 022), value reads + writes, and in the message:
@@ -64,7 +64,7 @@ try {
 catch {
     # Not a disk fault: the WMI performance provider did not answer, or PerfDisk is not registered
     # (`lodctr /R`, then restart the WMI service) - a monitoring gap, LOGGING, as 022 says it on the same
-    # host (a Windows host answered "Invalid class" on the first run, 2026-12-11). Anything else is UNKNOWN.
+    # host (a Windows host answered "Invalid class" on the first run). Anything else is UNKNOWN.
     $message = [string]$_.Exception.Message
     $value = if ($message -match 'timed out|OperationTimeout') { 'TIMEOUT' } elseif ($message -match 'Invalid class|not found|0x80041010') { 'NOT_REGISTERED' } else { $null }
     if ($value) {

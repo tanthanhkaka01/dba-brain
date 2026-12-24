@@ -3,10 +3,10 @@
 # and its link speed - raw and ungraded (2.1.0).
 #
 # OS_NETWORK grades errors over a one-second sample once an hour. These are the totals the kernel keeps
-# (/sys/class/net/<if>/statistics), read once with no wait, so OS_NETWORK_INTERVAL (a store metric,
-# plan audits/20261211_plan_metrics_read_from_the_store.md) subtracts two collections and grades the
-# whole interval: errors and drops as a share of the packets, utilisation of the link speed, and a
-# speed lower than the last read's. Nothing here is graded: every row is LOGGING.
+# (/sys/class/net/<if>/statistics), read once with no wait, so OS_NETWORK_INTERVAL (a store metric)
+# subtracts two collections and grades the whole interval: errors and drops as a share of the packets,
+# utilisation of the link speed, and a speed lower than the last read's. Nothing here is graded: every
+# row is LOGGING.
 #
 # The interfaces are OS_NETWORK's: those backed by a device (physical or virtio NICs, not bridges or
 # veth), else - in a container, which has none - every non-loopback one. One row per interface,

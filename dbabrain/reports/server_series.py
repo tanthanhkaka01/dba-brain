@@ -1,8 +1,7 @@
 """``server-metrics.html``: the metric catalog as this page reads it, one server's chartable series, and how fresh each metric is.
 
-Split out of ``reports/server_report.py`` on 2026-10-03 (Q11,
-``audits/20261002_audit_typed_requests_and_errors.md`` section 5). ``server_report`` re-exports
-every name, so no import changes.
+Split out of ``reports/server_report.py``, which re-exports every name, so no import
+changes.
 """
 
 from __future__ import annotations
@@ -27,7 +26,7 @@ from dbabrain.reports.page_texts import page_rules
 #: in ``server_report`` the two imported each other, and whichever came first met the other half
 #: initialised - ``ImportError: cannot import name 'QUERY_STORE_CODE' from partially initialized
 #: module``, every ``test_server_report_*`` file failing to collect when run on its own. A leaf has
-#: no such order (2026-10-03, when the page was split).
+#: no such order.
 QUERY_STORE_CODE = "QUERY_STORE_COVERAGE"
 
 #: ``OS_DISK_USAGE`` rows that are storage *activity*: rates and the queue, never a volume.
@@ -41,7 +40,7 @@ OS_DISK_ACTIVITY_ITEMS = ("disk_read_kbps", "disk_write_kbps", "disk_iops", "dis
 #: all three import this module.
 OS_DISK_NOT_A_VOLUME_ITEMS = (*OS_DISK_ACTIVITY_ITEMS, "disk_perf_counters")
 
-#: Where a host's own log says its disks are failing (2.5.0.6): the event-log metric and its storage row.
+#: Where a host's own log says its disks are failing: the event-log metric and its storage row.
 DISK_SIGNAL_CODE, DISK_SIGNAL_ITEM = "OS_EVENTLOG_CRITICAL", "signal:storage"
 #: The collectors' own field in that row, the same on Windows, Windows 2003 and Linux: " disks: Harddisk2 = F:;
 #: Harddisk3 = G: + H:", ended by " - CRITICAL while" or by a full stop.
@@ -82,7 +81,7 @@ def _cadence(definition: dict, code: str) -> int | None:
     window = window_of(definition, context=code or "metric_definition")
     return window.repeat_interval if window else None
 
-# How much is drawn is data (``reports_config.json`` ``page_rules.charts``, 2.5.0.11), and why:
+# How much is drawn is data (``reports_config.json`` ``page_rules.charts``), and why:
 #
 # A metric like LOCK_SLEEPING_OPEN_TRANSACTION keys its rows by session id: on the ERP host
 # that is 777 one-off "series" in a 7-day window, none of which is a series at all. An item is
@@ -111,8 +110,8 @@ SEVERITY_RANK = health_model.SEVERITY_RANK
 
 # Metric codes are what the collector calls things. A DBA scanning a page should read English -
 # and the English is each metric's own, `report_policy.label` in metric_definitions.json. It was a
-# table here until 0.39.0 (the operator, 2026-11-13: *fix what is hard-coded, the texts too*): one
-# more place a new metric had to be remembered in, and one that called a Linux journal the event log.
+# table here until 0.39.0: one more place a new metric had to be remembered in, and one that called
+# a Linux journal the event log.
 _METRIC_LABELS: dict[str, str] | None = None
 _METRIC_SUMMARY_ITEMS: dict[str, tuple[str, ...]] | None = None
 
@@ -140,7 +139,7 @@ def metric_labels(path: Path | None = None) -> dict[str, str]:
 def metric_summary_items(path: Path | None = None) -> dict[str, tuple[str, ...]]:
     """``{metric_code: the items that only sum up its others}`` from each metric's ``report_policy.summary_items``, cached -
     what neither page counts beside the rows it sums up (``health_model.without_sums``). Without the catalog every row
-    counts, as before 2.7.0.74: more findings than there are, never fewer."""
+    counts, as before 2.7: more findings than there are, never fewer."""
     global _METRIC_SUMMARY_ITEMS
     if _METRIC_SUMMARY_ITEMS is not None and path is None:
         return _METRIC_SUMMARY_ITEMS
@@ -377,8 +376,8 @@ def metric_intervals(path: Path | None = None) -> dict[str, int]:
     source = Path(path or METRIC_DEFINITIONS)
     intervals: dict[str, int] = {}
     try:
-        # One reader for metric_definitions.json (common.data_sources) since 2026-08-15. The
-        # best-effort contract below is unchanged: a missing catalog still yields {}.
+        # One reader for metric_definitions.json (common.data_sources). The best-effort
+        # contract below is unchanged: a missing catalog still yields {}.
         definitions = data_sources.load_metric_definition_records(source)
         for definition in definitions:
             code = str(definition.get("metric_code") or "")
@@ -470,7 +469,7 @@ def metric_catalog(path: Path | None = None) -> list[dict]:
             # A variant that says `"supported": false` is the catalog stating the engine has no
             # such metric (Query Store on Oracle, CHECKDB on PostgreSQL). Counting it made every
             # Oracle and PostgreSQL page report ~40 SQL Server metrics as "not collected" - 26/66
-            # on the one Oracle instance, 22/66 on the PostgreSQL one (2026-10-02).
+            # on the one Oracle instance, 22/66 on the PostgreSQL one.
             db_types = {str(variant.get("db_type") or "").lower()
                         for variant in (definition.get("variants") or [])
                         if variant.get("db_type") and variant.get("supported", True) is not False}
@@ -690,6 +689,8 @@ def load_server_series(stored: list[dict], *, days: int) -> tuple[list[dict], li
     min_points = page_rules()["charts"]["min_points"]
     # A value repeats: a gauge that reads 0 all week is one text, read once.
     numbers: dict[Any, float | None] = {}
+    # What a code judged per collection comes to, worked out for the first of its items: it is the same for every one.
+    per_code: dict[str, dict | None] = {}
     for code, items in by_code.items():
         item_limit = _metric_item_limit(code)
         low_cadence = _is_low_cadence(code, days=days, intervals=intervals)
@@ -775,12 +776,13 @@ def load_server_series(stored: list[dict], *, days: int) -> tuple[list[dict], li
                 entry["unread"] = True
             entry["tier"] = _tier(code)
             entry["lowCadence"] = low_cadence
-            _apply_report_window(entry, by_code[code])
+            _apply_report_window(entry, by_code[code], per_code)
             series.append(entry)
     return series, omitted
 
 
-def _apply_report_window(entry: dict, code_items: dict[str, _Samples]) -> None:
+def _apply_report_window(entry: dict, code_items: dict[str, _Samples],
+                         per_code: dict[str, dict | None] | None = None) -> None:
     """Judge an entry on the graded window of its stored rows (``page_rules``), where its newest row is not "now".
 
     Disk latency's newest row is its average since the engine started, page life expectancy's one
@@ -790,7 +792,8 @@ def _apply_report_window(entry: dict, code_items: dict[str, _Samples]) -> None:
     status, the three readings, and the sentence that says which one decided.
 
     ``code_items`` is every item's series of the entry's metric: the wait sample is judged per
-    collection, across items that change from one collection to the next.
+    collection, across items that change from one collection to the next - so its judgement is of the code, and
+    ``per_code`` keeps it for the code's other items.
     """
     rules, code = page_rules(), entry["code"]
     # A reading nobody could take is not judged by the readings before it: page life expectancy, graded by its value, had
@@ -798,14 +801,20 @@ def _apply_report_window(entry: dict, code_items: dict[str, _Samples]) -> None:
     if entry.get("unread") or not report_windows.is_judged(code, str(entry["item"] or ""), rules):
         return
     per_collection = report_windows.is_per_collection(code, rules)
-    item_rows = code_items[entry["item"]].rows()
-    rows = [row for one in code_items.values() for row in one.rows()] if per_collection else item_rows
-    judged = report_windows.rejudge(code, rows, item=str(entry["item"] or ""), rules=rules)
+    metric = rules_table.judged_rule(rules, code, str(entry["item"] or ""))
+    of_the_code = per_code is not None and metric["how"] == "held_per_collection"
+    if of_the_code and code in per_code:
+        judged = per_code[code]
+    else:
+        item_rows = code_items[entry["item"]].rows()
+        rows = [row for one in code_items.values() for row in one.rows()] if per_collection else item_rows
+        judged = report_windows.rejudge(code, rows, item=str(entry["item"] or ""), rules=rules)
+        if of_the_code:
+            per_code[code] = judged
     if judged is None:
         return
     entry.update({"windows": judged["windows"], "windowSummary": judged["summary"],
                   "windowLine": judged["line"]})
-    metric = rules_table.judged_rule(rules, code, str(entry["item"] or ""))
     if judged["status"] is not None:
         entry["status"] = report_windows.judged_status(entry["status"], judged)
     if judged["status"] is not None and metric["how"] != "counter":

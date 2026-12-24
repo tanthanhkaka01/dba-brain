@@ -1,8 +1,6 @@
 """A SQL task's execution on its target: the SQL files resolved, the login stated, the text checked, the run bounded by a deadline, and a failed connect diagnosed.
 
-Split out of ``sql_tasks/runner.py`` on 2026-10-03 (Q11,
-``audits/20261002_audit_typed_requests_and_errors.md`` section 5). ``runner`` re-exports every
-name, so no import changes.
+Split out of ``sql_tasks/runner.py`` on 2026-10-03, which re-exports every name, so no import changed.
 """
 
 from __future__ import annotations
@@ -296,7 +294,7 @@ def execute_on_target(
         request["secrets"] = request_fill.bridge_secrets(target.sql_access, secrets or {})
     elif engine in NAMED_BIND_DB_TYPES:
         # Not the T-SQL prelude: neither engine reads a DECLARE, and until 0.24.0 an Oracle task with
-        # parameters failed at its first run on a direct connection (0.23.0 section 1.55).
+        # parameters failed at its first run on a direct connection (0.23.0).
         defines, named = named_parameter_values(command, parameter_values, sql_text, db_type=engine)
         if defines:
             request["define"] = defines
@@ -349,12 +347,12 @@ def run_deadline_seconds(timeout_seconds: int) -> int:
     bound - it was started with no deadline at all - and the claim held by its live pid is never
     reaped (``run_claim``). On 2026-09-30 SQL033's third target, timeout 7200 s, logged its start
     at 02:00 +07 and nothing after it for 13 hours, until the container was stopped; 2026-09-28 had
-    a 35-hour one (0.26.0 §1.70).
+    a 35-hour one (0.26.0).
 
     Twice the timeout, not the timeout itself: the timeout bounds the statements, and a task of
     several batches may legitimately take longer in total than one of them may. Past twice, nothing
     is "legitimately longer" any more. Killing the child closes its connection; what the server does
-    with a statement still running when that happens is the engine's, and is said in §1.70.
+    with a statement still running when that happens is the engine's.
     """
     budget = max(int(timeout_seconds or 0), 1)
     return budget * RUN_DEADLINE_FACTOR + DEFAULT_CONNECT_TIMEOUT_SECONDS
@@ -497,7 +495,7 @@ def find_instance(servers: list[dict[str, Any]], *, server_id: str, db_type: str
             # `service_name` is not part of a SQL Server connection. `database_names` used to be a
             # gate here too, compared case-sensitively - and it is a list no code writes, so a
             # database created yesterday was refused and `APPDB_PROD` failed against `APPDB_Prod`
-            # (SQL033, 2026-09-24). The server says whether a database exists, after connecting.
+            # (SQL033). The server says whether a database exists, after connecting.
             if not sql_task_target.instance_matches(record_instance, instance_name, db_type):
                 continue
             resolved = dict(database)

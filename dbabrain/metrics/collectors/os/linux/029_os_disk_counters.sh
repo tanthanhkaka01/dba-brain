@@ -3,8 +3,8 @@
 #
 # OS_DISK_LATENCY is two /proc/diskstats reads two seconds apart once an hour: a spot reading. These
 # are the totals the kernel keeps, read once with no wait, so OS_DISK_LATENCY_INTERVAL (a store
-# metric, plan audits/20261211_plan_metrics_read_from_the_store.md) subtracts two collections and
-# grades the whole interval - reads and writes apart. Nothing here is graded: every row is LOGGING.
+# metric) subtracts two collections and grades the whole interval - reads and writes apart. Nothing
+# here is graded: every row is LOGGING.
 #
 # One row per whole disk (sd*, nvme*n*, vd*, xvd* - as 022: a partition or a device-mapper device
 # would count the same I/O twice), value reads + writes since boot, and in the message:

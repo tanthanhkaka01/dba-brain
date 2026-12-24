@@ -1,11 +1,11 @@
-"""What a backup run that died had written, catalogued by its entry's next run (2.2, 1.609).
+"""What a backup run that died had written, catalogued by its entry's next run (2.2).
 
-The operator, 2026-12-15 (translated): *when a run is reaped TIMEOUT because the container restarted, the next
-scan must take in the files already on disk instead of leaving them out - for Oracle, PostgreSQL and SQL Server*.
-The case: a SQL Server's LOG run of 07:47 (+07) was running when the worker's container was replaced (2.89.80). SQL
-Server finished the five ``.trn`` files and msdb recorded them, but the process that would have catalogued them
-was gone; the reaper closed its row TIMEOUT, the 07:52 run catalogued its own, and the catalog's log chain had a
-hole at 07:47 - every database's RPO read from 07:45 on, six hours red, while the files sat on the disk.
+A run closed TIMEOUT because its container restarted leaves files on disk that the next run takes in - for Oracle,
+PostgreSQL and SQL Server alike. The case: a SQL Server's LOG run of 07:47 was running when the node's container
+was replaced. SQL Server finished the five ``.trn`` files and msdb recorded them, but the process that would have
+catalogued them was gone; the reaper closed its row TIMEOUT, the 07:52 run catalogued its own, and the catalog's
+log chain had a hole at 07:47 - every database's RPO read from 07:45 on, six hours red, while the files sat on the
+disk.
 
 **The rule, run at the start of each run of an entry** (:func:`adopt_dead_runs`, never able to change the run's
 verdict):
@@ -19,8 +19,8 @@ verdict):
 * **What it wrote** is each file under the entry's folders that the catalog does not hold, of a type its script
   writes (:func:`types_written`), modified inside that window, and settled (older than
   ``backfill_settle_seconds``). **One such file not settled yet holds the dead run back whole** - ``waiting``, nothing
-  recorded, the next run looks again (2.7.0.17): a dead run is read once, so recorded with a file left out it lost that
-  file for good.
+  recorded, the next run looks again: a dead run is read once, so recorded with a file left out it lost that file for
+  good.
 * **A folder shared with another entry** (an Oracle database and archivelog entry, SQL Server's full / diff /
   log): only a type both write can be the other's. Another entry's run in the window **still running** - nothing
   is adopted now, the next run looks again; another **dead** run there - that type's files are given to neither,
@@ -33,8 +33,8 @@ verdict):
   ``backup_manifest`` (read with ``read-file``) and, for an incremental, from the manifest of the base before it
   in the folder - the parent the script chains onto (``pg_basebackup_database.sh``: the newest ``*_FULL`` /
   ``*_INCR``); SQL Server's and Oracle's asked of the source before the rows are recorded
-  (``chain_coordinates.given_before_recording``), with SQL Server's start and end in UTC from msdb (2.5.0.3) - each row
-  written whole. A file its source does not know, and an Oracle piece (no exact UTC), keeps its moments NULL.
+  (``chain_coordinates.given_before_recording``), with SQL Server's start and end in UTC from msdb - each row written
+  whole. A file its source does not know, and an Oracle piece (no exact UTC), keeps its moments NULL.
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ from typing import Any, Callable
 from dbabrain.backup_restore import chain_coordinates as chain_reader
 from dbabrain.backup_restore import schedule
 from dbabrain.lib import chain_coordinates, integrity
-from dbabrain.lib.coerce import as_utc_datetime as _at
+from dbabrain.lib.coerce import as_utc_datetime as _at, utc_text
 from dbabrain.lib.version import __version__
 from dbabrain.lib.declared import declared
 from dbabrain.transport import common_cli
@@ -69,10 +69,6 @@ def types_written(job: Any) -> frozenset[str]:
         return integrity.SQLSERVER_FILE_TYPES.get(str(job.env.get("BACKUP_LEVEL") or job.job or "").strip().lower(),
                                                   frozenset())
     return integrity.SCRIPT_FILE_TYPES.get(stem, frozenset())
-
-
-def _text(moment: datetime) -> str:
-    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _started(row: Any) -> datetime | None:
@@ -104,7 +100,7 @@ def _overlaps(row: Any, start: datetime, end: datetime) -> bool:
 
 
 def nothing_adopted() -> dict[str, Any]:
-    """No dead run: the declared ``output_backup_adopt``, empty (2.2, 1.629)."""
+    """No dead run: the declared ``output_backup_adopt``, empty (2.2)."""
     return {"dead": 0, "adopted": [], "waiting": [], "not_given": []}
 
 
@@ -122,7 +118,7 @@ def adopt_dead_runs(item: Any, *, entry_jobs: list[Any], sharing_jobs: list[Any]
     now = now or datetime.now(timezone.utc)
     this_run = _at(started_at) or now
     retention = max(int(getattr(item, "cleanup_retention", 0) or 0), 86400)
-    since = _text(now - timedelta(seconds=retention))
+    since = utc_text(now - timedelta(seconds=retention))
     prefix = schedule.backup_job_code(item.backup_id, "")
     runs = store.fetch_job_runs_started_since(prefix, since)
     dead = [row for row in runs if str(row["status"] or "").upper() == DEAD_STATUS
@@ -191,10 +187,10 @@ def adopt_dead_runs(item: Any, *, entry_jobs: list[Any], sharing_jobs: list[Any]
                         and not file_row.get("_taken")):
                     (rows if written <= settled else settling).append(file_row)
         if settling:
-            # A dead run is read once: recorded now with these left out, they were lost for good. RAC01's archivelog
-            # run 26064 (2026-12-17 03:47Z, ORD 531) died seconds after RMAN wrote two pieces; the next run began at
-            # 03:52, inside the entry's 600 s settle, recorded "nothing it wrote was found", and RMAN - counting them
-            # backed up - never took those logs again: a hole in the catalog for good (2.7.0.17).
+            # A dead run is read once: recorded now with these left out, they were lost for good. An archivelog run
+            # once died seconds after RMAN wrote two pieces; the next run began inside the entry's 600 s settle,
+            # recorded "nothing it wrote was found", and RMAN - counting them backed up - never took those logs
+            # again: a hole in the catalog for good.
             answer["waiting"].append(
                 f"job run {row['log_id']}: {len(settling)} file(s) of its window written less than "
                 f"backfill_settle_seconds ({int(item.backfill_settle_seconds)} s) ago - "
@@ -213,15 +209,15 @@ def _record(item: Any, job: Any, dead: Any, rows: list[dict[str, Any]], *, catal
             host: dict[str, Any], data_dir: Any, secrets: dict[str, str] | None, run_sql: Any, read_file: Any,
             listed: list[tuple[str, str]]) -> dict[str, Any]:
     note = (f"adopted: written by job run {dead['log_id']}, which ended without reporting ({DEAD_STATUS}); "
-            "hashed as found by the entry's next run, not verified by the engine (2.2, 1.609)")
+            "hashed as found by the entry's next run, not verified by the engine")
     files = []
     for row in rows:
         file_row = {key: value for key, value in row.items() if not key.startswith("_")}
         file_row.update({
             "backup_id": item.backup_id, "job_run_id": int(dead["log_id"]), "engine_verify_text": note,
-            # An engine asked of its source takes its start and end from there, or none (2.5.0.3): the file's time
-            # on its host is no record of the backup, and the row hash covers what is written now. A PostgreSQL
-            # file has no source to ask: its own time on the server is the one reading there is.
+            # An engine asked of its source takes its start and end from there, or none: the file's time on its
+            # host is no record of the backup, and the row hash covers what is written now. A PostgreSQL file has
+            # no source to ask: its own time on the server is the one reading there is.
             "backup_ended_at": None if engine in chain_coordinates.ASKED else file_row.get("mtime_utc"),
             "offload_state": "pending" if (item.offload is not None and item.offload.enabled) else None})
         if not file_row.get("checksum_after_backup"):
@@ -232,12 +228,12 @@ def _record(item: Any, job: Any, dead: Any, rows: list[dict[str, Any]], *, catal
     given: list[dict[str, bool]] = []
     asked: dict[str, Any] = {}
     if files and engine in chain_coordinates.ASKED:
-        # Asked BEFORE the rows are recorded (2.5.0.3), so each is written - and hashed - with its coordinates and
-        # its start and end; asked after, a time could only come as a correction.
+        # Asked BEFORE the rows are recorded, so each is written - and hashed - with its coordinates and its start
+        # and end; asked after, a time could only come as a correction.
         given, asked = chain_reader.given_before_recording(files, engine=engine, server_id=item.server_id,
                                                            data_dir=data_dir, secrets=secrets, run=run_sql)
     levels = {integrity.LEVEL_OF_FILE_TYPE.get(str(f["file_type"])) for f in files} - {None}
-    # The job's stated level (2.5.0, Q10), as its own run would have recorded it; else what its files are.
+    # The job's stated level (2.5.0), as its own run would have recorded it; else what its files are.
     level = getattr(job, "level", "") or next((name for name in ("full", "diff", "log") if name in levels), None)
     ended = max((f["mtime_utc"] for f in files if f.get("mtime_utc")), default=None) or dead["finished_at"]
     from dbabrain.backup_restore.backup import _retention_of
@@ -245,7 +241,7 @@ def _record(item: Any, job: Any, dead: Any, rows: list[dict[str, Any]], *, catal
     run = {
         "backup_id": item.backup_id, "job_run_id": int(dead["log_id"]), "server_id": item.server_id,
         "engine": engine, "level": level, "node_host": socket.gethostname(), "app_version": __version__,
-        "started_at": _text(_started(dead)), "ended_at": ended,
+        "started_at": utc_text(_started(dead)), "ended_at": ended,
         "status": "DONE" if files else "ERROR", "files_count": len(files),
         # A file whose size was not read adds nothing: it is not a file of size 0.
         "bytes_total": sum(int(f["size_bytes"]) for f in files if f.get("size_bytes") is not None),
@@ -255,7 +251,7 @@ def _record(item: Any, job: Any, dead: Any, rows: list[dict[str, Any]], *, catal
                        "found on the server - it wrote nothing, or what it wrote is gone"),
         **_retention_of(job),
     }
-    # Into the run its step 0 opened, where it got that far (2.5.0, item 2.2.0.5): one run, one row.
+    # Into the run its step 0 opened, where it got that far (2.5.0): one run, one row.
     opened = catalog.open_backup_run(int(dead["log_id"]))
     backup_run_id = catalog.record_backup(run=run, files=files, backup_run_id=opened)
     found: dict[str, Any] = {"job_run_id": int(dead["log_id"]), "job": job.job, "backup_run_id": backup_run_id,

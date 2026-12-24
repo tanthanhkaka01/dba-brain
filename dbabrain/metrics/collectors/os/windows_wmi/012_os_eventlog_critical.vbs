@@ -8,12 +8,12 @@
 ' - signal:app_crash, the same grade: Application Error 1000 of the Application log, a program that ended on
 '   a fault whoever started it (the Service Control Manager tells only of a service), named with the
 '   module it faulted in and the code (Windows 2003 writes the fault's address, no code).
-' - A damaged medium does not heal (2.5.0.2; ACME-192-0-2-53, 2026-12-18: 492 disk 7 "has a bad block"
-'   on Harddisk2 in a day, SQL Server's read of a backup on F: failing with OS error 23, and every hourly
-'   run OK because the storm was more than an hour old): a bad block (disk 7) and an NTFS structure found
-'   corrupt (Ntfs 55, 98 at Warning or worse) are LASTING - read again over OS_EVENT_LASTING_WINDOW_SECONDS
-'   (86400) in a second query asked by those ids, one is CRITICAL in every run while it is in that window,
-'   and those older than the hour are added to the row's value.
+' - A damaged medium does not heal (once: 492 disk 7 "has a bad block" on Harddisk2 in a day, SQL Server's
+'   read of a backup on F: failing with OS error 23, and every hourly run OK because the storm was more
+'   than an hour old): a bad block (disk 7) and an NTFS structure found corrupt (Ntfs 55, 98 at Warning or
+'   worse) are LASTING - read again over OS_EVENT_LASTING_WINDOW_SECONDS (86400) in a second query asked by
+'   those ids, one is CRITICAL in every run while it is in that window, and those older than the hour are
+'   added to the row's value.
 ' - System and Application: the count of error events over OS_EVENTLOG_HOURS (24), at most
 '   OS_EVENTLOG_MAX_EVENTS (500), LOGGING with the top 3 event ids - context, not a finding.
 ' - A storage signal names the disk the way Windows logged it (\Device\Harddisk2\DR2), which says nothing

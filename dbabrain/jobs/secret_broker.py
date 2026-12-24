@@ -6,7 +6,7 @@ on the Unix socket ``DBABRAIN_SECRET_SOCKET`` names (the worker's compose file s
 
 Who may ask: the socket is created ``0600`` in a ``0700`` folder, and each connection's peer is
 checked (``SO_PEERCRED``) to run as the daemon's own user. Root on the host can still read the
-daemon's memory; that is not closable from inside the container (plan section 1.4, E9).
+daemon's memory; that is not closable from inside the container.
 
 What it answers: ``decrypt`` an envelope, ``encrypt`` a mapping into one - the two operations the
 passphrase exists for - and ``ping``. It never answers the passphrase, and it opens no file: the
@@ -15,25 +15,16 @@ child reads the store or the row itself and hands over what it read.
 
 from __future__ import annotations
 
+import base64
 import os
 import socket
 import stat
 import struct
 import threading
-from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable
 
 from dbabrain.lib import errors, secret_broker, secret_text
-
-
-@lru_cache(maxsize=32)
-def _derived(passphrase: str, salt_b64: str, iterations: int) -> bytes:
-    """The Fernet key for one envelope's salt. Cached: the scheduler opens the same store every
-    second, and each derivation is 200 000 rounds of PBKDF2."""
-    import base64
-
-    return secret_text._derive_fernet_key(passphrase, base64.b64decode(salt_b64), iterations)
 
 
 def answer(request: dict[str, Any], passphrase: str) -> dict[str, Any]:
@@ -47,8 +38,8 @@ def answer(request: dict[str, Any], passphrase: str) -> dict[str, Any]:
             if not secret_text.is_encrypted_blob(envelope):
                 raise errors.InvalidRequest("decrypt takes a secret-text envelope")
             Fernet, InvalidToken, _, _ = secret_text._crypto()
-            key = _derived(passphrase, str(envelope["salt"]),
-                           int(envelope.get("iterations") or secret_text._PBKDF2_ITERATIONS))
+            key = secret_text._derive_fernet_key(passphrase, base64.b64decode(str(envelope["salt"])),
+                                                 int(envelope.get("iterations") or secret_text._PBKDF2_ITERATIONS))
             try:
                 plain = Fernet(key).decrypt(str(envelope["ciphertext"]).encode("ascii"))
             except InvalidToken as exc:
@@ -175,4 +166,4 @@ class SecretBroker:
             pass
         if self._thread is not None:
             self._thread.join(timeout=5)
-        _derived.cache_clear()
+        secret_text._derive_fernet_key.cache_clear()

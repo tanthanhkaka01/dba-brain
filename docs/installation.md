@@ -45,9 +45,10 @@ dbabrain --version
 
 ### Engine extras
 
-The core install pulls four libraries and no database driver at all: `cryptography` for the
-encrypted secret store, `pyrage` for the age-sealed files of the certificate vault, `PyYAML` for
-reading legacy inventory files, and `tzdata` so that an IANA `timezone` resolves on Windows too. **A DBA who runs only
+The core install pulls seven libraries and no database driver at all: `cryptography` for the
+encrypted secret store, `pyrage` for the age-sealed files of the certificate vault, `PyNaCl` and `base58` for signatures and
+keys, `pydantic` for the strict models every request and answer is held to, `PyYAML` for reading legacy inventory files, and
+`tzdata` so that an IANA `timezone` resolves on Windows too. **A DBA who runs only
 PostgreSQL must not be made to install an ODBC driver and an Oracle client to start**, which is
 why every driver is an extra.
 
@@ -175,27 +176,23 @@ docker build -t dbabrain:local .
 ```
 
 Configuration and secrets are **not** baked in. The image carries the code; `config.json`, `data/`
-and `assets/` are mounted at run time, and the secret passphrase is supplied on the command line,
-in the environment, or through an unlock file (below). That is what lets one image serve several estates, and it is why an image
+and `assets/` are mounted at run time, and the secret passphrase is handed over once the container runs, through an
+unlock file in memory. That is what lets one image serve several estates, and it is why an image
 someone else built is not a copy of your credentials.
 
 ```bash
-docker run -d --name dbabrain_daemon \
-  -v "$PWD/config.json:/app/tools/dbabrain/config.json:ro" \
-  -v "$PWD/data:/app/tools/dbabrain/data" \
-  -v "$PWD/logs:/app/tools/dbabrain/logs" \
-  -v "$PWD/runtime:/app/tools/dbabrain/runtime" \
-  -e DBABRAIN_NODE_ROLE=worker \
-  -e DBABRAIN_SECRET_KEY='<passphrase>' \
-  dbabrain:local daemon
+# the shipped docker-compose.yml; a worker of a master states it first: DBABRAIN_NODE_ROLE: worker, under environment
+docker compose up -d
+read -rs KEY && printf '%s\n' "$KEY" | docker exec -i dbabrain_daemon sh -c \
+    'umask 077; f="$DBABRAIN_UNLOCK_FILE"; cat > "$f.new" && mv "$f.new" "$f"'; unset KEY
 ```
 
-Docker keeps a container's environment in its configuration, in clear on the host's disk
-(`docker inspect` prints it). To keep the passphrase out of it, set `DBABRAIN_UNLOCK_FILE` to a
-path in a `tmpfs` instead of `DBABRAIN_SECRET_KEY`: the daemon starts **locked**, runs nothing, and
-waits for the passphrase to be written there (`control unlock-worker` does it from the master); it
-reads the file, removes it, and holds the passphrase in memory only - so every restart waits for
-it again. See [`docs/03_app_command_daemon.md`](./03_app_command_daemon.md).
+The daemon starts **locked** and runs nothing; the second line types the passphrase where nothing echoes it and writes it to
+`DBABRAIN_UNLOCK_FILE`, a path in a `tmpfs`. The daemon reads the file, removes it, and holds the passphrase in memory
+only - so every start of the container waits for it again, a reboot included (`control unlock-worker` does it from a
+master). It is not given in the environment or as an argument: Docker keeps both in the container's configuration, in clear
+on the host's disk, and `docker inspect` prints them. A one-off command runs in the same container
+(`docker exec dbabrain_daemon python -m dbabrain.metrics.cli ...`) and gets its secrets from the unlocked daemon. See [`docs/03_app_command_daemon.md`](./03_app_command_daemon.md).
 
 **It runs as uid 10001, not root.** A monitoring daemon reads databases over the network and
 writes logs; it needs no privilege in the container. The one thing that follows is the mounts: they
@@ -309,8 +306,9 @@ python -m dbabrain.common.cli upgrade-config '{"dry_run": false}'   # move it; e
 `init` is safe to run against an existing store: it creates what is missing and upgrades what is
 out of date. It never rewrites your `data/*.json`; **`upgrade-config`** is the one command that
 does, and only when asked. It moves your files to the field names and shapes the new version
-writes - every reader still takes the old ones, so skipping it breaks nothing, but a file left in
-an old shape is reported `deprecated` by `check-objects`. It shows the plan first, copies every file
+writes. A field that was only renamed is still read by its old name and reported `deprecated` by `check-objects`; one the new
+version requires is never made up, so what needs it - an entry, or the daemon itself - refuses by the field's name until
+the files are moved. It shows the plan first, copies every file
 it changes to `runtime/config_upgrade/<UTC stamp>/`, and a second run changes nothing. Run it
 **before starting the daemon** on an upgraded node: some moves (the 0.22.0 inventory report, for
 one) replace an app command, and the old one left beside the new would run the same work twice.

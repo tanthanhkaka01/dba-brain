@@ -211,7 +211,7 @@ def test_sql_run_no_longer_refuses_a_non_sqlserver_target(monkeypatch, tmp_path)
     monkeypatch.setattr(
         sql_run, "connect_target",
         lambda target, timeout_seconds, connect_timeout_seconds=0,  # noqa: ARG005
-        autocommit=False: conn)
+        autocommit=False, login_names=False: conn)
     monkeypatch.setattr(sql_run, "execute_capture", lambda cursor, sql, **_kwargs: (
         [{"columns": ["n"], "rows": [[1]], "row_count": 1, "truncated": False}], 0, False))
 

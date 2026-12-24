@@ -49,7 +49,7 @@ below are written from dbabrain itself - `dbabrain mcp docs` - and
 - **Registration**: `yes` - it runs only while the node's registration certificate holds, on the node's own machine
   too. Through the connector every call needs it.
 - **Emergency**: `yes` - its request also takes `confirm: "yes"` and a `reason`; how hard it is to confirm is the
-  node's `data/emergency_operations.json`.
+  node's `data/emergency_operations.json`. `run-cmd` is no entry of that file and asks for `confirm` all the same.
 - **Level**: the lowest level of a user who may call it through the connector (0 to 100; 100 is the admin). An
   operation that needs more says so in brackets. A level alone opens nothing below the admin: the user also needs a
   grant of the tool on each server the call names ([users, roles and grants](#users-roles-and-grants)).
@@ -76,7 +76,7 @@ below are written from dbabrain itself - `dbabrain mcp docs` - and
 | **SQL** | | | | | | |
 | `run-select` | Runs one SELECT on one server and returns its rows; checked to be one SELECT, always rolled back. | - | changes | yes | no | 50 |
 | `run-sql-write` | Runs one statement that changes data or schema; kept only when the request says `commit`. | - | changes | yes | no | 50 |
-| `run-sql-script` | Runs one script whole with the engine's own client where the server runs (sqlcmd, psql, mysql, sqlplus). | - | changes | yes | no | 50 |
+| `run-sql-script` | Runs one script whole with the engine's own client where the server runs (sqlcmd, psql, mysql, sqlplus). | - | changes | yes | no | 80 |
 | **Hosts, sessions and emergency actions** | | | | | | |
 | `run-cmd` | Runs one shell command or script on a host over its OS login (SSH, or WinRM on Windows). | - | changes | yes | no | 80 |
 | `manage-host` | Restarts a host or changes its services, and proves the state reached. | `restart-host`, `install-updates`, `stop-service`, `restart-service`, `start-service` | changes | yes | yes | 100 |
@@ -223,9 +223,11 @@ takes it out.
 
 `mcp_tool_levels.json` in the package states the level of every tool, per operation where they differ: 1 to list, 10 to
 read an instance, 50 for the store, files, SQL and the emergency actions on a session, a job or a log, 80 for
-`send-file` and `run-cmd`, 100 (the admin) for restarting or patching a server and for every tool that changes the node's
+`send-file`, `run-cmd` and `run-sql-script` (a script of the engine's own client can start a command of the host: `!!` in
+sqlcmd, `\!` in psql and mysql, `HOST` in sqlplus), 100 (the admin) for restarting or patching a server and for every tool that changes the node's
 configuration. The table above shows them. A node may **raise** a level in
-its own `data/mcp_tool_levels.json`, never lower one, drop one or change the admin's.
+its own `data/mcp_tool_levels.json`, which states what it raises and nothing else - `{"levels": {"run-sql-write": 80,
+"read-instance": {"errorlog": 50}}}`; it never lowers one or changes the admin's. A file that does refuses the MCP calls and nothing else.
 
 A tool that reaches no server (the store, the target list) is granted on **the node's own record**: the `dbabrain_node`
 block of `data/db_instances.json`, which names the node, the host it runs on and its store. No metric, report, backup or
@@ -271,8 +273,12 @@ a level-10 user granted `read-instance` runs `status`, never `transactions` (50)
 includes the production ones.
 
 **Refused, the whole set, by name:** an unknown key, a wrong type or a missing field; a `user_id`, a `role_id` or an email
-twice; a grant naming a tool, an operation or a server that does not exist; a grant whose tool needs more than its user's
-level; an admin with no account, or with a role or a grant; an `added_by` or a `local_user_id` that is no admin.
+twice; a grant naming a tool, an operation or a server that does not exist; an admin with no account, or with a role or a
+grant; an `added_by` or a `local_user_id` that is no admin.
+
+**A tool that needs more than its user's level gives that user nothing**, by whatever role or grant; everything else of
+theirs, and everybody else, goes on. No command writes such a grant: it is refused by name. One that was there before - a new
+version raised the level of a tool - stays without effect, and `user-list` names it in `why`.
 
 **How a call is decided.** Every server a request names is read, in whatever field it stands. The call runs only if the
 user is active, calls from an allowed app, and is admin - or names each server by `server_id`, has the level the operation
@@ -338,7 +344,8 @@ dbabrain mcp client-revoke --user <user_id> --client <client_id>    # also ends 
 
 Run on the node. A writing command needs the node's registration to hold, checks the whole set as it would be after the
 change, and writes the change together with **one Telegram message to the chat of the level `notice_level` names**
-(`critical` as shipped): a node with no such chat refuses the change (`no_notice_route`). A request is one JSON object - inline, `@file` or `-` - with every field
+(`critical` as shipped, which is the `error` chat where a node has none for `critical`): a node with no such chat refuses
+the change (`no_notice_route`). A request is one JSON object - inline, `@file` or `-` - with every field
 stated. Exit 0 done, 1 refused or failed, 2 a request that cannot be read.
 
 | Command | What |

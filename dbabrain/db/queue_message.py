@@ -10,12 +10,11 @@ shipped, one having quietly lost ``reply_message_id``, the field a command reply
 may import ``db``, so ``db`` is where it belongs. Even the Telegram app uses it: exempting the app
 that owns ``telegram_send_messages`` would put one writer on a different path from the others.
 
-**In-process, and nothing else (the operator, 2026-09-28: `db` does not import `transport`).**
-Until 0.25.0 this started ``db.cli queue-telegram-message`` through ``transport`` and fell back to
-the in-process insert when the process could not deliver - a process per message to reach the
-function the fallback already called directly, and a shared layer reaching up into the layer that
-starts processes. The insert is the same either way; ``db.cli queue-telegram-message`` stays for a
-person at a shell.
+**In-process, and nothing else (`db` does not import `transport`).** Until 0.25.0 this started
+``db.cli queue-telegram-message`` through ``transport`` and fell back to the in-process insert
+when the process could not deliver - a process per message to reach the function the fallback
+already called directly, and a shared layer reaching up into the layer that starts processes. The
+insert is the same either way; ``db.cli queue-telegram-message`` stays for a person at a shell.
 """
 
 from __future__ import annotations

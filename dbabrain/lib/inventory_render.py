@@ -38,7 +38,7 @@ def drive_is_low(info) -> bool:
     """Whether a merged drive is worth a line: its collector's verdict when it has one (WARNING /
     CRITICAL, before any remap - see ``merged_drives``), the page's own ``DISK_WARN_PCT`` only for a
     drive no collector graded. The Markdown readers listed every drive under 15 % beside the fleet
-    page, which follows the verdict (audit 2026-11-05, 1.273)."""
+    page, which follows the verdict."""
     status = str(info.get("status") or "").upper()
     if status:
         return status in ("WARNING", "WARN", "CRITICAL", "ERROR")
@@ -83,13 +83,13 @@ def _norm_mount(mount):
     """Canonical mount key: 'E:\\' and 'E:' collapse to 'E:' so a drive present in both the
     metrics overlay (disk_health, keyed 'E:\\') and the OS inventory (os_resources, keyed
     'E:') is one entry, not a duplicate. A Linux root stays "/": stripped, it was listed with
-    no mount at all (audit 2026-11-05, A15)."""
+    no mount at all."""
     text = str(mount or "")
     return text.rstrip("\\/") or ("/" if text.strip() == "/" else "")
 
 def _stopped_before(held_at, new_at, *, seconds: int = 2 * 3600) -> bool:
     """True when ``new_at`` is later than ``held_at`` by more than one collection cycle can explain:
-    the collector behind ``held_at`` has stopped writing (audit 2026-11-05, A13)."""
+    the collector behind ``held_at`` has stopped writing."""
     try:
         held = datetime.datetime.fromisoformat(str(held_at or "").replace("Z", "+00:00"))
         new = datetime.datetime.fromisoformat(str(new_at or "").replace("Z", "+00:00"))
@@ -104,7 +104,7 @@ def _stopped_before(held_at, new_at, *, seconds: int = 2 * 3600) -> bool:
 
 def named_by_folder(message) -> bool:
     """Is this volume named by a folder of its files, because the engine cannot name it (``named_by=folder``, SQL Server on
-    Linux, 2.7.0.74)? Where the operating system's own volumes were read it is one of them under another name, and is not
+    Linux)? Where the operating system's own volumes were read it is one of them under another name, and is not
     listed, or added up, beside them."""
     return "named_by=folder" in str(message or "")
 
@@ -168,7 +168,7 @@ def merged_drives(server):
         if key in drives and _stopped_before(drives[key].get("as_of"), info.get("as_of")):
             # The SQL metric stopped reading this drive (older than the OS reading by more than two
             # hours): the newer reading is the drive's figure and verdict. The SQL row always won, so one
-            # switched off three days earlier was still shown and graded (audit 2026-11-05, A13).
+            # switched off three days earlier was still shown and graded.
             held = drives.pop(key)
             info = {**info, "logical_volume_name": info.get("logical_volume_name") or held.get("logical_volume_name"),
                     "file_system_type": info.get("file_system_type") or held.get("file_system_type")}
@@ -239,7 +239,7 @@ HEALTH_BLOCKS = ["instance_health", "metric_severity", "metric_problems", "metri
                  # Who can take the server's files (0.38.0): data-file encryption, the host's
                  # administrators, the edition against the environment.
                  "protection",
-                 # The damaged backup files inside their restore window and whether the OS is watched (2.4.0.2): the
+                 # The damaged backup files inside their restore window and whether the OS is watched: the
                  # server page's verdict counts both, and so must the fleet page that renders from this file.
                  "damaged_backups", "os_unwatched", "findings_beside_metrics", "silenced_only",
                  # When the blocks above were collected. A server the overlay does not reach
@@ -322,7 +322,7 @@ def adopt_new_servers(inventory: dict, seeded: dict) -> list[str]:
     The seed runs **once**, on the first workflow run, and the merge only ever updates servers the
     canonical file already lists. Between them that left no way in: an instance registered after
     the seed was collected from, alerted on and given its own index report, and never appeared on
-    the fleet page. Measured on 2026-09-12 on a node whose canonical file held **1** server while
+    the fleet page. Measured on a node whose canonical file held **1** server while
     `db_instances.json` registered **43** — the seed had run on the afternoon the node was stood
     up, when one was all there was.
 
@@ -359,8 +359,8 @@ def on_the_report(inventory: dict, reportable_ids) -> dict:
     inventory-summary``, which works from its request alone).
 
     The file is add-only (:func:`adopt_new_servers`), so until 2.1 a server stayed on the fleet
-    page and kept a server page for as long as the file held its row: on 2026-12-12 the review of
-    ORD 530 found pages still built for a server the hour its metrics were switched off, and for
+    page and kept a server page for as long as the file held its row: on 2026-12-12 a review
+    found pages still built for a server the hour its metrics were switched off, and for
     a lab instance, which had left ``db_instances.json`` the day before. Switching a server's
     metrics or reports off, or removing it, now takes it off the pages at the next run; its row stays
     in the file, so what the operator wrote there is back if it is registered again.
@@ -506,8 +506,8 @@ def backup_latest_by_type(server) -> dict:
 
     The overlay writes ``backup_evidence: {}`` when the newest collection found no finished backup
     (a failed collector row, nothing in the window). Read with ``or``, that empty dict fell through to
-    the static block, so the fleet page printed June's last FULL and its frozen age as current
-    (2026-11-05). An empty answer from the overlay is the answer: no backup was read.
+    the static block, so the fleet page printed June's last FULL and its frozen age as current. An
+    empty answer from the overlay is the answer: no backup was read.
     """
     if "backup_evidence" in server and server.get("backup_evidence") is not None:
         return server.get("backup_evidence") or {}

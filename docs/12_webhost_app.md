@@ -39,34 +39,30 @@ Other apps also drop pages into the same `runtime/reports` root and are served t
 The **SLA/SLO app** (`validate --publish-web`, see [09_sla_slo_compliance_app.md](09_sla_slo_compliance_app.md))
 writes `sla.html` and a landing `index.html` hub, served at `http://<worker>:8080/report_dba/sla.html`
 and `/report_dba/`. The hub has a card for each published report, with what that page says of itself and when: the page's own
-sentence, carried on its stamp (`page_banner.render(state=)`, read back by `page_state`; 2.7.0.54), so the two cannot
+sentence, carried on its stamp (`page_banner.render(state=)`, read back by `page_state`), so the two cannot
 disagree. The SLA run writes it, so a card is as new as the page was then. Because `index.html` exists, hitting `/report_dba/` returns the hub instead of a
 directory listing; dated snapshots remain reachable by direct URL.
 
 **The listener's root opens the reports** (2.1): `GET /` answers 302 to
-`/<mount>/` (the hub), where it was a 403; the reports' login guard applies there as on any page. A sign-in that
+`/<mount>/` (the hub); the reports' login guard applies there as on any page. A sign-in that
 names no `next` lands on the reports too (`/<mount>/`) when this listener serves them - the console stays at its own
 mount, one link away: a page written on a node whose web host is active carries a **Console** link (`../<console
 mount>/`, `lib.data_sources.console_href`) at its menu's foot; the showcase drops it.
 
 **Serving the pages and producing them are two commands.** `database-inventory.html`,
-`server-metrics.html` and the `index-usage_*.html` pages are all written by one scheduled command —
-`reports inventory-workflow --beauty 1` — and the web host only serves them. Until 2026-09-11 both
-shipped **`active: false`**, so a node where the operator switched on only the web host served
-`sla.html` and the hub and answered **404** for the other three; and switching the workflow on too
-was not enough, because it needed a canonical `database-inventory.json` that nothing on a fresh node
-created, so it failed every cycle and the 404 stayed.
-
-Both are fixed at the root and **both ship active now**, like every command in the catalogue. The
-workflow seeds its inventory from `data/db_instances.json` on its first run (see
+`server-metrics.html` and the `index-usage_*.html` pages are all written by one scheduled report,
+`rp_inventory_health`, which `APP-REPORTS-CREATE` runs (by hand: `reports inventory-workflow --beauty 1`), and
+the web host only serves them. Both ship active; the report, as every report, waits for the node's registration
+certificate ([03](./03_app_command_daemon.md#the-gate-what-starts-without-the-nodes-certificate-and-the-warnings-23)).
+The workflow seeds its inventory from `data/db_instances.json` on its first run (see
 [06_reports_app.md](06_reports_app.md)), and `refresh_latest` picks the new report up on its next
-pass — no web host restart. With no instance registered at all it reports `NOT_CONFIGURED` and the
+pass — no web host restart. With no instance registered at all it reports `NOT_CONFIGURED` and a
 404 is the honest answer: there is nothing to list, and the hub's inventory card says what it is
-waiting for rather than "not generated yet".
+waiting for.
 
 The web host is a **service** (`repeat_interval`, `retry_interval` and `timeout` all 0: start once,
 never kill, restart at once). `daemon --once` does not start services — see
-[03_app_command_daemon.md](03_app_command_daemon.md) — so it no longer hangs on this one.
+[03_app_command_daemon.md](03_app_command_daemon.md).
 
 ## The web console
 
@@ -99,16 +95,14 @@ level unlocks is set in `data/webhost_config.json`:
 
 | Setting | Default | Gates |
 | --- | --- | --- |
-| `min_level_view` | 1 | Every console page (enforced since the 0.25.0 review; it was read and ignored), and every report page and data file of this listener while `reports_require_login` is true (2.7.0.79: a session was asked for, not its level). |
+| `min_level_view` | 1 | Every console page, and every report page and data file of this listener while `reports_require_login` is true. |
 | `min_level_edit` | 50 | Changing config records. |
 | `min_level_run` | 50 | Running an app from the console. |
 | `min_level_admin` | 90 | **Reading logs**; and, together with the user's password typed again, any change to what runs or who may run it (below); and **managing accounts** - the Users page (below). |
 | `reports_require_login` | true | The report pages on the same listener need a console session; `false` only behind a proxy that authenticates. |
 | `proxy_address` | *not stated* | The one address a forwarded client address is believed from - the reverse proxy's own (*Behind a reverse proxy*, below). One IP address; no value in the code. |
 
-**Users - accounts managed in the console**. Until then an account could
-only be added, re-levelled, reset or disabled with `webhost.cli`; the console now has Grafana's
-*Users* page: Administration -> Users, shown to an admin only. Levels are named as roles - **Viewer**
+**Users - accounts managed in the console**: Administration -> Users, shown to an admin only. Levels are named as roles - **Viewer**
 (from `min_level_view`), **Editor** (from the higher of `min_level_edit` / `min_level_run`), **Admin**
 (from `min_level_admin`), **Owner** (100), `lib.web_auth.roles` - on the same scale, so a raw level
 can still be typed. The rules are the handler's, not the form's: every change needs the CSRF token,
@@ -126,20 +120,21 @@ edits is in one of three lists of `dbabrain/lib/config_exec_fields.py`:
 
 - **a permission file** (`PRIVILEGE_FILES`): every change, retiring a record too, needs `min_level_admin` **and** the
   password in the confirmation box - `telegram_users.json`, `users.json`, `emergency_operations.json`,
-  `webhost_config.json`, `store_config.json`, `data_files.json`, and since 2.7.0.60 `mcp_tools.json`,
+  `webhost_config.json`, `store_config.json`, `data_files.json`, `mcp_tools.json`,
   `telegram_config.json`, `bot_telegram.json`, `telegram_groups.json`, `ai_assist.json`, `sre_config.json` and
   `docker_db_connections.json`;
 - **a file with such fields** (`EXEC_FIELDS`): a change to one of the fields named needs the same, any other is an edit -
   a scheduled command's line, a server's address and login (`ip`, `port`, `cmd_access`, `sql_access`,
   `default_credential_name` ...), a SQL task's script and where it runs, a bot command's action and level, a metric's
   statement, a backup or restore entry's script, target, copy and retention;
+  A field counts wherever it stands: `restore_config.json` is one record with every entry inside it, and a server's `metrics`
+  block holds what its scripts are handed;
 - **an open file** (`OPEN_FILES`), each with why: thresholds, SLA objectives, what the pages show.
 
 A file in none of them is asked for like a permission file, and
-`tests/webhost/test_every_config_file_the_console_edits_is_judged.py` holds the lists to the catalogue and each field to
-the reference. Before 0.25.0 an edit account (or a script running in its browser) could set `command_text` to any shell
-line, and the daemon ran it as the worker within a second. Before 2.7.0.60 it could still point the bot's `api_url` at a
-machine of its own and be handed the bot's token, or move a server's `ip` so its stored login went elsewhere.
+`tests/webhost/test_every_config_file_the_console_edits_is_judged.py` holds the lists to the catalogue, each field to
+the reference, and every field of a server and of a backup to a word on what changing it may do: a `command_text` is a shell line the daemon runs as the worker within a second, an `api_url` is where the
+bot's token goes, and a server's `ip` where its stored login does.
 
 The password is also written to `data/encrypted_secret_text.json` under
 `WEB_CONSOLE_<USERNAME>`, so an operator can look it up instead of resetting it:
@@ -252,15 +247,12 @@ App" is and stops reading. The sidebar dot is what the grid was actually good at
 apps would hide the broken one.
 
 Under the apps sits a **Reports** group — the fleet inventory, server metrics, the SLA page and
-the backups and restores pages (`pages.REPORT_PAGES`; one backup & restore page until 2.0.0), each
-listed only once its file exists (added 2026-09-10). The console and the published reports had always been two mounts on one
-listener with nothing joining them: a signed-in user could not reach any of those pages without
-being told the URL by somebody who already knew it. Two properties make these links different from
+the backups and restores pages (`pages.REPORT_PAGES`), each
+listed only once its file exists. Two properties make these links different from
 the ones `report_base_url` builds:
 
 - **Root-relative** (`/report_dba/sla.html`), never a host. They follow whatever host served the
-  console, so they cannot go stale when the estate moves — which is exactly what `report_base_url`
-  did for two days after the 2026-09-08 move.
+  console, so they cannot go stale when the estate moves, as a stated `report_base_url` can.
 - **The mount comes from the server that is serving it.** `server.serve` assigns
   `console.reports_mount = mount` from the `--mount` it was actually given; the console does not
   read a mount of its own from `webhost_config.json`. A second copy of one deployment fact is how
@@ -498,7 +490,7 @@ page's bug, get in touch), which the report pages carry already; nothing is draw
 published on dbabrain.dev/reports/, where no console answers. `server.make_handler` asks the console
 (`WebApp.corner_box`) for the reader of each `.html` it serves; for a reader signed in, past the first-run
 password and at `web_min_level` or above (`data/ai_assist.json`, shipped 90; what is read for them is their MCP
-user's, which `web_users[]` of that file names - 2.7.0.75, [07](./07_telegram_app.md#the-tools-run-as-the-person-who-asks)), on a node whose assistant is `enabled`, it serves the page through
+user's, which `web_users[]` of that file names - [07](./07_telegram_app.md#the-tools-run-as-the-person-who-asks)), on a node whose assistant is `enabled`, it serves the page through
 `lib.corner_box.with_corner_box` with `Cache-Control: no-store`: `data-k-assist` on `<html>` naming
 `/<console>/api/assist/`, the kit's rules for the box (a report page carries only the rules of the classes it
 names), its icons as `<symbol>`s, its settings (`<script id="k-assist">`: a contact card for the console, and a
@@ -625,6 +617,19 @@ The console's own settings (mount, cookie name, session length, the `min_level_*
 are what the server needs *to start*, and a store that is unreachable or has never been synced
 would otherwise leave the console with no idea where to serve itself. The app blocks it draws do
 come from the mirror — those are presentation and can wait for a query.
+
+## What a browser is sent
+
+- **Compressed, when it takes it.** An answer of `.html`, `.json`, `.css`, `.js`, `.svg`, `.txt` or `.md` over 1 KB is sent with
+  `Content-Encoding: gzip` to a client whose `Accept-Encoding` names gzip - a report page is a tenth to a fifth of its size (22 MB: 1.4,
+  a server's data file of 5.1 MB: 0.5). Any other client gets the bytes as they are. Nothing is kept compressed: a page is
+  written every half hour and read a few times, and the largest costs 0.13 s of CPU.
+- **Not again, when the browser holds it.** A file asked for with `If-Modified-Since` that was not written since is answered `304`, sealed or
+  clear, and a sealed one is not opened for it. The session and the level are checked first, as for the file itself.
+- **A page with the assistant's box is one reader's**: compressed, `Cache-Control: no-store`, never a 304.
+- The report folder asked for without its closing slash is sent on to the address with it: its links are relative to that.
+
+The console's own answers are sent as they were: none is large.
 
 ## Accessing a snapshot by date
 

@@ -311,7 +311,7 @@ def _refuse_a_parameter_no_script_says(db_type: str, parameters: list[dict[str, 
     substitution) - nothing declares it for the script, as the T-SQL prelude does on SQL Server. A
     parameter no script says would take a value from the operator and bind it to nothing, so it is
     refused here rather than at the task's first run. Until 0.24.0 a PostgreSQL task could declare
-    no parameters at all, and an Oracle one failed on a direct connection (0.23.0 section 1.55).
+    no parameters at all, and an Oracle one failed on a direct connection (0.23.0).
     """
     if db_type not in NAMED_BIND_DB_TYPES or not parameters:
         return
@@ -372,7 +372,7 @@ def add_sql_command(request: dict[str, Any], *, data_dir: str | Path | None = No
     if not isinstance(request, dict):
         raise SqlTaskAdminError("request must be a JSON object.")
     data_root, root = _root(data_dir, tool_root)
-    # `sql_name` is still accepted and written as `display_name` (0.22.0 section 1.4).
+    # `sql_name` is still accepted and written as `display_name` (0.22.0).
     request, _renamed, conflicts = field_names.standardize(request, "sql_command")
     if conflicts:
         raise SqlTaskAdminError("sql_name and display_name were both given, with different "
@@ -520,10 +520,9 @@ def _refuse_an_instance_the_inventory_lacks(request: dict[str, Any], *, command:
 
     It is what the runner checks before it connects, and a target that fails it fails on its
     schedule - `SQL033` named instance `APPINST` on a server whose instance is `MSSQLSERVER` and failed
-    every 30 minutes from 02:00 (2026-09-24). Here it is refused when it is written, naming the
-    instances the server has. The database is not checked: whether it exists is the server's to
-    say, and the runner asks the server. A root with no inventory yet is not configured, not
-    wrong, so nothing is checked there.
+    every 30 minutes from 02:00. Here it is refused when it is written, naming the instances the server
+    has. The database is not checked: whether it exists is the server's to say, and the runner asks the
+    server. A root with no inventory yet is not configured, not wrong, so nothing is checked there.
     """
     path = data_root / "db_instances.json"
     if not path.is_file():
@@ -561,7 +560,7 @@ def add_sql_target(request: dict[str, Any], *,
         raise SqlTaskAdminError("server_id is required.")
     credential_name = str(request.get("credential_name") or "").strip()
     if not credential_name:
-        # 2.7.0.28: no instance's login stands in for the task's - it is named here, or the target is not written.
+        # No instance's login stands in for the task's - it is named here, or the target is not written.
         raise SqlTaskAdminError(
             f"credential_name is required: the login in users.json the task runs with on {server_id}. "
             "No instance's default_credential_name stands in for it.")
@@ -601,8 +600,8 @@ def add_sql_target(request: dict[str, Any], *,
     window = normalize_time_window(request.get("time_window"))
     if request.get("manual_only"):
         window["repeat_interval"] = MANUAL_ONLY
-    # Only the chats the request names (the operator, 2026-12-14: no fallback, no example value);
-    # a stream left without one is said in `warnings` - config_admin.unrouted_sql_task_streams.
+    # Only the chats the request names (no fallback, no example value); a stream left without one
+    # is said in `warnings` - config_admin.unrouted_sql_task_streams.
     logging_chat = str(request.get("logging_chat") or "")
     error_chat = str(request.get("error_chat") or "")
     output = _output_block(request)
@@ -649,7 +648,7 @@ def add_sql_target(request: dict[str, Any], *,
         "active": entry["active"],
         "manual_only": written.repeat_interval == MANUAL_ONLY,
         "repeat_interval": written.repeat_interval,
-        # The block written, the declared `output` object - it was its format word alone (2.2, 1.626).
+        # The block written, the declared `output` object - it was its format word alone (2.2).
         "output": dict(entry["output"]),
         "files_written": ["sql_targets.json"],
         "warnings": unrouted_sql_task_streams(entry["notify"], entry["output"]),

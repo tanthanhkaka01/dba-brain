@@ -1,10 +1,10 @@
-"""Whether a PostgreSQL cluster has left recovery, asked so its answer cannot be misread (2.2, 1.614).
+"""Whether a PostgreSQL cluster has left recovery, asked so its answer cannot be misread (2.2).
 
 A bare ``f`` / ``t`` used to be read off psql's output. On 2026-12-15 the worker's store restored onto Ubuntu
 24.04 warned on every connection of a collation version mismatch (glibc 2.41 -> 2.39); the warning came
 before the answer, the restore step read "WARNING: ... f" as not ended, and two restores whose recovery had
-ended waited their full 1800 s and failed (restore runs 20810 and 20912). The same output, read by the
-verification, would have called a cluster still in recovery ACCEPTING.
+ended waited their full 1800 s and failed. The same output, read by the verification, would have called a
+cluster still in recovery ACCEPTING.
 
 The query now answers one JSON object - booleans, not letters - and the reader takes the line that parses as
 that object, nothing else. It is still asked with psql on the host: a cluster just restored carries the
@@ -22,7 +22,7 @@ from dbabrain.lib import shared_objects
 OBJECT = "output_postgresql_recovery"
 
 # pg_is_wal_replay_paused() raises once recovery has ended, so it is asked only while recovering.
-SQL = ("select json_build_object('in_recovery', pg_is_in_recovery(), "
+SQL = ("select pg_catalog.json_build_object('in_recovery', pg_is_in_recovery(), "
        "'replay_paused', case when pg_is_in_recovery() then pg_is_wal_replay_paused() else false end, "
        "'databases', (select count(*) from pg_database))")
 

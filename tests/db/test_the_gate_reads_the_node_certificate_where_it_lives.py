@@ -27,6 +27,7 @@ from dbabrain.db import data_keys, mcp_requests
 from dbabrain.db import node_certificate as nc
 from dbabrain.db.store import DbaBrainStore
 from dbabrain.lib import dbabrain_key as dk
+from dbabrain.lib import mcp_rights
 from dbabrain.lib import node_registration as nr
 from dbabrain.lib import secret_text
 
@@ -87,6 +88,40 @@ def test_a_registered_node_opens_the_gate(node):
 
     assert standing.state == "active"
     assert _gate(node).allowed and _gate(node, "reports").allowed and _gate(node, "mcp").allowed
+
+
+def _own_levels(node, change) -> None:
+    """The node's own ``data/mcp_tool_levels.json``: the shipped table, one thing of it changed."""
+    table = {"levels": json.loads(mcp_rights.shipped_path().read_text(encoding="utf-8"))["levels"]}
+    change(table)
+    (node.data / mcp_rights.FILE_NAME).write_text(json.dumps(table), encoding="utf-8")
+
+
+@pytest.mark.parametrize("change", [lambda table: table["levels"].update({"read-guid": 50}),
+                                    lambda table: table["levels"].update({"run-cmd": 1}),
+                                    lambda table: table.update({"admin_level": 1})],
+                         ids=["a tool that is not there", "a level lowered", "an admin line of its own"])
+def test_the_nodes_own_tool_levels_never_close_the_gate(node, change):
+    """The file is about the calls of the MCP tools alone. A version that brought a tool left every node with a file of
+    its own one tool short, and its certificate was read as invalid: no backup, no restore, no report."""
+    _register(node)
+    _own_levels(node, change)
+    with pytest.raises(mcp_rights.ToolLevelsError):
+        mcp_rights.load_tool_levels(data_dir=node.data)
+
+    assert _gate(node).allowed and _gate(node, "reports").allowed
+
+
+def test_an_admin_below_the_shipped_admin_level_closes_the_gate_whatever_the_nodes_file_says(node):
+    _register(node)
+    mcp_requests.user_upsert(node.store, {"user_id": "owner", "level": 99, "roles": [], "grants": [],
+                                          "allowed_apps": [], "tunnel_key_seconds": None, "active": True,
+                                          "added_by": "owner", "note": "one below"}, by="test")
+    _own_levels(node, lambda table: table.update({"admin_level": 1}))
+
+    decision = _gate(node)
+
+    assert not decision.allowed and decision.state == "admin" and "below the admin level 100" in decision.sentence
 
 
 def test_a_certificate_whose_data_key_the_stores_keyring_does_not_hold_closes_the_gate(node, capsys):

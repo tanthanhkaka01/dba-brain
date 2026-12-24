@@ -81,7 +81,7 @@ def build_parameter_prelude(
 #: Engines whose SQL names a supplied value ``:name`` - a PL/SQL or SQL*Plus bind variable on
 #: Oracle, a psql variable on PostgreSQL. Neither reads a T-SQL ``DECLARE``, which is what
 #: `build_parameter_prelude` writes: until 0.24.0 an Oracle task with parameters failed at its first
-#: run on a direct connection, and a PostgreSQL task could not declare any (0.23.0 section 1.55).
+#: run on a direct connection, and a PostgreSQL task could not declare any (0.23.0).
 NAMED_BIND_DB_TYPES: tuple[str, ...] = ("oracle", "postgresql")
 
 
@@ -121,9 +121,9 @@ def sql_literal(value: Any, db_type: str) -> str:
 
     Doubling the quote is not the whole escape in every engine: MySQL reads a backslash in ``'...'`` as an escape, and
     PostgreSQL does where ``standard_conforming_strings`` is off, so a value ending in one took the closing quote with it
-    and what followed was SQL (the review of 2026-12-22, R-10). MySQL's is doubled; PostgreSQL's is written ``E'...'``,
-    which reads the same whatever the setting says. Under MySQL's ``NO_BACKSLASH_ESCAPES`` a name that holds a backslash is
-    looked for with two and not found: it never ends the literal. An engine not named here is refused, not guessed."""
+    and what followed was SQL. MySQL's is doubled; PostgreSQL's is written ``E'...'``, which reads the same whatever the
+    setting says. Under MySQL's ``NO_BACKSLASH_ESCAPES`` a name that holds a backslash is looked for with two and not
+    found: it never ends the literal. An engine not named here is refused, not guessed."""
     text = str(value)
     if "\x00" in text:
         raise SqlParameterError("a value written into SQL holds a NUL character, which no engine takes.")
@@ -304,7 +304,7 @@ def _code_pieces(text: str, db_type: str) -> "list[tuple[str, str]]":
     return pieces
 
 
-#: The node's own keys, never a login's password - whatever a credential names (F12.2, G3.5).
+#: The node's own keys, never a login's password - whatever a credential names.
 _NODE_KEYS = frozenset({"DBABRAIN_SECRET_KEY", "DBABRAIN_KEY_BASE64", "TELEGRAM_BOT_TOKEN"})
 
 
@@ -314,7 +314,7 @@ def resolve_password(credential: dict[str, Any], secrets: dict[str, str]) -> str
 
     The environment still answers first here because these refs are the node's own configuration
     (``users.json``), not a request's choice; the transports' resolver, which a request reaches, no
-    longer asks it (``lib.secret_value``, G3.5). What no credential may name is one of the node's
+    longer asks it (``lib.secret_value``). What no credential may name is one of the node's
     own keys.
     """
     password_ref = str(credential.get("password_ref", "")).strip()
@@ -443,8 +443,8 @@ def split_postgresql_statements(sql_text: str) -> list[str]:
     pg8000 runs a whole script in one execute and has no way to hand back more than one result set:
     a task of ``SELECT pg_sleep(1); INSERT ...; SELECT count(*) ...`` came back as one set whose
     rows were both SELECTs' under the last one's column name, and ``affected_rows`` 0 for the
-    INSERT (measured 2026-09-25, adding PostgreSQL SQL tasks). Run one statement at a time, each
-    set and each row count is its own.
+    INSERT (measured, adding PostgreSQL SQL tasks). Run one statement at a time, each set and each
+    row count is its own.
 
     Aware of what may hold a ``;``: single-quoted strings (``''`` doubled, ``E'...'`` with
     backslash escapes), double-quoted identifiers, ``$$`` / ``$tag$`` dollar quoting (function
@@ -587,7 +587,7 @@ class SqlSettingError(errors.InvalidConfig):
 _SQL_SETTING_DECLARE = r"^(?P<head>[ \t]*DECLARE[ \t]+@{name}[ \t]+[A-Za-z][A-Za-z0-9(), \t]*=[ \t]*)(?P<value>-?[0-9][0-9.]*)(?P<tail>[ \t]*;)"
 #: ``<number> AS name`` on a line of its own, in a ``params`` CTE - the Oracle and PostgreSQL shape
 #: (neither reads a T-SQL ``DECLARE``): an optional ``SELECT`` before it, an optional comma and
-#: ``--`` comment after it, nothing else on the line (2.1.0, 1.552).
+#: ``--`` comment after it, nothing else on the line (2.1.0).
 _SQL_SETTING_PARAM = r"^(?P<head>[ \t]*(?:SELECT[ \t]+)?)(?P<value>-?[0-9][0-9.]*)(?P<tail>[ \t]+AS[ \t]+{name}[ \t]*,?[ \t]*(?:--[^\n]*)?)$"
 
 

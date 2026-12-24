@@ -1,4 +1,4 @@
-"""Switch metric definitions on or off in one call - every copy that is in step (2.1, G-16).
+"""Switch metric definitions on or off in one call - every copy that is in step (2.1).
 
 Switching INSTANCE_CLOCK back on meant the same hand edit in three files: the node's
 ``data/metric_definitions.json``, ``data/metric_definitions.example.json`` beside it, and the catalogue the
@@ -30,7 +30,7 @@ SHIPPED_CATALOGUE = Path(__file__).resolve().parent / "catalogue" / DEFINITIONS_
 FIELDS = frozenset({"metric_codes", "active"})
 
 USAGE = """\
-definition-active '<json>' - switch metric definitions on or off, in every copy that is in step (2.1, G-16).
+definition-active '<json>' - switch metric definitions on or off, in every copy that is in step.
 
   {"metric_codes": ["INSTANCE_CLOCK"], "active": true}
 

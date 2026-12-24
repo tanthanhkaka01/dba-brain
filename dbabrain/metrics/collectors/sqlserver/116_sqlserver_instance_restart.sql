@@ -2,9 +2,9 @@
 -- one an event row - when it went down, when it came back, how it went down and whether the host's own
 -- start took it there.
 --
--- The operator, 2026-12-11: a Windows database host restarted twice for Windows Update in working hours, and
--- Telegram carried only "Connection failed" metric after metric. Every restart is CRITICAL: whether it
--- was planned cannot be read. A run of 3 or 4 restarts is each one, not the last one only.
+-- A Windows database host once restarted twice for Windows Update in working hours, and Telegram carried
+-- only "Connection failed" metric after metric. Every restart is CRITICAL: whether it was planned cannot be
+-- read. A run of 3 or 4 restarts is each one, not the last one only.
 --
 -- What is read, and only that:
 -- * sqlserver_start_time is the current start, readable by every monitoring login. The starts are in
@@ -75,8 +75,8 @@ BEGIN
             -- The current start is sqlserver_start_time, so one start keeps one item on every read.
             CASE WHEN ABS(DATEDIFF(second, s.at_, @start)) <= 300 THEN @start ELSE s.at_ END,
             -- Only a shutdown line says when it went down. The log's last write is no down time: a quiet
-            -- instance writes nothing for days (the lab, 2026-12-11: a container restart read as down
-            -- 13 days), so without the line the down time is not known and the last write is told as such.
+            -- instance writes nothing for days (on a lab a container restart read as down 13 days), so
+            -- without the line the down time is not known and the last write is told as such.
             stop_line.at_,
             CASE
                 WHEN stop_line.at_ IS NOT NULL THEN N'shutdown=clean' + N'; reason=' + REPLACE(REPLACE(LEFT(stop_line.txt, 240), N';', N','), CHAR(10), N' ')

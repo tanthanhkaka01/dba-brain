@@ -33,7 +33,7 @@ def key_passphrase(key_path: str | Path, *, data_dir: str | Path | None = None,
                    secrets: dict[str, str] | None = None) -> str:
     """What opens the key at *key_path*, or ``""`` for a key that is not sealed.
 
-    A sealed key (1.410) is a private key kept encrypted in OpenSSH's format: the file alone opens
+    A sealed key is a private key kept encrypted in OpenSSH's format: the file alone opens
     nothing, its passphrase is a secret like any other. ``passphrases.json`` in the key's own
     folder names the ref; it is resolved from *secrets* when given, else from the node's store with
     the node's passphrase. A key listed there whose ref does not resolve raises :class:`SshError` -
@@ -106,24 +106,17 @@ def resolve_ssh_password(
     *,
     password: str | None,
     password_ref: str | None = None,
-    password_env: str | None = None,
     key: str | None = None,
     key_base64: str | None = None,
     data_dir: str | Path | None = None,
 ) -> str:
     """Resolve an SSH password: the explicit value, or a ref in the encrypted secret store.
 
-    ``password_env`` is the old spelling of ``password_ref`` and is read as one - not as an
-    environment variable (owner decision G3.5): ``sre``'s ``--password-ref`` was an alias of it, so
-    a ref given there was only ever looked up in the environment. The ref is decrypted with
-    ``key``/``key_base64`` or the ``DBABRAIN_SECRET_KEY`` env. Raises :class:`SshError` when neither
-    yields a value."""
+    No environment variable is read for either: a caller handed a password in one reads it itself and
+    gives the value. The ref is decrypted with ``key``/``key_base64`` or the ``DBABRAIN_SECRET_KEY``
+    env. Raises :class:`SshError` when neither yields a value."""
     if password:
         return password
-    if password_ref and password_env and password_ref != password_env:
-        raise SshError(f"password_ref {password_ref!r} and password_env {password_env!r} name two "
-                       "different secrets; state one.")
-    password_ref = password_ref or password_env
     if not password_ref:
         raise SshError(
             "SSH needs a password or password_ref (a ref in the encrypted secret store), or use "

@@ -518,7 +518,7 @@ def test_a_record_with_no_timeout_is_written_what_it_ran_under_and_a_stated_zero
             pytest.fail("a run with no timeout was reaped")
 
     for timeout in (None, 0):
-        assert schedule.reap_stale_runs(store=Store(), timeouts={"j": timeout}) == []
+        assert schedule.reap_stale_runs(store=Store(), kinds=(schedule.BACKUP_JOB_PREFIX,), timeouts={"j": timeout}) == []
 
     [job] = _jobs(tmp_path, _backup_document())
     target = SimpleNamespace(platform="linux", host="h", port=22, username="u", key_file="", password_ref="",

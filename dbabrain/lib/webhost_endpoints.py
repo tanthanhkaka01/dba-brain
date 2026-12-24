@@ -30,7 +30,7 @@ STABLE_PAGES = {
     # is still written, as a pointer to backup.html).
     "backup": "backup.html",
     "restore": "restore.html",
-    # The list of the per-server index reports (2.7.0.52); each of them is in PER_SERVER_PAGES.
+    # The list of the per-server index reports; each of them is in PER_SERVER_PAGES.
     "index_usage_list": "index-usage.html",
 }
 
@@ -115,7 +115,7 @@ PLACEHOLDER_HOST = "<host>"
 #: Runtimes where the address a socket reports is **not** the address anyone reaches the node at.
 #: Inside a container `gethostname`/`getsockname` yield the bridge address on Docker's private pool
 #: (`172.30.240.2` on this estate), which routes from nowhere else, and the published port is a
-#: mapping the container cannot see. Measured 2026-09-10, when `self-status` on the worker offered
+#: mapping the container cannot see. Measured, when `self-status` on the worker offered
 #: `http://172.30.240.2:8080/dbabrain/` as a link to click.
 CONTAINER_RUNTIMES: frozenset[str] = frozenset({"docker", "containerd", "kubernetes", "lxc"})
 

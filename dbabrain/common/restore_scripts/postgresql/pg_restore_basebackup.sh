@@ -29,9 +29,9 @@ pg_user="${PG_USER:-postgres}"
 pg_os_user="${PG_OS_USER:-postgres}"
 pg_bin="${PG_BIN:-/usr/lib/postgresql/18/bin}"
 
-# Compact JSON, one object per line (2.2, 1.625; dbabrain.lib.script_receipt): a text quoted and escaped,
-# a whole number or null, true / false / null. Each phase is a {"restore_phase": ...} line, the end one
-# {"result": ...} line - RESULT= / PHASE= text until 1.625.
+# Compact JSON, one object per line (2.2; dbabrain.lib.script_receipt): a text quoted and escaped, a
+# whole number or null, true / false / null. Each phase is a {"restore_phase": ...} line, the end one
+# {"result": ...} line - RESULT= / PHASE= text until 2.2.
 json_text() {
     local s="$1"
     s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\t'/\\t}"; s="${s//$'\r'/}"; s="${s//$'\n'/\\n}"
@@ -137,7 +137,8 @@ in_t() {
         $DOCKER exec -u "$pg_os_user" "$target_container" bash -lc "$1" </dev/null
     fi
 }
-psql_t() { in_t "psql -U '${pg_user}' -tAc \"$1\"" 2>/dev/null | tr -d '\r'; }
+# The server's own functions and nobody's: a login's path ends in public, where another login may have made one.
+psql_t() { in_t "env PGOPTIONS=-csearch_path=pg_catalog psql -U '${pg_user}' -tAc \"$1\"" 2>/dev/null | tr -d '\r'; }
 
 # --------------------------------------------------------------------------------------------
 phase restore-key "decryption material for the target"

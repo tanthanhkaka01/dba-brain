@@ -1,15 +1,15 @@
 """Who can take a database's files - what the two detection metrics read, as one block (0.38.0).
 
-The operator, 2026-11-11: *the backups are protected now, but anyone who gets onto the VM can copy
-the database's own data files and open them on their machine.* Encrypting at rest protects copied
-files and a stolen disk; it never protects against an administrator on the running machine. So the
-question has two halves, and dbabrain's part is to **see and report** both, read-only:
+An encrypted backup leaves the database's own data files: anyone who gets onto the VM can copy
+them and open them on their machine. Encrypting at rest protects copied files and a stolen disk;
+it never protects against an administrator on the running machine. So the question has two halves,
+and dbabrain's part is to **see and report** both, read-only:
 
 * **Are the data files encrypted?** - ``SECURITY_DATA_ENCRYPTION``, read where each engine says it.
 * **Who can be an administrator on the host?** - ``SECURITY_HOST_ADMINS``, read with the login
   dbabrain already has.
 
-and one comparison nothing else on the pages made: the **edition against the environment** (1.325)
+and one comparison nothing else on the pages made: the **edition against the environment**
 - a production instance on Developer, Express or Evaluation edition.
 
 One builder for both pages: the inventory's overlay calls it per server, the fleet page and the
@@ -43,7 +43,7 @@ CHANGE_ITEM_PREFIX = "change:"
 NOT_INVENTORY_UNITS = frozenset({UNREADABLE_UNIT, SUMMARY_UNIT, CHANGE_UNIT})
 
 #: How each engine encrypts its data files - what a finding points to. Guidance, not a reading:
-#: 0.38.0 detects and reports, and turning it on is a decision per server (D-38.4).
+#: 0.38.0 detects and reports, and turning it on is a decision per server.
 HOW_TO_ENCRYPT = {
     "sqlserver": ("SQL Server TDE: a certificate in master, CREATE DATABASE ENCRYPTION KEY in the "
                   "database, ALTER DATABASE ... SET ENCRYPTION ON - with the certificate and its "

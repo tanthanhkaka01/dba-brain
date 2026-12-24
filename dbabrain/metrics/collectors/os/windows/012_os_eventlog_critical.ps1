@@ -2,11 +2,11 @@ $ErrorActionPreference = 'Stop'
 # OS_EVENTLOG_CRITICAL (Windows): the System log's known signals by event id, and each log's count of
 # Critical / Error events as context.
 #
-# Graded since 2.1.0 (audit 20261211 Windows gap 1 and (d) 7) - by id, not by count: a single NTFS 55
-# was LOGGING while 20 harmless application errors warned, and storport 129 / 153 - logged at
-# Warning level - were never read. One row per signal class over the last
-# OS_EVENT_SIGNAL_WINDOW_SECONDS (3600, the interval: one storm is told in the hour it happens, not
-# for 24 hourly runs), WARNING from one event, CRITICAL from OS_EVENT_SIGNAL_CRITICAL_COUNT (10):
+# Graded since 2.1.0 - by id, not by count: a single NTFS 55 was LOGGING while 20 harmless
+# application errors warned, and storport 129 / 153 - logged at Warning level - were never read. One
+# row per signal class over the last OS_EVENT_SIGNAL_WINDOW_SECONDS (3600, the interval: one storm is
+# told in the hour it happens, not for 24 hourly runs), WARNING from one event, CRITICAL from
+# OS_EVENT_SIGNAL_CRITICAL_COUNT (10):
 # - signal:storage     disk 7 / 11 / 51 / 153 / 157, storport 129 / 153, iScsiPrt 9 / 39 / 129,
 #                      the storage path timing out or failing before SQL Server's 833 (Microsoft:
 #                      "Guidance for troubleshooting data corruption and disk errors");
@@ -17,24 +17,23 @@ $ErrorActionPreference = 'Stop'
 #                      WARNING, CRITICAL when the service is a database's (its name holds one of
 #                      OS_DB_SERVICE_WORDS: SQL Server, MSSQL, SQLAgent, Oracle, postgresql, MySQL).
 # - signal:app_crash   Application log, Application Error 1000: a program ended on a fault, whoever started it.
-#                      The Service Control Manager tells only of a service: ACME-192-0-2-102, 2026-12-20, a
-#                      program run by a cluster agent crashed about once a minute for two days after a driver
-#                      update, and every run read signal:service_crash 0 OK and the log's count LOGGING. The row names
-#                      each program with the module it faulted in and the code. .NET Runtime 1026 is not
-#                      read: it is the same crash written a second time.
-# A damaged medium does not heal (2.5.0.2; ACME-192-0-2-53, 2026-12-18: 492 disk 7 "has a bad block" on
-# Harddisk2 in a day, SQL Server's read of a backup on F: failing with OS error 23, and every hourly run OK
-# because the storm was more than an hour old): a bad block (disk 7) and an NTFS structure found corrupt
-# (Ntfs 55, 98 at Warning or worse) are LASTING - read again over OS_EVENT_LASTING_WINDOW_SECONDS (86400),
-# asked by id so no other event crowds them out, and one is CRITICAL in every run while it is in that window.
-# The per-log count (Level 1-2 over OS_EVENTLOG_HOURS, 24) is LOGGING, its top ids named.
-# A storage signal names the disk the way Windows logged it (\Device\Harddisk2\DR2), which says nothing of F: -
-# so its row names each such disk's lettered volumes, read from the host at run time (Win32_DiskDrive by its Index,
-# its partitions, their logical disks): " disks: Harddisk2 = F:". Nothing about the host is in this file.
-# OS_DISK_VOLUMES_FIXTURE names a JSON object {"<disk index>": ["F:", ...]} that stands for the host's disks in
-# the tests (an index not in it is a disk the host does not list).
-# OS_EVENT_FIXTURE names a JSON file of events (ProviderName, Id, Level, Message, AgeSeconds - how long ago,
-# 0 when absent) that stands for the System log's signals in the tests; nothing sets it on a host.
+#                      The Service Control Manager tells only of a service: a program run by a cluster agent once
+#                      crashed about once a minute for two days after a driver update, and every run read
+#                      signal:service_crash 0 OK and the log's count LOGGING. The row names each program with the
+#                      module it faulted in and the code. .NET Runtime 1026 is not read: it is the same crash written
+#                      a second time.
+# A damaged medium does not heal (once: 492 disk 7 "has a bad block" on Harddisk2 in a day, SQL Server's read of a
+# backup on F: failing with OS error 23, and every hourly run OK because the storm was more than an hour old): a
+# bad block (disk 7) and an NTFS structure found corrupt (Ntfs 55, 98 at Warning or worse) are LASTING - read again
+# over OS_EVENT_LASTING_WINDOW_SECONDS (86400), asked by id so no other event crowds them out, and one is CRITICAL
+# in every run while it is in that window. The per-log count (Level 1-2 over OS_EVENTLOG_HOURS,
+# 24) is LOGGING, its top ids named. A storage signal names the disk the way Windows logged it
+# (\Device\Harddisk2\DR2), which says nothing of F: - so its row names each such disk's lettered volumes, read from
+# the host at run time (Win32_DiskDrive by its Index, its partitions, their logical disks): " disks: Harddisk2 =
+# F:". Nothing about the host is in this file. OS_DISK_VOLUMES_FIXTURE names a JSON object {"<disk index>": ["F:",
+# ...]} that stands for the host's disks in the tests (an index not in it is a disk the host does not list).
+# OS_EVENT_FIXTURE names a JSON file of events (ProviderName, Id, Level, Message, AgeSeconds - how long ago, 0 when
+# absent) that stands for the System log's signals in the tests; nothing sets it on a host.
 function Get-Setting($Name, $Default) {
     $value = [Environment]::GetEnvironmentVariable($Name)
     if ($value) { return [double]$value }
@@ -133,13 +132,12 @@ try {
     # count, the newest timestamp, and the top 3 event ids - so reading the whole window was only
     # ever a way of getting them, never something the metric needed.
     #
-    # Unbounded, it could not survive the case it exists for. On 2026-08-09 the four AX servers
-    # 192.0.2.116-119 logged ~26,000 `Dynamics Server Azure` event 117 records in 24 hours;
-    # `@(Get-WinEvent ...)` materialised all of them, `Group-Object` and `Sort-Object` walked them,
-    # and the whole thing had to finish inside this metric's 60s timeout. It did not: 22 consecutive
-    # `WinRM command timed out after 60 seconds` per host, and the event log metric went blind
-    # precisely while the event log was screaming. It recovered only when the storm aged out of the
-    # window.
+    # Unbounded, it could not survive the case it exists for. Once four application servers logged
+    # ~26,000 `Dynamics Server Azure` event 117 records in 24 hours; `@(Get-WinEvent ...)`
+    # materialised all of them, `Group-Object` and `Sort-Object` walked them, and the whole thing
+    # had to finish inside this metric's 60s timeout. It did not: 22 consecutive `WinRM command
+    # timed out after 60 seconds` per host, and the event log metric went blind precisely while the
+    # event log was screaming. It recovered only when the storm aged out of the window.
     $maxEvents = 500
     if ($env:OS_EVENTLOG_MAX_EVENTS) { $maxEvents = [int]$env:OS_EVENTLOG_MAX_EVENTS }
     $logs = @('System', 'Application')

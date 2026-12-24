@@ -1,8 +1,8 @@
-"""A configuration file is read through its models: a record that breaks its model is left out (2.2, plan P4).
+"""A configuration file is read through its models: a record that breaks its model is left out (2.2).
 
-The operator, 2026-12-16: *every input and output a strict model, no fallback* - and, asked how a broken record is
-refused: *only the record that is wrong is left out; the others run* (CLAUDE.md: one bad target never aborts a
-scan). So every ``data/*.json`` file the reference's ``used_in`` names is walked at those paths when it is loaded
+The rule: *every input and output a strict model, no fallback* - and, asked how a broken record is refused: *only
+the record that is wrong is left out; the others run* (CLAUDE.md: one bad target never aborts a scan). So every
+``data/*.json`` file the reference's ``used_in`` names is walked at those paths when it is loaded
 (``json_io.load_json_file``), and each record is validated by its strict model (``lib.models``):
 
 - a record in a list or a map that breaks its model is removed from what the reader gets, and said on stderr - the
@@ -33,7 +33,7 @@ from dbabrain.lib import errors
 _NOT_WALKED = frozenset({"shared_config_objects.json"})
 
 #: Each file's judgement, under ``(the file, a hash of what was read)`` - one per file, the newest content's. It was keyed
-#: on the file's ``st_mtime_ns`` and size until 2.4.0.5: a file rewritten within one clock tick at the same size (a
+#: on the file's ``st_mtime_ns`` and size until 2.4: a file rewritten within one clock tick at the same size (a
 #: ``12`` written over by a ``-3``, a hand edit of one character) was served the judgement of what it held before.
 _JUDGED: dict[str, tuple[str, tuple[dict[str, Any], list[dict[str, Any]]]]] = {}
 

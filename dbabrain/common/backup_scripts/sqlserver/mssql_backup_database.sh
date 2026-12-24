@@ -29,16 +29,16 @@
 #
 # Env: DOCKER_CONTAINER (OPTIONAL since 0.21.0 - unset means this Linux host), BACKUP_DIR (required, path inside the container),
 #      BACKUP_LEVEL (required: full|diff|log),
-#      MSSQL_USER (required: the SQL login, no default - 1.518), MSSQL_PASSWORD (required, from env_secrets),
-#      MSSQL_DATABASES (optional comma list; default = every online user database),
-#      BACKUP_ENCRYPTION_PASSWORD (optional, from env_secrets; absent = unencrypted),
-#      BACKUP_CERT_NAME (default dbabrain_backup_cert), RETENTION_DAYS (default 14),
-#      RETENTION_SECONDS (optional; a window under a day, which wins over RETENTION_DAYS).
-#      RETENTION_FULL_SECONDS, RETENTION_DIFF_SECONDS, RETENTION_LOG_SECONDS (optional, all three or
-#      none; seconds or keep): each folder by its own window, instead of the one above (0.35.0).
+#      MSSQL_USER (required: the SQL login, no default), MSSQL_PASSWORD (required, from env_secrets),
+#      MSSQL_DATABASES (optional comma list; default = every online user database), MSSQL_TAKEN_ALREADY
+#      (optional, one name a line: databases a retry leaves out), BACKUP_ENCRYPTION_PASSWORD (optional, from
+#      env_secrets; absent = unencrypted), BACKUP_CERT_NAME (default dbabrain_backup_cert), RETENTION_DAYS
+#      (default 14), RETENTION_SECONDS (optional; a window under a day, which wins over RETENTION_DAYS).
+#      RETENTION_FULL_SECONDS, RETENTION_DIFF_SECONDS, RETENTION_LOG_SECONDS (optional, all three or none;
+#      seconds or keep): each folder by its own window, instead of the one above (0.35.0).
 # Exit: 0 on success, non-zero on failure. Prints {"result":{"status":"ok",...}} only on a completed run.
-# Receipt (0.34.0; JSON lines since 2.2, 1.620 - output_script_line): one {"backup_file": ...} line per
-# backup file written - its sha256 taken where it lies, its size, and RESTORE VERIFYONLY's verdict - which
+# Receipt (0.34.0; JSON lines since 2.2 - output_script_line): one {"backup_file": ...} line per backup
+# file written - its sha256 taken where it lies, its size, and RESTORE VERIFYONLY's verdict - which
 # dbabrain records in its backup catalog; then {"result": ...} as the last line.
 set -u
 
@@ -54,8 +54,8 @@ cert_name="${BACKUP_CERT_NAME:-dbabrain_backup_cert}"
 retention_days="${RETENTION_DAYS:-14}"
 retention_seconds="${RETENTION_SECONDS:-}"
 
-# The receipt is JSON, one compact object per line (2.2, 1.620; dbabrain.lib.script_receipt): bash builds no
-# JSON, so these print its pieces - a text quoted and escaped, a whole number or null, true / false / null.
+# The receipt is JSON, one compact object per line (2.2; dbabrain.lib.script_receipt): bash builds no JSON,
+# so these print its pieces - a text quoted and escaped, a whole number or null, true / false / null.
 json_text() {
     local s="$1"
     s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\t'/\\t}"; s="${s//$'\r'/}"; s="${s//$'\n'/\\n}"
@@ -66,13 +66,22 @@ json_bool() { case "$1" in yes|true) printf 'true' ;; no|false) printf 'false' ;
 
 die() { printf '{"result":{"status":"error","reason":%s}}\n' "$(json_text "$1")" >&2; exit 1; }
 
-# Where a stop finds this run (0.34.0, 1.238): this shell's pid, under the run's tag, removed on exit.
+# Where a stop finds this run (0.34.0): this shell's pid, under the run's tag, removed on exit.
 # backup-stop ends the tree under it - killing the engine session alone left the script to start the
-# next database a second later (a production SQL Server, 2026-10-29).
+# next database a second later (a production SQL Server).
 if [ -n "${DBABRAIN_RUN_TAG:-}" ]; then
-    run_file="${TMPDIR:-/tmp}/dbabrain_runs/${DBABRAIN_RUN_TAG}.pid"
-    mkdir -p "${run_file%/*}" 2>/dev/null && printf '%s\n' "$$" > "$run_file" 2>/dev/null \
-        && trap 'rm -f "$run_file"' EXIT
+    # In this login's own folder, closed to every other: whoever makes it first in /tmp owns it, and a link of
+    # theirs there would be written through, a pid of theirs ended by the stop.
+    run_dir="${TMPDIR:-/tmp}/dbabrain_runs"
+    run_file="${run_dir}/${DBABRAIN_RUN_TAG}.pid"
+    mkdir -m 700 "$run_dir" 2>/dev/null
+    if [ -d "$run_dir" ] && [ ! -L "$run_dir" ] && [ -O "$run_dir" ] && chmod 700 "$run_dir" 2>/dev/null \
+            && rm -f "$run_file" 2>/dev/null && printf '%s\n' "$$" > "$run_file" 2>/dev/null; then
+        trap 'rm -f "$run_file"' EXIT
+    else
+        printf 'warning: %s is not a folder of this login alone, so this run left no pid there and backup-stop cannot end it\n' \
+            "$run_dir" >&2
+    fi
 fi
 run_host=()
 [ -n "${DBABRAIN_RUN_TAG:-}" ] && run_host=(-H "dbabrain:${DBABRAIN_RUN_TAG}")
@@ -88,8 +97,8 @@ case "$retention_days" in
     ''|*[!0-9]*) die "RETENTION_DAYS must be a whole number of days: '${retention_days}'." ;;
 esac
 # A window under a day arrives in seconds, because days cannot say it: unset, a two-hour lab
-# retention ran on the 14-day default and nothing was ever removed (2026-10-02). `find` counts
-# minutes, and the age is the file's own on this host's clock - no time zone enters it.
+# retention ran on the 14-day default and nothing was ever removed. `find` counts minutes, and
+# the age is the file's own on this host's clock - no time zone enters it.
 age_test="-mtime +${retention_days}"
 retention_window="${retention_days}d"
 if [ -n "$retention_seconds" ]; then
@@ -101,8 +110,8 @@ if [ -n "$retention_seconds" ]; then
     age_test="-mmin +$(( retention_seconds / 60 ))"
     retention_window="${retention_seconds}s"
 fi
-# Per file type (0.35.0, 1.228): FULL, DIFF and LOG each by its own window. One window over the
-# three meant the LOG job - every few minutes, often the shortest - pruned the FULLs and DIFFs its
+# Per file type (0.35.0): FULL, DIFF and LOG each by its own window. One window over the three
+# meant the LOG job - every few minutes, often the shortest - pruned the FULLs and DIFFs its
 # sibling jobs meant to keep. All three or none: a folder with no window of its own is not guessed.
 per_type=""
 for kind in FULL DIFF LOG; do
@@ -119,11 +128,11 @@ if [ -n "$per_type" ]; then
         esac
     done
 fi
-# Only the files written before a moment are the age window's (0.39.0, 1.373). The operator,
-# 2026-11-14: *a backup that goes to the repository is not cleaned the old way any more - unless it
-# does not go there, and then by a cleanup retention stated at the source.* An entry whose files are
-# released by the repository copy hands RETENTION_ONLY_BEFORE (epoch seconds, UTC) = the moment from
-# which its files go there: a file written since is deleted only after its copy is proven, never here.
+# Only the files written before a moment are the age window's (0.39.0). A backup that goes to the
+# repository is not cleaned by age at its source any more; one that does not go there still is, by
+# the retention its entry states. An entry whose files are released by the repository copy hands
+# RETENTION_ONLY_BEFORE (epoch seconds, UTC) = the moment from which its files go there: a file
+# written since is deleted only after its copy is proven, never here.
 only_before="${RETENTION_ONLY_BEFORE:-}"
 only_before_test=""
 only_before_said=""
@@ -149,8 +158,8 @@ if [ -n "$container" ]; then
     $DOCKER inspect "$container" >/dev/null 2>&1 \
         || die "container '${container}' not found or docker unavailable on host."
     # Present is not running. A stopped container used to fail further on, as whatever the first
-    # exec could not do - "no sqlcmd found (container X); install mssql-tools" on 2026-09-24 -
-    # which sends the reader to install tools that are there.
+    # exec could not do - "no sqlcmd found (container X); install mssql-tools" - which sends the
+    # reader to install tools that are there.
     [ "$($DOCKER inspect -f '{{.State.Running}}' "$container" 2>/dev/null)" = "true" ] \
         || die "container '${container}' is not running - start it (docker start ${container}) and run the backup again."
     # stdin is closed on every docker exec: this whole script arrives on the host's `bash -s`
@@ -189,28 +198,33 @@ done
 # stdin, and an exec that keeps it open would eat the rest of the script.
 # The login's password is never an argument: sqlcmd reads SQLCMDPASSWORD (exported above, handed to
 # the container by name with `-e SQLCMDPASSWORD`). As `-P` it was in `ps` on the host and in the
-# container for every statement (review 0.25.0, F10.4).
+# container for every statement. -x: sqlcmd takes the text as it is. Without it a `$(NAME)` in a
+# database's name is a variable of sqlcmd's own, put in from the environment - where the login's
+# password is.
 run_sql() {
-    exec_here "$sqlcmd_bin" -C -b -S localhost ${run_host[@]+"${run_host[@]}"} -U "$mssql_user" -Q "$1"
+    exec_here "$sqlcmd_bin" -C -b -x -S localhost ${run_host[@]+"${run_host[@]}"} -U "$mssql_user" -Q "$1"
 }
 # A batch that carries a secret (the encryption password) goes in on stdin, not in -Q.
 run_sql_secret() {
-    printf '%s\n' "$1" | exec_stdin "$sqlcmd_bin" -C -b -S localhost ${run_host[@]+"${run_host[@]}"} -U "$mssql_user" -i /dev/stdin
+    printf '%s\n' "$1" | exec_stdin "$sqlcmd_bin" -C -b -x -S localhost ${run_host[@]+"${run_host[@]}"} -U "$mssql_user" -i /dev/stdin
 }
-query_sql() {   # single column, no headers, trimmed
-    exec_here "$sqlcmd_bin" -C -b -S localhost ${run_host[@]+"${run_host[@]}"} \
+query_sql() {   # single column, no headers, trimmed; its exit code is sqlcmd's, not sed's
+    exec_here "$sqlcmd_bin" -C -b -x -S localhost ${run_host[@]+"${run_host[@]}"} \
         -U "$mssql_user" -h -1 -W -Q "SET NOCOUNT ON; $1" \
         | sed '/^$/d;/^(.*rows affected)$/d'
+    return "${PIPESTATUS[0]}"
 }
 
 sql_escape() { printf '%s' "$1" | sed "s/'/''/g"; }
+# A name inside [brackets]: `]` is what ends it there, so `]` is what is doubled.
+sql_name() { printf '%s' "$1" | sed 's/]/]]/g'; }
 
 run_sql "SELECT 1;" >/dev/null 2>&1 || die "cannot log in to '${container}' as ${mssql_user}."
 
 # The backup folder must be writable by SQL Server itself - uid 10001 in the image - not only by
-# whoever made the folder above it. A lab's bind mount belongs to the SSH user, so on 2026-09-24
-# every backup into it failed "mkdir: Permission denied" until the folder was handed over by hand.
-# So it is made as root where the engine runs and given to the user the engine runs as.
+# whoever made the folder above it. A lab's bind mount belongs to the SSH user, so every backup
+# into it once failed "mkdir: Permission denied" until the folder was handed over by hand. So it
+# is made as root where the engine runs and given to the user the engine runs as.
 backup_dir_writable() { exec_here mkdir -p "$backup_dir" 2>/dev/null && exec_here test -w "$backup_dir"; }
 if ! backup_dir_writable; then
     engine_owner="$(exec_here sh -c 'echo "$(id -u):$(id -g)"' 2>/dev/null)"
@@ -273,8 +287,39 @@ fi
 # --------------------------------------------------------------------------- #
 # Which databases.
 # --------------------------------------------------------------------------- #
+# A name is whatever a login that may create a database typed. Its files lie in a folder of that name, so
+# one that is no folder of its own - it would place them, and the retention's delete, in another's - is
+# refused by name; the run goes on to the next database and ends failed. So is one that begins with a space:
+# SQL Server drops that space from the file it writes, and the backup is not where its name says.
+databases=()
+failed=0
+refused=""
+# What the job backed up already before it failed, one name a line: its retry leaves those out, the listed
+# and the found alike, and takes the rest.
+taken_already="${MSSQL_TAKEN_ALREADY:-}"
+is_taken() { case $'\n'"$taken_already"$'\n' in *$'\n'"$1"$'\n'*) return 0 ;; esac; return 1; }
+add_database() {
+    case "$1" in
+        ''|.|..|' '*|*/*|*\\*|*[[:cntrl:]]*)
+            shown="'$(printf '%s' "$1" | tr '[:cntrl:]' '?')'"
+            printf 'ERROR not backed up, its name cannot be a folder: %s\n' "$shown" >&2
+            refused="${refused}${refused:+, }${shown}"
+            failed=1 ;;
+        *)
+            if [ -n "$taken_already" ] && is_taken "$1"; then
+                printf -- '-- left out, backed up already before this retry: %s\n' "$1"
+            else
+                databases+=("$1")
+            fi ;;
+    esac
+}
+# One name a line, whatever is in it: split at spaces, `a b` was backed up as `a` and as `b`.
 if [ -n "$databases_csv" ]; then
-    databases="$(printf '%s' "$databases_csv" | tr ',' '\n' | sed 's/^ *//;s/ *$//' | sed '/^$/d')"
+    while IFS= read -r db; do
+        [ -n "$db" ] && add_database "$db"
+    done <<NAMES
+$(printf '%s' "$databases_csv" | tr ',' '\n' | sed 's/^ *//;s/ *$//')
+NAMES
 else
     # Online user databases only. tempdb is never backed up; model/msdb/master are excluded
     # because restoring them onto a different instance is a different operation entirely.
@@ -282,30 +327,50 @@ else
     # BACKUP LOG on it fails, so it is filtered out rather than allowed to fail the job.
     recovery_filter=""
     [ "$level" = "log" ] && recovery_filter="AND recovery_model_desc <> 'SIMPLE'"
-    databases="$(query_sql "
-SELECT name FROM sys.databases
+    # In brackets, so nothing that trims or filters a line takes a part of a name or a whole one. A line
+    # break inside a name becomes a control character: one name, refused, and not two others.
+    listed="$(query_sql "
+SELECT N'[' + RTRIM(REPLACE(REPLACE(name, NCHAR(13), NCHAR(1)), NCHAR(10), NCHAR(1))) + N']' FROM sys.databases
  WHERE database_id > 4 AND state_desc = 'ONLINE' AND is_read_only = 0
    ${recovery_filter}
- ORDER BY name;")"
+ ORDER BY name;")" || die "cannot read which databases this instance has: ${listed}"
+    while IFS= read -r line; do
+        case "$line" in
+            '') ;;
+            '['*']') line="${line#\[}"; add_database "${line%\]}" ;;
+            *) die "cannot read which databases this instance has: ${line}" ;;
+        esac
+    done <<NAMES
+$listed
+NAMES
 fi
-[ -n "$databases" ] || {
+if [ "${#databases[@]}" -eq 0 ] && [ "$failed" -eq 0 ]; then
     printf '{"result":{"status":"ok","level":%s,"databases":[],"note":%s}}\n' "$(json_text "$level")" \
         "$(json_text "no database to back up at level ${level}")"
     exit 0
-}
+fi
 
 # A DIFF with no FULL behind it cannot be restored; SQL Server would silently promote it to a
-# full ("base backup not found" only appears at restore time on some paths). Refuse instead.
+# full ("base backup not found" only appears at restore time on some paths). Refuse instead - that database
+# alone: one created since the last full stopped the DIFF of every other. The run ends failed.
+baseless=""
 if [ "$level" = "diff" ]; then
-    for db in $databases; do
+    with_full=()
+    for db in ${databases[@]+"${databases[@]}"}; do
         has_full="$(query_sql "
 SELECT COUNT(*) FROM msdb.dbo.backupset
  WHERE database_name = '$(sql_escape "$db")' AND type = 'D';")"
         case "$has_full" in
-            ''|*[!0-9]*) die "cannot read backup history for ${db}." ;;
-            0) die "no FULL backup exists for ${db}; a DIFF would have nothing to restore onto. Run the full job first." ;;
+            ''|*[!0-9]*)
+                printf 'ERROR not backed up, cannot read the backup history of %s\n' "$db" >&2 ;;
+            0)
+                printf 'ERROR not backed up, no FULL backup exists for %s; a DIFF would have nothing to restore onto\n' "$db" >&2 ;;
+            *) with_full+=("$db"); continue ;;
         esac
+        baseless="${baseless}${baseless:+, }'${db}'"
+        failed=1
     done
+    databases=(${with_full[@]+"${with_full[@]}"})
 fi
 
 # The file's path on this server, not inside the container (0.34.0): through the container's
@@ -353,8 +418,8 @@ emit_file() {
 # --------------------------------------------------------------------------- #
 # Back up.
 # --------------------------------------------------------------------------- #
-# Express has no backup compression (0.38.0, 1.346): `WITH COMPRESSION` is refused there (error 1844).
-# Asked of the instance itself - EngineEdition 4 is Express - never assumed from a name.
+# Express has no backup compression (0.38.0): `WITH COMPRESSION` is refused there (error 1844). Asked
+# of the instance itself - EngineEdition 4 is Express - never assumed from a name.
 engine_edition="$(query_sql "SELECT CAST(SERVERPROPERTY('EngineEdition') AS int);" | head -n 1 | tr -d '[:space:]')"
 if [ "$engine_edition" = "4" ]; then
     compress_clause=""
@@ -365,9 +430,7 @@ fi
 
 # UTC, and marked: without the Z the name read as local time on a node that runs on +07.
 stamp="$(date -u +%Y%m%d_%H%M%SZ)"
-failed=0
-for db in $databases; do
-    esc_db="$(sql_escape "$db")"
+for db in ${databases[@]+"${databases[@]}"}; do
     case "$level" in
         full) sub=FULL; ext=bak; clause="" ;;
         diff) sub=DIFF; ext=bak; clause=", DIFFERENTIAL" ;;
@@ -378,21 +441,26 @@ for db in $databases; do
     exec_here mkdir -p "$target_dir" \
         || { printf 'ERROR mkdir failed: %s\n' "$target_dir" >&2; failed=1; continue; }
 
+    name_sql="$(sql_name "$db")"
+    file_sql="$(sql_escape "$target_file")"
     if [ "$level" = "log" ]; then
-        statement="BACKUP LOG [${db}] TO DISK = '${target_file}' WITH INIT, CHECKSUM${compress_clause}${encrypt_clause};"
+        statement="BACKUP LOG [${name_sql}] TO DISK = '${file_sql}' WITH INIT, CHECKSUM${compress_clause}${encrypt_clause};"
     else
-        statement="BACKUP DATABASE [${db}] TO DISK = '${target_file}' WITH INIT, CHECKSUM${compress_clause}${clause}${encrypt_clause};"
+        statement="BACKUP DATABASE [${name_sql}] TO DISK = '${file_sql}' WITH INIT, CHECKSUM${compress_clause}${clause}${encrypt_clause};"
     fi
 
     printf -- '-- %s %s -> %s\n' "$db" "$level" "$target_file"
-    # When this file's backup began (1.254), UTC: the run's start is the first database's, not this one's.
+    # When this file's backup began, UTC: the run's start is the first database's, not this one's.
     started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    if run_sql "$statement"; then
+    # What the engine says names the database's files, and those names are the database owner's to choose:
+    # behind a mark, so that no line of it is read as this script's own receipt.
+    run_sql "$statement" | sed 's/^/   | /'
+    if [ "${PIPESTATUS[0]}" -eq 0 ]; then
         # CHECKSUM on the way in is only half of it: VERIFYONLY re-reads what landed on disk,
         # which is the difference between "the command returned" and "the file is restorable".
         # WITH CHECKSUM (0.34.0): every page checksum the backup carries is checked as it is read.
         verify=passed
-        if ! run_sql "RESTORE VERIFYONLY FROM DISK = '${target_file}' WITH CHECKSUM;" >/dev/null; then
+        if ! run_sql "RESTORE VERIFYONLY FROM DISK = '${file_sql}' WITH CHECKSUM;" >/dev/null; then
             printf 'ERROR verify failed: %s\n' "$target_file" >&2
             failed=1
             verify=failed
@@ -411,14 +479,17 @@ done
 # a backup set that looks present and cannot be used — the same trap the Oracle and PostgreSQL
 # jobs guard against with chain-aware retention. Here the rule is simpler: keep everything at
 # or newer than the newest FULL, whatever its age, and apply the age cut only below that.
-for db in $databases; do
+# A path is handed to `sh -c` as an argument, never written into the text it runs: the text is run, and a
+# name in it was. The newest full is told from the others by the file it is (-samefile), as -path reads
+# its value as a pattern, and a name with a `[` in it does not match itself.
+for db in ${databases[@]+"${databases[@]}"}; do
     db_dir="${backup_dir%/}/${db}"
     newest_full="$(exec_here sh -c \
-        "ls -1t '${db_dir}/FULL'/*.bak 2>/dev/null | head -1" || true)"
+        'ls -1t "$1"/FULL/*.bak 2>/dev/null | head -1' sh "$db_dir" || true)"
     if [ -z "$newest_full" ]; then
         continue   # nothing to anchor retention to; keep everything
     fi
-    # >>> retention per type (1.228; tests/lib/test_sqlserver_folders_are_pruned_by_their_own_window.py runs this block)
+    # >>> retention per type (tests/lib/test_sqlserver_folders_are_pruned_by_their_own_window.py runs this block)
     if [ -n "$per_type" ]; then
         for kind in FULL DIFF LOG; do
             eval "window=\${RETENTION_${kind}_SECONDS}"
@@ -429,11 +500,11 @@ for db in $databases; do
             pattern='*.bak'
             [ "$kind" = LOG ] && pattern='*.trn'
             # The newest full itself is never the cut's, whatever its age. `! -newer` does not hold it - a
-            # file is not newer than itself - so `! -path` does.
-            removed="$(exec_here sh -c "
-                find '${db_dir}/${kind}' -type f -name '${pattern}' -mmin +$(( window / 60 )) ${only_before_test} \
-                     ! -newer '${newest_full}' ! -path '${newest_full}' -delete -print 2>/dev/null | wc -l
-            " || true)"
+            # file is not newer than itself - so `! -samefile` does.
+            removed="$(exec_here sh -c '
+                find "$1" -type f -name "$2" -mmin "+$3" $4 \
+                     ! -newer "$5" ! -samefile "$5" -delete -print 2>/dev/null | wc -l
+            ' sh "${db_dir}/${kind}" "$pattern" "$(( window / 60 ))" "$only_before_test" "$newest_full" || true)"
             printf 'retention: %s %s removed %s file(s) past its window (%ss), below its newest full %s%s\n' \
                 "$db" "$kind" "$(printf '%s' "${removed:-0}" | tr -d '[:space:]')" "$window" "${newest_full##*/}" \
                 "$only_before_said"
@@ -441,14 +512,14 @@ for db in $databases; do
         continue
     fi
     # <<< retention per type
-    # `! -path` (0.35.0): `! -newer` matches the newest full itself, so a database whose backups
+    # `! -samefile` (0.35.0): `! -newer` matches the newest full itself, so a database whose backups
     # stopped for longer than the window lost its last FULL - the one thing this rule keeps.
     # -delete before -print: find names a file only once it is gone, so the run says what the
-    # window removed - PostgreSQL and Oracle always did, and this said nothing (0.27.0 item 1.91).
-    removed="$(exec_here sh -c "
-        find '${db_dir}' -type f \\( -name '*.bak' -o -name '*.trn' \\) \
-             ${age_test} ${only_before_test} ! -newer '${newest_full}' ! -path '${newest_full}' -delete -print 2>/dev/null | wc -l
-    " || true)"
+    # window removed - PostgreSQL and Oracle always did, and this said nothing (0.27.0).
+    removed="$(exec_here sh -c '
+        find "$1" -type f \( -name "*.bak" -o -name "*.trn" \) \
+             $2 $3 ! -newer "$4" ! -samefile "$4" -delete -print 2>/dev/null | wc -l
+    ' sh "$db_dir" "$age_test" "$only_before_test" "$newest_full" || true)"
     printf 'retention: %s removed %s file(s) past the window (%s), below its newest full %s%s\n' \
         "$db" "$(printf '%s' "${removed:-0}" | tr -d '[:space:]')" "$retention_window" \
         "${newest_full##*/}" "$only_before_said"
@@ -458,12 +529,12 @@ done
 # do after every run - each run writes new pieces, so a one-off chmod stops being true within
 # minutes. SQL Server writes them 0660 as its own user; the transfer's `sudo chmod` is silent
 # where sudo wants a password, so without this a cross-machine restore could read nothing of a
-# chain the engine had just written (the lab drill, 2026-09-24). As the engine user, who owns them.
+# chain the engine had just written (the lab drill). As the engine user, who owns them.
 exec_here chmod -R a+rX "$backup_dir" \
     || printf 'warning: could not relax permissions on %s\n' "$backup_dir" >&2
 
-[ "$failed" -eq 0 ] || die "one or more ${level} backups failed."
+[ "$failed" -eq 0 ] || die "one or more ${level} backups failed.${baseless:+ Not backed up, no FULL backup of it is known to the server, which a DIFF is restored onto: ${baseless}. Run the full job first.}${refused:+ Not backed up, a name that cannot be a folder ('/', '\\', '.', '..', a control character, a space in front): ${refused}. Rename it.}"
 # The databases as a JSON list: names from sys.databases, each quoted and escaped.
-databases_json="$(printf '%s\n' "$databases" | while IFS= read -r db; do [ -n "$db" ] && json_text "$db" && printf ','; done)"
+databases_json="$(for db in ${databases[@]+"${databases[@]}"}; do json_text "$db"; printf ','; done)"
 printf '{"result":{"status":"ok","level":%s,"databases":[%s],"encrypted":%s}}\n' \
     "$(json_text "$level")" "${databases_json%,}" "$([ -n "$enc_password" ] && echo true || echo false)"

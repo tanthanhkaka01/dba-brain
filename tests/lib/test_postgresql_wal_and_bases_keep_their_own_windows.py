@@ -60,7 +60,7 @@ def _run(harness: list[str], env: dict[str, str]) -> subprocess.CompletedProcess
 def _floor(root: Path, env: dict[str, str]) -> str:
     text = (SCRIPTS / "pg_archive_wal.sh").read_text(encoding="utf-8")
     done = _run([f"base_dir='{(root / 'base').as_posix()}'", 'retention_seconds=""', 'age_test="-mtime +7"',
-                 _between(text, "# Per file type (0.35.0, 1.229)", "\n# $DOCKER_CONTAINER is optional"),
+                 _between(text, "# Per file type (0.35.0)", "\n# $DOCKER_CONTAINER is optional"),
                  'oldest_base="$(run_db "ls -1d ${base_dir}/*_FULL 2>/dev/null | sort | head -1" | tr -d \'\\r\')"',
                  _between(text, "# >>> wal floor", "# <<< wal floor"),
                  'printf "%s\\n" "${oldest_base##*/}"'], env)
@@ -87,14 +87,14 @@ def test_nothing_stated_cuts_at_the_oldest_base_as_before(tmp_path):
 def test_a_wrong_wal_window_stops_the_script(tmp_path):
     _bases(tmp_path, {"FULL": 1})
     text = (SCRIPTS / "pg_archive_wal.sh").read_text(encoding="utf-8")
-    block = _between(text, "# Per file type (0.35.0, 1.229)", "\n# $DOCKER_CONTAINER is optional")
+    block = _between(text, "# Per file type (0.35.0)", "\n# $DOCKER_CONTAINER is optional")
     assert _run([block], {"RETENTION_WAL_SECONDS": "30"}).returncode == 3
 
 
 def _sweep(root: Path, env: dict[str, str]) -> subprocess.CompletedProcess:
     text = (SCRIPTS / "pg_basebackup_database.sh").read_text(encoding="utf-8")
     return _run([f"base_dir='{(root / 'base').as_posix()}'", 'retention_window="14 days ago"',
-                 _between(text, "# Per file type (0.35.0, 1.229)", "\n# Unset is the normal case"),
+                 _between(text, "# Per file type (0.35.0)", "\n# Unset is the normal case"),
                  _between(text, "# --- Retention: drop whole chains", "\n# Make the pieces readable")], env)
 
 

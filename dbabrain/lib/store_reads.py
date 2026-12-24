@@ -2,7 +2,7 @@
 
 A ``store`` collector (``dbabrain/metrics/collectors/store/``) is a Python file the node runs with its own
 interpreter: it is handed earlier results of dbabrain's store in ``DBABRAIN_STORE_READS`` and prints its rows
-(plan ``audits/20261211_plan_metrics_read_from_the_store.md``; docs/04, *Store reads*). Each file keeps
+(docs/04, *Store reads*). Each file keeps
 what it compares and grades; what every one of them needs - reading the hand-over, a number from its
 environment, a stored moment - is here once (R11), and so are the units an inventory's rows are written in,
 which the reports read back (``reports.protection``).
@@ -123,7 +123,7 @@ def newest_age_seconds(handover: Mapping[str, Any]) -> float | None:
 
 
 def cite(metric_code: str, ids: list[object], moments: list[str]) -> str:
-    """The pairs a row made from stored results names its sources by (plan 20261211, 3a).
+    """The pairs a row made from stored results names its sources by.
 
     ``source_metric=<CODE>, source_ids=<id>|<id>, source_at=<t>|<t>`` - ``|`` between values, because
     ``,`` ends a field in the parser the pages and the engine read them back with.

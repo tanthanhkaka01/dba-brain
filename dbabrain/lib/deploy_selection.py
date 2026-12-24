@@ -51,7 +51,7 @@ PUSHABLE_DIRS: tuple[str, ...] = ("assets", "data/ssh_keys")
 
 #: Files at the tool root a push may carry, each its own ``--type`` (2.1.0). ``config.json`` had no way
 #: to the worker but a full deploy, which ships every ``data/`` file with it: so a new key in it - the
-#: clock reference of 1.505 - could not go out one file at a time like every other configuration. A
+#: clock reference of 2.1 - could not go out one file at a time like every other configuration. A
 #: sealed worker seals it on the way (``control.sealed_worker``, ``config.json`` is in its tree); it is
 #: read when the daemon opens its tree, at the next unlock - a ``deploy-code`` restarts and unlocks.
 ROOT_FILES: tuple[str, ...] = ("config.json",)

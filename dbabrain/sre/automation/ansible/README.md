@@ -27,4 +27,5 @@ ANSIBLE_CONFIG=automation/ansible/ansible.cfg \
 ansible-playbook -i inventory/postgresql/hosts.yml automation/ansible/playbooks/postgresql-ha.yml
 ```
 
-The networks and passwords in `group_vars/*.yml` are a lab's own: set them before the first run.
+The networks and passwords in `group_vars/*.yml` are a lab's own: set them before the first run. A playbook stops while a password it
+uses is still the one that ships (`tasks/refuse-shipped-passwords.yml`); a new playbook includes that file first, with its own passwords.

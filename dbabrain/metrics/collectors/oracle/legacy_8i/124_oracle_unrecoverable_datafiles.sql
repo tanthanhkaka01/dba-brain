@@ -32,6 +32,6 @@ SELECT
     'datafiles=' || a.files ||
         ', with_nologging_changes=' || a.nologging ||
         ', rman_datafile_backups=' || r.backups
--- Counts in inline views: 8i refuses a scalar subquery beside an aggregate (ORA-00937, 2026-12-11).
+-- Counts in inline views: 8i refuses a scalar subquery beside an aggregate (ORA-00937).
 FROM (SELECT COUNT(*) AS files, SUM(DECODE(unrecoverable_time, NULL, 0, 1)) AS nologging FROM v$datafile) a,
      (SELECT COUNT(*) AS backups FROM v$backup_datafile WHERE file# > 0) r

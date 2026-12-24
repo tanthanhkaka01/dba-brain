@@ -1,17 +1,16 @@
 """Which records leave a fact to a default - the owner's no-fallback rule (rules R50).
 
-The owner's decision (2026-10-01, review notes G): everything that says *which* thing is acted on -
-host, port, platform, login, database, path - is stated, or the command does not run. Records written
-before that left some of it to a default the code supplied: `auth_type` became `key`, a missing port
-the engine's, the platform a guess from `os` or from the transport, a PostgreSQL database the service
-label.
+The rule (R50): everything that says *which* thing is acted on - host, port, platform, login,
+database, path - is stated, or the command does not run. Records written before that left some of it
+to a default the code supplied: `auth_type` became `key`, a missing port the engine's, the platform a
+guess from `os` or from the transport, a PostgreSQL database the service label.
 
 **Phase 1 (0.26.0) reported them**, each as a ``fallback`` notice of ``check-objects``, so a node could
-be completed before anything refused. **Phase 2 (0.27.0) refuses them** (the operator, 2026-10-06,
-after the worker's and the master's ``check-objects`` read 0 such records): ``check-objects`` counts
-each as a violation, and the record is refused where it is used - a metric target's collection, a SQL
-task's connection, a host operation, a restore entry - with a sentence naming the field. One record
-refuses alone: the rest of a scan runs (rules R26).
+be completed before anything refused. **Phase 2 (0.27.0) refuses them** (after the worker's and the
+master's ``check-objects`` read 0 such records): ``check-objects`` counts each as a violation, and the
+record is refused where it is used - a metric target's collection, a SQL task's connection, a host
+operation, a restore entry - with a sentence naming the field. One record refuses alone: the rest of a
+scan runs (rules R26).
 
 The rules are here once, for both readers: :func:`fallbacks` walks a data directory for the report,
 :func:`instance_gaps` / :func:`require_instance_facts` and :func:`restore_gaps` hold one record where
@@ -38,17 +37,9 @@ class FactNotStated(errors.InvalidConfig):
     """A record leaves a which-thing fact to a default (rules R50): the field is named."""
 
 
-#: Which review item each field closes - the sentence says it, so a reader can find the reason.
-_RULE = {
-    "platform": "G3.2", "cmd_access.auth_type": "G3.3", "port": "G3.9", "database_name": "G3.8",
-    "service_name": "G3.8", "env.MSSQL_USER": "G2.11", "target.sqlcmd_path": "G3.9",
-    "source.certificate_api_token_ref": "G3", "database_mappings": "0.27.0 1.101",
-}
-
-
 def _gap(file_name: str, label: str, field: str, detail: str) -> dict[str, str]:
     return {"kind": FALLBACK_KIND, "where": f"{file_name}:{label}", "field": field,
-            "detail": f"{detail}; state it - a record without it is refused (rules R50, {_RULE[field]})."}
+            "detail": f"{detail}; state it - a record without it is refused (rules R50)."}
 
 
 def sentence(gaps: list[dict[str, str]]) -> str:
@@ -128,7 +119,7 @@ def restore_gaps(block: dict[str, Any], record: dict[str, Any]) -> list[dict[str
     if record.get("script"):
         env = record.get("env") if isinstance(record.get("env"), dict) else {}
         runs_as = record.get("sql_runs_as") if isinstance(record.get("sql_runs_as"), dict) else {}
-        # An entry whose SQL runs as the host's OS account (1.510) names no SQL Server login at all.
+        # An entry whose SQL runs as the host's OS account names no SQL Server login at all.
         if str(record.get("db_type") or "").lower() == "sqlserver" \
                 and str(runs_as.get("login") or "").strip().lower() != "os" \
                 and not str(env.get("MSSQL_USER") or "").strip():
@@ -139,7 +130,7 @@ def restore_gaps(block: dict[str, Any], record: dict[str, Any]) -> list[dict[str
     flat = {**{k: v for k, v in block.items() if not isinstance(v, (dict, list))}, **record}
     # SQL Server restores database by database: which ones is stated - by name, or every one on the
     # share. An empty list meant "whatever FULL is there", and the check after the restore had no
-    # name to ask about (1.101). PostgreSQL and Oracle are script-driven and restore the instance.
+    # name to ask about. PostgreSQL and Oracle are script-driven and restore the instance.
     names_databases = bool(record.get("database_mappings") or record.get("databases")) or bool(str(
         flat.get("source_database_name") or flat.get("source_database")
         or source.get("source_database") or "").strip())

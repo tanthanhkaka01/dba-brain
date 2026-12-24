@@ -42,8 +42,8 @@ try {
         }
         # Operation 1 is an installation; ResultCode 2 succeeded, 3 succeeded with errors. Defender's
         # definitions (daily) and Store apps (ClientApplicationID Acquisition...) are content, not patches:
-        # counted, every host would read 0 days for ever (this PC, 2026-12-11). 1000 entries back, as the
-        # definitions alone fill 200 in half a year.
+        # counted, every host would read 0 days for ever (this PC). 1000 entries back, as the definitions
+        # alone fill 200 in half a year.
         $installed = @($entries | Where-Object { [int]$_.Operation -eq 1 -and ([int]$_.ResultCode -eq 2 -or [int]$_.ResultCode -eq 3) -and
                 ([string]$_.Title) -notmatch $NotAPatch -and ([string]$_.ClientApplicationID) -notmatch $NotAPatchClient } |
             Sort-Object { [DateTime]$_.Date } -Descending)

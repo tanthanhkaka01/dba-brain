@@ -1,4 +1,4 @@
-"""The TDE keystore an Oracle backup needs, placed on a restore target and opened (ORD 516, E7).
+"""The TDE keystore an Oracle backup needs, placed on a restore target and opened.
 
 A database with encrypted tablespaces, or a backup written in RMAN's *transparent* mode, is read back
 only by an instance holding the source's master key - the Oracle counterpart of the certificate
@@ -148,7 +148,9 @@ def open_statements(request: dict[str, Any], *, cdb: bool, location: str, sent: 
 
 def _sqlplus_run(host: Host, sid: str, script: str, *, timeout: int) -> str:
     prefix = f"export ORACLE_SID={shlex.quote(sid)} && " if sid else ""
-    return str(run(host, prefix + _sqlplus(script), timeout=timeout).get("stdout") or "")
+    # The script holds the keystore's password when it opens one: on stdin, never on the command line.
+    step = _sqlplus(script)
+    return str(run(host, prefix + step.command, timeout=timeout, stdin=step.stdin).get("stdout") or "")
 
 
 def _state(host: Host, sid: str, timeout: int) -> dict[str, Any]:

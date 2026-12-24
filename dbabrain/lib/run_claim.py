@@ -16,18 +16,18 @@ remains: *this row says running — is anybody actually running it?*
 | Owned by **this host**, pid alive | **Held.** Leave it, whatever its age: a task may legitimately outlive its timeout, and taking the claim away starts a second copy on top of the first — which is the loop |
 | Owned by **this host**, pid gone | **Free** once the process is gone. No waiting: a dead process will not come back |
 | Owned by **this node under a host name it no longer has** | **Free at once.** The node's identity (``node_identity``) outlives its host name; a container recreated under a new one has no process left from the old one |
-| Owned by **another node** (its claim names a node identity that is not this one's) | **Never free from here** (2.7.0.20). Two nodes share the store since 2.7, and neither can see the other's processes: no age, no timeout and no lost scheduler lease proves that a backup started on a machine this one cannot reach has stopped. That node closes it - its own reaper, its daemon's stop, its next start - or the operator says the node is gone (`db scheduler-node-gone`). Until then the row stays open and the same unit is not started (`time_window.due_from_row`) |
+| Owned by **another node** (its claim names a node identity that is not this one's) | **Never free from here**. Two nodes share the store since 2.7, and neither can see the other's processes: no age, no timeout and no lost scheduler lease proves that a backup started on a machine this one cannot reach has stopped. That node closes it - its own reaper, its daemon's stop, its next start - or the operator says the node is gone (`db scheduler-node-gone`). Until then the row stays open and the same unit is not started (`time_window.due_from_row`) |
 | Owned by **another host**, naming no node | **Free only after a grace**, because this host cannot ask that one whether its pid is alive. The grace is long on purpose |
 | **No pid recorded** (written by an older build) | Falls back to age alone, the behaviour before this module existed |
 
-**One reaper asks for more: a SQL task run past its timeout is over** (``at_timeout``, the operator,
-2026-10-02, 0.26.0 §1.70). The first row of the table is right for a restore and for an app command,
-whose timeout the daemon enforces by stopping the process. A SQL task had no such bound: on
-2026-09-30 one target stayed ``running`` for 13 hours behind a live pid, and the row is the claim, so
-that target did not run again until the container was stopped. For that reaper a row past its
-timeout is closed as an error by timeout whoever owns it, and the caller stops the owner first - the
-claim records when its process started (``claim_started``), so the process stopped is the one that
-made the claim and the second copy never starts on top of the first.
+**One reaper asks for more: a SQL task run past its timeout is over** (``at_timeout``, 0.26.0). The
+first row of the table is right for a restore and for an app command, whose timeout the daemon
+enforces by stopping the process. A SQL task had no such bound: on 2026-09-30 one target stayed
+``running`` for 13 hours behind a live pid, and the row is the claim, so that target did not run
+again until the container was stopped. For that reaper a row past its timeout is closed as an error
+by timeout whoever owns it, and the caller stops the owner first - the claim records when its process
+started (``claim_started``), so the process stopped is the one that made the claim and the second
+copy never starts on top of the first.
 
 Pure: no store, no process calls. The liveness reading is :mod:`dbabrain.lib.process_liveness` and the
 caller passes the answer in, so this rule can be tested without a process to kill.
@@ -147,7 +147,7 @@ def row_host(row: object) -> str:
 
     Every reader of a claim passes it, not only the daemon's start-up: a row an older build wrote
     keeps its ``pid`` in the metadata and its host only in this column, and a reader that left it
-    out judged that row differently from the one that read it (0.27.0 item 1.96).
+    out judged that row differently from the one that read it (0.27.0).
     """
     try:
         return str(row["host_name"] or "").strip()  # type: ignore[index]
@@ -194,7 +194,7 @@ def reap_verdict(
 
     ``host_fallback`` is the row's own ``host_name`` column: a row an older build wrote keeps its
     ``pid`` in the metadata and its host only there, and read without it the row looked like the
-    reaper's own (0.27.0 item 1.96).
+    reaper's own (0.27.0).
 
     ``pid_alive`` is the caller's reading of the recorded pid — ``None`` when there was no pid to
     read, or when the row belongs to another host and the question cannot be asked from here.
@@ -259,8 +259,8 @@ def _owner_verdict(
             # A service - timeout 0, it runs until its own daemon stops - is never reaped on age,
             # as the docstring above says; from another host its pid cannot be read either. Its
             # own host closes it. On 2026-09-30 a daemon started on the master against the
-            # worker's store closed the worker's live web host this way (0.27.0 item 1.96); the
-            # claim is per host, so leaving another host's row costs this one nothing.
+            # worker's store closed the worker's live web host this way (0.27.0); the claim is
+            # per host, so leaving another host's row costs this one nothing.
             return ReapVerdict(
                 False,
                 f"claimed by pid {pid} on {host}: another host's service, closed only by its own host")
@@ -309,7 +309,7 @@ def startup_verdict(
     """
     # The row's own host column too: a row an older build wrote names its host only there, and
     # read without it another host's run was "pid N is gone" here - the master's daemon closed two
-    # of the worker's runs two seconds after they started, and its web host (0.27.0 item 1.96).
+    # of the worker's runs two seconds after they started, and its web host (0.27.0).
     pid, host = claim_owner(metadata, host_fallback=host_fallback)
     other = another_node(metadata, this_node)
     if other:
@@ -341,11 +341,11 @@ def ended_verdict(
     started_now: str | None = None,
     host_was_this_nodes: bool = False,
 ) -> ReapVerdict:
-    """Has the process that owns an open catalog run (a restore, a copy, an offload) ended? (2.1.0, 1.506)
+    """Has the process that owns an open catalog run (a restore, a copy, an offload) ended? (2.1.0)
 
-    Stricter than :func:`reap_verdict`: **no age and no timeout ever closes the row** - the operator,
-    2026-12-04: *it is cleaned only once the process is dead; a process still alive and running is not
-    cleaned*. A run past its time is its job's timeout to stop, not this rule's. Closed on proof only:
+    Stricter than :func:`reap_verdict`: **no age and no timeout ever closes the row** - *it is cleaned
+    only once the process is dead; a process still alive and running is not cleaned*. A run past its
+    time is its job's timeout to stop, not this rule's. Closed on proof only:
 
     * the run's host is **this host** and its pid is gone - or now belongs to another process (its start
       marker differs from the one the run recorded);

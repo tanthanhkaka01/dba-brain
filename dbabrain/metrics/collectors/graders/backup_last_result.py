@@ -1,11 +1,11 @@
-"""A last-backup reading graded against dbabrain's backup catalog (2.2.0, ORD 559).
+"""A last-backup reading graded against dbabrain's backup catalog (2.2.0).
 
 POSTGRES_BACKUP_LAST_RESULT's script reads the base backups on the server's own disk. Once an offload moved
 a FULL to the repository (100.118) and deleted it at its source, the script found none and the store's page
 read "no FULL backup on record" over a FULL done on 2026-12-12 and verified on the repository - the Backup
-tile went CRITICAL on a server whose backups were whole (2026-12-16). The operator, the same day: the metric
-reads the catalog itself, through its ``store_reads`` - never a page or ``lib.backup_policy`` adding evidence
-the metric did not write.
+tile went CRITICAL on a server whose backups were whole. The operator, the same day: the metric reads the
+catalog itself, through its ``store_reads`` - never a page or ``lib.backup_policy`` adding evidence the
+metric did not write.
 
 A **grader** (catalog ``grader``, R58): the script answers on the host, and this file runs on the node with
 its rows in ``DBABRAIN_READING`` (``{"rows": [...]}``) and, in ``DBABRAIN_STORE_READS``, what the
@@ -17,13 +17,13 @@ still held (on the server, or a copy verified on the repository)::
 
 What counts is a backup of that level and database that wrote a file type of ``CATALOG_FILE_TYPES``
 (``collector_env``: a level groups what the policy judges); a catalog ``database_name`` of ``cluster`` is a whole
-PostgreSQL cluster and answers every row of the target. An **export** (``CATALOG_EXPORT_TYPES``, 2.7.0.43) counts for a
+PostgreSQL cluster and answers every row of the target. An **export** (``CATALOG_EXPORT_TYPES``) counts for a
 database dbabrain takes nothing else of: a dump is no base a log can be rolled onto, so beside an RMAN backup it answers
 nothing, but where it is the backup its age is the database's - and the row says ``taken_as=export``. Two Oracle 8i
 servers exported every night read UNKNOWN on their pages and NO_DATA in the SLA. A catalog that could not be read, or
 whose hand-over does not say where the copies stand, is named in every row (``catalog_state``) - never a silent fallback.
 
-**A database dbabrain backs up is judged by the catalog** (2.7.0.39; POSTGRES_BACKUP_LAST_RESULT too since 2.7.0.43),
+**A database dbabrain backs up is judged by the catalog** (POSTGRES_BACKUP_LAST_RESULT too since 2.7),
 and any other by the server's own history. msdb knows that a backup was written and not that it left the host; on
 2026-12-22 a server whose 1,475 files of three days were all verified on the repository was red. Each type the catalog
 holds of a database is answered by its newest run - age in minutes, where its copy stands and the oldest copy still owed

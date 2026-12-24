@@ -1,4 +1,4 @@
-"""The daemon's half of the scheduler lease: one node schedules, the other stands by (2.7.0.20).
+"""The daemon's half of the scheduler lease: one node schedules, the other stands by.
 
 The rules are :mod:`dbabrain.lib.scheduler_lease`, the store's statements :mod:`dbabrain.db.scheduler_lease`.
 This is what a daemon does with them, kept out of ``daemon.py`` so the scan there reads as scheduling:

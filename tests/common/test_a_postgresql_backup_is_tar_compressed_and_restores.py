@@ -115,7 +115,7 @@ def test_the_wal_sweep_finds_a_tar_backups_start_from_its_manifest(tmp_path, seg
     text = (SCRIPTS / "pg_archive_wal.sh").read_text(encoding="utf-8")
     block = text[text.index("# >>> start wal from manifest"):text.index("# <<< start wal from manifest")]
     harness = "\n".join([
-        'run_db() { case "$1" in psql*) printf "%s\\n" "$SEG_TEXT" ;; *) sh -c "$1" ;; esac; }',
+        'run_db() { case "$1" in *psql*) printf "%s\\n" "$SEG_TEXT" ;; *) sh -c "$1" ;; esac; }',
         f"oldest_base='{_posix(base)}'", 'start_wal=""', "if true; then", block, "fi",
         'printf "%s\\n" "$start_wal"'])
     done = subprocess.run([SH, "-c", harness], capture_output=True, text=True, env={**os.environ, "SEG_TEXT": seg_text})
@@ -134,7 +134,7 @@ def test_the_wal_sweep_stops_when_the_cluster_does_not_say_its_segment_size(tmp_
     block = text[text.index("# >>> start wal from manifest"):text.index("# <<< start wal from manifest")]
     harness = "\n".join([
         'die() { printf "RESULT=error reason=%s\\n" "$1" >&2; exit 1; }',
-        'run_db() { case "$1" in psql*) printf "\\n" ;; *) sh -c "$1" ;; esac; }',
+        'run_db() { case "$1" in *psql*) printf "\\n" ;; *) sh -c "$1" ;; esac; }',
         f"oldest_base='{_posix(base)}'", 'start_wal=""', "if true; then", block, "fi",
         'printf "%s\\n" "$start_wal"'])
     done = subprocess.run([SH, "-c", harness], capture_output=True, text=True)

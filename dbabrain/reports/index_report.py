@@ -20,17 +20,21 @@ Two rules shape what is listed:
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from dbabrain.lib import data_sources, engine_sections, page_banner, page_kit, page_style, report_archive
+from dbabrain.lib import sealed_tree as _sealed
 from dbabrain.lib.json_io import atomic_write_text
 from dbabrain.db import lockdown_store
 from dbabrain.db.metric_store import MetricStore
-from dbabrain.lib.timezone import display_now, format_display, format_display_text
+from dbabrain.lib.timezone import display_now, format_display, format_display_text, format_offset, offset_minutes
 from dbabrain.db import DbaBrainStore
+from dbabrain.reports import long_table
 from dbabrain.reports.server_report import page_href
 
 INDEX_REPORT_CODE = "rp_index_usage_by_server"
@@ -91,10 +95,9 @@ def _kv(message: str) -> dict[str, str]:
     wanted a separator no value could contain.
 
     Splitting only on "," therefore returned **one** field for every fragmentation row: the key
-    ``db``, holding the entire rest of the message as its value. Measured on 192.0.2.250,
-    2026-09-11 — the collector had written
+    ``db``, holding the entire rest of the message as its value. The collector had written
 
-        db=APPDB_Prod | schema=schedule | table=EmployeeProfileDay | index=IX_... |
+        db=APPDB_Prod | schema=sales | table=OrderLineDay | index=IX_... |
         index_type=NONCLUSTERED INDEX | partition=9/21 | page_count=3781 | size_mb=29.5 |
         stats_updated=2026-09-11T00:46:42 | action=REBUILD
 
@@ -198,7 +201,7 @@ def collect_index_rows(store_source, *, days: int = 3,
             "server_id": server, "ip": str(row["ip"] or ""), "collected_at": newest.get(server, ""),
             "totals": {}, "databases": [], "disabled": [], "droppable": [], "fragmented": [],
             # The fragmentation run's own time: it runs on its own schedule, and its list sat under
-            # the usage run's stamp as if read with it (audit 2026-11-05, E1).
+            # the usage run's stamp as if read with it.
             "fragmentation_as_of": newest_fragmentation.get(server, ""),
             "indexes": [],
         })
@@ -393,27 +396,25 @@ def _markdown_tables_to_html(text: str) -> str:
     constructs.
     """
     html: list[str] = []
-    in_table = False
-    for line in text.splitlines():
+    head: list[str] = []
+    rows: list[list[str]] = []
+    for line in [*text.splitlines(), ""]:
         stripped = line.strip()
         is_row = stripped.startswith("|") and stripped.endswith("|")
         # The |---|---| separator carries alignment, not data.
         is_rule = is_row and set(stripped.replace("|", "").replace(" ", "")) <= {"-", ":"}
         if is_row and not is_rule:
-            cells = [c.strip() for c in stripped.strip("|").split("|")]
-            if not in_table:
-                html.append('<div class="tbl-scroll"><table><thead><tr>'
-                            + "".join(f"<th>{_inline(c)}</th>" for c in cells)
-                            + "</tr></thead><tbody>")
-                in_table = True
+            cells = [_inline(c.strip()) for c in stripped.strip("|").split("|")]
+            if head:
+                rows.append(cells)
             else:
-                html.append("<tr>" + "".join(f"<td>{_inline(c)}</td>" for c in cells) + "</tr>")
+                head = cells
             continue
         if is_rule:
             continue
-        if in_table:
-            html.append("</tbody></table></div>")
-            in_table = False
+        if head:
+            html.append(long_table.render(head, rows))
+            head, rows = [], []
         if stripped.startswith("## ") and not stripped.startswith("### "):
             # The one line that qualifies every number on the page, so it is rendered as a banner
             # rather than a paragraph. Buried under the tables, it was read past.
@@ -424,8 +425,6 @@ def _markdown_tables_to_html(text: str) -> str:
             html.append(f'<p><a href="{_escape(_page_href(stripped))}">{_escape(stripped)}</a></p>')
         elif stripped:
             html.append(f"<p>{_link_urls(_inline(stripped.removeprefix('> ')))}</p>")
-    if in_table:
-        html.append("</tbody></table></div>")
     return chr(10).join(html)
 
 
@@ -445,7 +444,7 @@ def _page_href(url: str) -> str:
     The text keeps the absolute URL because the same text is sent to Telegram, where a relative
     link means nothing. In the page it becomes relative, so it resolves against whatever host
     served the page rather than the one that rendered it. Before this, a published page outlived
-    the node that made it and kept linking at the retired host - measured 2026-09-10.
+    the node that made it and kept linking at the retired host - measured.
     """
     from dbabrain.lib.report_links import href_for_page
 
@@ -470,8 +469,8 @@ def _link_urls(text: str) -> str:
         return linked
     # No absolute URL on this line. With `report_base_url` unset - which is now the default,
     # because it is derived rather than typed - the text already says `database-inventory.html`,
-    # relative and correct, and only the anchor was missing. Measured 2026-09-10: a page built on
-    # a fresh node had no anchors at all while the docs claimed it fell back to relative hrefs.
+    # relative and correct, and only the anchor was missing. Measured: a page built on a fresh
+    # node had no anchors at all while the docs claimed it fell back to relative hrefs.
     return linkify_bare_pages(linked, lambda page: f'<a href="{page}">{page}</a>')
 
 def peer_status(entry: dict[str, Any]) -> str:
@@ -497,8 +496,8 @@ def build_peer_links(servers: dict[str, dict[str, Any]],
 
     ``order`` is the inventory's display order (``inventory_report.build_models``: ``server_order``, then
     server_id), the order the server metrics page's picker and the fleet page show: this picker sorted by
-    name, so one estate listed its servers two ways on two pages (the operator, 2026-12-16, ORD 559). A
-    server the order does not name comes after, by name; with none, by name as before.
+    name, so one estate listed its servers two ways on two pages. A server the order does not name comes
+    after, by name; with none, by name as before.
     """
     rank = {str(name).lower(): position for position, name in enumerate(order or [])}
     # The usage metric only marks the PostgreSQL rows and the inventory metric the Oracle ones, so
@@ -525,8 +524,8 @@ def _peer_nav_html(peers: list[dict[str, str]], current: str) -> str:
     """
     if len(peers) < 2:
         return ""
-    # One row per engine, the same sections the server-metrics picker shows (the operator,
-    # 2026-10-02): a flat row of every server mixed SQL Server, Oracle and PostgreSQL pages.
+    # One row per engine, the same sections the server-metrics picker shows: a flat row of
+    # every server mixed SQL Server, Oracle and PostgreSQL pages.
     rows: list[str] = []
     for key, label in engine_sections.present_sections(
             str(peer.get("engine") or "sqlserver") for peer in peers):
@@ -577,7 +576,7 @@ def write_index_report_html(entry: dict[str, Any], text: str, out_dir: Path,
         "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width, initial-scale=1'>"
         f"<title>Index Usage — {_escape(server_id)}</title>"
-        "<style>" + page_style.CSS + _INDEX_PAGE_CSS + page_banner.CSS + "</style></head><body>"
+        "<style>" + page_style.CSS + _INDEX_PAGE_CSS + long_table.CSS + page_banner.CSS + "</style></head><body>"
         '<header class="masthead"><div class="wrap">'
         + page_banner.render(alert=lockdown_store.page_notice(), console=data_sources.console_href(),
             title="Index Usage",
@@ -616,17 +615,16 @@ def write_index_report_html(entry: dict[str, Any], text: str, out_dir: Path,
 #: The first column of every table here is a name, and an index's is one unbroken token -
 #: ``database.schema.table.index``, 125 characters on the estate's largest server - beside fifteen
 #: more columns. Nothing in it can wrap, so the table was half again as wide as any screen and was
-#: read by dragging it sideways (the operator, 2026-10-03). The name may now break anywhere - what
-#: Bootstrap and Tabler call ``text-break`` - in the face and size of every other cell; the other
-#: cells stay whole, and all are a little tighter.
+#: read by dragging it sideways. The name may now break anywhere - what Bootstrap and Tabler call
+#: ``text-break`` - in the face and size of every other cell; the other cells stay whole, and all
+#: are a little tighter.
 #:
 #: **The name column takes the same share of every table.** A table spreads its spare width over
 #: its columns by what each holds, so *Fragmented* (eight columns) gave its names 780px and *All
 #: indexes* (sixteen) 640px on the same screen: one page, two tables, and the columns after the
-#: name began in two different places (the operator, the same day: *the two segments show
-#: differently, between the index name and the other columns*). Stated as a share it is the same
-#: in each wherever there is room; on a narrow window the sixteen-column table takes what it needs
-#: and the name gives way, as before.
+#: name began in two different places. Stated as a share it is the same in each wherever there is
+#: room; on a narrow window the sixteen-column table takes what it needs and the name gives way,
+#: as before.
 _INDEX_PAGE_CSS = (
     # The restart caveat is Tabler's warning alert (lib.page_kit.ALIASES); only its size is the page's.
     ".banner{font-size:17px;font-weight:700;line-height:1.35;margin:18px 0 6px}"
@@ -723,8 +721,7 @@ def _fragmented_section(fragmented: list[dict[str, Any]], limit: int | None, *, 
     """The fragmented table, with enough on each row to decide what to do about it.
 
     It used to be three columns — index, percentage, and an action the page recomputed with the
-    wrong threshold. Three problems, all measured on 2026-09-10 against a real timekeeping
-    instance:
+    wrong threshold. Three problems, all measured against a real instance:
 
     * **The count was of partitions and read as indexes.** 157 rows were 22 indexes; a
       date-partitioned table published one index name fourteen times at fourteen percentages,
@@ -783,8 +780,8 @@ def _index_label(item: Any) -> str:
 
     The fragmentation collector names its item ``database\schema.table.index`` and the usage
     collector ``database.schema.table.index``, so one index read two ways in two tables of one page,
-    and a name copied from *Fragmented* was not found by searching *All indexes* (the operator,
-    2026-10-03). Only what is shown changes: the stored item is the series' key and stays as it is.
+    and a name copied from *Fragmented* was not found by searching *All indexes*. Only what is shown
+    changes: the stored item is the series' key and stays as it is.
     """
     return str(item).replace("\\", ".", 1)
 
@@ -1097,7 +1094,7 @@ _AGE_JS = ("<script>(function(){if(new URLSearchParams(location.search).get('dat
 def write_index_list(fleet: dict[str, dict[str, Any]], out_dir: Path, *, order: list[str] | None = None,
                      stamp: str | None = None, archive_only: bool = False) -> Path:
     """``index-usage.html``: every server's index report in one table - when it was read, how far its counters reach and what
-    it found - and, apart, the pages no pass writes any more (2.7.0.52).
+    it found - and, apart, the pages no pass writes any more.
 
     The menu opened one server's page, the first by name; each carries a picker over the others, but the one it opened was
     of a server whose index metric had stopped, twelve days old under a menu entry of today."""
@@ -1152,6 +1149,38 @@ def write_index_list(fleet: dict[str, dict[str, Any]], out_dir: Path, *, order: 
     return path
 
 
+#: What the pages in the folder were made of (:func:`_made_of`) and their names, written after the last of them. JSON, and
+#: not named so: a ``.json`` in that folder is a page's data, which the showcase copies.
+MADE_OF_FILE = "index-usage.made-of"
+
+
+def _made_of(readings: list[dict[str, Any]], out_dir: Path, *, days: int, limit: int, day: str,
+             order: list[str] | None) -> str:
+    """Everything a build of the index pages is made of, in one word: the newest reading of each index metric on each
+    server, and what the pages carry around it - the menu with its version, its links and a lockdown's notice, the
+    clock, the pages lying beside them. Two builds of one word write the same pages.
+
+    ``day`` is part of it, so the day's own copy is written on each day."""
+    stated = [
+        readings,
+        page_banner.render(alert=lockdown_store.page_notice(), console=data_sources.console_href(), title="",
+                           here=INDEX_PAGE, links=page_banner.siblings_present(
+                               lambda name: name == INDEX_PAGE or (out_dir / name).exists())),
+        report_base_url(), format_offset(offset_minutes()), sorted(path.name for path in out_dir.glob("index-usage_*.html")),
+        int(days), int(limit), day, order or []]
+    return hashlib.sha256(json.dumps(stated, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
+def _still_stand(out_dir: Path, made_of: str) -> list[str] | None:
+    """The pages the folder holds, when they were made of ``made_of`` and every one of them is still there."""
+    try:
+        held = json.loads(_sealed.read_text_opened(out_dir / MADE_OF_FILE))
+        pages = [str(name) for name in held["pages"]]
+        return pages if held["made_of"] == made_of and all((out_dir / name).is_file() for name in pages) else None
+    except (OSError, ValueError, KeyError, TypeError, _sealed.SealedTreeError):
+        return None  # no record of them, or none this node can read: they are built
+
+
 def create_index_reports(*, sqlite_path: str | Path, days: int = 3,
                          limit: int = DEFAULT_DETAIL_LIMIT,
                          server_id: str | None = None,
@@ -1160,14 +1189,32 @@ def create_index_reports(*, sqlite_path: str | Path, days: int = 3,
                          display_name: str | None = None,
                          as_of: str | None = None,
                          archive_only: bool = False,
-                         order: list[str] | None = None) -> dict[str, Any]:
+                         order: list[str] | None = None,
+                         when_changed: bool = False) -> dict[str, Any]:
     """One report per server that has index data. Returns the created report ids. ``order`` - the
-    inventory's display order, which the picker follows (:func:`build_peer_links`)."""
+    inventory's display order, which the picker follows (:func:`build_peer_links`).
+
+    ``when_changed``: leave the pages as they are when what they are made of is what it was (:func:`_made_of`). The
+    metric is read once a night and the scheduled pass comes every half hour, each time through a quarter of a million rows
+    and a hundred megabytes of pages to write the ones that were there. A build asked for by hand always builds."""
     store = DbaBrainStore(sqlite_path)
     # Publish by default. A report that exists only as a store row is the state the operator was
     # complaining about: nowhere to click. <runtime>/reports is exactly what the webhost serves.
     if output_dir is None and config is not None:
         output_dir = Path(config.runtime_dir) / "reports"
+    # A backfill is dated by the day it describes, not by the day it is run.
+    day = (as_of or "")[:10].replace("-", "") or display_now().strftime("%Y%m%d")
+    whole = bool(output_dir) and not server_id and not archive_only
+    if whole:
+        # Asked before the rows are read: a reading that lands between the two is in the pages and not in what they are
+        # recorded as made of, and the next pass builds again.
+        readings = MetricStore(sqlite_path).fetch_newest_readings(
+            codes=[INDEX_METRIC_CODE, ORACLE_INDEX_METRIC_CODE, FRAGMENTATION_METRIC_CODE], days=int(days))
+        around = {"days": days, "limit": limit, "day": day, "order": order}
+        standing = _still_stand(Path(output_dir), _made_of(readings, Path(output_dir), **around)) if when_changed else None
+        if standing is not None:
+            return {"created": 0, "published": 0, "unchanged": len(standing), "report_ids": [],
+                    "skipped": [{"reason": "the pages were made of the newest reading of every server"}]}
     servers = collect_index_rows(sqlite_path, days=int(days), as_of=as_of)
     # A server whose metric has not run yet has no totals; an empty report is noise. Deciding that
     # up front rather than inside the loop is what lets every page carry the full picker: the list
@@ -1187,8 +1234,6 @@ def create_index_reports(*, sqlite_path: str | Path, days: int = 3,
                 "skipped": [{"reason": "no index metric data in the window"}]}
 
     generated_at = format_display()
-    # A backfill is dated by the day it describes, not by the day it is run.
-    day = (as_of or "")[:10].replace("-", "") or display_now().strftime("%Y%m%d")
     if output_dir and not server_id:
         # Before the pages, whose menu offers it.
         write_index_list(fleet, Path(output_dir), order=order, stamp=day, archive_only=archive_only)
@@ -1216,7 +1261,7 @@ def create_index_reports(*, sqlite_path: str | Path, days: int = 3,
         if archive_only:
             continue
         # The pages are rebuilt every pass and the metric is read once a night: the same report was stored 67 times a
-        # day for each server (3,519 rows in three days, 2.7.0.54 IX-3). A row is one reading's.
+        # day for each server (3,519 rows in three days). A row is one reading's.
         source_id = f"index_usage:{name}:{entry.get('collected_at', '')}:{entry.get('fragmentation_as_of', '')}"
         if store.report_exists(report_code=INDEX_REPORT_CODE, source_id=source_id, since=str(entry.get("collected_at") or "")):
             unchanged += 1
@@ -1241,6 +1286,12 @@ def create_index_reports(*, sqlite_path: str | Path, days: int = 3,
                 "generated_at": generated_at,
             },
         ))
+    if whole:
+        # After the last page, never before it: a build that stopped half way is not one to leave standing.
+        pages = [INDEX_PAGE, *(html_file_name(name) for name in rendered)]
+        atomic_write_text(Path(output_dir) / MADE_OF_FILE, json.dumps(
+            {"made_of": _made_of(readings, Path(output_dir), **around),
+             "pages": [*pages, *(report_archive.archive_name(day, name) for name in pages)]}))
     # `created` counts stored reports; `published` counts pages on disk. A backfill writes pages
     # without filing reports, so the two deliberately differ there.
     return {"created": len(report_ids), "published": published_count, "unchanged": unchanged,

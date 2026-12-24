@@ -1,4 +1,4 @@
-"""Standing processes of a ``common.cli`` command: kept, handed one request at a time, replaced (2.7.0.34).
+"""Standing processes of a ``common.cli`` command: kept, handed one request at a time, replaced.
 
 A collect pass sent each of its batches to ``common.cli metric-batch`` in a process of its own:
 about two hundred thousand interpreters a day on the worker, each started to run one statement. Here

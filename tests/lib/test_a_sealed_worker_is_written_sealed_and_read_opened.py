@@ -462,3 +462,36 @@ def test_every_sealed_file_action_answers_through_common_cli(tmp_path, monkeypat
         answer = json.loads(capsys.readouterr().out)
         assert code == 0 and answer["success"], (request["action"], answer)
         assert answer["message"]
+
+
+def test_a_changed_passphrase_reaches_a_sealed_workers_store_and_its_tree_still_opens(worker, tmp_path, monkeypatch):
+    """The store that goes out is opened on its way, to hold this worker's identity in it. A passphrase change opened the
+    new one with the old passphrase there: it failed at that step, the runtime store already moved and the containers down."""
+    from dbabrain.control import passphrase_rotation as R
+    from dbabrain.db import passphrase_rotation as P
+    from dbabrain.lib import secret_text
+
+    new = "another passphrase for this test only"
+    data = tmp_path / "master"
+    data.mkdir()
+    (data / secret_text.ENCRYPTED_SECRET_TEXT_FILENAME).write_text(
+        json.dumps(encrypt_secret_text({"SSH": "pw"}, PASSPHRASE, iterations=1000)), encoding="utf-8")
+    monkeypatch.setattr(R, "worker_connect", lambda *_a, **_k: worker["client"])
+    monkeypatch.setattr(R, "ssh_run", lambda *_a, **_k: 0)
+    monkeypatch.setattr(R, "_store_target", lambda _path, key: key)
+    monkeypatch.setattr(R._support, "_STORE_KEY", [])
+    monkeypatch.setattr(R.worker_unlock, "unlock_worker", lambda *_a, **_k: 0)
+    monkeypatch.setattr(P, "plan", lambda _t, *, old_passphrase: {"repository_keys": {"active": 0, "retired": 0,
+                                                                                      "not_opening": []}})
+    monkeypatch.setattr(P, "reseal_all", lambda _t, **_k: {"repository_keys": []})
+    node = R.RotatedNode("w", "192.0.2.10", "dev", 22, "/opt/dbabrain", "dbabrain", "SSH")
+
+    assert R.rotate_passphrase([node], old_key=PASSPHRASE, new_key=new, apply=True, data_dir=data,
+                               say=lambda _line: None) == 0
+
+    opened = sealed_worker.worker_host(worker["host"], remote_dir="/opt/dbabrain", passphrase=lambda: new)
+    opened.get("/opt/dbabrain/data/sql_commands.json", tmp_path / "back.json")
+    assert json.loads((tmp_path / "back.json").read_text(encoding="utf-8")) == {"sql_commands": []}
+    before = sealed_worker.worker_host(worker["host"], remote_dir="/opt/dbabrain", passphrase=lambda: PASSPHRASE)
+    with pytest.raises(Exception):  # noqa: B017 - the old passphrase opens nothing there now
+        before.identity()

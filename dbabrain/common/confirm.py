@@ -103,7 +103,7 @@ def load_operation(
     become harder to run, never easier — the failure mode of the opposite default is a destructive
     command that quietly needs no confirmation at all.
 
-    A ``path`` that is named and missing is refused (owner decision G3.6): it fell back to
+    A ``path`` that is named and missing is refused: it fell back to
     :data:`PACKAGED_OPERATIONS_PATH`, so a caller that named its own ladder was priced by another
     one without a word. One that exists and will not parse is the strictest answer, because there IS
     a ladder and it is broken - pricing from another table would be pricing from one nobody is
@@ -136,7 +136,7 @@ def rules_for(request: dict[str, Any], operation: str) -> dict[str, Any]:
         return shipped
     # A request may make an operation harder to confirm, never easier: `rules` arrives with the
     # request, and any caller - a script, an agent, a compromised app command - could otherwise
-    # send `"confirmations": 0` and skip the ladder (review 0.25.0, F11.4).
+    # send `"confirmations": 0` and skip the ladder.
     return {
         "level": max(int(stated["level"]), int(shipped["level"])),
         "confirmations": max(int(stated["confirmations"]), int(shipped["confirmations"])),
@@ -156,10 +156,10 @@ def open_terminal() -> TextIO | None:
 
     **On POSIX this is a reliable test and on Windows it is not.** ``/dev/tty`` fails with no
     controlling terminal, which is the answer a container or a scheduler should get; ``CON``
-    *opens* in a fully detached Windows process with no console at all (measured 2026-09-16, along
-    with ``sys.stdin.isatty()`` answering true for a null stdin). So a caller cannot treat this as
-    proof that somebody is there — only :data:`ANSWER_DEADLINE_SECONDS` in :func:`read_answer`
-    can settle it, by waiting a bounded time for an answer that never comes.
+    *opens* in a fully detached Windows process with no console at all (measured, along with
+    ``sys.stdin.isatty()`` answering true for a null stdin). So a caller cannot treat this as
+    proof that somebody is there — only :data:`ANSWER_DEADLINE_SECONDS` in :func:`read_answer` can
+    settle it, by waiting a bounded time for an answer that never comes.
     """
     for device in ("/dev/tty", "CON"):
         try:
@@ -189,9 +189,9 @@ def open_terminal_write() -> TextIO | None:
 def stdin_is_a_console() -> bool:
     """True only when stdin is a console a person types into - never the null device.
 
-    ``sys.stdin.isatty()`` answers true on Windows for a stdin on ``NUL`` (measured 2026-09-16, see
-    :func:`read_answer`), so a caller that must refuse when nobody is there cannot ask it alone. ORD 535
-    P03 (2026-12-15): ``key-request`` run by an agent with a null stdin never met its refusal - it printed
+    ``sys.stdin.isatty()`` answers true on Windows for a stdin on ``NUL`` (measured, see
+    :func:`read_answer`), so a caller that must refuse when nobody is there cannot ask it alone. On
+    2026-12-15 ``key-request`` run by an agent with a null stdin never met its refusal - it printed
     the link to stderr and waited ten minutes for an approval nobody had been shown. On Windows the
     console is the handle ``GetConsoleMode`` answers for; the null device is a character device it
     refuses.
@@ -254,12 +254,12 @@ def read_answer(prompt: str, *, stream: TextIO | None = None,
     up inside whatever is parsing it.
 
     **The deadline is the point.** This read had none, on the reasoning that a human reading a
-    banner is not fast. On Windows neither test above can tell a human from a scheduler: measured
-    2026-09-16, a fully detached process with its stdin on the null device reports
-    ``sys.stdin.isatty()`` **true** and opens ``CON`` successfully. A forced SQL task run started
-    in the background therefore asked a question into a void and waited on it for ever — selecting
-    the task, writing no ``sql_runs`` row, and being discovered later as "the task never ran".
-    A person who is there answers in a couple of minutes; silence past that is an answer too.
+    banner is not fast. On Windows neither test above can tell a human from a scheduler: measured,
+    a fully detached process with its stdin on the null device reports ``sys.stdin.isatty()``
+    **true** and opens ``CON`` successfully. A forced SQL task run started in the background
+    therefore asked a question into a void and waited on it for ever — selecting the task, writing
+    no ``sql_runs`` row, and being discovered later as "the task never ran". A person who is there
+    answers in a couple of minutes; silence past that is an answer too.
     """
     target = stream or sys.stderr
     try:
@@ -514,7 +514,7 @@ def authorize_request(
     Every other gate here belongs to the operation it guards: ``kill-spid`` confirms and then
     kills. A forced SQL task run is the first case where the *operation* lives in an app —
     ``sql_tasks`` runs it — and only the authorization belongs here. An app may not import
-    ``common`` (ORD 13, ``tests/tree/test_app_common_imports.py``), and the alternative to a face of its
+    ``common`` (rules R03, ``tests/tree/test_app_common_imports.py``), and the alternative to a face of its
     own is a second yes/no prompt written app-side, which is exactly the thing this module exists
     to prevent: a safety control spelled differently per command is one an operator cannot learn
     once.

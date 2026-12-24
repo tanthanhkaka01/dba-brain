@@ -1,10 +1,10 @@
-"""A target's ``severity_map``: what a metric row's ALERT is lowered (or raised) to - never its grade (2.4.0.3).
+"""A target's ``severity_map``: what a metric row's ALERT is lowered (or raised) to - never its grade.
 
-The operator, 2026-12-18 (translated): *the severity map belongs to the report side only; the metric's grade is never
-lowered - a result the metric grades CRITICAL stays CRITICAL, and only the alert is lowered to WARNING (or LOGGING)*.
-Until 2.4.0.3 the collector applied the map before writing, so ``metric_results.status`` held the lowered word and the
-grade survived only as the message's *severity remapped X->Y by metric_overrides* note: a disk at 96% read as a calm
-LOGGING row on every page, and an SLA counted it good.
+The rule: *the severity map belongs to the report side only; the metric's grade is never lowered - a result the
+metric grades CRITICAL stays CRITICAL, and only the alert is lowered to WARNING (or LOGGING)*. Until 2.4 the
+collector applied the map before writing, so ``metric_results.status`` held the lowered word and the grade survived
+only as the message's *severity remapped X->Y by metric_overrides* note: a disk at 96% read as a calm LOGGING row on
+every page, and an SLA counted it good.
 
 Now the collector writes the grade, and this module is the one place a map is read - by the alerts
 (``reports.metrics_reports``, ``metrics.cli alert-summary``) to decide the level a row is told at, and by the pages to
@@ -12,8 +12,8 @@ mark a row whose alert is silenced. Values and rules only: it imports nothing of
 
 The map is ``db_instances.json`` ``metrics``: a target-level ``severity_map``, one per metric under
 ``metric_overrides.<CODE>.severity_map``, and one per item under ``metric_overrides.<CODE>.metric_item_overrides.<item>
-.severity_map`` - the more specific wins key by key. Rows written before 2.4.0.3 keep their lowered status and their
-note (the operator: *what is stored stays as it is*); :func:`dbabrain.lib.health_model.downgraded_from` reads those.
+.severity_map`` - the more specific wins key by key. Rows written before 2.4 keep their lowered status and their
+note (*what is stored stays as it is*); :func:`dbabrain.lib.health_model.downgraded_from` reads those.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from dbabrain.lib import metric_status
 #: Statuses a map may name as a source or a destination.
 STATUSES = frozenset(metric_status.RESULT_STATUSES)
 
-#: How a row told at another level than its grade says so - the words the collector wrote into rows until 2.4.0.3,
+#: How a row told at another level than its grade says so - the words the collector wrote into rows until 2.4,
 #: which ``health_model.downgraded_from`` reads back, so an alert reads as it always did.
 NOTE = "severity remapped {grade}->{alert} by metric_overrides"
 
@@ -97,7 +97,7 @@ def note(grade: Any, alert: Any) -> str:
 
 
 def with_note(message: Any, grade: Any, alert: Any) -> str:
-    """``message`` with :func:`note` after it, as the collector appended it until 2.4.0.3."""
+    """``message`` with :func:`note` after it, as the collector appended it until 2.4."""
     said = note(grade, alert)
     text = str(message or "")
     return f"{said[:1].upper()}{said[1:]}." if not text else f"{text} Policy: {said}."
@@ -106,7 +106,7 @@ def with_note(message: Any, grade: Any, alert: Any) -> str:
 def told_rows(rows: Any, maps: dict[str, Any]) -> list[Any]:
     """Each row as an alert tells it: ``maps`` is ``{target_id: the target's metrics config}``. A row a map moves is a
     copy (a dict) whose ``status`` is its alert level and whose message carries :func:`note` - every reader after it
-    reads it as it read a lowered row before 2.4.0.3; a row no map moves is returned as it came. Rows are
+    reads it as it read a lowered row before 2.4; a row no map moves is returned as it came. Rows are
     mapping-like: ``target_id``, ``metric_code``, ``metric_item``, ``status``, ``message``."""
     out: list[Any] = []
     for row in rows or ():

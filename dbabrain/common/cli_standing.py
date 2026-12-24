@@ -1,4 +1,4 @@
-"""A command's standing form: the process stays and answers one request a line (2.7.0.34).
+"""A command's standing form: the process stays and answers one request a line.
 
 A collect pass sent every batch to a process of its own - an interpreter, this package, the answer
 models and a driver, started some two hundred thousand times a day to run one statement each. A

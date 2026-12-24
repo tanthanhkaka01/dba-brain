@@ -10,6 +10,12 @@
   vars_files:
     - ../group_vars/oracle_dg.yml
 
+  pre_tasks:
+    - name: The passwords are this lab's own
+      ansible.builtin.include_tasks: ../tasks/refuse-shipped-passwords.yml
+      vars:
+        passwords: [oracle_sys_password, oracle_system_password]
+
   tasks:
     - name: Check if Oracle DB binary exists
       ansible.builtin.stat:

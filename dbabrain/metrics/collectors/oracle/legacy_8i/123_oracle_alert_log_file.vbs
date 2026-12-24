@@ -1,6 +1,5 @@
 ' ORACLE_ALERT_LOG_FILE (2.1.0): the alert log of an Oracle instance older than 11g, read as a file on
 ' a Windows host reached over WMI (Windows Server 2003: no PowerShell), run by cscript on the host.
-' Gap 2 of audits/20261211_audit_metrics_oracle_gap.md.
 '
 ' LOG_RECENT_CRITICAL reads the alert log from SQL through v$diag_alert_ext, which exists from 11g;
 ' before it the log is only a file, so an ORA-600, an ORA-1653 or an ORA-257 on the 8i production
@@ -17,7 +16,7 @@
 '
 ' Read-only and nothing to set up on the host: the file is opened for reading, nothing is written
 ' or kept there, and no state carries from one run to the next. Where the log is is configuration,
-' with no default (the operator: a field, not a hard-coded path): ORACLE_ALERT_LOG in the target's
+' with no default (a field, not a hard-coded path): ORACLE_ALERT_LOG in the target's
 ' metric_overrides.ORACLE_ALERT_LOG_FILE.collector_env - the file, or its folder (background_dump_dest),
 ' in which the newest alert*.log or *alrt.log is taken (8i on Windows names it either way). Unset is
 ' "not configured", a state: one LOGGING row naming the field, never an error.

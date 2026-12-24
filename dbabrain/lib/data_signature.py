@@ -1,9 +1,9 @@
-"""A signature over a catalog fact, made with the node's data key (2.4.0.1, layer 2) - pure: no I/O, no store.
+"""A signature over a catalog fact, made with the node's data key (layer 2) - pure: no I/O, no store.
 
-The operator, 2026-12-18: *every registered node gets its data key*; the facts a restore acts on are signed with it,
-so a copy of dbabrain that never registered - or edited the catalog by hand - writes rows a registered node does not
-take. The key comes only from dbabrain.dev, wrapped to the node in its registration certificate
-(``db.data_keys``); this module only signs and verifies with what it is handed::
+The rule: *every registered node gets its data key*; the facts a restore acts on are signed with it, so a copy of
+dbabrain that never registered - or edited the catalog by hand - writes rows a registered node does not take. The
+key comes only from dbabrain.dev, wrapped to the node in its registration certificate (``db.data_keys``); this
+module only signs and verifies with what it is handed::
 
     dbbd1.<dkid>.<base64url, no padding, of HMAC-SHA256(data key, message)>
     message = "dbbd1\\n" + kind + "\\n" + node_id + "\\n" + JSON(fields)
@@ -21,9 +21,9 @@ What a reader is told (:func:`verify`), one of :data:`VERDICTS`:
 * ``mis_signed`` - a signature that is not one, or one this key did not make over these fields: the row was changed
   after it was signed, or signed for another node.
 * ``unknown_key`` - signed by a dkid the keyring does not hold.
-* ``refused_at_migration`` - the row was refused when the rows written before layer 2 were signed (the operator,
-  2026-12-18, Q3: *refused for ever*): said whatever signature it carries now, since a signature added later is
-  exactly what a refusal must not be undone by.
+* ``refused_at_migration`` - the row was refused when the rows written before 2.4 were signed (*refused for
+  ever*): said whatever signature it carries now, since a signature added later is exactly what a refusal
+  must not be undone by.
 """
 
 from __future__ import annotations
@@ -39,9 +39,10 @@ from dataclasses import dataclass
 from dbabrain.lib import errors
 
 PREFIX = "dbbd1"
-#: The facts that are signed (plan ``audits/20261217_plan_premium_features_hard_to_bypass.md`` 2.4) - a kind outside
-#: these is refused, never signed under a name no reader knows.
-KINDS = ("backup_file", "late_checksum", "offload", "copy_proof", "rman_chain", "correction", "restore_plan")
+#: The facts that are signed - a kind outside these is
+#: refused, never signed under a name no reader knows.
+KINDS = ("backup_file", "late_checksum", "offload", "copy_proof", "rman_chain", "correction", "restore_plan",
+         "instance_bundle")
 VERDICTS = ("ok", "unsigned", "mis_signed", "unknown_key", "refused_at_migration")
 KEY_BYTES = 32
 _DKID = re.compile(r"^[0-9a-f]{16}$")

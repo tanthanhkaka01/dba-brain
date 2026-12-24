@@ -102,11 +102,11 @@ _SQL_TASK_CHAT_CHOICES = tuple(dict.fromkeys((SQL_TASK_NOTIFY_CHAT, *NOTIFY_CHAT
 def unrouted_sql_task_streams(notify: dict[str, Any], output: dict[str, Any]) -> list[str]:
     """One warning per stream a SQL target switches on but sends nowhere.
 
-    A registrar writes the chats its request names and no other (the operator, 2026-12-14: no
-    fallback, no example value). Until then a request naming none got `sql` where a group had that
-    level and `logging` / `error` everywhere else - levels a new install has no group for, so the
-    node that followed the guide failed `check-references`. A stream left without a chat is not
-    sent, which is a state to say aloud, not a reason to refuse the task.
+    A registrar writes the chats its request names and no other (no fallback, no example value).
+    Until then a request naming none got `sql` where a group had that level and `logging` /
+    `error` everywhere else - levels a new install has no group for, so the node that followed the
+    guide failed `check-references`. A stream left without a chat is not sent, which is a state to
+    say aloud, not a reason to refuse the task.
     """
     warnings: list[str] = []
     for stream, field in (("logging_on_run", "logging_chat"), ("alert_on_error", "error_chat")):
@@ -269,7 +269,7 @@ def add_sql_task(
         raise ConfigAdminError("display_name is required.")
     credential_name = str(credential_name or "").strip()
     if not credential_name:
-        # The rule sql-target-add has since 2.7.0.28; this command went on writing a null login, and every run of
+        # The rule sql-target-add has since 2.7; this command went on writing a null login, and every run of
         # that target then failed naming no credential_name.
         raise ConfigAdminError(
             f"credential_name is required: the login in users.json the task runs with on {server_id}. "
@@ -387,7 +387,7 @@ def add_sql_task(
         "active": bool(active),
         "manual_only": written.repeat_interval == MANUAL_ONLY,
         "repeat_interval": written.repeat_interval,
-        # The block written, the declared `output` object - it was its format word alone (2.2, 1.626).
+        # The block written, the declared `output` object - it was its format word alone (2.2).
         "output": dict(target_entry["output"]),
         "warnings": unrouted_sql_task_streams(target_entry["notify"], target_entry["output"]),
     }
@@ -466,9 +466,9 @@ def set_metric_toggle(
     scope_text = str(scope or "").strip()
     if not scope_text:
         raise ConfigAdminError("scope is required: all, collector:<type>, or a metric_code.")
-    # Why and since when a switch is off (G-15, 2.1): one metric's in its override (`disabled_reason`,
-    # `disabled_at`), a whole collector class's or all of a target's in `metrics.off_notes`. 100.197 sat with
-    # `metrics.enabled: false` and no reason or date, and `--reason` was taken only with a metric code.
+    # Why and since when a switch is off (2.1): one metric's in its override (`disabled_reason`,
+    # `disabled_at`), a whole collector class's or all of a target's in `metrics.off_notes`. One target sat
+    # with `metrics.enabled: false` and no reason or date, and `--reason` was taken only with a metric code.
     # Switching it on clears the note: left behind, it states a fact that no longer holds.
     reason_text = str(reason or "").strip()
     if reason_text and enabled:
@@ -575,7 +575,7 @@ def set_metric_toggle(
         if not override:
             overrides.pop(metric_code, None)
         # Nothing left behind that means "default", as metric-severity does: switching on a
-        # metric of a record with no overrides wrote `"metric_overrides": {}` (2026-10-23).
+        # metric of a record with no overrides wrote `"metric_overrides": {}`.
         if not overrides:
             metrics_cfg.pop("metric_overrides", None)
         if enabled:
@@ -587,7 +587,7 @@ def set_metric_toggle(
                     if len(kept) != len(disabled_codes):
                         report_policy["disabled_metric_codes"] = kept
                         changes.append(f"removed {metric_code} from report_policy.disabled_metric_codes")
-                    # ["*"] keeps every metric of the server out of the alerts (ORD 552). Switching one metric on
+                    # ["*"] keeps every metric of the server out of the alerts. Switching one metric on
                     # does not take the server off it - that is the operator's choice for the whole server - so
                     # it is said rather than done.
                     if [str(item or "").strip() for item in disabled_codes] == ["*"]:
@@ -615,7 +615,7 @@ def set_metric_toggle(
 
     if changes:
         # In the file's own indent. A hard 1 rewrote every line of a 2-space file, and 49
-        # remaps read as an 8,290-line diff (2026-10-19).
+        # remaps read as an 8,290-line diff.
         _atomic_write(instances_path, _dump_json(data, indent=indent_of(instances_path, default=2)))
 
     return {
@@ -710,7 +710,7 @@ def set_metric_severity_maps(items: Any, *, data_dir: str | Path | None = None) 
     changed = any(result["changed"] for result in results)
     if changed:
         # In the file's own indent. A hard 1 rewrote every line of a 2-space file, and 49
-        # remaps read as an 8,290-line diff (2026-10-19).
+        # remaps read as an 8,290-line diff.
         _atomic_write(instances_path, _dump_json(data, indent=indent_of(instances_path, default=2)))
     return {"ok": True, "changed": changed, "items": results}
 
@@ -846,7 +846,7 @@ def _apply_target_severity_map(
 
     For a server whose every alert is expected - a lab VM the operator has switched off answers
     each metric with a connect failure (2026-10-22, two lab VMs). The collector has
-    read this map since 2026-07 (``lib.severity_map.resolve`` since 2.4.0.3, for alerts only) and no command
+    read this map since 2026-07 (``lib.severity_map.resolve`` since 2.4, for alerts only) and no command
     wrote it, so the choice was a hand-edit or one remap per metric code - and a remap per code
     leaves every metric added later alerting again. The note gets its own key rather than
     ``_note``: beside ``enabled`` and ``collector_env`` a bare ``_note`` would say nothing about
@@ -880,10 +880,10 @@ def set_instance_active(*, server_id: str, active: Any, data_dir: str | Path | N
     """Switch one ``server_id`` in ``db_instances.json`` on or off for every app: its ``active``.
 
     ``metrics.enabled`` is the metrics app's own switch under it (``metric-toggle``); this is the
-    record's. Turning the ``.251`` lab instances on for 0.30.0's soak (2026-10-19) found no command
-    for it - ``instance-add`` with ``replace`` rewrites the whole record and its credential.
-    Only ``active`` is written: the standard name wins over the older ``enabled`` wherever both
-    are read (``lib.target_flags.is_target_enabled``).
+    record's. Turning lab instances on found no command for it - ``instance-add`` with ``replace``
+    rewrites the whole record and its credential. Only ``active`` is written: the standard name
+    wins over the older ``enabled`` wherever both are read
+    (``lib.target_flags.is_target_enabled``).
     """
     server_id = str(server_id or "").strip()
     if not server_id:
@@ -942,8 +942,8 @@ def set_metric_collector_env(
     ``metric_code`` the variables go to that metric's own block
     (``metric_overrides.<CODE>.collector_env``), which wins over the target's. A value of ``None``
     removes the variable. The `.251` PostgreSQL lab read *never backed up* for a day because its
-    record named no ``PG_BACKUP_DIR`` (2026-10-19, item 1.183): the folder is the metrics app's
-    own input, stated in its own configuration, and there was no command to state it.
+    record named no ``PG_BACKUP_DIR``: the folder is the metrics app's own input, stated in its
+    own configuration, and there was no command to state it.
     """
     server_id = str(server_id or "").strip()
     if not server_id:
@@ -1160,8 +1160,8 @@ def _argv_from_request(parser: argparse.ArgumentParser, command: str, request: d
     # A key is a flag's dest or any of its spellings. `add-sql`'s name is `--display-name` since
     # 0.22.0 and its dest is still `sql_name`: keyed by dest alone, `display_name` - the field the
     # reference documents and the Telegram command sends - was refused as unknown, and registering
-    # SQL from the bot failed every time (0.25.0, 1.66). A `--no-` spelling is not a key: it
-    # stores the opposite of the value it would be given.
+    # SQL from the bot failed every time (0.25.0). A `--no-` spelling is not a key: it stores the
+    # opposite of the value it would be given.
     by_dest: dict[str, argparse.Action] = {}
     for action in subparser._actions:  # noqa: SLF001
         if not action.option_strings:

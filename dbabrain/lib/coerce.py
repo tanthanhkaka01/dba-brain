@@ -148,7 +148,7 @@ def json_safe(value: Any) -> Any:
     """A driver's value as JSON holds it: a number, a flag and a text as they are, a list and an object item by item,
     a time span as :func:`span_text`, anything else (a date, a ``Decimal``, a ``uuid``) as its text.
 
-    One reader for every answer that carries rows (2.7.0.61): ``read-store`` handed its rows over as the driver gave
+    One reader for every answer that carries rows: ``read-store`` handed its rows over as the driver gave
     them, so ``max(ended_at - started_at)`` ran and its answer was refused as no JSON value.
     """
     if isinstance(value, (str, int, float, bool)) or value is None:
@@ -158,3 +158,8 @@ def json_safe(value: Any) -> Any:
     if isinstance(value, dict):
         return {str(key): json_safe(item) for key, item in value.items()}
     return span_text(value) if isinstance(value, timedelta) else str(value)
+
+
+def utc_text(moment: datetime) -> str:
+    """A moment as the store's text of it: UTC, to the second, ``2026-01-31T04:05:06Z``."""
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")

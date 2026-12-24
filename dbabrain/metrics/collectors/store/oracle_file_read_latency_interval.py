@@ -1,12 +1,12 @@
 """ORACLE_FILE_READ_LATENCY_INTERVAL - each datafile's read time between two collections, on 8i and 9i (2.1.0).
 
-A ``store`` collector (plan audits/20261211_plan_metrics_read_from_the_store.md): it runs on the dbabrain
+A ``store`` collector (docs/04): it runs on the dbabrain
 node, reaches no host and no database, and reads only what the catalog hands it - ``DBABRAIN_STORE_READS``,
 the newest reads of ``PERFORMANCE_IO_LATENCY`` - and its thresholds in its environment.
 
 Why: before 10g an instance keeps no interval figures (``v$filemetric`` is 10g+), so ``PERFORMANCE_IO_LATENCY``
 on 8i and 9i can only read ``v$filestat``'s average **since startup** - after weeks of uptime it cannot move, and
-a disk that went slow today stays OK (gap 25 of audits/20261211_audit_metrics_oracle_gap.md). Since 2.1.0 it
+a disk that went slow today stays OK. Since 2.1.0 it
 stores that and grades nothing (every 9i row LOGGING; 8i's never graded); this file grades. Its rows carry the
 since-startup totals per datafile (``reads``, ``io_stall_read_ms`` - ``readtim`` x 10 - and ``writes``,
 ``io_stall_write_ms``, ``counters_since`` = the instance's startup time); the difference of two of them is the

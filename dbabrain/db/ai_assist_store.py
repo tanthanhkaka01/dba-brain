@@ -1,10 +1,10 @@
 """The AI assistant's tables: every question, every message sent to and from the model, every call
-to the API and every tool it ran (0.34.0, 1.257).
+to the API and every tool it ran (0.34.0).
 
-The operator, 2026-10-31: *keep it carefully - what the user wrote, what the AI answered, which
-dbabrain tools it used while answering - and how many tokens were used and what they cost.* petweb
-keeps the same four things (``ai_usage``, ``ai_messages``, ``ai_tool_runs``, ``ai_conversations``);
-this adds the fifth petweb only logs: one row per call to the API, with Anthropic's ``request-id``.
+The rule: *keep it carefully - what the user wrote, what the AI answered, which dbabrain tools it
+used while answering - and how many tokens were used and what they cost.* Four tables for these
+(``ai_usage``, ``ai_messages``, ``ai_tool_runs``, ``ai_conversations``) and a fifth: one row per
+call to the API, with Anthropic's ``request-id``.
 
 Five tables:
 
@@ -18,20 +18,19 @@ Five tables:
   four token counts, the cost, the whole response.
 * ``ai_tool_runs``      one per tool call: its input, what it returned (redacted), how long.
 
-Two for the report pages' corner box (2.1, 1.569; the operator, 2026-12-11: *attach petweb's AI Q&A and
-feedback box to the report pages, keep full logs like petweb*):
+Two for the report pages' corner box (2.1):
 
 * ``ai_web_questions``  one per question a signed-in reader asks in the box: who (the console account and its
   level), on which page, in which language, the box's turn, and what became of it - queued by the console,
   taken and answered by the assistant's job (its ``ai_requests`` row holds every message, call and tool run),
   or withdrawn when nobody took it in time. The console waits on the row; the job never reads a browser.
 * ``web_feedback``      one per message left in the box's feedback and bug tabs - dbabrain.dev's
-  ``SITE_FEEDBACK`` (kind, message, email, page, language, browser, nonce, state) with the reader petweb's
-  ``feedback`` keeps (the account, its level). The nonce is the key a retried send is recognised by.
+  ``SITE_FEEDBACK`` (kind, message, email, page, language, browser, nonce, state) with the reader (the
+  account, its level). The nonce is the key a retried send is recognised by.
 
-**Keys, in full** (the operator's rule for every store table): a primary key each, a foreign key to
-every parent inside the five, a unique key on each natural key. **No foreign key to
-``telegram_messages`` or ``telegram_send_messages``**: those age out, and these rows are the record.
+**Keys, in full** (as in every store table): a primary key each, a foreign key to every parent
+inside the five, a unique key on each natural key. **No foreign key to ``telegram_messages`` or
+``telegram_send_messages``**: those age out, and these rows are the record.
 """
 
 from __future__ import annotations
@@ -52,8 +51,8 @@ from dbabrain.db.store import utc_now_text
 from dbabrain.db.store_base import epoch_moment
 
 #: Bumped when these tables change.
-#: 2 (2.1.0, 1.531): ai_requests.telegram_message_id a foreign key - dbabrain.db.store_keys.
-#: 3 (2.1.0, 1.569): ai_web_questions and web_feedback, the report pages' corner box.
+#: 2 (2.1.0): ai_requests.telegram_message_id a foreign key - dbabrain.db.store_keys.
+#: 3 (2.1.0): ai_web_questions and web_feedback, the report pages' corner box.
 AI_SCHEMA_VERSION = 3
 
 TABLES = ("ai_conversations", "ai_requests", "ai_messages", "ai_api_calls", "ai_tool_runs", "ai_web_questions",
@@ -276,8 +275,8 @@ def _known(table: str, values: dict[str, Any]) -> dict[str, Any]:
     unknown = sorted(set(values) - set(_COLUMNS[table]))
     if unknown:
         raise AiAssistStoreError(f"{table} has no column(s) {', '.join(unknown)}.")
-    # A length below 0 is a wall clock set back under the call (the worker's Hyper-V host, 2026-12-03):
-    # the column's CHECK would refuse the row, and the answer must still be recorded.
+    # A length below 0 is a wall clock set back under the call (the worker's Hyper-V host): the
+    # column's CHECK would refuse the row, and the answer must still be recorded.
     if values.get("duration_ms") is not None:
         values = {**values, "duration_ms": max(0, int(values["duration_ms"]))}
     return values
@@ -417,7 +416,7 @@ class AiAssistStore:
         Open means a ``waiting`` conversation state - the only thing the bot reads an answer
         through (``fetch_waiting_telegram_conversation_states``). A workflow step's own ``active``
         is not: a command left half-answered keeps it for ever, and the first private question on
-        the worker (2026-11-04) was held by two steps abandoned on 2026-10-06 and 2026-10-08."""
+        the worker was held by two steps abandoned on 2026-10-06 and 2026-10-08."""
         self.initialize()
         with self.connect() as conn:
             row = conn.execute(
@@ -521,7 +520,7 @@ class AiAssistStore:
 
     def conversation_of_reply(self, *, chat_id: str, message_id: int, user_id: str) -> int | None:
         """The conversation of ``user_id``'s whose answer this Telegram message is - their reply to it continues it.
-        None for an answer given to somebody else: what the tools read for them is in it (2.7.0.75)."""
+        None for an answer given to somebody else: what the tools read for them is in it."""
         self.initialize()
         with self.connect() as conn:
             row = conn.execute(
@@ -675,7 +674,7 @@ class AiAssistStore:
                 "api_calls": [dict(row) for row in calls], "tool_runs": [dict(row) for row in tools]}
 
     # ------------------------------------------------------------------ #
-    # The report pages' corner box (2.1, 1.569)
+    # The report pages' corner box (2.1)
     # ------------------------------------------------------------------ #
     def ask_on_the_web(self, **values: Any) -> int:
         """Queue a question asked in the box - the console's only write of a question. The job takes it."""

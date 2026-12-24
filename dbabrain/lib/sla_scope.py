@@ -1,10 +1,10 @@
-"""Which databases a per-database SLA policy counts - its ``database_scope`` (1.525).
+"""Which databases a per-database SLA policy counts - its ``database_scope``.
 
-On one SQL Server's page (2026-12-10) the CHECKDB row read 3 / 8: the five databases its backups protect
-were all stale (last CHECKDB 121 days before), and master, model and msdb - never checked, and read
-as LOGGING, which the policy counts as good - made up the 3 good and the 8. The operator counts five.
-A policy that counts the items of its newest cycle therefore **states** which databases it counts,
-in ``data/sla_policies.json``; the code supplies no default (rules R50):
+On one SQL Server's page the CHECKDB row read 3 / 8: the five databases its backups protect were all
+stale (last CHECKDB 121 days before), and master, model and msdb - never checked, and read as LOGGING,
+which the policy counts as good - made up the 3 good and the 8. The operator counts five. A policy that
+counts the items of its newest cycle therefore **states** which databases it counts, in
+``data/sla_policies.json``; the code supplies no default (rules R50):
 
 * ``"user"`` - the instance's own databases. The engine's system databases are left out of the count
   and reported on a line of their own, so nothing measured disappears.

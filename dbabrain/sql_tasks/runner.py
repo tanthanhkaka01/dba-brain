@@ -282,7 +282,7 @@ def authorize_forced_run(
     if channel:
         request["authorized_by"] = {"channel": channel}
 
-    # Asked over the CLI, not imported: `common` is the API layer and an app calls it (ORD 13,
+    # Asked over the CLI, not imported: `common` is the API layer and an app calls it (rules R03,
     # tests/tree/test_app_common_imports.py). No deadline — there may be a human reading the prompt.
     # What the operation costs is this node's ladder, read here and sent as `rules`: common.cli
     # reads no configuration (rules R09).
@@ -417,7 +417,7 @@ def close_orphaned_run(*, store: DbaBrainStore, sql_run_id: int, reason: str, co
     A row whose owner cannot be checked from here waits for its timeout plus an hour of grace, and
     the row is the claim, so its target does not run meanwhile. On 2026-09-30 that was the
     production engine task's first target, and the row was closed with a script calling
-    ``update_sql_run`` (0.26.0 §1.69). This is that call, with the same guard the sweep uses:
+    ``update_sql_run`` (0.26.0). This is that call, with the same guard the sweep uses:
     ``only_if_status="running"``, so a run that finished in the meantime keeps its own ending.
     """
     if str(confirm or "").strip().lower() != "yes":
@@ -507,8 +507,7 @@ def run_scheduler_scan(
                 # path — so **every** scan raised NameError before running a single task. The outer
                 # handler turned that into "exit 1" once a minute, which is indistinguishable from a
                 # scheduler with nothing due: manual runs kept working and scheduled SQL tasks
-                # silently stopped for a day (last scheduled run 2026-08-12T09:22Z, found
-                # 2026-08-13).
+                # silently stopped for a day.
                 parameter_values=None,
                 store=store,
                 data_dir=data_dir,
@@ -528,7 +527,7 @@ def run_scheduler_scan(
                 reason=str(exc))
             skipped_count += 1
             continue
-        except Exception as exc:  # noqa: BLE001 - one task must not stop the scan (F4.1).
+        except Exception as exc:  # noqa: BLE001 - one task must not stop the scan.
             from dbabrain.lib import store_outage
 
             if store_outage.is_transient(exc):
@@ -588,8 +587,8 @@ def run_sql_id_tasks(
     credentials = data_sources.load_all_credentials(data_dir)
     if not dry_run:
         # Before this task runs: its own runs still `running` past their timeout are closed as
-        # errors by timeout (0.26.0 §1.70). The scheduled scan sweeps every task at its start; a
-        # run asked for by hand sweeps the one it is about to run.
+        # errors by timeout (0.26.0). The scheduled scan sweeps every task at its start; a run
+        # asked for by hand sweeps the one it is about to run.
         mark_stale_running_sql_runs(
             store=store, commands=commands, targets=targets,
             running_runs=[row for row in store.fetch_running_sql_runs()
@@ -672,16 +671,16 @@ def mark_stale_running_sql_runs(
             continue
         target = targets_by_key.get((int(row["sql_id"]), int(row["target_no"])))
         timeout_seconds = target.timeout_seconds if target is not None else DEFAULT_SQL_TIMEOUT_SECONDS
-        # **A row past its timeout is over, whoever owns it** (the operator, 2026-10-02, 0.26.0
-        # §1.70). Until then a row whose process was alive was left alone however old it was: the
-        # `running` row is a claim (ux_sql_runs_claim), closing it releases the key, and a row closed
-        # under a process still working started a second copy on top of the first. But nothing else
-        # bounded a SQL task - one target stayed `running` for 13 hours on 2026-09-30, and did not
-        # run again until the container was stopped. So the timeout is the answer again, and the
-        # second copy is prevented the other way: the owner is stopped first (below). Inside its
-        # timeout a row is judged as before - a dead pid frees it at once, a live one holds it.
+        # **A row past its timeout is over, whoever owns it** (0.26.0). Until then a row whose
+        # process was alive was left alone however old it was: the `running` row is a claim
+        # (ux_sql_runs_claim), closing it releases the key, and a row closed under a process still
+        # working started a second copy on top of the first. But nothing else bounded a SQL task -
+        # one target stayed `running` for 13 hours on 2026-09-30, and did not run again until the
+        # container was stopped. So the timeout is the answer again, and the second copy is prevented
+        # the other way: the owner is stopped first (below). Inside its timeout a row is judged as
+        # before - a dead pid frees it at once, a live one holds it.
         metadata = run_claim.row_metadata(row)
-        # The row's own host column too, as the daemon's start-up reads it (0.27.0 item 1.96).
+        # The row's own host column too, as the daemon's start-up reads it (0.27.0).
         row_host = run_claim.row_host(row)
         owner_pid, owner_host = run_claim.claim_owner(metadata, host_fallback=row_host)
         verdict = run_claim.reap_verdict(
@@ -761,8 +760,8 @@ def _left_by_this_node(row: Any, *, this_host: str) -> bool:
 
     Only such a row of a task this node no longer configures is swept here. Before 2026-10-03 none
     was: a task removed from ``sql_commands.json`` is never scanned, so a run it left ``running``
-    stayed open for ever - three from September on the 0.26 soak node's store, closed by hand
-    (1.86). Its own pid and its timeout still decide, through the same verdict as any other row.
+    stayed open for ever - three on one node's store, closed by hand. Its own pid and its timeout
+    still decide, through the same verdict as any other row.
     """
     metadata = run_claim.row_metadata(row)
     node = run_claim.claim_node(metadata)
@@ -883,7 +882,7 @@ def run_one_sql_task(
     started_text = started.strftime("%Y-%m-%dT%H:%M:%SZ")
     # Resolved here, before the run row exists, used to be outside every handler: one task whose
     # SQL file had been removed raised out of the scan, and every task after it in the scan was
-    # skipped - on every scan (review 0.25.0, F4.1). A missing file is now this task's failure,
+    # skipped - on every scan. A missing file is now this task's failure,
     # recorded and alerted like any other, below.
     sql_paths: list[Path] = []
     resolve_error: Exception | None = None
@@ -972,14 +971,14 @@ def run_one_sql_task(
                 records=[{**record, "server_id": server.get("server_id")}
                          for server in inventory for record in server.get("databases") or []]))
         if not target.credential_name:
-            # Every target states its login (2.7.0.28): no instance's login stands in for it.
+            # Every target states its login: no instance's login stands in for it.
             raise errors.InvalidConfig(
                 f"sql_targets sql_id={target.sql_id} target_no={target.target_no} names no credential_name: "
                 "every SQL target states the login it runs with. `dbabrain common upgrade-config` writes the "
-                "one it ran with until 2.7.0.28 (its instance's default_credential_name); else state it.")
+                "one it ran with until 2.7.0 (its instance's default_credential_name); else state it.")
         if credential is None:
             # The lookup's own reason, not just the name: it says where the credential is when the
-            # target does not match its group, which "Credential not found: <name>" hid (1.10).
+            # target does not match its group, which "Credential not found: <name>" hid.
             raise errors.NotConfigured(credential_problem(target, credentials)
                                or f"Credential not found: {target.credential_name}")
         password = resolve_password(credential, secrets)

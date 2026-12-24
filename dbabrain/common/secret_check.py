@@ -15,14 +15,13 @@ So target resolution walks **every** place a ref can be named, in priority order
 3. ``restore_config.json`` — ``password_env`` / ``sql_password_env`` on a backup or restore job;
 4. ``users.json`` ``remote_credentials`` — the host for an OS account no instance references.
 
-**Never the ref's own name, for a database or a host login** (0.26.0, the operator, 2026-10-02).
-The standard key scheme carries an IP, and a fifth step read the host from it when no config named
-the ref - on by default, because "this command only reads". It reads by sending the secret: a
-password offered to whoever holds that address now. ``rotate-password`` stopped doing it (owner
-decision G3.4) and this did not. A ref no config names is ``NO_TARGET``, with what to add; a request
-that still says ``allow_name_host`` is refused, not ignored. The one name still read is a web
-login's (:data:`HTTP_LOGINS`): no configuration file names a Grafana or InfluxDB account, so its
-key is the only statement of where it lives.
+**Never the ref's own name, for a database or a host login** (0.26.0). The standard key scheme carries
+an IP, and a fifth step read the host from it when no config named the ref - on by default, because
+"this command only reads". It reads by sending the secret: a password offered to whoever holds that
+address now. ``rotate-password`` stopped doing it and this did not. A ref no config names is
+``NO_TARGET``, with what to add; a request that still says ``allow_name_host`` is refused, not
+ignored. The one name still read is a web login's (:data:`HTTP_LOGINS`): no configuration file names a
+Grafana or InfluxDB account, so its key is the only statement of where it lives.
 
 Before all four sits ``db_instances.json`` ``sql_access`` — the block that says a target is
 reached through the legacy Oracle tool rather than a driver. Its ``secret_ref`` (the shared
@@ -74,7 +73,7 @@ NOT_A_LOGIN = {
     "ORACLE_BRIDGE": "shared secret for the Oracle 8i HTTP bridge - verified by a bridge query",
     "VAULT": "API token - verified by calling the certificate API, not by a database login",
     "TELEGRAM": "bot token - verified by calling the Telegram API (getMe)",
-    # 1.5.0 (1.479): a new install's walk with a key got `check-secret {}` -> "NO_TARGET 1 ... could not be
+    # 1.5.0: a new install's walk with a key got `check-secret {}` -> "NO_TARGET 1 ... could not be
     # resolved to a target", ok false and exit 1, for the node's own dbabrain key - on every node holding one.
     "DBABRAIN_KEY": "the dbabrain key - verified by `dbabrain key-status`, not by a login",
     "AI_ASSIST_API_KEY": "the assistant's own Anthropic key - verified by asking it (`dbabrain telegram ai-ask`)",

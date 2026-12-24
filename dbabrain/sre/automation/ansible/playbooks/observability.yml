@@ -20,6 +20,12 @@
         name: grafana-server
         state: restarted
 
+  pre_tasks:
+    - name: The passwords are this lab's own
+      ansible.builtin.include_tasks: ../tasks/refuse-shipped-passwords.yml
+      vars:
+        passwords: [monitoring_grafana_admin_password]
+
   tasks:
     - name: Update apt metadata
       ansible.builtin.apt:

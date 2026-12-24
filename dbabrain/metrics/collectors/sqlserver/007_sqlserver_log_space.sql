@@ -1,7 +1,5 @@
 -- Today the metric emits only LOGGING or OK for a log that can still grow: it grows onto the
--- disk, and a full disk is paged by STORAGE_DISK_FREE_SPACE rather than here (the operator,
--- 2026-10-15: "the log can still grow, which is why it was lowered to LOGGING; disk full is
--- the CRITICAL").
+-- disk, and a full disk is paged by STORAGE_DISK_FREE_SPACE rather than here.
 --
 -- But a log that CANNOT grow - autogrowth disabled, or capped at max_size - fills and halts the
 -- database (error 9002) while the disk still has plenty of room, so the disk space metric never

@@ -1,9 +1,9 @@
-"""A restore's messages, built from the rows of its run (2.5.0, item 2.2.0.5).
+"""A restore's messages, built from the rows of its run (2.5.0).
 
-The operator, 2026-11-15: *a restore's messages step by step, concrete, like the backup's - each log one message;
-full and diff two messages each, a start and a done; the metadata and the certificate always a message, also when
-there is none*. Since 2.5.0 a step's number and its name are its row's (``run_steps``, written by step 0 from its
-kind's list - ``restore_flow``): nothing here numbers or names a step. An SQL Server restore reads::
+A restore's messages go step by step, as a backup's do: each log one message; full and diff two each, a start and
+a done; the metadata and the certificate always a message, also when there is none. Since 2.5.0 a step's number
+and its name are its row's (``run_steps``, written by step 0 from its kind's list - ``restore_flow``): nothing
+here numbers or names a step. An SQL Server restore reads::
 
     APP_TO_DRILL · 1. Restore process started
     SRC-01 -> DRILL-01 · to the newest backup
@@ -17,9 +17,9 @@ kind's list - ``restore_flow``): nothing here numbers or names a step. An SQL Se
     APP_TO_DRILL · 10. Plain files cleared
     APP_TO_DRILL · 11. Restore process done                       (when it ran, with its zone)
 
-A step that applies files is named by the file types it applies, as step 0 read them (2.2.0.4; 2.2, 1.654 - the
-operator, 2026-12-16: *don't hard code, take it from the file types used*). A step that has nothing to act on is still
-said, with the reason its plan gave; a step the entry switches off, with the field and its value.
+A step that applies files is named by the file types it applies, as step 0 read them (2.2). A step that has
+nothing to act on is still said, with the reason its plan gave; a step the entry switches off, with the field and
+its value.
 
 Each function answers the two metadata keys ``events._format_flow_message`` renders - ``flow_title``
 and ``flow_lines``. Words only, read by ``workflow._RestoreSay`` alone: what happened is decided where it
@@ -56,7 +56,7 @@ def flow(restore_id: str, title: str, lines: list[str], *, telegram: bool = True
 
 def _took(started_at: Any, finished_at: Any, seconds: int | None) -> str:
     """When the process ran, with its zone, and how long: ``2026-12-16 16:47:43 +07 → 19:08:00 +07 · 8416 s``
-    (ORD 531, item 10: the last message said only ``8416 s``)."""
+    (the last message used to say only ``8416 s``)."""
     return " · ".join(part for part in (span_said(started_at, finished_at),
                                         f"{seconds} s" if seconds is not None else "") if part)
 
@@ -99,7 +99,7 @@ def span_said(started_at: Any, finished_at: Any) -> str:
 
 
 # --------------------------------------------------------------------------- #
-# A step's words, from its row (2.5.0, item 2.2.0.5)
+# A step's words, from its row (2.5.0)
 # --------------------------------------------------------------------------- #
 def _head(row: dict[str, Any]) -> str:
     """``5. Restore FULL`` - the row's number and the name step 0 gave it."""
@@ -114,7 +114,7 @@ def _sub(row: dict[str, Any], k: int) -> str:
 def row_said(row: dict[str, Any], *, detail: bool = False) -> str:
     """One planned step as step 1 lists it: ``6 Restore DIFF``; one switched off with the field and value that do it;
     one with nothing to act on with the reason its plan gave. ``detail`` (a dry run): with what a metadata step
-    replays and from where - the one plan whose facts a reader cannot see from the step's name (1.489)."""
+    replays and from where - the one plan whose facts a reader cannot see from the step's name."""
     said = f"{row['number']} {row['name']}"
     replays = row["plan"]["facts"].get("replays") if detail else None
     if replays and row.get("state") != "off":
@@ -145,12 +145,12 @@ def off(restore_id: str, row: dict[str, Any]) -> dict[str, Any]:
 
 def carried(restore_id: str, row: dict[str, Any]) -> dict[str, Any]:
     """A step an earlier run of the entry did, carried over by the run that carries it on - said, never repeated
-    (2.5.0, 2.2.0.5 S4)."""
+    (2.5.0)."""
     return flow(restore_id, f"{_head(row)}: carried over", [f"- done by run {row['carried_from']}; not repeated"])
 
 
 def none(restore_id: str, row: dict[str, Any], reason: str) -> dict[str, Any]:
-    """A step that has nothing to act on in this restore - still said, with why (the operator, 2026-11-15)."""
+    """A step that has nothing to act on in this restore - still said, with why."""
     return flow(restore_id, f"{_head(row)}: none", [f"- {reason}"])
 
 
@@ -183,9 +183,9 @@ def metadata_step(restore_id: str, row: dict[str, Any], *, report: dict[str, Any
     if status == "OFF":
         return flow(restore_id, f"{_head(row)}: not restored", [f"- {report.get('reason')}"])
     warnings = [str(w) for w in report.get("warnings") or []]
-    # What was replayed, artifact by artifact, and where the whole report is (1.5.0, 1.488).
+    # What was replayed, artifact by artifact, and where the whole report is (1.5.0).
     replayed = [f"- {item}" for item in report.get("replayed") or []]
-    # What it left out on purpose and why (2.7.0.9): the Agent jobs of databases the restore did not land.
+    # What it left out on purpose and why: the Agent jobs of databases the restore did not land.
     replayed += [f"- left out: {item}" for item in report.get("left_out") or []]
     evidence = [f"- evidence: {report['evidence_file']}"] if report.get("evidence_file") else []
     if report.get("ok", True) and status != "SKIPPED":
@@ -195,7 +195,7 @@ def metadata_step(restore_id: str, row: dict[str, Any], *, report: dict[str, Any
                     + replayed
                     # Each WARN said, not only its word: what was skipped and why.
                     + [f"⚠ {warning}" for warning in warnings] + evidence)
-    # A failure says what failed and why (the drill of 2026-12-01 said only "blocked by replay.logins").
+    # A failure says what failed and why (a drill once said only "blocked by replay.logins").
     failures = [f"❌ {' '.join(str(item).split())[:500]}" for item in report.get("failures") or []]
     return flow(restore_id, f"{_head(row)} FAILED",
                 [f"❌ {' '.join(str(report.get('error') or status or 'not replayed').split())[:300]}"]
@@ -228,14 +228,14 @@ def _chain_said(facts: dict[str, Any]) -> str:
     if landing:
         said += " - recovered, the database is open" if facts.get("recovered") else " - left restoring for the next step"
     if facts.get("no_log"):
-        # Why no log follows (2.90.09): the logs after it are empty, or the moment needs none.
+        # Why no log follows: the logs after it are empty, or the moment needs none.
         said += f" ({facts['no_log']})"
     return said
 
 
 def chain_step(restore_id: str, row: dict[str, Any], k: int, *, event: str, facts: dict[str, Any],
                seconds: int | None = None) -> dict[str, Any]:
-    """``5.1 Restore FULL APPDB started`` / ``... done`` - each database its own pair (the operator, 2026-11-15)."""
+    """``5.1 Restore FULL APPDB started`` / ``... done`` - each database its own pair."""
     who = str(facts.get("landing") or facts.get("database") or "").strip()
     title = f"{_sub(row, k)}" + (f" {who}" if who else "") + (" started" if event == "start" else " done")
     if event == "start":
@@ -276,7 +276,7 @@ def plain_step(restore_id: str, row: dict[str, Any], *, target: str, cleaned: di
             >= int(plain.get("plain_files", 0))
         lines.append(f"{'✅' if whole else '❌'} {plain.get('deleted', 0)} of {plain.get('plain_files', 0)} plain file(s) "
                      f"deleted on {target} ({size_said(plain.get('bytes_deleted')) or '0 bytes'})"
-                     # What "deleted" was proven by (1.510, G-04), said where the count is.
+                     # What "deleted" was proven by, said where the count is.
                      + (", each held to its catalogued size and sha256, then read back gone" if plain.get("deleted") else "")
                      + (f", {plain['earlier_runs']} of them left by an earlier run" if plain.get("earlier_runs") else "")
                      + (f" - {plain['error']}"[:600] if plain.get("error") else ""))
@@ -293,7 +293,7 @@ def plain_step(restore_id: str, row: dict[str, Any], *, target: str, cleaned: di
 
 
 def left_said(left: dict[str, Any] | None) -> str:
-    """What a failed run left on the target (2.2.0.8): its plain files, where they are, and what deletes them."""
+    """What a failed run left on the target: its plain files, where they are, and what deletes them."""
     if not left:
         return ""
     if left.get("error"):
@@ -307,11 +307,11 @@ def process_done(restore_id: str, *, status: str, last: dict[str, Any] | None, f
                  error: str = "", seconds: int | None = None, started_at: Any = None, finished_at: Any = None,
                  after_step: bool = False, left: dict[str, Any] | None = None) -> dict[str, Any]:
     """The last step: what went in, whether it opened, where it stopped - or the step it failed at, and why, and the
-    plain files it left (2.2.0.8). ``last``: the kind's last row (``None`` when the run failed before step 0 wrote
-    its rows); ``failed_at``: the row a failure stopped in.
+    plain files it left. ``last``: the kind's last row (``None`` when the run failed before step 0 wrote its rows);
+    ``failed_at``: the row a failure stopped in.
 
     ``after_step``: the step had said itself done and the failure came after it - *FAILED after step 10*, not
-    *at step 10* (run 21577 deleted its 409 files in step 10 and was said FAILED at it, 2026-12-16)."""
+    *at step 10* (a run deleted its 409 files in step 10 and was said FAILED at it)."""
     said = finished(restore_id, status=status, copy_only=copy_only, restored=restored, warnings=warnings,
                     error=error, seconds=seconds, started_at=started_at, finished_at=finished_at)
     noun = "Copy only process" if copy_only else "Restore process"

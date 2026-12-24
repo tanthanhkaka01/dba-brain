@@ -39,15 +39,14 @@
 -- when unreadable, a single LOGGING row 'log_shipping' is emitted explaining the condition without failing
 -- the metric or dropping visible AG / mirroring status.
 --
--- The SLA's numbers and failover readiness (2.1.0, the 2026-12-11 SQL Server audit, gap 6). The
--- estimates this message always printed are now graded on a HEALTHY database replica: est_data_loss_seconds
--- (a secondary's last commit behind the primary's - the RPO) >= @rpo_warning_seconds WARNING, and
--- est_redo_seconds (redo queue over redo rate - the RTO) >= @rto_warning_seconds WARNING: Microsoft's
--- sample policies for an AG are RPO above 1 hour and RTO above 10 minutes ("Monitor performance for
--- Always On availability groups"). A synchronous-commit, automatic-failover secondary that is not
--- is_failover_ready (sys.dm_hadr_database_replica_cluster_states) is WARNING: automatic failover would
--- not happen (Redgate: "not ready for automatic failover", Medium). Two more kinds of row, only where an
--- AG exists:
+-- The SLA's numbers and failover readiness (2.1.0). The estimates this message always printed are now
+-- graded on a HEALTHY database replica: est_data_loss_seconds (a secondary's last commit behind the
+-- primary's - the RPO) >= @rpo_warning_seconds WARNING, and est_redo_seconds (redo queue over redo rate -
+-- the RTO) >= @rto_warning_seconds WARNING: Microsoft's sample policies for an AG are RPO above 1 hour and
+-- RTO above 10 minutes ("Monitor performance for Always On availability groups"). A synchronous-commit,
+-- automatic-failover secondary that is not is_failover_ready (sys.dm_hadr_database_replica_cluster_states)
+-- is WARNING: automatic failover would not happen (Redgate: "not ready for automatic failover", Medium).
+-- Two more kinds of row, only where an AG exists:
 --   * '<group> :: <replica> :: replica' - the replica's connected_state: DISCONNECTED is CRITICAL;
 --   * 'wsfc_quorum' - sys.dm_hadr_cluster's quorum state: anything but NORMAL_QUORUM WARNING, and any
 --     member of sys.dm_hadr_cluster_members not UP WARNING. An AG without a cluster (CLUSTER_TYPE NONE)

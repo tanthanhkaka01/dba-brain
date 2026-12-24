@@ -60,7 +60,7 @@
     -- The request's own connection (one row per request, MARS included), for client_ip: host_name
     -- is whatever the client says it is; client_net_address is where SQL Server saw it come from.
     -- 0.25.0 added it to every collector that already joined this view and missed these, whose
-    -- join was only in a commented-out draft (0.26.0 section 1.75).
+    -- join was only in a commented-out draft (0.26.0).
     LEFT JOIN sys.dm_exec_connections c
         ON c.connection_id = r.connection_id
     WHERE

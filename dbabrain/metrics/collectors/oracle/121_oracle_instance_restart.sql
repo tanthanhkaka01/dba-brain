@@ -1,8 +1,8 @@
 -- INSTANCE_RESTART for Oracle (9i and later): the start of the instance in the last lookback_hours (24)
 -- as an event row - when it came back up - and a summary row with the start and the uptime.
 --
--- The operator, 2026-12-11: a restart must be one clear CRITICAL message, not metric after metric of
--- Connection failed. Whether it was planned cannot be read, so every start is CRITICAL.
+-- A restart is one clear CRITICAL message, not metric after metric of Connection failed. Whether it
+-- was planned cannot be read, so every start is CRITICAL.
 --
 -- v$instance keeps only the current start. Earlier starts and how the instance went down are in the
 -- alert log, which the monitoring login is not asked to read, so the down time is said to be unknown.

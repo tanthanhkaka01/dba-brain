@@ -1,9 +1,8 @@
-"""A worker's files sealed at rest: one ``age`` file for one file (2.0.0, item 1.500, plan S3).
+"""A worker's files sealed at rest: one ``age`` file for one file (2.0.0).
 
-The operator, 2026-12-02: *the master may be unencrypted, for DBA and DevOps to run it; on the worker
-the json files, the data, the secrets, even the sql, py, metric sql files must all be encrypted.*
-Plan ``audits/20261202_plan_worker_sealed_at_rest.md``, Part A. This module is the format and the
-rules - pure, like the rest of ``lib``; ``pyrage`` is imported where it is used.
+The rule: *the master may be unencrypted, for DBA and DevOps to run it; on the worker the json files,
+the data, the secrets, even the sql, py, metric sql files must all be encrypted.* This module is the
+format and the rules - pure, like the rest of ``lib``; ``pyrage`` is imported where it is used.
 
 **The tree.** Beside the clear tree a node keeps ``sealed/`` - ``sealed/data/sql_commands.json.age``
 for ``data/sql_commands.json``, one sealed file for one clear one. A deploy of one file stays one
@@ -50,7 +49,7 @@ MANIFEST_NAME = "sealed_tree.json"
 DEFAULT_IDENTITY_REF = "WORKER_DATA_AGE_IDENTITY"
 
 #: Files of the tool root that are sealed. Not ``runtime/node_identity`` (a name, no secret) nor the report
-#: pages' inventory (``runtime/reports/``, beside dated copies and pages that hold the same: plan Q2):
+#: pages' inventory (``runtime/reports/``, beside dated copies and pages that hold the same):
 #: ``runtime/`` stays on the disk - the worker's held 20 GB of report pages on 2026-12-02, and its
 #: certificate vault files, SLA months and claims must outlive a restart.
 SEALED_FILES = ("config.json",)
@@ -184,7 +183,7 @@ def open_sealed(blob: bytes, identity: str, *, relative: str) -> tuple[bytes, di
 
 
 # --------------------------------------------------------------------------- #
-# The tree on a node (2.0.0, plan S4): opened into memory at unlock, written through
+# The tree on a node (2.0.0): opened into memory at unlock, written through
 # --------------------------------------------------------------------------- #
 #: Set on a sealed node (the worker's compose file): the sealed tree's folder. The tool root is its parent;
 #: ``data/``, ``assets/`` and ``runtime/`` there are ``tmpfs`` mounts the tree is opened into.
@@ -433,7 +432,7 @@ def not_in_memory(tool_root, mounts_text: str) -> list[str]:
 
 
 # --------------------------------------------------------------------------- #
-# The worker's compose file, sealed (2.0.0, plan S5)
+# The worker's compose file, sealed (2.0.0)
 # --------------------------------------------------------------------------- #
 #: The tool root's binds a compose file has; a sealed worker drops the first three (:data:`DROPPED_BINDS`) -
 #: its configuration and files live in the tree and in memory - and keeps ``./runtime``.
@@ -447,9 +446,9 @@ TMPFS_OPTIONS = {"data": "mode=0700,size=256m", "assets": "mode=0700,size=256m,e
                  "runtime/evidence": "mode=0700,size=256m", "runtime/output": "mode=0700,size=1g",
                  "runtime/metric_claims": "mode=0700,size=16m"}
 #: Docker keeps what a container prints, in clear, under ``/var/lib/docker/containers`` for the container's whole
-#: life (8.8 MB in the first nine hours of 2.88.06 - every daemon event line). On a sealed worker it is capped, so
-#: it holds the last hours at most, like the day's own live log (the operator, 2026-12-02: *the old days sealed,
-#: today's may stay clear*); ``max-file`` 1 drops the older part instead of keeping it beside.
+#: life (8.8 MB in nine hours - every daemon event line). On a sealed worker it is capped, so it holds the last
+#: hours at most, like the day's own live log (*the old days sealed, today's may stay clear*); ``max-file`` 1
+#: drops the older part instead of keeping it beside.
 LOG_CAP = {"driver": "json-file", "max-size": "10m", "max-file": "1"}
 
 
@@ -531,22 +530,22 @@ def sealed_compose(text: str) -> str:
 
 
 # --------------------------------------------------------------------------- #
-# Sealed in place (2.0.0, plan S7): the folders too big for memory
+# Sealed in place (2.0.0): the folders too big for memory
 # --------------------------------------------------------------------------- #
 #: The first bytes of every age file - how a file sealed in place is told from a clear one.
 AGE_MAGIC = b"age-encryption.org/v1\n"
 IN_PLACE_FORMAT = "dbabrain-sealed-in-place/1"
-#: Folders whose every file is sealed where it is (the operator, 2026-12-02: *seal all the reports*). The worker
-#: held 20 GB of report pages there - no tmpfs holds that - and the web host opens a page when it is asked for.
-#: ``runtime/sla/`` holds the closed months' availability per server (plan S9): small, written once a month and
-#: read by the SLA page, so it is sealed the same way rather than kept in memory and counted again at each start.
+#: Folders whose every file is sealed where it is (*seal all the reports*). The worker held 20 GB of report pages
+#: there - no tmpfs holds that - and the web host opens a page when it is asked for. ``runtime/sla/`` holds the
+#: closed months' availability per server: small, written once a month and read by the SLA page, so it is sealed
+#: the same way rather than kept in memory and counted again at each start.
 IN_PLACE_FOLDERS = ("runtime/reports/", "runtime/sla/")
 #: A day the log handler archived (``logs/<name>_YYYYMMDD.log``) is sealed in place; the live ``<name>.log``
-#: stays clear - the web console reads it, and a crash loses none of it (the operator, 2026-12-02).
+#: stays clear - the web console reads it, and a crash loses none of it.
 _ARCHIVED_LOG = re.compile(r"^logs/[^/]+_\d{8}(\.[A-Za-z0-9]+)?$")
 #: Scratch folders that are a ``tmpfs`` on a sealed node and are never sealed: what is there is a task's output,
-#: sent and done with (the operator, 2026-12-02).
-#: ``runtime/metric_claims`` holds the collector's lock files (plan S9): empty, named by server and category, and
+#: sent and done with.
+#: ``runtime/metric_claims`` holds the collector's lock files: empty, named by server and category, and
 #: held only by an open handle - nothing in them outlives the process, so they need no disk.
 SCRATCH_FOLDERS = ("runtime/output", "runtime/metric_claims")
 
@@ -559,28 +558,40 @@ def in_place_scope(relative: str) -> bool:
     return bool(_ARCHIVED_LOG.match(relative)) or any(relative.startswith(folder) for folder in IN_PLACE_FOLDERS)
 
 
-def in_place_files(tool_root):
+def in_place_names(tool_root):
     """``(path, relative)`` of every file under ``tool_root`` that is sealed in place - the report folders whole,
-    and the archived days directly under ``logs/``."""
-    import os
-    from pathlib import Path
+    and the archived days directly under ``logs/`` - each path as text.
 
-    tool_root = Path(tool_root)
+    The daemon walks them every few seconds, tens of thousands of pages: with a ``Path`` made and taken apart for
+    each file one walk was a second of CPU, on a standby node too. So a folder's name is worked out once and a
+    file's is put after it."""
+    import os
+
     for folder in IN_PLACE_FOLDERS:
-        for current, _dirs, files in os.walk(tool_root / folder):
+        base = os.path.join(os.fspath(tool_root), *folder.strip("/").split("/"))
+        for current, _dirs, files in os.walk(base):
+            inside = current[len(base):].replace(os.sep, "/").strip("/")
+            under = f"{folder}{inside}/" if inside else folder
             for name in sorted(files):
-                path = Path(current) / name
-                relative = path.relative_to(tool_root).as_posix()
+                relative = under + name
                 if in_place_scope(relative):
-                    yield path, relative
+                    yield os.path.join(current, name), relative
     try:
-        entries = sorted(os.scandir(tool_root / "logs"), key=lambda entry: entry.name)
+        entries = sorted(os.scandir(os.path.join(os.fspath(tool_root), "logs")), key=lambda entry: entry.name)
     except OSError:
         entries = []
     for entry in entries:
         relative = f"logs/{entry.name}"
         if entry.is_file(follow_symlinks=False) and in_place_scope(relative):
-            yield Path(entry.path), relative
+            yield entry.path, relative
+
+
+def in_place_files(tool_root):
+    """:func:`in_place_names`, each path a ``Path``."""
+    from pathlib import Path
+
+    for path, relative in in_place_names(tool_root):
+        yield Path(path), relative
 
 
 def is_sealed_head(head: bytes) -> bool:
@@ -639,7 +650,7 @@ def seal_in_place(path, *, relative: str, recipients: Sequence[str]) -> bool:
         return False
     pyrage, x25519 = _age()
     keys = [x25519.Recipient.from_str(check_recipient(item)) for item in recipients]
-    # One writer's alone. The pid was the whole of it until two nodes of a host shared their pages (2.7.0.20):
+    # One writer's alone. The pid was the whole of it until two nodes of a host shared their pages:
     # each container's daemon is the same pid, each runs this pass over the one folder, and two sealers that
     # took the same page in the same pass wrote one temp file together - whose mix of two ciphertexts then
     # replaced the page. With a name of its own each replaces the page with a whole copy; the later one wins.
@@ -739,7 +750,7 @@ def node_identity(tree=None) -> str:
 
 def read_opened(path) -> bytes:
     """``path``'s bytes, opened when it is sealed in place - every reader of a report or an archived log reads
-    through this, so a page sealed by the daemon's pass reads as it was written (plan S7). A clear file -
+    through this, so a page sealed by the daemon's pass reads as it was written. A clear file -
     any file on a master - is read as it is."""
     from pathlib import Path
 
@@ -755,7 +766,7 @@ def read_text_opened(path, *, encoding: str = "utf-8") -> str:
 
 def with_every_tmpfs(text: str) -> str:
     """A sealed compose file with every ``tmpfs`` mount this version needs: a worker sealed by an earlier one
-    lacks the later ones (``runtime/output``, plan S7), and ``deploy-code`` adds them - after the last
+    lacks the later ones (``runtime/output``), and ``deploy-code`` adds them - after the last
     ``tmpfs`` item, in its spelling. A file with nothing missing comes back as it is; a clear one is refused."""
     if not compose_is_sealed(text):
         raise SealedTreeError("the compose file names no sealed tree: seal the worker first (control seal-worker)")

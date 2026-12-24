@@ -1,8 +1,6 @@
 """A SQL task's parameters: the values a run was given - named, positional or legacy DEFINEs - and how they bind into the SQL.
 
-Split out of ``sql_tasks/runner.py`` on 2026-10-03 (Q11,
-``audits/20261002_audit_typed_requests_and_errors.md`` section 5). ``runner`` re-exports every
-name, so no import changes.
+Split out of ``sql_tasks/runner.py`` on 2026-10-03, which re-exports every name, so no import changed.
 """
 
 from __future__ import annotations

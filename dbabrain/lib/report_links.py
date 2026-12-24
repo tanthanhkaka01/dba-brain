@@ -5,10 +5,10 @@ where a relative link means nothing. The other half reads the same text rendered
 from the very host those URLs name - and there a relative link is not merely shorter, it is the
 only one that stays right.
 
-Measured on 2026-09-10: after the estate moved to a new node, every published index-usage page
-still linked "Server dashboard" and "Fleet inventory" at the retired worker, because the base URL
-they were built from is one configured string and nothing re-renders an already-published page.
-Relative hrefs cannot rot that way: they resolve against whatever host served the page.
+Measured: after the estate moved to a new node, every published index-usage page still linked
+"Server dashboard" and "Fleet inventory" at the retired worker, because the base URL they were
+built from is one configured string and nothing re-renders an already-published page. Relative
+hrefs cannot rot that way: they resolve against whatever host served the page.
 """
 
 from __future__ import annotations

@@ -17,12 +17,15 @@ from __future__ import annotations
 import json
 import ssl
 import types
+from types import SimpleNamespace
 
 import pytest
 from conftest import whole
 
 from dbabrain.common import db_connect, metric_batch, sql_execution, sql_run
 from dbabrain.db import postgres_store
+from dbabrain.lib import pg_tls
+from dbabrain.lib.config import PostgresStoreConfig
 from dbabrain.lib.connection_spec import ConnectionSpec
 from dbabrain.lib.data_sources import request_fill
 
@@ -92,21 +95,21 @@ def test_the_switch_travels_from_the_instance_to_the_connect(monkeypatch):
     assert block["sqlserver_tls_verify"] is True and seen == [True, True]
 
 
-@pytest.mark.parametrize("mode, encrypted, verifies, checks_name", [
-    ("prefer", False, False, False), ("disable", False, False, False),
-    ("require", True, False, False), ("verify-ca", True, True, False), ("verify-full", True, True, True)])
-def test_the_store_s_sslmode_means_what_libpq_means(mode, encrypted, verifies, checks_name):
-    context = postgres_store.ssl_context_for(mode)
+@pytest.mark.parametrize("mode, verifies, checks_name", [
+    ("require", False, False), ("verify-ca", True, False), ("verify-full", True, True)])
+def test_the_store_s_sslmode_means_what_libpq_means(mode, verifies, checks_name):
+    context = pg_tls.context_for(mode)
 
-    assert (context is not None) == encrypted
-    if context is not None:
-        assert (context.verify_mode == ssl.CERT_REQUIRED) == verifies
-        assert context.check_hostname == checks_name
+    assert (context.verify_mode == ssl.CERT_REQUIRED) == verifies
+    assert context.check_hostname == checks_name
 
 
-def test_an_unknown_sslmode_is_refused():
-    with pytest.raises(postgres_store.PostgresStoreError, match="sslmode"):
-        postgres_store.ssl_context_for("verify_full")
+def test_an_unknown_sslmode_is_refused(monkeypatch):
+    monkeypatch.setattr(postgres_store, "_dbapi", lambda: SimpleNamespace(connect=lambda **_given: pytest.fail("connected")))
+    block = PostgresStoreConfig(host="192.0.2.10", database="ops", username="u", sslmode="verify_full")
+
+    with pytest.raises(postgres_store.PostgresStoreError, match="data/store_config.json: sslmode 'verify_full' is not one of"):
+        postgres_store.connect(block, password="made-up")
 
 
 def test_the_switch_reaches_a_metric_s_request(tmp_path, monkeypatch):

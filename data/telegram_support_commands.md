@@ -78,17 +78,9 @@ spbot_restart_server - EMERGENCY: restart a server (asks yes, then the server id
 | `/spbot_restart_server` | **EMERGENCY, clearance 100.** Restart a host. Two answers: `yes`, and then the server id typed out in full. The second answer is not a second `yes` on purpose — it cannot be given from muscle memory, and it means a message written for one host is refused by another. Every service on the host stops, sessions are lost, and an FCI may fail over. |
 
 
-> **2026-08-27 — the two barcode update commands are gone.** Each wrote one server, one
-> database and one credential into its own configuration, which is a SQL task's job and is why
-> this command set could not ship with dba-brain. They are SQL tasks 25 and 26 now: run them with
-> `/spbot_run_sql_task 25 <InternalBarcode>` and `/spbot_run_sql_task 26 <PackageBarcode>`. The
-> scripts and the estate they run against live in `assets/tasks/sqlserver/` and
-> `data/sql_targets.json`, where every other target does.
-
-> Removed the same day: the ticket-detail JSON export, which pinned `--sql-id 14` in its
-> own argv and so shipped to every install as a command that ran *this* estate's task.
-> It is `/spbot_run_sql_task 14` now, and task 14's own `output.format` is `json`, so the
-> file arrives the same way every other task's export does.
+> **A command of your own that runs one script on one server is a SQL task**, not a bot command: the script goes in
+> `assets/tasks/`, where it runs in `data/sql_targets.json`, and people run it with `/spbot_run_sql_task <sql_id> <value>`.
+> A result that should arrive as a file says so in the task's own `output.format`.
 
 ## Usage
 

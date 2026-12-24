@@ -268,7 +268,7 @@ def test_a_plain_word_the_page_code_prints_is_left_as_the_product_s_prose(tmp_pa
 
 def test_a_plain_word_the_hosts_operating_system_uses_is_left_where_it_names_a_table(tmp_path, monkeypatch):
     """The 0.38.0 showcase read `VMware Network SettlementQueue VMnet8` (1.352): a table called
-    `Adapter`, read off `...Connector.Adapter.PK_Adapters` on the index page, replaced the word in a
+    `Adapter`, read off `...ops.Adapter.PK_Adapter` on the index page, replaced the word in a
     network interface's name - a value the operating system wrote, not the customer. A plain word an
     OS metric's item uses is the operating system's before it is anyone's table; a name the host
     carries as its own (`OS_INFO`), a name built from several words, and one named by hand are still
@@ -278,7 +278,7 @@ def test_a_plain_word_the_hosts_operating_system_uses_is_left_where_it_names_a_t
 
     monkeypatch.setattr(identifier_scan, "collect_identifiers",
                         lambda _=None: {"10.1.2.3": "address"})
-    pages = (r"<td>FINDB\Connector.Adapter.PK_Adapters</td><td>FINDB\ops.Turbine.PK_Turbine</td>"
+    pages = (r"<td>FINDB\ops.Adapter.PK_Adapter</td><td>FINDB\ops.Turbine.PK_Turbine</td>"
              r"<td>FINDB\ops.ShiftRoster.IX_Shift</td>"
              '<script>const S = [{"code":"OS_NETWORK","label":"Network","item":"VMware Network Adapter VMnet8"},'
              '{"code":"OS_INFO","label":"OS","item":"Turbine"}];</script>')
@@ -444,9 +444,9 @@ def test_an_object_written_dotted_in_a_table_cell_is_learnt_like_any_other():
     # kept every schema, table and index name the customer had invented.
     from dbabrain.common import showcase
 
-    terms = showcase.object_terms("<td>METER_Prod.sales.FLXSupplier.IX_FLXSupplier_Type</td>")
-    assert terms["FLXSupplier"] == "table"
-    assert terms["IX_FLXSupplier_Type"] == "index"
+    terms = showcase.object_terms("<td>METER_Prod.sales.VendorLine.IX_VendorLine_Type</td>")
+    assert terms["VendorLine"] == "table"
+    assert terms["IX_VendorLine_Type"] == "index"
     assert terms["sales"] == "schema"
 
 
@@ -813,3 +813,49 @@ def test_an_instance_joined_to_its_database_in_a_backup_name_is_found_and_rewrit
     searchable = identifier_scan._search_terms({"SALESDW": "inventory"})
     assert any(p.search("X$SALESDW_SALES_LOG") for p, _fold in identifier_scan._patterns(searchable))
     assert not any(p.search("SALESDW2_FORECAST") for p, _fold in identifier_scan._patterns(searchable))
+
+
+def test_no_two_machines_share_a_made_up_address():
+    """A hundred addresses over 762 places collide about every time by hash alone: 77 servers' pages came out as 73."""
+    real = [f"10.{a}.{b}.{c}" for a in (1, 2) for b in range(10) for c in range(1, 21)]
+    mapping = pseudonym.Mapping({address: "address" for address in real})
+
+    fakes = mapping.as_dict()
+    assert len({pseudonym.address(address) for address in real}) < len(real), "the hash alone does collide here"
+    assert len(set(fakes.values())) == len(real)
+    assert all(fake.rsplit(".", 1)[0] in pseudonym.DOC_NETWORKS for fake in fakes.values())
+
+
+def test_a_moved_address_is_the_same_machine_alone_in_a_server_id_and_in_the_inventory():
+    real = [f"10.1.{b}.{c}" for b in range(10) for c in range(1, 21)]
+    moved = pseudonym.Mapping({address: "address" for address in real})
+    machine = next(address for address in real if moved.as_dict()[address] != pseudonym.address(address))
+
+    inside = moved.add(f"ORG1-{machine.replace('.', '-')}-MSSQL-1433", "server_id")
+    listed = moved.add(f"ORG1-{machine.replace('.', '-')}-HOST", "inventory")
+
+    fake = moved.as_dict()[machine].replace(".", "-")
+    assert inside == f"ACME-{fake}-MSSQL-1433" and listed == f"ACME-{fake}-HOST"
+
+
+def test_more_machines_than_made_up_addresses_are_refused_rather_than_merged():
+    with pytest.raises(Exception, match="762 addresses and these pages name more"):
+        pseudonym.Mapping({f"10.1.{n // 250}.{n % 250 + 1}": "address" for n in range(pseudonym.ADDRESSES + 1)})
+
+
+def test_two_servers_scrubbed_to_one_file_name_are_refused_not_written_over(tmp_path, monkeypatch):
+    from dbabrain.common import identifier_scan, showcase
+
+    monkeypatch.setattr(identifier_scan, "collect_identifiers",
+                        lambda _=None: {"FIRST-BOX": "host", "SECOND-BOX": "host"})
+    monkeypatch.setattr(pseudonym, "hostname", lambda _term: "host-100")
+    monkeypatch.setitem(pseudonym.BY_KIND, "host", pseudonym.hostname)
+    source = tmp_path / "reports"
+    source.mkdir()
+    (source / "index.html").write_text("<p>fleet</p>", encoding="utf-8")
+    for name in ("FIRST-BOX", "SECOND-BOX"):
+        (source / f"server-metrics_{name}.json").write_text('{"of": 1}', encoding="utf-8")
+
+    with pytest.raises(showcase.ShowcaseError, match="server-metrics_FIRST-BOX.json and server-metrics_SECOND-BOX.json"):
+        showcase.build({"source": str(source), "output": str(tmp_path / "out")})
+    assert not (tmp_path / "out").exists()

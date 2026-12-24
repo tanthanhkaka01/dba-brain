@@ -413,7 +413,8 @@ def build_parser() -> argparse.ArgumentParser:
     mdd.add_argument("--to-containers-dir", dest="dest_containers_dir", default="",
                      help="Instance folders on the DESTINATION. Default: the same as the source.")
     mdd.add_argument("--stage-dir", dest="stage_dir", default=DEFAULT_STAGE_DIR,
-                     help=f"Where the bundle is written on both hosts (default {DEFAULT_STAGE_DIR}).")
+                     help="The folder a private one for the bundle is made in, on both hosts (default "
+                          f"{DEFAULT_STAGE_DIR}). Another one must be the SSH login's own, mode 700.")
     mdd.add_argument("--no-volumes", dest="include_volumes", action="store_false",
                      help="Ship the image and the compose files only. The moved instance then "
                           "initialises an EMPTY database on first start — say this deliberately.")
@@ -509,7 +510,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command in ("run-cmd-adhoc", "run-filled"):
         return _run_cmd_adhoc(args)  # it takes its key, then asks the gate below itself
-    # 1.0.0 (K4): the SRE commands need a dbabrain key (D2). The passphrase first - the key is in the store.
+    # 1.0.0: the SRE commands need a dbabrain key. The passphrase first - the key is in the store.
     from dbabrain.lib.secret_text import set_key_env
 
     try:
@@ -732,6 +733,28 @@ def _resolve_data_dir(config_path: str, override: str | None) -> str:
     return str(path.parent / "data")
 
 
+def _typed_remote_password(args: argparse.Namespace) -> str | None:
+    """The SSH password in the variable ``--remote-password-env`` names - ``None`` when the flag is not given.
+
+    How a password typed in a chat arrives: on no command line. The variable's name was handed on as a secret-store
+    ref, which no store holds, so a typed password signed in nowhere."""
+    from dbabrain.lib.secret_value import is_node_key
+
+    name = str(getattr(args, "remote_password_env", None) or "").strip()
+    if not name:
+        return None
+    if args.remote_password or args.remote_password_ref:
+        raise DockerDbRequestError("--remote-password-env and --remote-password / --remote-password-ref each give the "
+                                   "SSH password; state one.")
+    if is_node_key(name):
+        raise DockerDbRequestError(f"{name} is one of this node's own keys - it is never a password.")
+    value = os.environ.get(name, "").strip()
+    if not value:
+        raise DockerDbRequestError(f"--remote-password-env {name} names an environment variable that is empty; pass "
+                                   "the SSH password there, or give --remote-password-ref for a stored one.")
+    return value
+
+
 def _remote_login(args: argparse.Namespace, *, data_dir: str) -> dict:
     """The ``ssh_login`` for ``--remote-host``, resolved here because ``common`` reads nothing.
 
@@ -751,8 +774,7 @@ def _remote_login(args: argparse.Namespace, *, data_dir: str) -> dict:
         key_file = str(resolve_ssh_key(args.remote_key, data_dir))  # bare name -> data/ssh_keys/
     else:
         password = resolve_remote_ssh_password(
-            password=args.remote_password, password_ref=args.remote_password_ref,
-            password_env=getattr(args, "remote_password_env", None),
+            password=_typed_remote_password(args) or args.remote_password, password_ref=args.remote_password_ref,
             key=args.key, key_base64=args.key_base64, data_dir=data_dir,
         )
     login = {"host": args.remote_host, "port": int(args.remote_port or 22),
@@ -818,17 +840,20 @@ def _handle_create_db_docker(args: argparse.Namespace, logger, *, sre_config=Non
         data_host_dir=str(getattr(args, "data_host_dir", "") or "").strip(),
         run_as=str(getattr(args, "run_as", "") or "").strip(),
         timezone=str(getattr(args, "timezone", "") or "").strip(),
+        # Asked in a chat: whoever asks holds the superuser of this lab, and nothing else of the host.
+        own_backup_folder=bool(getattr(args, "stored_login_of_its_host", False)),
     )
     try:
         # Validated here too, not only in `common`: a bad spec must fail before a password is
         # written into the store under its ref.
         spec.validate(replicas_explicit=replicas_explicit)
         password_text = _supplied_password_text(args)
+        _refuse_the_nodes_own(args, spec, typed=password_text is not None, data_dir=data_dir, config_path=config_path)
         if password_text is not None:
             # Checked now, stored only once the lab exists: a build that failed - a wrong image
-            # tag - used to leave its password in the store under a ref no lab uses (the official
-            # test, 2026-09-24). The check stays up front so a conflicting ref still refuses before
-            # anything is built.
+            # tag - used to leave its password in the store under a ref no lab uses (found by a
+            # test of a release). The check stays up front so a conflicting ref still refuses
+            # before anything is built.
             _assert_password_can_be_stored(args, spec, password_text, data_dir=data_dir)
             password = password_text
         else:
@@ -852,6 +877,7 @@ def _handle_create_db_docker(args: argparse.Namespace, logger, *, sre_config=Non
             request["replicas"] = spec.replicas
         if spec.backup_mount is not None:
             request["backup_mount"] = spec.backup_mount
+            request["own_backup_folder"] = spec.own_backup_folder
         if spec.data_host_dir:
             request["data_host_dir"] = spec.data_host_dir
         if spec.run_as:
@@ -983,8 +1009,8 @@ def _supplied_password_text(args: argparse.Namespace) -> str | None:
     The sentinel used to be normalised on the *flags* only. But the Telegram command passes the
     value through an environment variable whose NAME is fixed (``--password-text-env
     DBABRAIN_NEW_DB_PASSWORD``), so a skipped password arrived as a variable containing ``-`` and the
-    flag looked perfectly legitimate. Both of the command's failures on 2026-08-10 came from that
-    one gap, and neither of them mentioned a password:
+    flag looked perfectly legitimate. Both of the command's first failures came from that one gap,
+    and neither of them mentioned a password:
 
     * a new ref was stored holding the literal ``-``, which SQL Server then rejected for failing
       its password policy;
@@ -1017,12 +1043,43 @@ def _worker_host(value: str | None) -> str:
     """``--worker-host`` as given, or ``""`` for a ``{worker_host}`` nothing filled in.
 
     The bot fills that placeholder from the workers config.json declares; a node that declares
-    none - the soak node on a PC - passed the literal `{worker_host}` through, and a local build
-    would have recorded it as its host (the official test, 2026-09-24). Empty is what a local build
-    with no worker host always recorded.
+    none - a node on a PC - passed the literal `{worker_host}` through, and a local build would
+    have recorded it as its host. Empty is what a local build with no worker host always
+    recorded.
     """
     text = str(value or "").strip()
     return "" if text.startswith("{") and text.endswith("}") else text
+
+
+def _refuse_the_nodes_own(args: argparse.Namespace, spec, *, typed: bool, data_dir, config_path: str) -> None:
+    """What a lab is never built from or over: the node's keys and its runtime store - and, asked in a chat, a password
+    that is another's. Before anything is stored, sent or taken down."""
+    from dbabrain.lib import data_sources
+    from dbabrain.lib.config import load_config
+    from dbabrain.lib.secret_value import is_node_key
+
+    if is_node_key(spec.password_env):
+        raise DockerDbRequestError(f"{spec.password_env} is one of this node's own keys - it is never a database's password.")
+    if args.force:
+        # A lab of that name is taken down with its volumes. The node's own store may be one: made by this very command.
+        store = load_config(config_path).store
+        lab = docker_register.record_of(spec.name, data_dir=data_dir)
+        if store.backend == "postgresql" and lab is not None and (
+                str(lab.get("host") or "").strip().lower(), int(lab.get("port") or 0)) == (
+                str(store.postgresql.host).strip().lower(), int(store.postgresql.port or 5432)):
+            raise DockerDbRequestError(f"{spec.name} is the PostgreSQL that holds this node's own runtime store: it is not "
+                                       "recreated. Move the store first (`dbabrain db use-store`).")
+    if not getattr(args, "stored_login_of_its_host", False):
+        return
+    held = data_sources.load_secret_text(data_dir, key=docker_register._store_key(args.key, args.key_base64)) or {}
+    docker_register.refuse_what_is_not_the_labs(
+        spec.name, spec.password_env, host=getattr(args, "remote_host", "") or _worker_host(args.worker_host),
+        data_dir=data_dir, held=spec.password_env in held, typed=typed, recreate=bool(args.force))
+    if spec.mounted_backup_folder and not args.force:
+        stated = lab_folders.stated_by_a_backup_or_restore(spec.mounted_backup_folder, data_dir)
+        if stated:
+            raise DockerDbRequestError(f"{spec.mounted_backup_folder} would be the backup folder of {spec.name}, and a backup "
+                                       f"or a restore of this node uses {stated}. Choose another name.")
 
 
 def _assert_password_can_be_stored(args: argparse.Namespace, spec, value: str, *, data_dir) -> None:
@@ -1086,7 +1143,7 @@ def _handle_register_db_connection(args: argparse.Namespace, logger, *, sre_conf
 
 
 def _key_door(data_dir: Path | None = None) -> int | None:
-    """1.0.0 (K4): the SRE commands need a dbabrain key (D2) - since 2.3 the node's registration certificate
+    """1.0.0: the SRE commands need a dbabrain key - since 2.3 the node's registration certificate
     (``db.node_certificate``). None to go on, else the exit code."""
     from dbabrain.db import node_certificate
     from dbabrain.lib import dbabrain_key

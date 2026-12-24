@@ -1,18 +1,18 @@
 """PERFORMANCE_LOG_WRITE_INTERVAL - how long each database's log writes took between two reads (2.1.0).
 
-A ``store`` collector (plan audits/20261211_plan_metrics_read_from_the_store.md): it runs on the dbabrain
+A ``store`` collector (docs/04): it runs on the dbabrain
 node, reaches no host and no database, and reads only what the catalog hands it - ``DBABRAIN_STORE_READS``,
 the newest reads of ``PERFORMANCE_LOG_BY_DATABASE`` (076: per database, the log files' cumulative
 ``log_writes`` and ``log_write_stall_ms`` from ``sys.dm_io_virtual_file_stats``, and ``counters_since``,
 the engine's ``sqlserver_start_time``; stored ungraded every 15 minutes) - and its thresholds in its
 environment.
 
-Why: every commit waits for its log flush (WRITELOG). ``PERFORMANCE_IO_LATENCY_INTERVAL`` (080) reads ten
-seconds and pages at 20 ms; Microsoft treats I/O waits consistently above 10 - 15 ms as a bottleneck and
-Randal wants log writes within 5 ms (audit 20261211 SQL Server, finding 6: *a 10 - 15 ms log WARNING held
-over two consecutive collections would match the sources without paging on one 10-second sample*). This is
-that: Δ ``log_write_stall_ms`` / Δ ``log_writes`` over the whole interval, every interval, graded only
-when ``SUSTAIN_INTERVALS`` intervals in a row reach a line with at least ``LOG_MIN_WRITES`` writes each.
+Why: every commit waits for its log flush (WRITELOG). ``PERFORMANCE_IO_LATENCY_INTERVAL`` (080) reads
+ten seconds and pages at 20 ms; Microsoft treats I/O waits consistently above 10 - 15 ms as a bottleneck
+and Randal wants log writes within 5 ms: a 10 - 15 ms WARNING held over two collections in a row matches
+them without paging on one 10-second sample. This is that: Δ ``log_write_stall_ms`` / Δ ``log_writes``
+over the whole interval, every interval, graded only when ``SUSTAIN_INTERVALS`` intervals in a row reach
+a line with at least ``LOG_MIN_WRITES`` writes each.
 
 What makes a pair honest: ``counters_since`` the same in both reads (the engine did not restart between
 them); a database whose totals went down (restored, taken offline, AUTO_CLOSE - its own counters reset

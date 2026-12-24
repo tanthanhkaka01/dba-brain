@@ -30,6 +30,7 @@ from __future__ import annotations
 from dbabrain.lib import errors
 import ast
 import functools
+import html
 import json
 import re
 import shutil
@@ -37,9 +38,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from dbabrain.common import identifier_scan
+from dbabrain.common import identifier_scan, showcase_names
 from dbabrain.lib import interval_rates, page_banner, page_kit, pseudonym, timezone as display_timezone
 from dbabrain.lib import sealed_tree as _sealed
+from dbabrain.lib.distribution import PUBLIC_VERSION
 
 #: Where a showcase is written unless the caller says otherwise. **Under `runtime/`, which never
 #: ships and is never scanned**, and deliberately not under `examples/`.
@@ -125,8 +127,13 @@ PRODUCT_WORDS: frozenset[str] = frozenset({
     "bottom", "style", "class", "span", "div", "row", "cell", "text", "line", "block",
 })
 
+#: What stands before the backslash of an account that every Windows has: no company's domain. Taken for one, ``NT SERVICE`` was
+#: found again inside *Assistant Service*.
+WINDOWS_AUTHORITIES: frozenset[str] = frozenset({"nt service", "nt authority", "nt virtual machine", "builtin", "iis apppool",
+                                                 "window manager", "font driver host"})
+
 #: Everything the rewrite must leave exactly as it found it.
-KEEP: frozenset[str] = ENGINE_NAMES | PRODUCT_WORDS
+KEEP: frozenset[str] = ENGINE_NAMES | PRODUCT_WORDS | WINDOWS_AUTHORITIES
 
 
 #: The command's own help. It lives here rather than in the CLI so the text and the behaviour it
@@ -139,9 +146,9 @@ a stable fake one, so real pages - many servers, many days - can be shown to peo
 learn anything about the estate that produced them.
 
 The terms are NOT guessed. Addresses, server_ids, credentials and people come from
-check-identifiers' own inventory-derived list; database, schema, table and index names are parsed
-out of dbabrain's own shapes on the page - the db\schema.table.index item and the k=v message fields
-a collector writes. A configured value that is only an ordinary word is left alone, exactly where
+check-identifiers' own inventory-derived list; the names of databases, tables, procedures, indexes,
+jobs and the other objects are read off the pages - from the fields that hold them and from the SQL
+text - and looked for again in what was written. A configured value that is only an ordinary word is left alone, exactly where
 check-identifiers draws that line, and named in the result as left_as_ordinary_words.
 
 The vocabulary is learnt from every page first and then applied to all of them, so a table that
@@ -191,7 +198,7 @@ _ITEM_RE = re.compile(
     rf"({_PART})\\({_PART})\.({_PART})(?:\.({_PART}))?")
 
 #: The same four parts, **all dotted and filling one HTML element by themselves** — which is how a
-#: report page renders an object (`<td>METER_Prod.flx.FLXSupplier.IX_FLXSupplier_Type</td>`) rather
+#: report page renders an object (`<td>METER_Prod.stock.VendorLine.IX_VendorLine_Type</td>`) rather
 #: than how the store writes it. Missed until 2026-09-12, and it was the larger half: the index
 #: pages are almost entirely this shape, so a scrubbed page kept every schema, table and index name
 #: the customer had invented while the database name — the one part configuration knows — was
@@ -241,9 +248,9 @@ _SCRIPT_BLOCK_RE = re.compile(r"(<script\b[^>]*>)(.*?)(</script\s*>)", re.IGNORE
 
 #: Where a JavaScript comment starts and ends. Read by :func:`_js_string_spans`, which has to know
 #: about them: an apostrophe inside `/* don't */` is not a quote, and a scanner that thinks it is
-#: gets every string boundary after it wrong. Measured 2026-09-12 - a regex alternation over the
-#: two quote characters desynchronised on exactly that and left a whole page unscrubbed while
-#: reporting success.
+#: gets every string boundary after it wrong. Measured - a regex alternation over the two quote
+#: characters desynchronised on exactly that and left a whole page unscrubbed while reporting
+#: success.
 _QUOTES = "\"'`"
 
 
@@ -435,9 +442,9 @@ def apply_to_document(mapping: "pseudonym.Mapping", text: str) -> str:
     """Rewrite a page, leaving the code that renders it alone.
 
     A term is a word, and some of the operator's words are also the page's own. Measured on
-    2026-09-12, on a shipped showcase that had certified clean: a customer table really called
-    `Color` turned every `color:` in the stylesheet into `OrdersSnapshot:`, and the pages arrived
-    unstyled and unreadable. The scrub had rewritten the product, not the estate.
+    a shipped showcase that had certified clean: a customer table really called `Color` turned
+    every `color:` in the stylesheet into `OrdersSnapshot:`, and the pages arrived unstyled and
+    unreadable. The scrub had rewritten the product, not the estate.
 
     So the document is rewritten in three kinds of region:
 
@@ -497,7 +504,7 @@ def _apply_to_markup(mapping: "pseudonym.Mapping", text: str) -> str:
 def object_terms(text: str) -> dict[str, str]:
     """Database, schema, table and index names that a page states in dbabrain's own shapes.
 
-    These are the operator's *business* vocabulary — a table called `EmployeeTimeKeepingResult`
+    These are the operator's *business* vocabulary — a table called `OvertimeByWorker`
     says more about a customer than an IP address does — and no configuration file names them, so
     :func:`identifier_scan.collect_identifiers` structurally cannot see them.
 
@@ -593,7 +600,7 @@ def _terms_from_identity_items(text: str) -> dict[str, str]:
     """Logins and job names, which a page states as a metric's ``item`` and nothing declares.
 
     `SECURITY_SERVER_PRINCIPALS` answers with `host-669\\payroll_dbadmin`; `SQL_AGENT_JOB_INVENTORY`
-    with `Job_PAYROLL_DeleteCancelled`. Both are the estate's own names, produced by the servers
+    with `Job_PAYROLL_CloseMonth`. Both are the estate's own names, produced by the servers
     at collection time, and no configuration file has ever heard of either - so neither the mapping
     nor `check-identifiers` could see them. Found 2026-09-16 in the published showcase.
 
@@ -624,8 +631,8 @@ def _json_string(value) -> str:
     backslash of ``"\\u003cnot-provided\\u003e"`` was taken for a ``DOMAIN\\login`` separator: the
     "login" half, ``u003e``, was learned as a credential and every ``\\u003e`` on the page became
     ``\\CRED_9251`` - sixteen broken JSON escapes on the 0.30.0 showcase's inventory page, one of
-    them inside a ``>`` in SQL text (found 2026-10-23). A real ``DOMAIN\\login`` is ``DOMAIN\\\\login``
-    in the page and decodes to one backslash, as before.
+    them inside a ``>`` in SQL text. A real ``DOMAIN\\login`` is ``DOMAIN\\\\login`` in the page and
+    decodes to one backslash, as before.
     """
     text = str(value or "")
     if "\\" not in text:
@@ -679,10 +686,10 @@ def _terms_from_json_fields(text: str) -> dict[str, str]:
 
     `_terms_from_text` already harvests `login=` and `host=` - but from the `key=value` shape a
     collector writes into a *message*. A report page is JSON, and `"login": "a.person"` went
-    through that harvester as nothing at all. Measured 2026-09-16 on the published showcase: **910
-    `"login"` values, 348 `"owners"` lists and 110 `"owner"` values**, carrying a person's account
-    name, database logins and credential labels - none of which any configuration file names,
-    because they are what the *databases* answered when the collectors asked.
+    through that harvester as nothing at all. Measured on the published showcase: **910 `"login"`
+    values, 348 `"owners"` lists and 110 `"owner"` values**, carrying a person's account name,
+    database logins and credential labels - none of which any configuration file names, because
+    they are what the *databases* answered when the collectors asked.
 
     That is the whole class this misses by construction: `build_mapping` learns from
     `db_instances.json` and `users.json`, so it can only rename what the estate declared. A page is
@@ -708,7 +715,8 @@ def _terms_from_json_fields(text: str) -> dict[str, str]:
 
 
 def build_mapping(*, data_dir: str | Path | None = None, pages_text: str = "",
-                  extra_terms: dict[str, str] | None = None) -> pseudonym.Mapping:
+                  extra_terms: dict[str, str] | None = None,
+                  names: showcase_names.Names | None = None) -> pseudonym.Mapping:
     """Every real term this estate would put on a page, mapped to its stable fake.
 
     Refuses an empty inventory for the reason `identifier_scan` does: a mapping with no terms
@@ -745,10 +753,15 @@ def build_mapping(*, data_dir: str | Path | None = None, pages_text: str = "",
         # that kind, and before `extra_terms` so a hand-written entry still wins.
         from_pages.update(_terms_from_json_fields(pages_text))
         from_pages.update(_terms_from_identity_items(pages_text))
+        # The names of objects, each with the kind the place it stands in says - `object_terms` knows a table and an index.
+        # A folder is the one kind that is only where a name was seen: a database's folder has the database's name.
+        known = {name.casefold() for name in (*terms, *from_pages)}
+        from_pages.update((name, kind) for name, kind in (names or showcase_names.Names()).kinds.items()
+                          if kind != "value" and (kind != "folder" or name.casefold() not in known))
         # A name the pages' own stylesheet uses is the product's word before it is anyone's table.
-        # Measured 2026-10-03: tables called `Area`, `Fact` and `Product` renamed the classes the
-        # server page builds its health cards from - in script strings, which the markup rule
-        # cannot tell from data - and the cards came out unstyled, certified clean.
+        # Measured: tables called `Area`, `Fact` and `Product` renamed the classes the server page
+        # builds its health cards from - in script strings, which the markup rule cannot tell from
+        # data - and the cards came out unstyled, certified clean.
         code_words = _stylesheet_words(pages_text)
         styled = sorted(name for name in from_pages if name.casefold() in code_words)
         # And a plain word the code that writes the pages prints is the product's prose before it
@@ -760,9 +773,14 @@ def build_mapping(*, data_dir: str | Path | None = None, pages_text: str = "",
         printed = page_code_words()
         styled += sorted(name for name in from_pages if name not in styled
                          and _PLAIN_WORD_RE.fullmatch(name) and name.casefold() in printed)
+        # Of more than one word, whatever printed it: `failed_login` stood in a field a machine stands in, and the metric
+        # `SECURITY_FAILED_LOGINS` came out with a made-up host in its middle.
+        own = product_names()
+        styled += sorted(name for name in from_pages if name not in styled and showcase_names.is_compound(name)
+                         and name.casefold() in own)
         # Nor is a plain word the host's operating system named its own things with - an adapter,
-        # a service, a process - before it is anyone's table. Found on the 0.38.0 showcase (1.352):
-        # a table called `Adapter` (read off `...Connector.Adapter.PK_Adapters`) turned the network
+        # a service, a process - before it is anyone's table. Found on the 0.38.0 showcase:
+        # a table called `Adapter` (read off `...ops.Adapter.PK_Adapter`) turned the network
         # interface "VMware Network Adapter VMnet8" into "VMware Network SettlementQueue VMnet8".
         # Database objects only: a service is also named after an INSTANCE ("SQL Server (PAYROLL)"),
         # and an instance or a login is the estate's identity, which the pages must never keep.
@@ -774,13 +792,18 @@ def build_mapping(*, data_dir: str | Path | None = None, pages_text: str = "",
             from_pages.pop(name)
         skipped_as_ordinary = sorted(set(skipped_as_ordinary) | set(styled))
         terms.update(from_pages)
+        # A value in a statement that is a database's name, or a table's, has that one's made-up name.
+        known = {name.casefold() for name in terms}
+        terms.update((name, kind) for name, kind in (names or showcase_names.Names()).kinds.items()
+                     if kind == "value" and name.strip("'").casefold() not in known)
     named_by_hand = {str(name): str(kind) for name, kind in (extra_terms or {}).items()
                      if str(name).casefold() not in KEEP}
     terms.update(named_by_hand)
     for name in list(terms):
         if name.casefold() in KEEP:
             terms.pop(name)
-    mapping = pseudonym.Mapping(terms)
+    # No made-up name is a real one: `SalesDetail` is a likely table anywhere, and the certification would find it.
+    mapping = pseudonym.Mapping(terms, avoid=terms)
 
     # What the operator wrote into `extra_terms` is rewritten **wherever it appears**, not only as
     # a whole name. They are naming it by hand precisely because the page shapes did not reach it:
@@ -829,15 +852,15 @@ def build_mapping(*, data_dir: str | Path | None = None, pages_text: str = "",
 
     # The certifier searches for the **two-octet shorthand** as well, because that is how prose
     # names a machine: "measured on 2.248", or a credential called `sqlserver_100.86_MSSQLSERVER`.
-    # The rewrite has to know the same spellings, or the two can never agree - measured on
-    # 2026-09-12, when a scrub that had replaced every address still could not certify its own
-    # output, on shorthands sitting inside operator notes. Each one lands on the *fake* address's
-    # own shorthand, so a note and the inventory row still name one machine.
+    # The rewrite has to know the same spellings, or the two can never agree - measured, when a
+    # scrub that had replaced every address still could not certify its own output, on shorthands
+    # sitting inside operator notes. Each one lands on the *fake* address's own shorthand, so a
+    # note and the inventory row still name one machine.
     #
     # A fake's shorthand can be a REAL machine's: fakes live in 198.51.100.0/24, so theirs read
     # `100.N`, which is every `x.x.100.N` on an estate that has them - the scrub wrote a real
-    # machine's shorthand onto the page and the export refused it (2026-11-02, 1.271). Where it
-    # would, the whole fake address is written instead: a documentation address names nothing.
+    # machine's shorthand onto the page and the export refused it. Where it would, the whole
+    # fake address is written instead: a documentation address names nothing.
     real_shorthands = {short for term in configured_terms for short in identifier_scan.address_shorthands(term)}
     for term, fake in list(mapping.as_dict().items()):
         for short in identifier_scan.address_shorthands(term):
@@ -845,12 +868,25 @@ def build_mapping(*, data_dir: str | Path | None = None, pages_text: str = "",
             mapping.add_pair(short, fake if replacement in real_shorthands else replacement, bounded=True)
 
     # `<server>$<INSTANCE>_<DB>_LOG_...`: an instance joined to the database by `_` is not a whole
-    # word, so the token pass never saw it - a showcase shipped `host-570$SALESDW_SALES` (1.268).
+    # word, so the token pass never saw it - a showcase shipped `host-570$SALESDW_SALES`.
     # The same place the checker now looks: after `$`, before `_`.
     for term, fake in list(mapping.as_dict().items()):
         if term in configured_terms and re.fullmatch(r"[A-Za-z0-9]+", term):
             mapping.add_pair(f"${term}_", f"${fake}_")
 
+    for short, whole in (names.cut if names else {}).items():
+        # The beginning of a name is as much of its made-up one, so a reader finds the two to be one.
+        if whole in mapping.as_dict() and short.casefold() not in KEEP:
+            mapping.add_pair(short, mapping.as_dict()[whole][:len(short)])
+    # A name that is a sentence - a job's - is written into a page with its `&` and its quotes escaped.
+    for term, fake in list(mapping.as_dict().items()):
+        in_json = term.replace("\\", "\\\\").replace('"', '\\"').replace("<", "\\u003c").replace(">", "\\u003e")
+        for written in {html.escape(term), html.escape(term, quote=False), in_json, in_json.replace("&", "\\u0026")} - {term}:
+            mapping.add_pair(written, fake)
+
+    # A database whose name begins an English word broke that word wherever the pages use it: a word the code that writes the pages
+    # prints is the product's, whatever name begins it. The whole word, so a name joined to more letters is still found.
+    mapping.keep_words(page_code_words(), product_names())
     mapping.skipped_as_ordinary = skipped_as_ordinary
     return mapping
 
@@ -888,6 +924,37 @@ def _operating_system_words(pages_text: str) -> set[str]:
 _PAGE_CODE: tuple[str, ...] = ("reports", "sla", "webhost", "lib/page_style.py")
 
 
+#: The code whose compound names are the product's own when they are met on a page: the pages' code, and the collectors, whose
+#: statements stand among a server's heaviest and whose messages name what they read.
+_OWN_CODE: tuple[str, ...] = (*_PAGE_CODE, "metrics", "common/backup_scripts", "common/restore_scripts")
+
+_SQL_NOTE_RE = re.compile(r"--[^\n]*|/\*.*?\*/", re.DOTALL)
+
+
+@functools.lru_cache(maxsize=1)
+def product_names() -> frozenset[str]:
+    """Every name the product writes into a page or runs on a server, casefolded: :func:`page_code_words`, and the compound ones.
+
+    Comments and docstrings are left out: they are never printed, and one may tell of a name that was met.
+    """
+    package = Path(__file__).resolve().parents[1]
+    found: set[str] = set(page_code_words())
+    for entry in _OWN_CODE:
+        target = package / entry
+        for path in [target] if target.is_file() else sorted(target.rglob("*")):
+            if "__pycache__" in path.parts or path.suffix not in {".py", ".sql", ".sh", ".ps1", ".cmd", ".html", ".js", ".json"}:
+                continue
+            text = path.read_text(encoding="utf-8")
+            if path.suffix == ".py":
+                text = " ".join(_printed(text))
+            elif path.suffix == ".sql":
+                text = _SQL_NOTE_RE.sub(" ", text)
+            elif path.suffix in {".sh", ".ps1", ".cmd"}:
+                text = re.sub(r"(?m)^\s*(?:#|::|REM ).*$", " ", text)
+            found.update(word.casefold() for word in re.findall(r"[A-Za-z_][A-Za-z0-9_$]{2,}", text))
+    return frozenset(found)
+
+
 @functools.lru_cache(maxsize=1)
 def page_code_words() -> frozenset[str]:
     """Every word the code that writes the published pages can print, casefolded.
@@ -913,16 +980,18 @@ def page_code_words() -> frozenset[str]:
 
 
 def _printed_words(source: str) -> set[str]:
-    """The words in a module's string constants, its docstrings left out - those are never printed."""
+    return {word.casefold() for said in _printed(source) for word in re.findall(r"[A-Za-z]{3,}", said)}
+
+
+def _printed(source: str) -> list[str]:
+    """A module's string constants, its docstrings left out - those are never printed."""
     tree = ast.parse(source)
     docstrings = {id(node.body[0].value) for node in ast.walk(tree)
                   if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
                   and node.body and isinstance(node.body[0], ast.Expr)
                   and isinstance(node.body[0].value, ast.Constant)}
-    return {word.casefold() for node in ast.walk(tree)
-            if isinstance(node, ast.Constant) and isinstance(node.value, str)
-            and id(node) not in docstrings
-            for word in re.findall(r"[A-Za-z]{3,}", node.value)}
+    return [node.value for node in ast.walk(tree)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings]
 
 
 #: The selector half of a CSS rule - everything before a `{`.
@@ -935,9 +1004,9 @@ def _stylesheet_words(pages_text: str) -> set[str]:
     A stylesheet is generated by this tool and holds nothing of anyone's (`apply_to_document`), so
     a word one of its selectors uses is the product's vocabulary by construction.
 
-    The UI kit's block (`lib.page_kit`, 2026-10-30) is left out: it is Tabler's vocabulary, not the
-    pages', and hundreds of its class names are ordinary words - a customer table called `Alert`,
-    `Card` or `Container` would otherwise be shown under its real name.
+    The UI kit's block (`lib.page_kit`) is left out: it is Tabler's vocabulary, not the pages', and
+    hundreds of its class names are ordinary words - a customer table called `Alert`, `Card` or
+    `Container` would otherwise be shown under its real name.
     """
     words: set[str] = set()
     for block in _STYLE_BLOCK_RE.finditer(str(pages_text or "")):
@@ -1002,16 +1071,15 @@ def stable_name(name: str) -> str:
 CONSOLE_LINK = re.compile(r'<a class="dbo-console"[^>]*>.*?</a>', re.DOTALL)
 
 #: The build that wrote a page, at its menu's foot (``lib.page_banner``). A showcase is built on the
-#: maintainer's tree, whose build number is no version anyone installs (a review of dbabrain.dev,
-#: 2026-12-12: the published index-usage pages said "dbabrain 2.89.21"); the kit's own span stays.
+#: maintainer's tree, whose build number is no version anyone installs (published pages once stated
+#: such a number); the kit's own span stays.
 BUILD_STAMP = re.compile(r'<span>dbabrain [^<]*</span>')
 
 #: **The SQL Server editions a showcase states as the one a production estate licenses.** The estate's
-#: own licensing is not the product's to publish: on 2026-12-13 the owner read dbabrain.dev/reports/
-#: (ORD 534) and found six SQL Server instances shown on Developer, four of them under a fleet card
-#: saying a production instance runs an edition not meant for production - a fact about the estate
-#: that produced the pages, not about dbabrain. Longest first: "Enterprise Developer Edition" (2025)
-#: holds "Developer Edition".
+#: own licensing is not the product's to publish: a published showcase once had six SQL Server
+#: instances shown on Developer, four of them under a fleet card saying a production instance runs an
+#: edition not meant for production - a fact about the estate that produced the pages, not about
+#: dbabrain. Longest first: "Enterprise Developer Edition" (2025) holds "Developer Edition".
 EDITION_SWAPS: tuple[tuple[str, str], ...] = (
     ("Enterprise Developer Edition", "Enterprise Edition"),
     ("Developer Edition", "Enterprise Edition"),
@@ -1179,6 +1247,19 @@ def _relink(text: str, targets: dict[str, str]) -> str:
     return _JSON_PAGE_PATTERN.sub(swap_json, _HREF_PATTERN.sub(swap_href, text))
 
 
+def _refuse_two_pages_under_one_name(source: Path, names: dict[Path, str]) -> None:
+    """Two different pages scrubbed to one name: the second would be written over the first, and nothing would say so.
+
+    The same page copied on two days is one page, and the newer copy of one moment is the one kept."""
+    taken: dict[Path, str] = {}
+    for path, name in sorted(names.items()):
+        place = path.relative_to(source).with_name(name)
+        first = taken.setdefault(place, stable_name(path.name))
+        if first != stable_name(path.name):
+            raise ShowcaseError(f"{first} and {stable_name(path.name)} would both be written as {place}: one page would be "
+                                "lost. Name one of them in extra_terms, or take one of them (pattern).")
+
+
 def build(request: dict[str, Any] | None = None, *,
           data_dir: str | Path | None = None) -> dict[str, Any]:
     """Copy the published pages into a showcase folder with every real name replaced.
@@ -1218,9 +1299,9 @@ def build(request: dict[str, Any] | None = None, *,
             raise ShowcaseError(f"{output} is not empty. Pass force to overwrite it.")
         # Cleared, not written over. `force` used to overwrite file by file, so a rebuild of a
         # window that no longer holds Tuesday's page left Tuesday's page in the folder - and the
-        # scan then certified a folder that was partly the previous run's. Measured 2026-09-14:
-        # a rebuild produced 60 pages into a folder that ended up with 77 files, 17 of them
-        # orphans from three days earlier, including a fleet page scrubbed by the older code.
+        # scan then certified a folder that was partly the previous run's. Measured: a rebuild
+        # produced 60 pages into a folder that ended up with 77 files, 17 of them orphans from
+        # three days earlier, including a fleet page scrubbed by the older code.
         for item in output.iterdir():
             shutil.rmtree(item) if item.is_dir() else item.unlink()
 
@@ -1228,14 +1309,17 @@ def build(request: dict[str, Any] | None = None, *,
     # day three must be mapped on day one's page too, or the same table is two things across the
     # window and the showcase stops being one estate.
     sources = {path: _sealed.read_opened(path).decode("utf-8", errors="replace") for path in pages}
+    own = product_names() | KEEP
+    named = showcase_names.learn(((is_page(path), text) for path, text in sources.items()), own=own)
     mapping = build_mapping(data_dir=data_dir,
                             pages_text="\n".join(sources.values()),
-                            extra_terms=payload.get("extra_terms"))
+                            extra_terms=payload.get("extra_terms"), names=named)
 
     # Every output name is decided before anything is written, because the pages link to each
     # other: a rename that is applied file by file leaves the first page pointing at a name the
     # last page no longer has.
     names = {path: _output_name(path, sources[path], mapping, stamped=stamped) for path in pages}
+    _refuse_two_pages_under_one_name(source, names)
     kept_node_naming = sorted(names[path] for path in pages
                               if stamped and not page_banner.snapshot_stamp(sources[path]))
 
@@ -1246,7 +1330,7 @@ def build(request: dict[str, Any] | None = None, *,
         target.parent.mkdir(parents=True, exist_ok=True)
         target = target.with_name(names[path])
         if is_page(path):
-            # The console link at the menu's foot (2.1, 1.523) points at the node's own console: nothing a
+            # The console link at the menu's foot (2.1) points at the node's own console: nothing a
             # showcase visitor can open.
             text = _relink(apply_to_document(mapping, present_editions(
                 BUILD_STAMP.sub("", CONSOLE_LINK.sub("", sources[path])))),
@@ -1273,10 +1357,15 @@ def build(request: dict[str, Any] | None = None, *,
         # in the pages on purpose, and a reader of the showcase should be able to
         # check that judgement rather than take it.
         "left_as_ordinary_words": list(getattr(mapping, "skipped_as_ordinary", [])),
+        # And the words of the pages' own prose a term stands inside: left whole, and named for the same reader.
+        "left_inside_words": sorted(mapping.words_left),
+        # How many names of objects were read off the pages, by kind - never the names.
+        "names_by_kind": named.by_kind(),
     }
 
     if verify:
-        found = certify(output, data_dir=data_dir, allow=payload.get("allow"))
+        found = sorted({*certify(output, data_dir=data_dir, allow=payload.get("allow")),
+                        *showcase_names.left_in(output, named, capture=showcase_names.tokens_of(sources.values()), own=own)})
         outcome["verified"] = True
         outcome["findings"] = found
         if found:
@@ -1324,7 +1413,25 @@ def certify(output: str | Path, *, data_dir: str | Path | None = None,
         data_dir=data_dir)
 
     names: set[str] = set()
+    unrecognised = result.get("unrecognised_addresses") or {}
+    items = {literal for literal, files in unrecognised.items()
+             if all(_only_a_work_item(literal, (folder.parent / file).read_text(encoding="utf-8")) for file in files)}
     for item in result.get("files") or []:
         names.update(str(term) for term in item.get("terms") or ())
-    names.update(str(literal) for literal in (result.get("unrecognised_addresses") or {}))
-    return sorted(names)
+    names.update(str(literal) for literal in unrecognised)
+    return sorted(names - items)
+
+
+def _only_a_work_item(literal: str, text: str) -> bool:
+    """Whether four numbers are, everywhere in a page, a piece of this project's work and no address.
+
+    Texts stored before the release that stopped naming them say which one they come from, by its number in parentheses, and stay in
+    the store as they are. Such a number stands between parentheses, begins with a release there has been and has a zero
+    third; an address that is somebody's is in the inventory, and a finding whatever stands around it.
+    """
+    major, minor, patch, _item = (int(part) for part in literal.split("."))
+    released = tuple(int(part) for part in PUBLIC_VERSION.split(".")[:2])
+    if patch != 0 or not (1, 0) <= (major, minor) <= (released[0], released[1] + 1):
+        return False
+    said = re.escape(literal)
+    return len(re.findall(rf"\((?:[^()\n]{{0,160}}[\s,;/-])?{said}(?=[\s,;:)/-])", text)) == len(re.findall(rf"(?<![\d.]){said}(?!\.?\d)", text))

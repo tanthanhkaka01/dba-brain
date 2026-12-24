@@ -1,6 +1,6 @@
 {
     "revision": 2,
-    "note": "The step lists every backup and restore runs, one list per kind (2.5.0). Loaded into the backup catalog's flow tables by the start when the store holds an older revision; between versions the store is the authority, edited by `db.cli flow-steps`. A new revision's list is followed (the operator, 2026-12-17): it is written over the kind's rows, the rows it replaces soft-deleted and named in flow_seed_loads. Revision 2 (S5, Q10): a backup kind matches its job's stated level (full, diff, log), never the job's name. backup.oracle.expdp and restore.oracle.impdp have no list: no entry needs one yet, and a list is never guessed.",
+    "note": "The step lists every backup and restore runs, one list per kind (2.5.0). Loaded into the backup catalog's flow tables by the start when the store holds an older revision; between versions the store is the authority, edited by `db.cli flow-steps`. A new revision's list is followed: it is written over the kind's rows, the rows it replaces soft-deleted and named in flow_seed_loads. Revision 2: a backup kind matches its job's stated level (full, diff, log), never the job's name. backup.oracle.expdp and restore.oracle.impdp have no list: no entry needs one yet, and a list is never guessed.",
     "steps": [
         {"code": "plan", "name": "Plan", "step_function": "plan", "recoverable": "no", "recovered_by": "none",
          "why_not_recoverable": "nothing was done yet: the next run plans again from the start", "off_by": []},

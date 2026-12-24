@@ -288,7 +288,7 @@ def test_autocommit_is_on_before_the_first_statement(monkeypatch):
     db_connect._connect_postgresql(host="h", port=5432, database="postgres", username="u", password="p",
                                    connect_timeout=5, statement_timeout=30, autocommit=True)
 
-    assert events == ["autocommit=True SELECT set_config"]
+    assert events == ["autocommit=True SET search_path = pg_catalog", "autocommit=True SELECT set_config"]
 
 
 # --------------------------------------------------------------------------- #
@@ -326,7 +326,7 @@ def test_an_oracle_duplicate_stages_its_backup_location_into_the_container(monke
 
     def fake_run(host, command, **kw):
         calls.append(command)
-        return instance.reply(command) or {"exit_code": 0, "stdout": "", "stderr": ""}
+        return instance.reply(command, kw.get("stdin")) or {"exit_code": 0, "stdout": "", "stderr": ""}
 
     monkeypatch.setattr(pg, "run", fake_run)
     monkeypatch.setattr(ora, "run", fake_run)

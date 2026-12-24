@@ -2,10 +2,10 @@
 -- Low shared-pool free memory precedes ORA-04031. The 8.1.7 profile tuning centred on
 -- shared_pool_size, so track free memory here.
 --
--- 2.1.0 (audits/20261211_audit_metrics_oracle_gap.md, section 4): never CRITICAL, as on 10g+. A busy
--- shared pool runs near empty by design; the failure is ORA-04031 itself, which ORACLE_ALERT_LOG_FILE
--- reads from the 8i alert log. Under warning_below_mb WARNING (was CRITICAL), under logging_below_mb
--- LOGGING (was WARNING) - sql_settings of this variant, one a line in the params view (no WITH on 8i).
+-- Since 2.1 never CRITICAL, as on 10g+. A busy shared pool runs near empty by design; the failure is
+-- ORA-04031 itself, which ORACLE_ALERT_LOG_FILE reads from the 8i alert log. Under warning_below_mb
+-- WARNING (was CRITICAL), under logging_below_mb LOGGING (was WARNING) - sql_settings of this variant,
+-- one a line in the params view (no WITH on 8i).
 SELECT
     s.pool || ':' || s.name AS metric_item,
     TO_CHAR(ROUND(s.bytes / 1024 / 1024, 2)) AS metric_value,

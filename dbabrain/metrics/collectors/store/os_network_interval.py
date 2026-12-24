@@ -1,6 +1,6 @@
 """OS_NETWORK_INTERVAL - each interface's errors, drops and load between two reads of its totals (2.1.0).
 
-A ``store`` collector (plan audits/20261211_plan_metrics_read_from_the_store.md): it runs on the dbabrain
+A ``store`` collector (docs/04): it runs on the dbabrain
 node, reaches no host and no database, and reads only what the catalog hands it - ``DBABRAIN_STORE_READS``,
 the newest reads of ``OS_NETWORK_COUNTERS`` (each interface's packet, error, drop and byte totals and its
 link speed, stored ungraded every 15 minutes) - and its thresholds in its environment. ``OS_NETWORK`` grades

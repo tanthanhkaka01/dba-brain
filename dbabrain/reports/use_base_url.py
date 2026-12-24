@@ -1,17 +1,17 @@
 r"""Point this node at the address its published pages are reachable on.
 
 The third of a set. ``store_config.json`` got ``db use-store`` in v0.14.0 and ``bot_telegram.json``
-got ``telegram use-bot`` on 2026-09-14, both for the same reason: a catalogued file travels inside
-a config bundle, so ``import-data`` faithfully hands a machine that has never run the *source's*
-identity and nothing says so. ``report_base_url`` in ``data/reports_config.json`` is the same shape
-and was still a hand-edit.
+got ``telegram use-bot``, both for the same reason: a catalogued file travels inside a config
+bundle, so ``import-data`` faithfully hands a machine that has never run the *source's* identity
+and nothing says so. ``report_base_url`` in ``data/reports_config.json`` is the same shape and was
+still a hand-edit.
 
 **What it is for.** Producers that build a page link fall back to a relative href when it is empty,
 which is right; producers that need an absolute URL — the Telegram messages — leave the link out.
 So an unconfigured base URL is a state, not a fault. It becomes a fault when it is *set to somebody
-else's address*: on 2026-09-14 a node reported ``published links point at
-http://<the worker>:8080/report_dba/ - not this node``, correct and unactionable, because there was
-no command to change it.
+else's address*: once a node reported ``published links point at http://<the
+worker>:8080/report_dba/ - not this node``, correct and unactionable, because there was no command
+to change it.
 
 **Why not just derive it every time.** :func:`dbabrain.lib.data_sources.report_base_url` already
 falls back to a value worked out from the estate's declared worker host, which is right for the

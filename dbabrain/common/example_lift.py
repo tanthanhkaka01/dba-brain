@@ -179,8 +179,8 @@ def _resolves(reference: str, *, tool_root: Path | None) -> bool:
     if resolve_tool_path(reference, tool_root=tool_root).exists():
         return True
     # `lib.paths` owns where a shipped asset kind lives, so this asks it rather than importing
-    # `metrics` — a `common` module that imports an app is the one thing ORD 13 forbids, and the
-    # boundary test caught it the first time this function was written.
+    # `metrics` — a `common` module that imports an app is the one thing rules R03 and R04 forbid,
+    # and the boundary test caught it the first time this function was written.
     collectors = builtin_asset_root("metrics")
     return bool(collectors) and (collectors / reference).exists()
 

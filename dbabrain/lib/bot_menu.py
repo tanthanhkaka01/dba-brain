@@ -1,10 +1,10 @@
-"""The bot's command menu, read from the commands themselves (0.39.0, 1.348).
+"""The bot's command menu, read from the commands themselves (0.39.0).
 
 What Telegram offers under "/" is set with ``setMyCommands``: a list of ``command - description``
 lines. Until 2026-11-14 the lines were the first fenced block of ``data/telegram_support_commands.md``
 - a second place beside ``telegram_support_commands.json`` that had to be kept in step by hand, and
-the reason the menu once lacked two commands the node ran. The operator, 2026-11-14 (translated):
-*set-menu should take it straight from telegram_support_commands.json, not from the md file.*
+the reason the menu once lacked two commands the node ran. The rule: *set-menu should take it
+straight from telegram_support_commands.json, not from the md file.*
 
 So each command states its own line, ``menu_description``, on its record, and the menu is the
 records: in ``sort_order``, the ones the node may run (``command_type`` 0 and up - below 0 is switched

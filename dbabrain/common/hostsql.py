@@ -1,11 +1,11 @@
-"""SQL Server reached as the host's OS account: each statement run on the host, by Windows authentication (1.510).
+"""SQL Server reached as the host's OS account: each statement run on the host, by Windows authentication.
 
-APP-DB (ORD 504, 2026-12-05) has no SQL Server login with the rights to restore - only its Windows
-administrator - and answers WinRM, not SSH. SALESDB_STG was restored by hand with ``sqlcmd -E`` inside
-``run-cmd-adhoc``. A restore entry may now say so: ``sql_runs_as: {"login": "os", ...}``
-(:mod:`dbabrain.lib.restore.sql_runs_as`), and every SQL Server statement of the restore - the listing,
-``RESTORE HEADERONLY``, the certificate, each ``RESTORE``, the check of what landed, ``DBCC CHECKDB`` - runs
-through :func:`connect` instead of a driver connection from this node.
+APP-DB has no SQL Server login with the rights to restore - only its Windows administrator - and answers
+WinRM, not SSH. SALESDB_STG was restored by hand with ``sqlcmd -E`` inside ``run-cmd-adhoc``. A restore
+entry may now say so: ``sql_runs_as: {"login": "os", ...}`` (:mod:`dbabrain.lib.restore.sql_runs_as`), and
+every SQL Server statement of the restore - the listing, ``RESTORE HEADERONLY``, the certificate, each
+``RESTORE``, the check of what landed, ``DBCC CHECKDB`` - runs through :func:`connect` instead of a driver
+connection from this node.
 
 **How.** The request's ``target`` carries ``os_login`` - the host login, complete (``runtime: windows``,
 ``access: winrm``, host, port, username, password) - beside the instance's ``port``. :func:`connect`

@@ -1,9 +1,9 @@
 """Deleting ONE backup file whose name, path, bytes and checksum are all stated - and all true.
 
-0.37.0. The delete at the source after a verified repository copy (1.246) was ``delete-files``: a
+0.37.0. The delete at the source after a verified repository copy was ``delete-files``: a
 list of paths, one ``rm`` each, with the checksum proven by the caller *before* the call and nothing
-on the host itself held to it. The operator, 2026-11-10 (translated): *deleting this file is very
-dangerous - the code must be very careful and very well tested before anything is deleted*:
+on the host itself held to it. The rule: *deleting this file is very dangerous - the code must be
+very careful and very well tested before anything is deleted*:
 
 1. never one command that deletes two files or more;
 2. never one command that deletes a folder that still holds a file - even one file must fail;
@@ -47,30 +47,30 @@ WinRM - and POSIX ``sh`` for ``linux`` / ``docker`` / ``k8s`` (no bash-only synt
 ``sh`` may be dash or busybox). Windows hashes through .NET, as ``file-checksum`` does, so a 2008 R2
 host with PowerShell 2.0 runs it too.
 
-**A host reached over WMI (Windows Server 2003) is worked over its drive's share** (2.88.31): it has no
+**A host reached over WMI (Windows Server 2003) is worked over its drive's share**: it has no
 PowerShell, so the script above cannot run there. The same steps run from this node instead, through
 :mod:`dbabrain.common.smb` - the entry looked at (a folder is refused, never mistaken for a missing
 file), its size held to the stated bytes, its bytes streamed and hashed here as ``file-checksum`` hashes
 them, its size and time read again, the sha256 held to the stated one, ONE file removed and looked for
-again - and the answer is the same tokens. The operator, 2026-12-08: *the plain file must be deleted,
-nobody may reach it* - the 8i exports' dumps are released this way once their repository copy is proven.
+again - and the answer is the same tokens. The rule: *the plain file must be deleted, nobody may reach
+it* - the 8i exports' dumps are released this way once their repository copy is proven.
 
 **Oracle: this removes the file, not RMAN's record of it** - the same warning as ``delete-file``; the
 offload never releases an RMAN Oracle source (``lib.offload`` refuses the flag there); an export's
 dump (``exp`` / ``expdp``) has no RMAN record and is released like any file.
 
-**The forced delete of one file nobody recorded** (0.38.0, 1.329 - :func:`delete_forced_file`,
+**The forced delete of one file nobody recorded** (0.38.0 - :func:`delete_forced_file`,
 ``delete-file`` with ``"force": true``). The old ``delete-file`` / ``delete-files`` are gone: a list
 of paths, one ``rm`` each, nothing held to anything. What stays is a way to clear a stray file - a
 partial of a killed copy, a file the catalog never knew - which has no stored facts to be held to.
-The operator, 2026-11-11 (translated): *the old delete commands refuse to run; but with force a file
-can still be deleted, to clear junk too - one file at a time: two files or more fail outright, a
-folder that still holds a file fails, and to delete many, make an array and call the delete once per
-file.* So it is the same one script on the host, with the two comparisons left out and nothing else:
-not a link, not a folder, not a device; the bytes hashed and the size and time read again around the
-hash; one non-recursive delete of that one file; and the answer says what was deleted - its bytes
-and its sha256 - so the removal of a file nobody recorded is itself on record. A request carrying a
-list is refused before the host is reached.
+The rule: *the old delete commands refuse to run; but with force a file can still be deleted, to
+clear junk too - one file at a time: two files or more fail outright, a folder that still holds a
+file fails, and to delete many, make an array and call the delete once per file.* So it is the same
+one script on the host, with the two comparisons left out and nothing else: not a link, not a
+folder, not a device; the bytes hashed and the size and time read again around the hash; one
+non-recursive delete of that one file; and the answer says what was deleted - its bytes and its
+sha256 - so the removal of a file nobody recorded is itself on record. A request carrying a list is
+refused before the host is reached.
 """
 
 from __future__ import annotations
@@ -165,13 +165,13 @@ def delete_forced_file(request: dict[str, Any]) -> dict[str, Any]:
 def delete_verified_files(request: dict[str, Any], *, open_session: Any = None) -> dict[str, Any]:
     """A list of files, each deleted exactly as :func:`delete_verified_file` deletes one.
 
-    The operator, 2026-11-10 (translated): *delete it, but by an array of files* - a restored test
-    cluster is thousands of files, and one process and one SSH login per file is hours. What the list
-    changes is the transport and nothing else: every item states its own name, path, bytes, sha256
-    and fence; every item is checked and removed by its own script on the host - one ``rm`` of one
-    file - over one connection. The whole list is validated before the host is reached, so one
-    malformed item refuses all of them; and the first item that is not deleted (refused, failed)
-    stops the list - the items after it are answered ``not_attempted`` and never sent.
+    The rule: *delete it, but by an array of files* - a restored test cluster is thousands of files,
+    and one process and one SSH login per file is hours. What the list changes is the transport and
+    nothing else: every item states its own name, path, bytes, sha256 and fence; every item is
+    checked and removed by its own script on the host - one ``rm`` of one file - over one connection.
+    The whole list is validated before the host is reached, so one malformed item refuses all of
+    them; and the first item that is not deleted (refused, failed) stops the list - the items after
+    it are answered ``not_attempted`` and never sent.
     """
     _known_fields(request, FILES_FIELDS, "delete-verified-files", single=False)
     host = _host(request)
@@ -241,7 +241,7 @@ def _folder_found(host: Host, path: str, *, dry_run: bool, timeout: int, session
 
 
 # --------------------------------------------------------------------------- #
-# A host reached over WMI: the same steps, over its drive's share (2.88.31)
+# A host reached over WMI: the same steps, over its drive's share
 # --------------------------------------------------------------------------- #
 def _share_of(host: Host, path: str, *, timeout: int) -> tuple[dict[str, Any], str]:
     from dbabrain.common import filechecksum
@@ -680,7 +680,7 @@ def _flag(value: Any, field: str) -> bool:
 
 
 def _timeout(value: Any) -> int:
-    # Stated by the request (1.518 phase 4): a 60 GB FULL is hashed before it is deleted, so the caller
+    # Stated by the request: a 60 GB FULL is hashed before it is deleted, so the caller
     # sends its entry's hash_timeout_seconds; the hour that stood in for a missing one was this code's.
     if isinstance(value, bool) or not isinstance(value, int) or value < 10:
         raise DeleteVerifiedError("timeout_seconds is required: how long one delete (its hashing included) may "

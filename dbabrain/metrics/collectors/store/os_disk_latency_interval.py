@@ -1,6 +1,6 @@
 """OS_DISK_LATENCY_INTERVAL - how long each disk took per read and per write between two reads of its totals (2.1.0).
 
-A ``store`` collector (plan audits/20261211_plan_metrics_read_from_the_store.md): it runs on the dbabrain
+A ``store`` collector (docs/04): it runs on the dbabrain
 node, reaches no host and no database, and reads only what the catalog hands it - ``DBABRAIN_STORE_READS``,
 the newest reads of ``OS_DISK_COUNTERS`` (each disk's reads, writes and the milliseconds they took since boot,
 stored ungraded every 15 minutes) - and its thresholds in its environment. ``OS_DISK_LATENCY`` is two

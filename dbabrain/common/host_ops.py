@@ -6,12 +6,10 @@ its services up, and can I restart it and know it came back*. It is deliberately
 Server, or backups, or any one operation — patching, a failover drill and routine host
 maintenance all need the same three things, and each used to grow its own copy.
 
-The copy that motivated this was ``scripts/archive/python/sqlserver_apply_cu_patch.py``, the
-ORD 129 CU26 script: one file, hard-wired to one host, one instance and one KB, in which the
-restart-and-wait logic could not be reused by a task that only needed a restart. Its execution
-report (``docs/reports/20260803_ord129-sqlserver-2022-cu26-execution-report.md``, §5.8) asked
-for exactly this split. Two behaviours from that night are baked in here rather than left to
-each caller:
+The copy that motivated this was a script that applied SQL Server 2022 CU26 on 2026-08-03: one
+file, hard-wired to one host, one instance and one KB, in which the restart-and-wait logic could
+not be reused by a task that only needed a restart. The report of that night asked for exactly
+this split. Two behaviours from that night are baked in here rather than left to each caller:
 
 * **Waiting for SSH to answer is not waiting for the host to be ready.** ``sshd`` is back long
   before the services are, so a single sample taken when the port opens reported healthy SQL
@@ -29,7 +27,7 @@ each caller:
       "services": ["MSSQL$APPDB"],       // Windows service names, or Linux systemd units
       "confirm": true,                  // required by anything that changes the host
       "dry_run": false,
-      "reason": "ORD 129 CU26",         // recorded on the host's restart notice and in evidence
+      "reason": "SQL Server CU26",      // recorded on the host's restart notice and in evidence
       "window": {"start": "2026-08-03 19:00", "end": "2026-08-03 21:00"},
       "ignore_window": false,
       "wait": {"up_timeout_seconds": 1800},   // overrides data/maintenance_policy.json
@@ -47,6 +45,7 @@ from dbabrain.lib import errors
 from dbabrain.lib.cmd_access import (  # noqa: F401 - one definition, see that module
     PLATFORM_LINUX,
     PLATFORM_WINDOWS,
+    SECRET_FIELDS,
     SUPPORTED_CMD_ACCESS_METHODS,
     SUPPORTED_PLATFORMS,
     infer_platform_from_os,
@@ -183,8 +182,9 @@ class HostTarget:
 
     def to_dict(self) -> dict[str, Any]:
         access = dict(self.access)
-        # The access block can carry a literal password; never let it reach an evidence file.
-        for secret_key in ("password", "passphrase"):
+        # The access block can carry a literal password, and the passphrase of its key; never let one reach an
+        # evidence file.
+        for secret_key in SECRET_FIELDS:
             if access.get(secret_key):
                 access[secret_key] = "***"
         return {
@@ -994,20 +994,23 @@ def check_maintenance_window(
     # in a timezone, and `datetime.now()` answers in whichever one the runner happens to
     # sit in - naive, so nothing downstream could even tell which.
     current = now or display_now()
+    zone = format_display(current).rsplit(" ", 1)[-1]
     start = str(window.get("start") or "").strip()
     end = str(window.get("end") or "").strip()
     if start or end:
         try:
-            start_at = _parse_moment(start) if start else current
-            end_at = _parse_moment(end) if end else current
+            # The bounds are written in that same clock, with no zone on them. Compared as they were read, the first
+            # window anybody stated was an error of this code's and not an answer: Python does not compare the two.
+            start_at = _parse_moment(start).replace(tzinfo=current.tzinfo) if start else current
+            end_at = _parse_moment(end).replace(tzinfo=current.tzinfo) if end else current
         except ValueError as exc:
             report.add("schedule.maintenance_window", FAIL, str(exc))
             return
         inside = start_at <= current <= end_at
         detail = (
-            f"inside the approved window {start} - {end}"
+            f"inside the approved window {start} - {end} {zone}"
             if inside
-            else f"now {format_display(current)} is outside the approved window {start} - {end}"
+            else f"now {format_display(current)} is outside the approved window {start} - {end} {zone}"
         )
     else:
         parsed = time_window.parse_time_window_config({"time_window": window}, context="maintenance window")
@@ -1384,7 +1387,7 @@ def resolve_stated_host(request: dict[str, Any], *, what: str = "this command") 
 
     Every way the block could still send this process to the data folder is refused rather than
     followed: a ``credential_name`` (a ``users.json`` entry), a ``password_ref`` (the secret store - and
-    never this process's environment, G3.5), a key file named rather than located (``data/ssh_keys``).
+    never this process's environment), a key file named rather than located (``data/ssh_keys``).
     """
     access = request.get("access") if isinstance(request, dict) else None
     if not isinstance(access, dict) or not access:
@@ -1420,7 +1423,7 @@ def _prepare(request: dict[str, Any]) -> tuple[HostTarget, dict[str, Any], list[
 #: A service or systemd unit name: letters, digits and `@ . _ : - $` - the systemd unit grammar plus
 #: `$` for a named SQL Server instance (`MSSQL$SQLEXPRESS`). Anything else is refused before a session opens:
 #: the Linux branch ran `systemctl <action> <name>` as root, unquoted, so `"mssql-server; id"` ran
-#: `id` as root while the gate and evidence said "restart mssql-server" (review 0.25.0, F11.3).
+#: `id` as root while the gate and evidence said "restart mssql-server".
 _SERVICE_NAME = re.compile(r"[A-Za-z0-9@._:$-]+")
 
 

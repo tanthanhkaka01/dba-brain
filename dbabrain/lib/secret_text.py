@@ -33,6 +33,7 @@ import json
 import os
 import re
 from contextlib import nullcontext
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -40,7 +41,7 @@ from dbabrain.lib.file_lock import FileLock
 
 SECRET_KEY_ENV_VAR = "DBABRAIN_SECRET_KEY"
 #: A path, never a value: where a daemon started without the passphrase waits for it to be handed
-#: over in a file it reads once and removes (``dbabrain.jobs.unlock``, 1.0.0 item 1.409).
+#: over in a file it reads once and removes (``dbabrain.jobs.unlock``, 1.0.0).
 UNLOCK_FILE_ENV_VAR = "DBABRAIN_UNLOCK_FILE"
 ENCRYPTED_SECRET_TEXT_FILENAME = "encrypted_secret_text.json"
 SECRET_TEXT_FILENAME = "secret_text.json"
@@ -65,7 +66,13 @@ def _crypto():
     return Fernet, InvalidToken, hashes, PBKDF2HMAC
 
 
+@lru_cache(maxsize=32)
 def _derive_fernet_key(passphrase: str, salt: bytes, iterations: int) -> bytes:
+    """The key of one envelope: 200,000 rounds of PBKDF2, 66 ms of CPU on a worker, and the same answer each time.
+
+    Kept for the process, which holds the passphrase as long: the scheduler opens the secret store for the password of
+    every connection it makes, several a pass, and spent more on this than on all it read. A store that is sealed again
+    has a new salt, so it is a new key; a passphrase that opens nothing is refused by the ciphertext, never from here."""
     from dbabrain.lib.secret_broker import BROKER_KEY
 
     if passphrase == BROKER_KEY:
@@ -146,7 +153,7 @@ def hold_key(key: str) -> None:
     """Keep ``key`` in this process's memory for :func:`resolve_key`, and out of its environment.
 
     The daemon used to write it into ``os.environ``, where every child inherited it and
-    ``/proc/<pid>/environ`` showed it (2.0.0, item 1.501, E1)."""
+    ``/proc/<pid>/environ`` showed it (2.0.0)."""
     _HELD_KEY.clear()
     if key:
         _HELD_KEY.append(str(key))
@@ -202,7 +209,7 @@ def set_key_env(key: str | None, key_base64: str | None = None) -> None:
     inherit it. No-op when key is empty.
 
     On a node with a secret broker it is held in this process instead (:func:`hold_key`): the
-    children it starts ask the broker, and nothing exports the passphrase (2.0.0, E4)."""
+    children it starts ask the broker, and nothing exports the passphrase (2.0.0)."""
     resolved_key = resolve_cli_key(key, key_base64)
     if not resolved_key:
         return
@@ -264,7 +271,7 @@ def redact_key_arguments(text: str) -> str:
     ``DBABRAIN_SECRET_KEY`` or ``DBABRAIN_KEY_BASE64``, quoted values whole: the upgrade procedure's
     ``-e DBABRAIN_SECRET_KEY="$(echo <base64 key> | base64 -d)"`` carries the key inside the quotes.
     ``worker-run`` echoed such lines verbatim, the key in clear on the master's console and in any
-    log of the session (2026-10-05, 0.27.0 item 1.92).
+    log of the session (until 0.27.0).
     """
     text = _KEY_FLAG.sub(lambda match: f"{match['name']}{match['sep']}***", str(text))
     return _KEY_VARIABLE.sub(lambda match: f"{match['name']}=***", text)
@@ -301,7 +308,7 @@ def write_secret_file(path: Path, text: str) -> None:
 
     ``write_text`` truncates first - a crash mid-write leaves an empty store - and creates by the
     umask, 0644: the plaintext source of every credential, readable by anyone on the host. The
-    deploy's secret merge still wrote both that way (review 0.25.0, F6.2).
+    deploy's secret merge still wrote both that way.
     """
     from dbabrain.lib.json_io import atomic_write_text
 
@@ -386,11 +393,10 @@ def remove_secret_text(data_dir: str | Path, ref: str, value: str, *, key: str |
                        plaintext_store: str | Path | None = None) -> dict[str, bool]:
     """Take ONE secret out of the encrypted store - and out of the plaintext source, where it is there.
 
-    The operator, 2026-11-17: *one secret at a time, and the value must match*. The caller states the
-    value it removes; a store holding anything else under ``ref`` is refused and nothing is written - so
-    a ref named by mistake, or one rotated since, is never taken away on a name alone. Every place is
-    checked before any is written: a mismatch in the plaintext source leaves the encrypted store as it
-    was too.
+    The rule: *one secret at a time, and the value must match*. The caller states the value it removes;
+    a store holding anything else under ``ref`` is refused and nothing is written - so a ref named by
+    mistake, or one rotated since, is never taken away on a name alone. Every place is checked before
+    any is written: a mismatch in the plaintext source leaves the encrypted store as it was too.
 
     The plaintext source is held to the same value because ``control.cli deploy`` regenerates the
     encrypted store from it: a secret removed only from the encrypted copy comes back at the next
@@ -437,8 +443,7 @@ def rekey_secret_text(text: str, *, old_key: str, new_key: str) -> tuple[str, in
 
     Opened with *old_key* (a wrong one raises and nothing is made), sealed with a fresh salt, and the
     result opened again with *new_key* and compared secret by secret before it is answered - the
-    caller writes only what is already proven (1.0.0, 1.411). No old copy is kept: the operator,
-    2026-11-21, chose that for the secret store.
+    caller writes only what is already proven (1.0.0). No old copy is kept.
     """
     if not old_key or not new_key or old_key == new_key:
         raise ValueError("an old and a different new passphrase are both required")

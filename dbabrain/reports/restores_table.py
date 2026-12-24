@@ -1,6 +1,6 @@
 """The *Restores* table - each restore, and under it the files it applied in order - drawn one way on
-the fleet's restore page (``restore.html``; ``backup-restore.html`` until 2.0.0) and on a server's page (``server-metrics.html``) (0.39.0,
-1.365).
+the fleet's restore page (``restore.html``; ``backup-restore.html`` until 2.0.0) and on a server's page
+(``server-metrics.html``) (0.39.0).
 
 The fleet page drew it first, in Python, from :func:`backup_catalog_sections.build_restores`. The
 server page is drawn in the browser from its JSON, and a second drawing of the same table in
@@ -9,11 +9,11 @@ pages. So the server page carries this table as HTML, every value escaped here, 
 folds it under its backup section.
 
 One clock for what dbabrain stores: a run's start and end, the moment it was asked to reach, a file's
-*applied*, a backup's end and a STOPAT are held in UTC (2.0.0, 1.504) and shown in the configured clock
-with its offset, as every moment of the page around the table. *Restored to* is that moment, or *latest*
-and the moment the newest was asked for. Where a database stopped is what the TARGET recorded, in the
-source server's clock, and is printed as recorded - a reading, not a row of the store. What a run did
-not record reads *not recorded* - never a blank that reads as *none*.
+*applied*, a backup's end and a STOPAT are held in UTC (2.0.0) and shown in the configured clock with
+its offset, as every moment of the page around the table. *Restored to* is that moment, or *latest* and
+the moment the newest was asked for. Where a database stopped is what the TARGET recorded, in the source
+server's clock, and is printed as recorded - a reading, not a row of the store. What a run did not
+record reads *not recorded* - never a blank that reads as *none*.
 """
 
 from __future__ import annotations
@@ -68,7 +68,7 @@ def _landed_line(one: dict) -> str:
 
 
 def _landed(landed: list[dict]) -> str:
-    """Where each database stopped, one line per outcome (0.41.0, 1.394).
+    """Where each database stopped, one line per outcome (0.41.0).
 
     A drill of 13 databases said 13 lines of 4-5 wrapped lines each - every run half a screen high,
     though all 13 stopped at the same moment or each at the end of its own chain. The databases that
@@ -122,7 +122,7 @@ RECOVERS = {"yes": "recoverable - run the same restore again", "no": "not recove
 
 
 def _failed_step(item: dict) -> str:
-    """The step the run failed at, and whether running its ``restore_id`` again carries it on (2.2.0.5 S7)."""
+    """The step the run failed at, and whether running its ``restore_id`` again carries it on."""
     step = item.get("failedStep")
     if not step:
         return ""
@@ -150,7 +150,7 @@ def _steps_row(item: dict) -> str:
 
 
 def _restored_to(item: dict) -> str:
-    """*Restored to*: the moment asked, or *latest* and when the newest was asked for (1.504)."""
+    """*Restored to*: the moment asked, or *latest* and when the newest was asked for."""
     if item.get("latest"):
         return f"latest<div class='rs-run rs-when'>asked {when_text(item['moment'])}</div>"
     return f"<span class='rs-when'>{when_text(item['moment'])}</span>"
@@ -164,7 +164,7 @@ def restores_table(restores: list[dict], *, empty: str) -> str:
         how = "done" if item["phase"] == "done" else ("failed" if item["phase"] == "error" else item["phase"] or "?")
         landed = _landed(item["landed"])
         # The chain in a row of its own, across the table: inside the last column its file names
-        # wrapped letter by letter at 1366 px (looked at in a browser, 2026-11-13).
+        # wrapped letter by letter at 1366 px (looked at in a browser).
         chain_row_html = ""
         if item["chain"]:
             counts = (f"<div class='rs-when'>{item['files']} file(s) - "
@@ -184,8 +184,8 @@ def restores_table(restores: list[dict], *, empty: str) -> str:
             f"<td class='rs-route'><div>{escape(item['source'])}</div><div>&rarr; {escape(item['target'])}</div></td>"
             f"<td class='rs-when'>{when_text(item['started'])}</td>"
             f"<td class='st-{escape(how)}'>{escape(how)}<div class='rs-run rs-when'>{when_text(item['ended']) if item['ended'] else 'not closed'}</div>"
-            # The reason's first 160 characters, the whole of it on hover (1.394): 400 in that column
-            # stood a failed run ~20 lines high.
+            # The reason's first 160 characters, the whole of it on hover: 400 in that column stood a
+            # failed run ~20 lines high.
             + (f"<div class='rs-why' title='{escape(item['error'][:2000])}'>{escape(item['error'][:160])}"
                f"{'...' if len(item['error']) > 160 else ''}</div>" if item["error"] else "")
             + _failed_step(item) + "</td>"

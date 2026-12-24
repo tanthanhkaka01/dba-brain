@@ -1,6 +1,6 @@
-"""``upgrade-config``'s ``backup-evidence`` step: a node's files in the 2.7.0.39 shape.
+"""``upgrade-config``'s ``backup-evidence`` step: a node's files in the shape of 2.7.
 
-2.7.0.39 made four things configuration that were nowhere, or in code:
+2.7 made four things configuration that were nowhere, or in code:
 
 * ``backup_policy.json`` states what a verdict may rest on (``lib.backup_policy.JUDGEMENT_FIELDS``) - required, so a
   node's file without them is refused by their names until this step has written the shipped ones;
@@ -11,14 +11,14 @@
   the limit a log backup is held to, so half of each interval read a healthy schedule as late. Only that shipped
   interval is changed: one the node chose is the node's, and stays.
 
-2.7.0.43 brings the other engines to the same evidence: ``POSTGRES_BACKUP_LAST_RESULT``'s declaration asks for the log
+It brings the other engines to the same evidence: ``POSTGRES_BACKUP_LAST_RESULT``'s declaration asks for the log
 backups and for where the copies stand, and is collected as often; ``BACKUP_LAST_RESULT``'s variant for an Oracle of
 before 10g, which was a sentence saying why there was none, is the shipped file.
 
-2.7.0.46 has one list of the databases no backup is asked of, ``backup_policy.json``'s: ``reports_config.json``'s own, which
+It has one list of the databases no backup is asked of, ``backup_policy.json``'s: ``reports_config.json``'s own, which
 only the restore page read, is taken out.
 
-2.7.0.44 gives a restore drill one rule: ``restore_drill_policy.json`` states what a database never restored is worth.
+It gives a restore drill one rule: ``restore_drill_policy.json`` states what a database never restored is worth.
 
 A value the node states is kept. Values and rules only (R06/R07): the caller reads and writes the file.
 """
@@ -31,16 +31,16 @@ from typing import Any
 from dbabrain.lib import backup_policy, store_reads_upgrade
 
 POLICY = "backup_policy"
-#: The restore page's own list of databases without a backup to miss, until 2.7.0.46.
+#: The restore page's own list of databases without a backup to miss, until 2.7.
 EXEMPT_LIST = "backup_exempt_databases"
 DRILL_POLICY, NEVER_DRILLED = "restore_drill_policy", "never_drilled_status"
-#: The metrics whose grader and store reads 2.7.0.39 added.
+#: The metrics whose grader and store reads 2.7 added.
 GRADED = ("BACKUP_LAST_RESULT", "STORAGE_FILE_PLACEMENT", "PERFORMANCE_IO_LATENCY_INTERVAL")
 #: The metrics collected at another interval, and the one each was shipped with until now.
 SOONER = {"BACKUP_LAST_RESULT": 7200, "POSTGRES_BACKUP_LAST_RESULT": 3600}
-#: The PostgreSQL half of the backup metric (2.7.0.43), and the file types it was shipped with until then.
+#: The PostgreSQL half of the backup metric, and the file types it was shipped with until then.
 POSTGRES, EARLIER_POSTGRES_TYPES = "POSTGRES_BACKUP_LAST_RESULT", "FULL_BASE,INCR_BASE"
-#: The variant that said an Oracle of before 10g cannot be read, and the shipped one that reads it (2.7.0.43).
+#: The variant that said an Oracle of before 10g cannot be read, and the shipped one that reads it.
 UNREAD_VARIANT, READ_VARIANT = "oracle_pre_10g_unsupported", "oracle_legacy_8i"
 
 

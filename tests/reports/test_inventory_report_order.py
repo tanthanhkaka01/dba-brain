@@ -1,4 +1,6 @@
 """Inventory report model ordering and capacity/status data used by the HTML template."""
+import json
+
 from dbabrain.reports.inventory_report import _build_backup, _disk_text, build_models, render_html, render_md
 
 
@@ -69,7 +71,7 @@ def test_disk_model_keeps_actual_capacity_and_metric_driven_severity():
     }
     html = render_html(scope, models, [], "2026-07-22")
     markdown = render_md(scope, models, [], "2026-07-22")
-    assert '"freeGB": 19.3' in html and '"totalGB": 250.0' in html
+    assert '"freeGB":19.3' in html and '"totalGB":250.0' in html
     assert "`D: Data` 19.3/250.0 GB free (7.72%)" in markdown
     assert "2026-03-30" not in html and "05-26" not in html
 
@@ -139,3 +141,14 @@ def test_unknown_disk_capacity_still_shows_known_free_gb():
                        "free": None, "flag": "WARNING"}) == (
         "`E:` 63.44 GB free (capacity unknown)"
     )
+
+
+def test_the_fleet_page_carries_its_servers_without_the_spaces_of_a_layout():
+    """A build is kept for every half hour, and a third of each page was the indentation of its data."""
+    import re
+
+    models = [{"server_id": "ACME-1", "disks": [{"m": "C:", "free": 7.5}], "note": "two  spaces: kept"}]
+    page = render_html({"servers": 1}, models, [{"title": "A", "tags": ["x", "y"]}], "2026-07-22")
+    [servers] = re.findall(r"const SERVERS = (.*);", page)
+    assert json.loads(servers) == models
+    assert servers == json.dumps(models, separators=(",", ":"))

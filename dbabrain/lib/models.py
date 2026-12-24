@@ -94,12 +94,17 @@ def _CmdAccess() -> type[Declared]:
         auth_type: Literal['key', 'password', ''] | None = None
         key_file: StrictStr | None = None
         ssl: StrictBool | None = None
+        winrm_auth: Literal['negotiate', 'ntlm', 'kerberos', 'credssp', 'basic', ''] | None = None
+        cert_validation: StrictBool | None = None
         smb_min_protocol: Literal['NT1', 'SMB2', 'SMB2_02', 'SMB2_10', 'SMB3', 'SMB3_00', 'SMB3_02', 'SMB3_11', ''] | None = None
+        timeout_seconds: Annotated[StrictInt, Field(ge=1)] | None = None
+        command_timeout_seconds: Annotated[StrictInt, Field(ge=1)] | None = None
+        output_after_exit_seconds: Annotated[StrictFloat, Field(ge=0, le=600)] | None = None
         credential_name: StrictStr | None = None
         username: StrictStr | None = None
         password: StrictStr | None = None
         password_ref: StrictStr | None = None
-        passphrase: StrictStr | None = None
+        key_passphrase: StrictStr | None = None
     return CmdAccess
 
 
@@ -436,6 +441,7 @@ def _TelegramCliExecute() -> type[Declared]:
         env_from_parameters: dict[str, Any] | None = None
         emergency_operation: StrictStr | None = None
         completion_probe: dict[str, Any] | None = None
+        max_unpacked_mb: Annotated[StrictInt, Field(ge=1)] | None = None
     return TelegramCliExecute
 
 
@@ -720,6 +726,7 @@ def _TelegramSettings() -> type[Declared]:
         timeout_seconds: Annotated[StrictInt, Field(ge=1)] = None
         send_per_chat: Annotated[StrictInt, Field(ge=1)] = None
         send_threads: Annotated[StrictInt, Field(ge=1)] = None
+        question_timeout_seconds: Annotated[StrictInt, Field(ge=60)] = None
         update_offset: Annotated[StrictInt, Field(ge=0)] | None = None
         groups_file: StrictStr | None = None
         level_chat_map: dict[str, Any] | None = None
@@ -1135,7 +1142,7 @@ def _FileCopyAnswer() -> type[Declared]:
         local_path: StrictStr | None = None
         size_bytes: Annotated[StrictInt, Field(ge=0)] | None = None
         duration_ms: Annotated[StrictInt, Field(ge=0)] | None = None
-        replace_mode: Literal['posix-rename', 'remove+rename', ''] | None = None
+        replace_mode: Literal['posix-rename', 'remove+rename', 'move-item', ''] | None = None
     return FileCopyAnswer
 
 
@@ -1762,7 +1769,7 @@ def _ConfigMigrationAnswer() -> type[Declared]:
 
 def _PostgresqlRecoveryAnswer() -> type[Declared]:
     class PostgresqlRecoveryAnswer(Declared):
-        'Whether a PostgreSQL cluster has left recovery, as the server answered it (2.2, 1.614).'
+        'Whether a PostgreSQL cluster has left recovery, as the server answered it (2.2).'
 
         object_name = 'output_postgresql_recovery'
         in_recovery: StrictBool
@@ -1774,7 +1781,7 @@ def _PostgresqlRecoveryAnswer() -> type[Declared]:
 
 def _ContainerStateAnswer() -> type[Declared]:
     class ContainerStateAnswer(Declared):
-        "A Docker container's state as docker inspect answers it (2.2, 1.615)."
+        "A Docker container's state as docker inspect answers it (2.2)."
 
         object_name = 'output_container_state'
         status: Literal['created', 'running', 'paused', 'restarting', 'removing', 'exited', 'dead']
@@ -1784,7 +1791,7 @@ def _ContainerStateAnswer() -> type[Declared]:
 
 def _OracleInstanceStateAnswer() -> type[Declared]:
     class OracleInstanceStateAnswer(Declared):
-        'An Oracle instance as v$instance says it is, after a restore step (2.2, 1.615).'
+        'An Oracle instance as v$instance says it is, after a restore step (2.2).'
 
         object_name = 'output_oracle_instance_state'
         instance_name: Annotated[StrictStr, NOT_BLANK]
@@ -1794,7 +1801,7 @@ def _OracleInstanceStateAnswer() -> type[Declared]:
 
 def _OracleDatabaseStateAnswer() -> type[Declared]:
     class OracleDatabaseStateAnswer(Declared):
-        'An Oracle database as v$database says it is, after a restore step (2.2, 1.615); none in NOMOUNT.'
+        'An Oracle database as v$database says it is, after a restore step (2.2); none in NOMOUNT.'
 
         object_name = 'output_oracle_database_state'
         name: Annotated[StrictStr, NOT_BLANK]
@@ -1806,7 +1813,7 @@ def _OracleDatabaseStateAnswer() -> type[Declared]:
 
 def _OracleNewestLogScnAnswer() -> type[Declared]:
     class OracleNewestLogScnAnswer(Declared):
-        'The SCN the newest archived-log backup under a folder reaches, as the source database answers it (2.2, 1.615).'
+        'The SCN the newest archived-log backup under a folder reaches, as the source database answers it (2.2).'
 
         object_name = 'output_oracle_newest_log_scn'
         next_change: Annotated[StrictInt, Field(ge=0)] | None
@@ -2244,7 +2251,7 @@ def _ScrubHashedLateAnswer() -> type[Declared]:
 
 def _ScrubDiscardedAnswer() -> type[Declared]:
     class ScrubDiscardedAnswer(Declared):
-        "A stored backup file whose run's hash step failed, read again only past its entry's late_hash_window_seconds: deleted at its source unproven, never offloaded (2.2.0.1)."
+        "A stored backup file whose run's hash step failed, read again only past its entry's late_hash_window_seconds: deleted at its source unproven, never offloaded."
 
         object_name = 'output_scrub_discarded'
         server_id: Annotated[StrictStr, NOT_BLANK]
@@ -2548,7 +2555,7 @@ def _RestoreStepDoneAnswer() -> type[Declared]:
 
 def _RestoreContinuedAnswer() -> type[Declared]:
     class RestoreContinuedAnswer(Declared):
-        "A database a restore took up from this entry's own unfinished run (1.372)."
+        "A database a restore took up from this entry's own unfinished run."
 
         object_name = 'output_restore_continued'
         database_name: StrictStr
@@ -2564,7 +2571,7 @@ def _RestoreContinuedAnswer() -> type[Declared]:
 
 def _RestoreLandedAnswer() -> type[Declared]:
     class RestoreLandedAnswer(Declared):
-        'Where one restored database stopped, as the target recorded it, against what the plan asked (1.362).'
+        'Where one restored database stopped, as the target recorded it, against what the plan asked.'
 
         object_name = 'output_restore_landed'
         database_name: StrictStr
@@ -2589,7 +2596,7 @@ def _RestoreLandedAnswer() -> type[Declared]:
 
 def _RestorePlainDeletedAnswer() -> type[Declared]:
     class RestorePlainDeletedAnswer(Declared):
-        'The staged copies a restore deleted once it worked (1.371) - decrypted or plain.'
+        'The staged copies a restore deleted once it worked - decrypted or plain.'
 
         object_name = 'output_restore_plain_deleted'
         plain_files: Annotated[StrictInt, Field(ge=0)]
@@ -2651,7 +2658,7 @@ def _RestoreTransferredAnswer() -> type[Declared]:
 
 def _RestoreByIdAnswer() -> type[Declared]:
     class RestoreByIdAnswer(Declared):
-        'What restore-by-id did: a restore run, or a copy only (2.2, 1.627). Its dry run answers another object.'
+        'What restore-by-id did: a restore run, or a copy only (2.2). Its dry run answers another object.'
 
         object_name = 'output_restore_by_id'
         restore_id: StrictStr
@@ -2687,7 +2694,7 @@ def _CatalogCorrectRowsAnswer() -> type[Declared]:
 
 def _CatalogCorrectAnswer() -> type[Declared]:
     class CatalogCorrectAnswer(Declared):
-        'What catalog-correct wrote, or would write (2.1, G-25).'
+        'What catalog-correct wrote, or would write (2.1).'
 
         object_name = 'output_catalog_correct'
         file_id: Annotated[StrictInt, Field(ge=0)]
@@ -2705,7 +2712,7 @@ def _CatalogCorrectAnswer() -> type[Declared]:
 
 def _CatalogCorrectRunAnswer() -> type[Declared]:
     class CatalogCorrectRunAnswer(Declared):
-        'What catalog-correct-run wrote, or would write, and what in the store proves it (2.5.0, 2.2.0.11 / 2.2.0.13).'
+        'What catalog-correct-run wrote, or would write, and what in the store proves it (2.5.0).'
 
         object_name = 'output_catalog_correct_run'
         table: Literal['backup_runs', 'restore_runs']
@@ -2737,7 +2744,7 @@ def _CatalogCorrectRunRequest() -> type[Declared]:
 
 def _CatalogSignExistingAnswer() -> type[Declared]:
     class CatalogSignExistingAnswer(Declared):
-        'What the signing of the rows written before signed, signed as found and refused (backup_restore catalog-sign-existing, 2.4.0.1).'
+        'What the signing of the rows written before signed, signed as found and refused (backup_restore catalog-sign-existing).'
 
         object_name = 'output_catalog_sign_existing'
         applied: StrictBool
@@ -2752,7 +2759,7 @@ def _CatalogSignExistingAnswer() -> type[Declared]:
 
 def _CatalogSignExistingRequest() -> type[Declared]:
     class CatalogSignExistingRequest(Declared):
-        'The signing of the rows written before the catalog signed, asked once per node (backup_restore catalog-sign-existing, 2.4.0.1).'
+        'The signing of the rows written before the catalog signed, asked once per node (backup_restore catalog-sign-existing).'
 
         object_name = 'input_catalog_sign_existing'
         by: Annotated[StrictStr, NOT_BLANK]
@@ -2762,7 +2769,7 @@ def _CatalogSignExistingRequest() -> type[Declared]:
 
 def _SigningRefusalAnswer() -> type[Declared]:
     class SigningRefusalAnswer(Declared):
-        'One row the signing of the rows written before refused, and why (2.4.0.1).'
+        'One row the signing of the rows written before refused, and why.'
 
         object_name = 'output_signing_refusal'
         table: Annotated[StrictStr, NOT_BLANK]
@@ -2783,7 +2790,7 @@ def _ChainCoordinatesFailedAnswer() -> type[Declared]:
 
 def _ChainCoordinatesFillAnswer() -> type[Declared]:
     class ChainCoordinatesFillAnswer(Declared):
-        "Where each file of a run sits in its engine's log sequence, and when its backup began and ended, asked of the source and written where the row has none (2.1.0, 1.570; 2.5.0.3)."
+        "Where each file of a run sits in its engine's log sequence, and when its backup began and ended, asked of the source and written where the row has none (2.1.0)."
 
         object_name = 'output_chain_coordinates_fill'
         asked: Annotated[StrictInt, Field(ge=0)]
@@ -2804,7 +2811,7 @@ def _ChainCoordinatesFillAnswer() -> type[Declared]:
 
 def _BackupAdoptedRunAnswer() -> type[Declared]:
     class BackupAdoptedRunAnswer(Declared):
-        'One dead run of the entry, recorded as its own backup run with what it wrote (2.2, 1.609).'
+        'One dead run of the entry, recorded as its own backup run with what it wrote (2.2).'
 
         object_name = 'output_backup_adopted_run'
         job_run_id: Annotated[StrictInt, Field(ge=0)]
@@ -2818,7 +2825,7 @@ def _BackupAdoptedRunAnswer() -> type[Declared]:
 
 def _BackupAdoptAnswer() -> type[Declared]:
     class BackupAdoptAnswer(Declared):
-        "What a backup run took in of its entry's runs that died before cataloguing what they wrote (2.2, 1.609)."
+        "What a backup run took in of its entry's runs that died before cataloguing what they wrote (2.2)."
 
         object_name = 'output_backup_adopt'
         dead: Annotated[StrictInt, Field(ge=0)]
@@ -2831,7 +2838,7 @@ def _BackupAdoptAnswer() -> type[Declared]:
 
 def _BackupCataloguedAnswer() -> type[Declared]:
     class BackupCataloguedAnswer(Declared):
-        'What a backup run put in the catalog (0.34.0, 1.214).'
+        'What a backup run put in the catalog (0.34.0).'
 
         object_name = 'output_backup_catalogued'
         backup_run_id: Annotated[StrictInt, Field(ge=0)]
@@ -2845,7 +2852,7 @@ def _BackupCataloguedAnswer() -> type[Declared]:
 
 def _BackupReceiptAnswer() -> type[Declared]:
     class BackupReceiptAnswer(Declared):
-        "The whole of what a backup run's script said it wrote, kept when the catalog could not be written (2.5.0, item 2.2.0.5)."
+        "The whole of what a backup run's script said it wrote, kept when the catalog could not be written (2.5.0)."
 
         object_name = 'output_backup_receipt'
         job_run_id: Annotated[StrictInt, Field(ge=1)]
@@ -2863,7 +2870,7 @@ def _BackupReceiptAnswer() -> type[Declared]:
 
 def _UnrecordedRunAnswer() -> type[Declared]:
     class UnrecordedRunAnswer(Declared):
-        'What became of a backup run the catalog holds no file of, when a later backup reached it (2.5.0, item 2.2.0.5).'
+        'What became of a backup run the catalog holds no file of, when a later backup reached it (2.5.0).'
 
         object_name = 'output_unrecorded_run'
         outcome: Literal['recorded', 'waiting', 'abandoned']
@@ -2876,7 +2883,7 @@ def _UnrecordedRunAnswer() -> type[Declared]:
 
 def _FullBasesAnswer() -> type[Declared]:
     class FullBasesAnswer(Declared):
-        'The full each database of a differential stands on, read before it runs (2.5.0, item 2.2.0.5).'
+        'The full each database of a differential stands on, read before it runs (2.5.0).'
 
         object_name = 'output_full_bases'
         databases: list[FullBaseAnswer]
@@ -2885,7 +2892,7 @@ def _FullBasesAnswer() -> type[Declared]:
 
 def _FullBaseAnswer() -> type[Declared]:
     class FullBaseAnswer(Declared):
-        "Whether the full one database's next differential stands on is still held (2.5.0, item 2.2.0.5)."
+        "Whether the full one database's next differential stands on is still held (2.5.0)."
 
         object_name = 'output_full_base'
         database: Annotated[StrictStr, NOT_BLANK]
@@ -2896,7 +2903,7 @@ def _FullBaseAnswer() -> type[Declared]:
 
 def _RansomCheckAnswer() -> type[Declared]:
     class RansomCheckAnswer(Declared):
-        'Whether a backup folder holds a ransomware marker (2.2, 1.615).'
+        'Whether a backup folder holds a ransomware marker (2.2).'
 
         object_name = 'output_ransom_check'
         checked: StrictBool
@@ -2907,7 +2914,7 @@ def _RansomCheckAnswer() -> type[Declared]:
 
 def _BackupScrubCountedAnswer() -> type[Declared]:
     class BackupScrubCountedAnswer(Declared):
-        "A backup run's rolling scrub, counted (1.218): the lists are in output_backup_scrub."
+        "A backup run's rolling scrub, counted: the lists are in output_backup_scrub."
 
         object_name = 'output_backup_scrub_counted'
         checked: Annotated[StrictInt, Field(ge=0)]
@@ -2943,12 +2950,33 @@ def _ServerMetadataSummaryAnswer() -> type[Declared]:
 
 def _LockdownEngagedAnswer() -> type[Declared]:
     class LockdownEngagedAnswer(Declared):
-        'The lockdown a run turned on (1.220).'
+        'The lockdown a run turned on.'
 
         object_name = 'output_lockdown_engaged'
         lockdown_id: Annotated[StrictInt, Field(ge=0)] | None
         already_on: StrictBool | None
     return LockdownEngagedAnswer
+
+
+def _BackupLeftOutAnswer() -> type[Declared]:
+    class BackupLeftOutAnswer(Declared):
+        'What the retry of a failed backup run leaves out, and what the next run is counted from.'
+
+        object_name = 'output_backup_left_out'
+        databases: list[BackupTakenDatabaseAnswer]
+        counted_from: Annotated[StrictStr, NOT_BLANK] | None
+    return BackupLeftOutAnswer
+
+
+def _BackupTakenDatabaseAnswer() -> type[Declared]:
+    class BackupTakenDatabaseAnswer(Declared):
+        'One database that already has its backup of this round.'
+
+        object_name = 'output_backup_taken_database'
+        database: Annotated[StrictStr, NOT_BLANK]
+        backup_run_id: Annotated[StrictInt, Field(ge=1)]
+        started_at: Annotated[StrictStr, NOT_BLANK]
+    return BackupTakenDatabaseAnswer
 
 
 def _BackupRunMetadataAnswer() -> type[Declared]:
@@ -2972,6 +3000,8 @@ def _BackupRunMetadataAnswer() -> type[Declared]:
         scrub: BackupScrubCountedAnswer = None
         server_metadata: ServerMetadataSummaryAnswer = None
         lockdown: LockdownEngagedAnswer = None
+        left_out: BackupLeftOutAnswer = None
+        counted_from: Annotated[StrictStr, NOT_BLANK] = None
     return BackupRunMetadataAnswer
 
 
@@ -3016,7 +3046,7 @@ def _RetentionWindowAnswer() -> type[Declared]:
 
 def _RetentionRecordAnswer() -> type[Declared]:
     class RetentionRecordAnswer(Declared):
-        'The retention a backup run recorded of its entry (1.233): backup_runs.retention_json.'
+        'The retention a backup run recorded of its entry: backup_runs.retention_json.'
 
         object_name = 'output_retention_record'
         default_seconds: Annotated[StrictInt, Field(ge=0)] | None
@@ -3027,7 +3057,7 @@ def _RetentionRecordAnswer() -> type[Declared]:
 
 def _RmanChainRecordAnswer() -> type[Declared]:
     class RmanChainRecordAnswer(Declared):
-        'The RMAN chain an Oracle source named right after a backup run (0.40.0, 1.380): the pieces a restore from the repository copies by.'
+        'The RMAN chain an Oracle source named right after a backup run (0.40.0): the pieces a restore from the repository copies by.'
 
         object_name = 'output_rman_chain_record'
         pieces: list[StrictStr]
@@ -3039,7 +3069,7 @@ def _RmanChainRecordAnswer() -> type[Declared]:
 
 def _RmanChainAskedAnswer() -> type[Declared]:
     class RmanChainAskedAnswer(Declared):
-        'What asking an Oracle source for its RMAN chain after a backup did (0.40.0, 1.380).'
+        'What asking an Oracle source for its RMAN chain after a backup did (0.40.0).'
 
         object_name = 'output_rman_chain_asked'
         piece_count: Annotated[StrictInt, Field(ge=0)]
@@ -3050,7 +3080,7 @@ def _RmanChainAskedAnswer() -> type[Declared]:
 
 def _RedoThreadAnswer() -> type[Declared]:
     class RedoThreadAnswer(Declared):
-        'One redo thread as an Oracle source stated it right after a backup run (V$THREAD, 2.6.0.4).'
+        'One redo thread as an Oracle source stated it right after a backup run (V$THREAD).'
 
         object_name = 'output_redo_thread'
         thread: Annotated[StrictInt, Field(ge=1)]
@@ -3063,7 +3093,7 @@ def _RedoThreadAnswer() -> type[Declared]:
 
 def _RedoThreadsRecordAnswer() -> type[Declared]:
     class RedoThreadsRecordAnswer(Declared):
-        "Each redo thread's state as an Oracle source stated it right after a backup run (2.6.0.4): a thread CLOSED then holds back no moment up to it."
+        "Each redo thread's state as an Oracle source stated it right after a backup run: a thread CLOSED then holds back no moment up to it."
 
         object_name = 'output_redo_threads_record'
         threads: list[RedoThreadAnswer]
@@ -3296,7 +3326,7 @@ def _StagingChainRequest() -> type[Declared]:
         db_type: Annotated[StrictStr, NOT_BLANK] = Field(description='The engine whose catalog is asked for the chain: oracle (RMAN); postgresql and sqlserver are refused - their chain is read from the backup catalog by LSN.')
         backup_dir: StrictStr | None = Field(default=None, description="The backup entry's folder as the source sees it.")
         container: StrictStr | None = Field(default=None, description="The source's container, when its database runs in one.")
-        oracle_home: StrictStr | None = Field(default=None, description='ORACLE_HOME on the source host, for an Oracle installed on the host itself (2.2, 1.608).')
+        oracle_home: StrictStr | None = Field(default=None, description='ORACLE_HOME on the source host, for an Oracle installed on the host itself (2.2).')
         oracle_sid: StrictStr | None = Field(default=None, description='The instance RMAN connects to.')
         point_in_time: StrictStr | None = Field(default=None, description='The moment the chain must reach; empty for the newest.')
         databases: list[StrictStr] | None = Field(default=None, description='The databases (PDBs) the chain is narrowed to; absent for the whole instance.')
@@ -3325,6 +3355,7 @@ def _HostBlockRequest() -> type[Declared]:
         ssl: StrictBool | None = None
         auth: StrictStr | None = None
         winrm_auth: StrictStr | None = None
+        cert_validation: StrictBool | None = None
         smb_min_protocol: StrictStr | None = None
     return HostBlockRequest
 
@@ -3894,7 +3925,7 @@ def _McpEncryptFileRequest() -> type[Declared]:
         recipients: list[StrictStr] = Field(description="The key's public half (age1...).")
         key_id: Annotated[StrictInt, Field(ge=1)] = Field(description="The key's number in the runtime store.")
         key_expires_at: Annotated[StrictStr, NOT_BLANK] = Field(description='When the key stops encrypting (UTC) - refused at and after it.')
-        timeout_seconds: Annotated[StrictInt, Field(ge=10)] = Field(description="Seconds the encryption may take on the host - required: the offload's hash_timeout_seconds.")
+        timeout_seconds: Annotated[StrictInt, Field(ge=10)] = Field(description="Seconds the encryption may take on the host - required (3600 was the code's): the offload's hash_timeout_seconds.")
     return McpEncryptFileRequest
 
 
@@ -4007,10 +4038,23 @@ def _RegistrationAnswer() -> type[Declared]:
         repeat_interval: Annotated[StrictInt, Field(ge=0)] | None = None
         output: Output | None = None
         replaced: StrictBool | None = None
+        replaced_fields: list[ReplacedFieldAnswer] | None = None
         files_written: list[Any] | None = None
         f_next: list[Any] | None = Field(default=None, alias='next')
         warnings: list[Any] | None = None
     return RegistrationAnswer
+
+
+def _ReplacedFieldAnswer() -> type[Declared]:
+    class ReplacedFieldAnswer(Declared):
+        'One value a registrar replaced: where it stood, what it was, what it is now.'
+
+        object_name = 'output_replaced_field'
+        record: Annotated[StrictStr, NOT_BLANK]
+        field: Annotated[StrictStr, NOT_BLANK]
+        was: Annotated[StrictStr, NOT_BLANK]
+        now: StrictStr | None
+    return ReplacedFieldAnswer
 
 
 def _ConfigEditAnswer() -> type[Declared]:
@@ -5445,7 +5489,7 @@ def _McpListFilesFolderRequest() -> type[Declared]:
         host: McpHostBlockRequest | None = Field(default=None, description='Where it runs: the host, how it is reached and its login. Left out, this machine.')
         folder: Annotated[StrictStr, NOT_BLANK] = Field(description='The absolute folder to list; not there is folder_found false.')
         max_files: Annotated[StrictInt, Field(ge=1, le=2000000)] | None = Field(default=None, description='The most entries answered; more is truncated, never cut silently.')
-        timeout_seconds: Annotated[StrictInt, Field(ge=10, le=86400)] = Field(description="Seconds the listing may take on the host - required: the caller's entry's (an offload's hash limit, a restore's staging_listing_timeout_seconds).")
+        timeout_seconds: Annotated[StrictInt, Field(ge=10, le=86400)] = Field(description="Seconds the listing may take on the host - required (600 was the code's): the caller's entry's (an offload's hash limit, a restore's staging_listing_timeout_seconds).")
         with_folders: StrictBool | None = Field(default=None, description="True also answers every folder under the folder, as `folders` (0.38.0) - what a staging cleanup names an emptied backup set's folders from.")
     return McpListFilesFolderRequest
 
@@ -5486,7 +5530,7 @@ def _McpListFilesBackupSetsRequest() -> type[Declared]:
         after: StrictStr | None = Field(default=None, description="Only backups finished after this moment, YYYY-MM-DD HH:MM:SS on the server's own clock.")
         before: StrictStr | None = Field(default=None, description="Only backups finished before this moment, YYYY-MM-DD HH:MM:SS on the server's own clock.")
         timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description="Oracle and PostgreSQL: how long RMAN's report or the directory walk may run - required, 10 and up: a configured entry's listing_timeout_seconds. SQL Server is listed through the instance.")
-        wal_segments: StrictBool | None = Field(default=None, description="PostgreSQL (0.35.0, 1.250): answer every segment name under wal/ on the log row - what a restore's WAL continuity is read from. Off by default: a cluster archives thousands.")
+        wal_segments: StrictBool | None = Field(default=None, description="PostgreSQL (0.35.0): answer every segment name under wal/ on the log row - what a restore's WAL continuity is read from. Off by default: a cluster archives thousands.")
     return McpListFilesBackupSetsRequest
 
 
@@ -5508,7 +5552,7 @@ def _McpListFilesPrunePlanRequest() -> type[Declared]:
         mode: StrictStr | None = Field(default=None, description='How obsolescence is judged.')
         cleanup_retention: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='How long files are kept.')
         timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description="Oracle and PostgreSQL: how long RMAN's report or the directory walk may run - required, 10 and up: a configured entry's listing_timeout_seconds. SQL Server is listed through the instance.")
-        wal_segments: StrictBool | None = Field(default=None, description="PostgreSQL (0.35.0, 1.250): answer every segment name under wal/ on the log row - what a restore's WAL continuity is read from. Off by default: a cluster archives thousands.")
+        wal_segments: StrictBool | None = Field(default=None, description="PostgreSQL (0.35.0): answer every segment name under wal/ on the log row - what a restore's WAL continuity is read from. Off by default: a cluster archives thousands.")
     return McpListFilesPrunePlanRequest
 
 
@@ -5681,7 +5725,7 @@ def _McpReadFileSha256Request() -> type[Declared]:
         host: McpHostBlockRequest | None = Field(default=None, description='Where it runs: the host, how it is reached and its login. Left out, this machine.')
         paths: list[StrictStr] | None = Field(default=None, description='The files to hash, full paths as that host sees them - or give folder instead.')
         algorithm: StrictStr | None = Field(default=None, description='sha256 - the only one; stated so another is a choice, not a surprise.')
-        timeout_seconds: Annotated[StrictInt, Field(ge=1)] = Field(description="Seconds the hashing may take - a large FULL hashes at disk speed. Required: the caller's entry's hash_timeout_seconds.")
+        timeout_seconds: Annotated[StrictInt, Field(ge=1)] = Field(description="Seconds the hashing may take - a large FULL hashes at disk speed. Required (3600 was the code's): the caller's entry's hash_timeout_seconds.")
         folder: StrictStr | None = Field(default=None, description='Instead of paths: every file under this folder, listed on the host (find, or Get-ChildItem -Recurse) and hashed there - a catalog backfill (0.34.0).')
         include: list[StrictStr] | None = Field(default=None, description='With folder: file name patterns, case-insensitive ("*.bak"); default every file.')
         container: StrictStr | None = Field(default=None, description="With folder: the folder is a path inside this container, translated to the host's through its mounts (docker inspect).")
@@ -5950,7 +5994,7 @@ def _McpRunBackupStopRequest() -> type[Declared]:
         run_tag: StrictStr | None = Field(description="The run's DBABRAIN_RUN_TAG, <backup_id>_<job_runs id>: its pid file <temp>/dbabrain_runs/<tag>.pid and its sessions' host_name dbabrain:<tag>. A-Z a-z 0-9 _ . -, at most 100.")
         db_type: StrictStr | None = Field(description="The run's engine; sqlserver also ends every session the run opened.")
         env: dict[str, StrictStr | StrictInt | StrictFloat | StrictBool] | None = Field(default=None, description="The run's own login. Four names are read, and any other is not sent: DOCKER_CONTAINER, MSSQL_SERVER, MSSQL_USER, MSSQL_PASSWORD. Any key: the run's whole environment, of which four names are read.")
-        timeout_seconds: Annotated[StrictInt, Field(ge=10, le=3600)] = Field(description="Seconds the stop may take - the backup entry's stop_timeout_seconds. `timeout`, its earlier spelling, is refused.")
+        timeout_seconds: Annotated[StrictInt, Field(ge=10, le=3600)] = Field(description="Seconds the stop may take - the backup entry's stop_timeout_seconds (120 was the code's). `timeout`, its earlier spelling, is refused.")
     return McpRunBackupStopRequest
 
 
@@ -5968,7 +6012,7 @@ def _McpRunBackupStartRequest() -> type[Declared]:
         script_path: StrictStr | None = Field(default=None, description="The backup script's file on this machine, instead of script.")
         env: dict[str, StrictStr | StrictInt | StrictFloat | StrictBool] | None = Field(default=None, description="The variables the backup script reads, {NAME: value}. Any key: the names are the backup script's own.")
         timeout: Annotated[StrictInt, Field(ge=0)] = Field(description='Seconds the script may run; 0 is no limit.')
-        hash_timeout_seconds: Annotated[StrictInt, Field(ge=10, le=86400)] = Field(description="How long hashing the new files over the share may take once the script has ended - the entry's hash_timeout_seconds.")
+        hash_timeout_seconds: Annotated[StrictInt, Field(ge=10, le=86400)] = Field(description="How long hashing the new files over the share may take once the script has ended - the entry's hash_timeout_seconds (3600 was the code's).")
         dry_run: StrictBool | None = Field(default=None, description='Plan only: change nothing.')
     return McpRunBackupStartRequest
 
@@ -6134,7 +6178,7 @@ def _McpManageCredentialAddHostLoginRequest() -> type[Declared]:
         shell: StrictStr | None = Field(default=None, description='The shell scripts run in on the host, such as bash or powershell.')
         ssl: StrictBool | None = Field(default=None, description='winrm: over HTTPS.')
         enabled: StrictBool | None = Field(default=None, description='Whether that cmd_access is switched on.')
-        replace: StrictBool | None = Field(default=None, description='Overwrite the login of that name when there is one.')
+        replace: StrictBool | None = Field(default=None, description="Change the login of that name when there is one, instead of refusing. What the request does not name stays, in the login and in the host's cmd_access; replaced_fields in the answer says each value that went.")
     return McpManageCredentialAddHostLoginRequest
 
 
@@ -6630,6 +6674,7 @@ def _McpCopySchemaRequest() -> type[Declared]:
         phases: list[Literal['partitions', 'change_tracking_database', 'tables', 'change_tracking_tables', 'indexes', 'checks', 'data', 'modules', 'foreign_keys']] | None = Field(default=None, description='Only these phases, always run in this order. Left out, all.')
         plan: StrictBool | None = Field(default=None, description='true (as when left out) answers what would be done; false does it. mode, when given, decides instead.')
         verify: StrictBool | None = Field(default=None, description='Compare the two sides after the copy; true when left out.')
+        keep_definer_rights: StrictBool | None = Field(default=None, description="true keeps a routine or a view that runs with its owner's rights or a user's - EXECUTE AS on SQL Server, a definer on PostgreSQL and MySQL - and a MySQL trigger.")
         report_unsupported: StrictBool | None = Field(default=None, description='List what cannot be copied.')
         assert_dest_instance: StrictStr | None = Field(default=None, description='The instance it must be.')
         lock_name: StrictStr | None = Field(default=None, description='The application lock that keeps two copies apart. Left out, it is named after the destination.')
@@ -6682,8 +6727,8 @@ def _McpCopyFilesDirectRequest() -> type[Declared]:
         source_share: McpShareLoginRequest | None = Field(default=None, description='Instead of source: a Windows share the files are on.')
         files: list[CopyFileRequest] = Field(description='The files, at least one. Each is put in place only when it arrives with its size_bytes and sha256.')
         overwrite: StrictBool = Field(description='false: a target name that already holds a file is left exactly as it is (the source is not read, the line fails saying so), and a copy lands only by a rename that refuses an existing name. true: the target name is replaced in one step. Required on every request (0.37.0).')
-        timeout_seconds: Annotated[StrictInt, Field(ge=1)] = Field(description="Seconds the whole copy may take - required: the offload's copy_timeout_seconds, a restore's staging_copy_timeout_seconds.")
-        stall_seconds: Annotated[StrictInt, Field(ge=10)] = Field(description="Seconds one read or write may stop moving before its file fails - required: the offload's offload_stall_seconds, a restore's staging_stall_seconds.")
+        timeout_seconds: Annotated[StrictInt, Field(ge=1)] = Field(description="Seconds the whole copy may take - required (six hours was the code's): the offload's copy_timeout_seconds, a restore's staging_copy_timeout_seconds.")
+        stall_seconds: Annotated[StrictInt, Field(ge=10)] = Field(description="Seconds one read or write may stop moving before its file fails - required (300 was the code's): the offload's offload_stall_seconds, a restore's staging_stall_seconds.")
         transfer: Literal['cat', 'sftp'] = Field(description='How the bytes travel over SSH: cat (a plain cat channel with a large window, the source read ahead in a thread) or sftp (paramiko SFTP, read ahead and pipelined). Required - never assumed (0.37.0).')
         encrypt: CopyEncryptionRequest | None = Field(default=None, description='Encrypt each file on the way: it lands as <target>.age and its plain bytes never reach the target.')
     return McpCopyFilesDirectRequest
@@ -6739,7 +6784,7 @@ def _McpDeleteFilesStrayFileRequest() -> type[Declared]:
         must_be_under: StrictStr | None = Field(description='The folder the file must be strictly inside; the fence itself is never deleted.')
         force: StrictBool | None = Field(default=None, description='Must be true - this file has no stored facts to be held to. Without it the command refuses and names delete-files verified.')
         dry_run: StrictBool = Field(description='Measure the file and answer what would be deleted; delete nothing.')
-        timeout_seconds: Annotated[StrictInt, Field(ge=10)] = Field(description="Seconds one delete may take on the host, its hashing included - required: the caller's entry's hash_timeout_seconds.")
+        timeout_seconds: Annotated[StrictInt, Field(ge=10)] = Field(description="Seconds one delete may take on the host, its hashing included - required (the hash's 3600 was the code's): the caller's entry's hash_timeout_seconds.")
     return McpDeleteFilesStrayFileRequest
 
 
@@ -6752,7 +6797,7 @@ def _McpDeleteFilesVerifiedRequest() -> type[Declared]:
         host: McpHostBlockRequest | None = Field(default=None, description='Where it runs: the host, how it is reached and its login. Left out, this machine.')
         files: list[VerifiedFileRequest] = Field(description='The files, at most 20000. One bad or repeated item refuses the whole list before the host is reached.')
         dry_run: StrictBool = Field(description='Check every fact, delete nothing.')
-        timeout_seconds: Annotated[StrictInt, Field(ge=10)] = Field(description="Seconds one delete may take on the host, its hashing included - required: the caller's entry's hash_timeout_seconds.")
+        timeout_seconds: Annotated[StrictInt, Field(ge=10)] = Field(description="Seconds one delete may take on the host, its hashing included - required (the hash's 3600 was the code's): the caller's entry's hash_timeout_seconds.")
     return McpDeleteFilesVerifiedRequest
 
 
@@ -6765,7 +6810,7 @@ def _McpDeleteFilesEmptyFoldersRequest() -> type[Declared]:
         host: McpHostBlockRequest | None = Field(default=None, description='Where it runs: the host, how it is reached and its login. Left out, this machine.')
         folders: list[EmptyFolderRequest] = Field(description='The folders, at most 20000, deepest first: a parent before its child is refused as not empty and stops the list.')
         dry_run: StrictBool = Field(description='Check every fact, delete nothing.')
-        timeout_seconds: Annotated[StrictInt, Field(ge=10)] = Field(description="Seconds one delete may take on the host, its hashing included - required: the caller's entry's hash_timeout_seconds.")
+        timeout_seconds: Annotated[StrictInt, Field(ge=10)] = Field(description="Seconds one delete may take on the host, its hashing included - required (the hash's 3600 was the code's): the caller's entry's hash_timeout_seconds.")
     return McpDeleteFilesEmptyFoldersRequest
 
 
@@ -7033,6 +7078,8 @@ def _ShowcaseAnswer() -> type[Declared]:
         days_covered: list[StrictStr] = None
         kept_node_naming: list[StrictStr] = None
         left_as_ordinary_words: list[Any] | None = None
+        left_inside_words: list[Any] | None = None
+        names_by_kind: dict[str, Any] | None = None
         unmapped_kinds: list[Any] | None = None
         allowed: list[Any] | None = None
         verified: StrictBool | None = None
@@ -7065,12 +7112,26 @@ def _CopySchemaAnswer() -> type[Declared]:
         object_name = 'output_copy_schema'
         mode: StrictStr | None = None
         plan: dict[str, Any] | None = None
-        destination: StrictStr | None = None
+        destination: CopySchemaDestinationAnswer | None = None
         applied: dict[str, Any] | None = None
         verification: dict[str, Any] | None = None
         message: StrictStr | None = None
         duration_ms: Annotated[StrictInt, Field(ge=0)] | None = None
     return CopySchemaAnswer
+
+
+def _CopySchemaDestinationAnswer() -> type[Declared]:
+    class CopySchemaDestinationAnswer(Declared):
+        'The instance a schema was copied to, as it named itself.'
+
+        object_name = 'output_copy_schema_destination'
+        server_name: StrictStr | None = None
+        database_name: StrictStr | None = None
+        edition: StrictStr | None = None
+        product_version: StrictStr | None = None
+        version: StrictStr | None = None
+        warning: StrictStr | None = None
+    return CopySchemaDestinationAnswer
 
 
 def _AuthorizeRequest() -> type[Declared]:
@@ -7535,6 +7596,7 @@ def _TableLoadRequest() -> type[Declared]:
         delimiter: StrictStr | None = None
         if_exists: StrictStr | None = None
         load_rows: StrictBool | None = None
+        max_unpacked_mb: Annotated[StrictInt, Field(ge=1)]
         max_rows: Annotated[StrictInt, Field(ge=0)] | None = None
         text_length: Annotated[StrictInt, Field(ge=0)] | None = None
         timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = None
@@ -7752,6 +7814,7 @@ def _CreateDbDockerRequest() -> type[Declared]:
         password_ref: StrictStr | None = None
         password: StrictStr | None = None
         backup_mount: StrictStr | None = None
+        own_backup_folder: StrictBool | None = None
         network_subnet: StrictStr | None = None
         data_host_dir: Annotated[StrictStr, NOT_BLANK] | None = None
         run_as: Annotated[StrictStr, NOT_BLANK] | None = None
@@ -8458,6 +8521,7 @@ def _CopySchemaRequest() -> type[Declared]:
         phases: list[Literal['partitions', 'change_tracking_database', 'tables', 'change_tracking_tables', 'indexes', 'checks', 'data', 'modules', 'foreign_keys']] | None = None
         plan: StrictBool | None = None
         verify: StrictBool | None = None
+        keep_definer_rights: StrictBool | None = None
         report_unsupported: StrictBool | None = None
         assert_dest_instance: StrictStr | None = None
         lock_name: StrictStr | None = None
@@ -8545,6 +8609,7 @@ def _MetricCollection() -> type[Declared]:
         batch_workers: Annotated[StrictInt, Field(ge=1)] = None
         batch_worker_max_batches: Annotated[StrictInt, Field(ge=1)] = None
         batch_worker_leave_seconds: Annotated[StrictInt, Field(ge=1)] = None
+        collect_process_seconds: Annotated[StrictInt, Field(ge=1)] = None
         store_reads_max_reads: Annotated[StrictInt, Field(ge=1)] | None = None
         note: StrictStr | None = None
     return MetricCollection
@@ -8557,6 +8622,7 @@ def _ReportsConfig() -> type[Declared]:
         object_name = 'reports_config'
         report_base_url: StrictStr | None = None
         inventory_exclude_ip_prefixes: list[StrictStr] | None = None
+        dated_pages_retention_seconds: Annotated[StrictInt, Field(ge=86400)] | None = None
         restart_notice_hours: Annotated[StrictFloat, Field(ge=0, le=720)] | None = None
         restart_notice_quiet_environments: list[StrictStr] | None = None
         repository_capacity: dict[str, Any] | None = None
@@ -8803,7 +8869,7 @@ def _AiAssistUser() -> type[Declared]:
 
 def _AiAssistWebUser() -> type[Declared]:
     class AiAssistWebUser(Declared):
-        "Which MCP user of the node one console account is, when it asks the assistant in the report pages' box (2.7.0.75)."
+        "Which MCP user of the node one console account is, when it asks the assistant in the report pages' box."
 
         object_name = 'ai_assist_web_user'
         username: Annotated[StrictStr, NOT_BLANK]
@@ -9081,7 +9147,7 @@ def _ImportDataAnswer() -> type[Declared]:
 
 def _FlowStepsSeed() -> type[Declared]:
     class FlowStepsSeed(Declared):
-        'The packaged step lists of every backup and restore kind, loaded into the backup catalog when the store holds an older revision (2.5.0, item 2.2.0.5).'
+        'The packaged step lists of every backup and restore kind, loaded into the backup catalog when the store holds an older revision (2.5.0).'
 
         object_name = 'flow_steps_seed'
         revision: Annotated[StrictInt, Field(ge=1)]
@@ -9143,7 +9209,7 @@ def _FlowKindStep() -> type[Declared]:
 
 def _RunStep() -> type[Declared]:
     class RunStep(Declared):
-        "One step of one backup or restore run, as the backup catalog's run_steps row records it (2.5.0, item 2.2.0.5)."
+        "One step of one backup or restore run, as the backup catalog's run_steps row records it (2.5.0)."
 
         object_name = 'run_step'
         number: Annotated[StrictInt, Field(ge=0)]
@@ -9156,7 +9222,7 @@ def _RunStep() -> type[Declared]:
 
 def _FlowStepsRequest() -> type[Declared]:
     class FlowStepsRequest(Declared):
-        'What db.cli flow-steps does: list, show, set or retire a step list of the store (2.5.0, item 2.2.0.5).'
+        'What db.cli flow-steps does: list, show, set or retire a step list of the store (2.5.0).'
 
         object_name = 'input_flow_steps'
         operation: Literal['list', 'show', 'set', 'retire']
@@ -9173,7 +9239,7 @@ def _FlowStepsRequest() -> type[Declared]:
 
 def _FlowStepsAnswer() -> type[Declared]:
     class FlowStepsAnswer(Declared):
-        'What db.cli flow-steps read, wrote or would write (2.5.0, item 2.2.0.5).'
+        'What db.cli flow-steps read, wrote or would write (2.5.0).'
 
         object_name = 'output_flow_steps'
         operation: Literal['list', 'show', 'set', 'retire']
@@ -9186,7 +9252,7 @@ def _FlowStepsAnswer() -> type[Declared]:
 
 def _StepPlanAnswer() -> type[Declared]:
     class StepPlanAnswer(Declared):
-        "What one step function's plan form answers at step 0: planned on its facts, off by the entry's config, or refused by name (2.5.0, item 2.2.0.5)."
+        "What one step function's plan form answers at step 0: planned on its facts, off by the entry's config, or refused by name (2.5.0)."
 
         object_name = 'output_step_plan'
         step_function: Literal['plan', 'backup_process_started', 'backup_recover_full', 'backup_recover_diff', 'backup_recover_log', 'backup_started', 'backup_done', 'copy_started', 'copy_done', 'encrypt_started', 'encrypt_done', 'backup_plain_files_cleared', 'repository_upkeep', 'backup_process_done', 'restore_process_started', 'restore_copy', 'restore_metadata_before', 'restore_encryption_key', 'restore_full', 'restore_diff', 'restore_log', 'restore_chain', 'restore_import', 'restore_check', 'restore_metadata_after', 'restore_plain_files_cleared', 'restore_process_done']
@@ -9200,7 +9266,7 @@ def _StepPlanAnswer() -> type[Declared]:
 
 def _StepPlanFactsAnswer() -> type[Declared]:
     class StepPlanFactsAnswer(Declared):
-        "The facts a step's plan names what it acts on by (2.5.0, item 2.2.0.5)."
+        "The facts a step's plan names what it acts on by (2.5.0)."
 
         object_name = 'output_step_plan_facts'
         kind: Annotated[StrictStr, NOT_BLANK] = None
@@ -9235,7 +9301,7 @@ def _StepPlanFactsAnswer() -> type[Declared]:
 
 def _RunStepAnswer() -> type[Declared]:
     class RunStepAnswer(Declared):
-        'What one step of a restore answers once it ran: its row of run_steps done, and what it did (2.5.0, item 2.2.0.5).'
+        'What one step of a restore answers once it ran: its row of run_steps done, and what it did (2.5.0).'
 
         object_name = 'output_run_step'
         number: Annotated[StrictInt, Field(ge=0)]
@@ -9427,7 +9493,9 @@ _FACTORIES: dict[str, tuple[str, Callable[[], type[Declared]], tuple[str, ...]]]
     'output_backup_scrub_counted': ('BackupScrubCountedAnswer', _BackupScrubCountedAnswer, ()),
     'output_server_metadata_summary': ('ServerMetadataSummaryAnswer', _ServerMetadataSummaryAnswer, ()),
     'output_lockdown_engaged': ('LockdownEngagedAnswer', _LockdownEngagedAnswer, ()),
-    'output_backup_run_metadata': ('BackupRunMetadataAnswer', _BackupRunMetadataAnswer, ('output_backup_adopt', 'output_backup_stop', 'output_backup_catalogued', 'output_chain_gap', 'output_ransom_check', 'output_backup_scrub_counted', 'output_server_metadata_summary', 'output_lockdown_engaged')),
+    'output_backup_left_out': ('BackupLeftOutAnswer', _BackupLeftOutAnswer, ('output_backup_taken_database',)),
+    'output_backup_taken_database': ('BackupTakenDatabaseAnswer', _BackupTakenDatabaseAnswer, ()),
+    'output_backup_run_metadata': ('BackupRunMetadataAnswer', _BackupRunMetadataAnswer, ('output_backup_adopt', 'output_backup_stop', 'output_backup_catalogued', 'output_chain_gap', 'output_ransom_check', 'output_backup_scrub_counted', 'output_server_metadata_summary', 'output_lockdown_engaged', 'output_backup_left_out')),
     'output_restore_run_metadata': ('RestoreRunMetadataAnswer', _RestoreRunMetadataAnswer, ('output_restore_by_id',)),
     'output_retention_window': ('RetentionWindowAnswer', _RetentionWindowAnswer, ()),
     'output_retention_record': ('RetentionRecordAnswer', _RetentionRecordAnswer, ('output_retention_window',)),
@@ -9497,7 +9565,8 @@ _FACTORIES: dict[str, tuple[str, Callable[[], type[Declared]], tuple[str, ...]]]
     'output_finish_staging': ('FinishStagingAnswer', _FinishStagingAnswer, ()),
     'input_prune_staged_backups': ('PruneStagedBackupsRequest', _PruneStagedBackupsRequest, ()),
     'output_refused_command': ('RefusedCommandAnswer', _RefusedCommandAnswer, ()),
-    'output_registration': ('RegistrationAnswer', _RegistrationAnswer, ('output',)),
+    'output_registration': ('RegistrationAnswer', _RegistrationAnswer, ('output', 'output_replaced_field')),
+    'output_replaced_field': ('ReplacedFieldAnswer', _ReplacedFieldAnswer, ()),
     'output_config_edit': ('ConfigEditAnswer', _ConfigEditAnswer, ()),
     'output_secret_set': ('SecretSetAnswer', _SecretSetAnswer, ('output_plaintext_source',)),
     'output_secret_remove': ('SecretRemoveAnswer', _SecretRemoveAnswer, ()),
@@ -9719,7 +9788,8 @@ _FACTORIES: dict[str, tuple[str, Callable[[], type[Declared]], tuple[str, ...]]]
     'output_example_lift': ('ExampleLiftAnswer', _ExampleLiftAnswer, ()),
     'output_showcase': ('ShowcaseAnswer', _ShowcaseAnswer, ()),
     'output_compare_databases': ('CompareDatabasesAnswer', _CompareDatabasesAnswer, ()),
-    'output_copy_schema': ('CopySchemaAnswer', _CopySchemaAnswer, ()),
+    'output_copy_schema': ('CopySchemaAnswer', _CopySchemaAnswer, ('output_copy_schema_destination',)),
+    'output_copy_schema_destination': ('CopySchemaDestinationAnswer', _CopySchemaDestinationAnswer, ()),
     'input_authorize': ('AuthorizeRequest', _AuthorizeRequest, ()),
     'input_ask': ('AskRequest', _AskRequest, ()),
     'input_host_operation': ('HostOperationRequest', _HostOperationRequest, ('maintenance_settings', 'input_maintenance_window', 'input_authorized_by')),

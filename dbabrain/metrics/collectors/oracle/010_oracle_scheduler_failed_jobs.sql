@@ -2,9 +2,9 @@
 --
 -- SQL_AGENT_JOB_INVENTORY lists the Oracle scheduler's jobs at OK, by design - an inventory - so a
 -- DBMS_SCHEDULER job that failed every run (an ETL load, a materialized view refresh, a partition
--- maintenance job) paged nobody: JOB_FAILED was SQL Server's only. Item 1.149's first Oracle port
--- (2026-10-15). This is SQL Server's rule, ported as it is, so the two engines mean the same thing:
--- a fail rate over the 24 h of 70 % or more CRITICAL, 50 % WARNING, any failure LOGGING.
+-- maintenance job) paged nobody: JOB_FAILED was SQL Server's only. This is SQL Server's rule,
+-- ported as it is, so the two engines mean the same thing: a fail rate over the 24 h of 70 % or
+-- more CRITICAL, 50 % WARNING, any failure LOGGING.
 --
 -- Read from dba_scheduler_job_run_details, one row per run with its outcome. FAILED is a failure;
 -- STOPPED (a run killed or stopped by hand) is counted in the message and not graded, as SQL
@@ -13,17 +13,15 @@
 -- Inside a PDB the view shows that container's jobs.
 --
 -- A job the DBA has since disabled is left out, as SQL Server leaves out a disabled Agent job: its
--- failures are no longer anyone's to act on (review of 1.149, 2026-10-16 - the port had missed it).
--- Only a job that still exists and is disabled: a one-off job created with auto_drop is gone from
--- dba_scheduler_jobs once it has run, and its failure is exactly the one-off load somebody needs to
--- hear about.
--- DBMS_JOB too (2.1.0, gap 4 of audits/20261211_audit_metrics_oracle_gap.md): a database that still
--- schedules with DBMS_JOB - every one upgraded from 9i, and 19c turns DBMS_JOB into scheduler jobs
--- under the hood but keeps dba_jobs - had its job failures read by nothing. dba_jobs.failures is the
--- consecutive failures since the last success; after 16 Oracle marks the job broken. A failing job,
--- broken or not, is WARNING (Enterprise Manager's Failed / Broken Job Count, W > 0); a job broken
--- with no failures was switched off by hand (DBMS_JOB.BROKEN): LOGGING. The same rows as the 8i/9i
--- file legacy_8i/010_oracle_dbms_job_failed.sql.
+-- failures are no longer anyone's to act on. Only a job that still exists and is disabled: a
+-- one-off job created with auto_drop is gone from dba_scheduler_jobs once it has run, and its
+-- failure is exactly the one-off load somebody needs to hear about. DBMS_JOB too (2.1.0): a
+-- database that still schedules with DBMS_JOB - every one upgraded from 9i, and 19c turns DBMS_JOB
+-- into scheduler jobs under the hood but keeps dba_jobs - had its job failures read by nothing.
+-- dba_jobs.failures is the consecutive failures since the last success; after 16 Oracle marks the
+-- job broken. A failing job, broken or not, is WARNING (Enterprise Manager's Failed / Broken Job
+-- Count, W > 0); a job broken with no failures was switched off by hand (DBMS_JOB.BROKEN):
+-- LOGGING. The same rows as the 8i/9i file legacy_8i/010_oracle_dbms_job_failed.sql.
 WITH params AS (
     SELECT 24 AS window_hours, 70 AS critical_fail_pct, 50 AS warning_fail_pct FROM dual
 ),

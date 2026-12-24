@@ -19,9 +19,11 @@ pattern-matching the message.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import socket
 from pathlib import Path
+from typing import Any, Callable
 
 from dbabrain.lib.packaging import install_hint
 # The exception names are vocabulary an app may need without importing paramiko at all; they moved
@@ -34,10 +36,10 @@ from dbabrain.lib.ssh_errors import (  # noqa: F401 - one definition, see that m
     SshTimeoutError,
 )
 
-#: The file SSH host keys are pinned in (0.35.0, 1.223 - the plan of 2026-10-29, A3.3; security.md
-#: 5a's "SSH host keys are not verified"). Unset, every key is accepted as before: a switch per hop,
-#: like `sqlserver_tls_verify`, so turning it on is the deployment's decision and not a surprise.
-#: Set, a host's key is written there the first time it is seen, and a different key refuses.
+#: The file SSH host keys are pinned in (0.35.0; security.md, *Not yet defended*). Unset, every
+#: key is accepted as before: a switch per hop, like `sqlserver_tls_verify`, so turning it on is
+#: the deployment's decision and not a surprise. Set, a host's key is written there the first time
+#: it is seen, and a different key refuses.
 KNOWN_HOSTS_ENV = "DBABRAIN_SSH_KNOWN_HOSTS"
 
 
@@ -52,6 +54,7 @@ def open_ssh_client(
     allow_agent_fallback: bool = False,
     announce: bool = True,
     passphrase: str | None = None,
+    close: Callable[[Any], None] = lambda client: client.close(),
 ):
     """Open a paramiko SSH client to ``user@host`` using a key file or a password.
 
@@ -60,9 +63,12 @@ def open_ssh_client(
     key auth outside dbabrain. For explicit key auth, agent/interactive fallbacks stay
     disabled so a wrong key fails loudly instead of silently trying something else.
 
-    ``passphrase`` opens a sealed key (1.0.0, 1.410: private keys are kept encrypted in OpenSSH's
+    ``passphrase`` opens a sealed key (1.0.0: private keys are kept encrypted in OpenSSH's
     format, each with its own passphrase in the secret store). Without it paramiko falls back to
     ``password`` for that - the older spelling, where a key login's password was its passphrase.
+
+    ``close`` closes the client whose connect failed: a refused login leaves the connection open, and paramiko's thread on
+    it, until the server gives up. The executor hands in its own close, which waits for that thread.
 
     Connect failures are raised as the specific subclass (:class:`SshAuthError`,
     :class:`SshTimeoutError`, :class:`SshConnectError`) so callers can tell "wrong
@@ -104,6 +110,8 @@ def open_ssh_client(
     try:
         client.connect(**connect_kwargs)
     except Exception as exc:  # noqa: BLE001 - auth/network; classify, then surface cleanly.
+        with contextlib.suppress(Exception):  # What failed is said below, not that closing after it failed too.
+            close(client)
         sealed = getattr(paramiko, "PasswordRequiredException", None)
         if sealed is not None and isinstance(exc, sealed):
             raise SshAuthError(
@@ -120,7 +128,7 @@ def open_ssh_client(
 def open_key_file(path: str, passphrase: str | None):
     """The private key at *path*, opened the way ``SSHClient.connect(key_filename=, passphrase=)`` opens
     it - each key class's ``from_private_key_file`` in turn (``seal-ssh-key`` proves a sealed key with
-    it, 1.410). Raises ``PasswordRequiredException`` for a sealed key given no passphrase."""
+    it). Raises ``PasswordRequiredException`` for a sealed key given no passphrase."""
     import paramiko  # type: ignore[import]
 
     error: Exception | None = None

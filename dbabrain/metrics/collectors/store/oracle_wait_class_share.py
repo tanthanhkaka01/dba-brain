@@ -1,22 +1,21 @@
 """ORACLE_WAIT_CLASS_SHARE - where the database's time went between two collections, by wait class (2.1.0).
 
-A ``store`` collector (plan audits/20261211_plan_metrics_read_from_the_store.md): it runs on the dbabrain
+A ``store`` collector (docs/04): it runs on the dbabrain
 node, reaches no host and no database, and reads only ``DBABRAIN_STORE_READS`` - the newest reads of
 ``ORACLE_WAIT_CLASS_TOTALS`` (10g+: each wait class's time waited and the instance's DB time, totals since
 startup, with the startup time as ``counters_since``) - and its thresholds in its environment.
 
-Why: ``PERFORMANCE_WAIT_STATS`` lists the top events since startup, which after weeks of uptime says what the
-instance did last month. Enterprise Manager's "Database Time Spent Waiting (%)" asks the question that
-matters now - which share of DB time each class took over the interval (gap 26 of
-audits/20261211_audit_metrics_oracle_gap.md). Each non-idle class is a row, its value that share. Only the
-classes ``WAIT_CLASSES_GRADED`` names are graded (shipped: Application - row locks; Commit - log file sync;
-Concurrency - latches, buffer busy; Configuration - log switches, free buffers: each a share that points at
-one fix). User I/O and System I/O are reported: a read-heavy database spends most of its DB time on User I/O
-by design, and System I/O is background work the time model does not count. WARNING at
-``WAIT_CLASS_WARN_PCT`` (30), CRITICAL at ``WAIT_CLASS_CRIT_PCT`` (50) of DB time, once the interval held
-``WAIT_MIN_DB_TIME_SECONDS`` (60) of DB time - an idle instance's two seconds of commits are no finding -
-and above OK only when ``SUSTAIN_INTERVALS`` intervals in a row reached the line. EM ships no default line:
-these are this metric's, stated in its ``collector_env``.
+Why: ``PERFORMANCE_WAIT_STATS`` lists the top events since startup, which after weeks of uptime says what
+the instance did last month. Enterprise Manager's "Database Time Spent Waiting (%)" asks the question that
+matters now - which share of DB time each class took over the interval. Each non-idle class is a row, its
+value that share. Only the classes ``WAIT_CLASSES_GRADED`` names are graded (shipped: Application - row
+locks; Commit - log file sync; Concurrency - latches, buffer busy; Configuration - log switches, free
+buffers: each a share that points at one fix). User I/O and System I/O are reported: a read-heavy database
+spends most of its DB time on User I/O by design, and System I/O is background work the time model does not
+count. WARNING at ``WAIT_CLASS_WARN_PCT`` (30), CRITICAL at ``WAIT_CLASS_CRIT_PCT`` (50) of DB time, once
+the interval held ``WAIT_MIN_DB_TIME_SECONDS`` (60) of DB time - an idle instance's two seconds of commits
+are no finding - and above OK only when ``SUSTAIN_INTERVALS`` intervals in a row reached the line. EM ships
+no default line: these are this metric's, stated in its ``collector_env``.
 
 What makes a pair honest: ``counters_since`` the same in both reads (a restart zeroes both totals) and no
 total gone down; the previous read at most ``MAX_PAIR_SECONDS`` before (a share is time over time and needs

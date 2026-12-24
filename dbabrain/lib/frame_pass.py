@@ -1,4 +1,4 @@
-"""The frame pass - the node's own check of each request dbabrain.dev hands it (ORD 535, 2026-12-14).
+"""The frame pass - the node's own check of each request dbabrain.dev hands it.
 
 The operator: *two layers of security - one at Cloudflare, one at the node running dbabrain, which checks by itself
 that the call coming from Cloudflare is valid, the token right, the user right*. The first layer is the Worker on
@@ -8,21 +8,21 @@ a pass the Worker signed with the key that signs dbabrain keys (``connector/work
 
 1. the pass is signed by **the one key this node is bound to** - the key that signed its server record
    (``lib.node_registration.bound_keys``) - and names **the address this node is linked at** (``server``). dbabrain.dev
-   answers at two addresses with a key each (ORD 577, the operator 2026-12-22): a request of one that strays to a node
-   of the other is refused here for its key, and for its address, whatever else in it is right;
+   answers at two addresses with a key each: a request of one that strays to a node of the other is refused here for
+   its key, and for its address, whatever else in it is right;
 2. it is for this frame (its ``id``) and this body (the SHA-256 of what arrived);
 3. it was made for **this node's token** (the SHA-256 of the token this node connected with);
 4. the account the socket belongs to (``account``) is the account this node was linked for - a node that does not
-   know it relays nothing; the account that asked (``user``) is the one the frame's header names - since 2.3 (A8)
+   know it relays nothing; the account that asked (``user``) is the one the frame's header names - since 2.3
    the Worker routes to a node the accounts its own list names, and signs ``user`` = the email that asked apart from
    ``account`` = the node's owner. Who that user is and what they may do is the node's to decide (``mcp.server``),
    never this check's;
-5. it names **this node's node_id** - every pass, the owner's too (the operator, 2026-12-17: *no exceptions*; until
-   2.3 a pass that named none was taken from the owner);
+5. it names **this node's node_id** - every pass, the owner's too (*no exceptions*; until 2.3 a pass that named
+   none was taken from the owner);
 6. it is fresh - its term, with ``clock_slack_seconds`` for this machine's clock (``mcp_tools.json``'s
    ``pass_clock_slack_seconds``, stated by the node) - and not seen before;
 7. it names **the dbabrain.dev request it was made for** (``request_id``, a uuid: the row of ``DBB_REQUESTS`` on
-   dbabrain.dev) - every pass (the operator, 2026-12-17: *store both ids in both places*). The node stores it as
+   dbabrain.dev) - every pass (*store both ids in both places*). The node stores it as
    ``mcp_requests.relay_request_id``, read from what dbabrain.dev signed, never from anything unsigned; a pass of a
    Worker before it names none and is refused.
 
@@ -51,7 +51,7 @@ _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 SEEN_KEPT = 20_000
 
 
-#: Said of a stray between dbabrain.dev's two addresses (ORD 577) - the person's app shows it.
+#: Said of a stray between dbabrain.dev's two addresses - the person's app shows it.
 WRONG_KEY = "the pass is signed by another dbabrain.dev key than the one this node is linked by"
 WRONG_ADDRESS = "the pass is for another address than the one this node is linked at"
 
@@ -91,10 +91,10 @@ def check_pass(frame: Mapping[str, Any], *, node_token: str, account: str, now: 
     """The pass of ``frame`` when every check holds; else :class:`PassRefused` saying which did not.
 
     ``account`` is the account this node was linked for and ``node_id`` this node's: both required - a node that
-    does not know one of them relays nothing (the operator, 2026-12-17). ``clock_slack_seconds`` is the node's stated slack
-    for its clock against dbabrain.dev's (the worker's steps back a minute a day, 2.88.19). ``public_keys`` is the key
-    this node is bound to and ``server`` the address it is linked at: both the caller's to read from the node's server
-    record - neither has a default, because a default would be every key the release ships."""
+    does not know one of them relays nothing. ``clock_slack_seconds`` is the node's stated slack for its clock against
+    dbabrain.dev's (the worker's steps back a minute a day). ``public_keys`` is the key this node is bound to and
+    ``server`` the address it is linked at: both the caller's to read from the node's server record - neither has a
+    default, because a default would be every key the release ships."""
     if not account:
         raise PassRefused("this node does not know the account it was linked for - run `dbabrain mcp connect "
                           "--relink`")

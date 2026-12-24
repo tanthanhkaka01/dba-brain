@@ -1,18 +1,18 @@
-"""The level each MCP tool needs (2.3, item 2.3.0.1; plan ``audits/20261217_plan_mcp_users_levels_grants.md``, A1).
+"""The level each MCP tool needs (2.3).
 
-The operator, 2026-12-17: *MCP runs per user, with a level* - and the table they set, from the bot's own ladder: 1 to
-list, 10 to read an instance, 50 for the store, files, SQL and the emergency actions, 80 for ``send-file`` and
-``run-cmd``, 100 (admin) for every tool that changes a JSON file of the node. The table is data - the shipped
-``dbabrain/mcp/catalogue/mcp_tool_levels.json`` - never a list in code: a tool added to the catalogue without its
-level is refused here by name, so it cannot ship as "no level, so anyone".
+The rule: *MCP runs per user, with a level* - and the table they set, from the bot's own ladder: 1 to list, 10 to read
+an instance, 50 for the store, files, SQL and the emergency actions, 80 for ``send-file``, ``run-cmd`` and - the
+engine's own client has a shell of its own - ``run-sql-script``, 100 (admin) for every tool that changes a JSON file of
+the node. The table is data - the shipped ``dbabrain/mcp/catalogue/mcp_tool_levels.json`` - never a list in code: a tool
+added to the catalogue without its level is refused here by name, so it cannot ship as "no level, so anyone".
 
 Levels are keyed by the **by-object** tools (``lib.mcp_tools.TOOLS``), the tools an operation lives in. A call made
 through another name - a former name - is read through the by-object tool that holds the operation it
-runs, so a level is never escaped by calling the same thing under another name (threat T05 of the plan).
+runs, so a level is never escaped by calling the same thing under another name.
 
-A node may state its own ``data/mcp_tool_levels.json``: it may raise a level, never lower one below the shipped value
-nor leave one out, and it may not restate ``admin_level`` - a node's file is where a user below admin could otherwise
-be lifted (T18).
+A node may state its own ``data/mcp_tool_levels.json``, the levels it raises and no other: never one below the shipped
+value, and it may not restate ``admin_level`` - a node's file is where a user below admin could otherwise
+be lifted.
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ class ToolLevels:
 
     def level(self, tool: str, operation: str, *, tools: dict[str, M.Tool] | None = None) -> int:
         """The level of one operation of ``tool``. A tool by another name (a former one; the grouped
-        set is gone since 2.7.0.27) is read through the by-object tool that holds the same operation; one with no home there is refused, never given a level."""
+        set is gone since 2.7) is read through the by-object tool that holds the same operation; one with no home there is refused, never given a level."""
         if (tool, operation) in self.levels:
             return self.levels[(tool, operation)]
         spec = (tools or {}).get(tool)
@@ -106,14 +106,34 @@ def parse_tool_levels(document: Any, *, tools: dict[str, M.Tool] | None = None,
 
 def raised_by_node(shipped: ToolLevels, document: Any, *, tools: dict[str, M.Tool] | None = None,
                    source: str = f"data/{FILE_NAME}") -> ToolLevels:
-    """The node's own table over the shipped one: every level stated, none below the shipped value, ``admin_level``
-    unchanged. A node raises a level; it never lowers one, drops one, or moves the admin line."""
+    """The node's own table over the shipped one: it states the levels it raises, and the shipped table is the rest. None
+    is below the shipped value, ``admin_level`` is unchanged, and a tool or an operation that is not there is refused.
+
+    It had to restate the whole table, so a version that brought a tool found every such file one short, and each MCP
+    call of the node was refused for a tool nobody had raised."""
     if not isinstance(document, dict):
         raise ToolLevelsError(f"{source}: an object with levels; got {type(document).__name__}.")
     if "admin_level" in document:
         raise ToolLevelsError(f"{source}: admin_level is the product's ({shipped.admin_level}) - a node does not "
                               "restate it.")
-    node = parse_tool_levels({**document, "admin_level": shipped.admin_level}, tools=tools, source=source)
+    stated = document.get("levels")
+    if not isinstance(stated, dict):
+        raise ToolLevelsError(f"{source}: levels must be an object, one entry per tool it raises.")
+    whole: dict[str, Any] = {}
+    for (tool, value), level in shipped.levels.items():
+        if value == "":
+            whole[tool] = stated.get(tool, level)
+        else:
+            own = stated.get(tool, {})
+            # Something else than an object is handed on as it is: the parser names it.
+            whole[tool] = own if not isinstance(own, dict) else {**whole.get(tool, {}), value: own.get(value, level)}
+    for tool, own in stated.items():
+        # What the shipped table does not hold is handed on too, to be refused by its name.
+        if tool not in whole:
+            whole[tool] = own
+        elif isinstance(own, dict) and isinstance(whole[tool], dict):
+            whole[tool] = {**own, **whole[tool]}
+    node = parse_tool_levels({**document, "levels": whole, "admin_level": shipped.admin_level}, tools=tools, source=source)
     lowered = sorted(f"{tool}{'.' + value if value else ''} ({node.levels[(tool, value)]} < {level})"
                      for (tool, value), level in shipped.levels.items() if node.levels[(tool, value)] < level)
     if lowered:
@@ -124,6 +144,15 @@ def raised_by_node(shipped: ToolLevels, document: Any, *, tools: dict[str, M.Too
 def shipped_path() -> Path:
     """Where the MCP app ships its table (as ``lib.mcp_calls.load_catalog`` finds ``mcp_tools.json``)."""
     return Path(__file__).resolve().parents[1] / "mcp" / "catalogue" / FILE_NAME
+
+
+def shipped_admin_level() -> int:
+    """The level of an admin: the product's own line, which no node restates. Read from the shipped table alone and
+    nothing else of it: a node's own file is about the calls of the MCP tools, and what is wrong in one is no reason to
+    ask less, or more, anywhere else."""
+    from dbabrain.lib.json_io import load_json_file
+
+    return int(load_json_file(shipped_path())["admin_level"])
 
 
 def load_tool_levels(*, data_dir: Path) -> ToolLevels:

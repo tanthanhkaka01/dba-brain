@@ -1,17 +1,17 @@
 """A restore onto SQL Server running natively on a Windows host: its paths and what it refuses (0.39.0).
 
-The operator, 2026-11-14: test restores into SQL Server installed on Windows (the lab host, SQL Server 2025,
-a named instance on a static TCP port), from the repository's encrypted copies, to the newest point and
-to a point in time. The script-driven restore knew two targets - a Linux host, and a container on one -
-and a Windows one fell through as ``linux``: ``df`` and ``chmod`` sent to cmd.exe, a staging path
-refused for not starting with ``/``.
+Test restores into SQL Server installed on Windows (the lab host, SQL Server 2025, a named instance on a
+static TCP port), from the repository's encrypted copies, to the newest point and to a point in time. The
+script-driven restore knew two targets - a Linux host, and a container on one - and a Windows one fell
+through as ``linux``: ``df`` and ``chmod`` sent to cmd.exe, a staging path refused for not starting with
+``/``.
 
 The shape it takes, every part of it stated by the target's inventory record and the entry:
 
 * **reached over SSH** - Windows OpenSSH. The staging is written over SFTP (which names ``C:\\x`` as
-  ``/C:/x`` and takes ``C:/x`` too - measured on the lab host, 2026-11-14) and checked, listed and cleaned
-  by PowerShell through the same login;
-* **or over WinRM, from the repository** (1.510, ORD 504: every Windows SQL Server of this estate answers
+  ``/C:/x`` and takes ``C:/x`` too - measured on the lab host) and checked, listed and cleaned by
+  PowerShell through the same login;
+* **or over WinRM, from the repository** (every Windows SQL Server of this estate answers
   WinRM and not SSH) - each ``.age`` is decrypted on its way and streamed to the target over the remoting
   pipeline, the staging made, marked and cleaned by PowerShell through the same login. A copy from the
   server reads it over SFTP between the two hosts, which WinRM does not have: refused, by name;
@@ -88,7 +88,7 @@ def sql_server_path(value: Any, *, field: str = "path") -> str:
     return drive_path(value, field=field).replace("/", "\\")
 
 
-#: How a Windows target may be reached: Windows OpenSSH, or WinRM for a restore from the repository (1.510).
+#: How a Windows target may be reached: Windows OpenSSH, or WinRM for a restore from the repository.
 ACCESS = ("ssh", "winrm")
 
 

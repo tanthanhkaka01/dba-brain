@@ -1,4 +1,4 @@
-"""Which login a SQL target ran with before it had to name one (2.7.0.28).
+"""Which login a SQL target ran with before it had to name one.
 
 Pure: the targets' document and the inventory's records are handed over. It stood in ``lib.sql_task_catalog``, which
 reads the data folder, and ``common.config_upgrade`` imported it from there (rule R09: a common module takes each fact as
@@ -42,7 +42,7 @@ def _server_id_from_instance(item: dict[str, Any]) -> str:
 def state_target_logins(document: dict[str, Any], instances: list[dict[str, Any]]
                         ) -> tuple[list[dict[str, Any]], list[str]]:
     """Each ``sql_targets`` entry of ``document`` that names no ``credential_name`` given the login it ran with until
-    2.7.0.28 - its instance's ``default_credential_name`` - written on the entry, where it is read from now on.
+    2.7 - its instance's ``default_credential_name`` - written on the entry, where it is read from now on.
     ``(changes, conflicts)``: an entry whose instance names no login, or whose server_id runs several instances and
     the entry says not which, is a conflict, named - its login is the operator's to state."""
     defaults = load_default_credential_names(instances)
@@ -70,7 +70,7 @@ def state_target_logins(document: dict[str, Any], instances: list[dict[str, Any]
 
 def load_default_credential_names(instances: list[dict[str, Any]]) -> dict[tuple[str, str, str, str], str]:
     """Takes the already-read records: reading db_instances.json is common.data_sources' job. Read only to state
-    each target's login once (:func:`state_target_logins`, 2.7.0.28) - never to run a target."""
+    each target's login once (:func:`state_target_logins`) - never to run a target."""
     defaults: dict[tuple[str, str, str, str], str] = {}
     for item in instances or []:
         default_credential_name = str(item.get("default_credential_name") or "").strip()

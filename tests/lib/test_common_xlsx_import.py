@@ -22,11 +22,15 @@ from __future__ import annotations
 
 import base64
 import datetime
+import functools
 import zipfile
 
 import pytest
 
 from dbabrain.lib import xlsx_export, xlsx_import
+
+#: The files here are small; what a large one comes to is `test_a_file_is_refused_before_it_takes_the_memory`.
+read_sheet = functools.partial(xlsx_import.read_sheet, max_unpacked_mb=16)
 
 
 # --------------------------------------------------------------------------- #
@@ -71,7 +75,7 @@ def test_a_row_with_a_gap_keeps_its_columns_aligned(tmp_path):
         '<c r="C2" t="inlineStr"><is><t>c</t></is></c></row>'
     ))
 
-    sheet = xlsx_import.read_sheet(data)
+    sheet = read_sheet(data)
 
     assert sheet["columns"] == ["first", "second", "third"]
     assert sheet["rows"] == [["a", "", "c"]]
@@ -92,7 +96,7 @@ def test_the_excel_epoch_is_pinned_to_serials_excel_itself_publishes(tmp_path):
         '<row r="3"><c r="A3" s="0"><v>45292</v></c></row>'
     ), styles_xml=styles)
 
-    assert [row[0] for row in xlsx_import.read_sheet(data)["rows"]] == ["1900-03-01", "2024-01-01"]
+    assert [row[0] for row in read_sheet(data)["rows"]] == ["1900-03-01", "2024-01-01"]
 
 
 def test_a_date_cell_is_a_number_until_its_style_says_otherwise(tmp_path):
@@ -114,7 +118,7 @@ def test_a_date_cell_is_a_number_until_its_style_says_otherwise(tmp_path):
         '<c r="C2" s="2"><v>46246</v></c></row>'
     ), styles_xml=styles)
 
-    row = xlsx_import.read_sheet(data)["rows"][0]
+    row = read_sheet(data)["rows"][0]
 
     assert row[0] == "46246"            # no date style: still a number
     assert row[1] == "2026-08-12"       # built-in format 14
@@ -129,7 +133,7 @@ def test_a_time_of_day_survives_the_date_conversion(tmp_path):
         '<row r="2"><c r="A2" s="0"><v>46246.5</v></c></row>'
     ), styles_xml=styles)
 
-    assert xlsx_import.read_sheet(data)["rows"][0][0] == "2026-08-12 12:00:00"
+    assert read_sheet(data)["rows"][0][0] == "2026-08-12 12:00:00"
 
 
 def test_a_word_in_a_custom_format_is_not_mistaken_for_a_date(tmp_path):
@@ -143,7 +147,7 @@ def test_a_word_in_a_custom_format_is_not_mistaken_for_a_date(tmp_path):
         '<row r="2"><c r="A2" s="0"><v>34012.5</v></c></row>'
     ), styles_xml=styles)
 
-    assert xlsx_import.read_sheet(data)["rows"][0][0] == "34012.5"
+    assert read_sheet(data)["rows"][0][0] == "34012.5"
 
 
 def test_shared_strings_and_rich_text_runs_both_read_as_their_text(tmp_path):
@@ -154,7 +158,7 @@ def test_shared_strings_and_rich_text_runs_both_read_as_their_text(tmp_path):
         '<row r="2"><c r="A2" t="s"><v>1</v></c></row>'
     ), shared=["Order No", "AA2608/01902"])
 
-    sheet = xlsx_import.read_sheet(data)
+    sheet = read_sheet(data)
 
     assert sheet["columns"] == ["Order No"]
     assert sheet["rows"] == [["AA2608/01902"]]
@@ -166,7 +170,7 @@ def test_the_first_tab_is_found_through_the_relationship_table(tmp_path):
     data = _workbook(tmp_path, '<row r="1"><c r="A1" t="inlineStr"><is><t>right</t></is></c></row>',
                      sheet_part="worksheets/sheet7.xml")
 
-    assert xlsx_import.read_sheet(data)["columns"] == ["right"]
+    assert read_sheet(data)["columns"] == ["right"]
 
 
 # --------------------------------------------------------------------------- #
@@ -180,7 +184,7 @@ def test_a_blank_heading_becomes_a_positional_name_not_an_empty_column(tmp_path)
         '<row r="2"><c r="A2" t="inlineStr"><is><t>1</t></is></c></row>'
     ))
 
-    assert xlsx_import.read_sheet(data)["columns"] == ["a", "column_2", "c"]
+    assert read_sheet(data)["columns"] == ["a", "column_2", "c"]
 
 
 def test_a_repeated_heading_is_suffixed_rather_than_colliding(tmp_path):
@@ -192,7 +196,7 @@ def test_a_repeated_heading_is_suffixed_rather_than_colliding(tmp_path):
         '<c r="C1" t="inlineStr"><is><t>Qty</t></is></c></row>'
     ))
 
-    assert xlsx_import.read_sheet(data)["columns"] == ["Qty", "qty_2", "Qty_3"]
+    assert read_sheet(data)["columns"] == ["Qty", "qty_2", "Qty_3"]
 
 
 def test_leading_blank_rows_are_skipped_to_find_the_header(tmp_path):
@@ -203,7 +207,7 @@ def test_leading_blank_rows_are_skipped_to_find_the_header(tmp_path):
         '<row r="3"><c r="A3" t="inlineStr"><is><t>value</t></is></c></row>'
     ))
 
-    sheet = xlsx_import.read_sheet(data)
+    sheet = read_sheet(data)
 
     assert sheet["columns"] == ["real header"]
     assert sheet["rows"] == [["value"]]
@@ -222,7 +226,7 @@ def test_the_workbook_round_trips_through_the_writer_next_door(tmp_path):
         rows=[["AA2608/01902", 1500, "đơn hàng"], ["AA2608/01903", 12.5, ""]],
     )
 
-    sheet = xlsx_import.read_sheet(path.read_bytes())
+    sheet = read_sheet(path.read_bytes())
 
     assert sheet["columns"] == ["Job No", "Qty", "Note"]
     # 1500 reads as "1500", not "1500.0" — the spreadsheet showed an integer.
@@ -236,10 +240,10 @@ def test_base64_is_accepted_however_it_was_pasted(tmp_path):
     xlsx_export.write_result_set_xlsx(path, columns=["a"], rows=[["1"]])
     encoded = base64.b64encode(path.read_bytes()).decode()
 
-    plain = xlsx_import.read_sheet(encoded)
-    wrapped = xlsx_import.read_sheet("\n".join(encoded[i:i + 76]
+    plain = read_sheet(encoded)
+    wrapped = read_sheet("\n".join(encoded[i:i + 76]
                                                for i in range(0, len(encoded), 76)))
-    uri = xlsx_import.read_sheet(f"data:application/vnd.ms-excel;base64,{encoded}")
+    uri = read_sheet(f"data:application/vnd.ms-excel;base64,{encoded}")
 
     assert plain["rows"] == wrapped["rows"] == uri["rows"] == [["1"]]
 
@@ -249,7 +253,7 @@ def test_max_rows_stops_reading_and_says_so(tmp_path):
                    for n in range(1, 12))
     data = _workbook(tmp_path, rows)
 
-    sheet = xlsx_import.read_sheet(data, max_rows=4)
+    sheet = read_sheet(data, max_rows=4)
 
     assert sheet["row_count"] == 4 and sheet["truncated"] is True
 
@@ -258,19 +262,19 @@ def test_an_xls_saved_by_an_old_excel_is_refused_with_the_reason(tmp_path):
     """.xls is a different format, not an .xlsx with the wrong extension — and 'BadZipFile' is
     not something an operator can act on."""
     with pytest.raises(xlsx_import.XlsxImportError, match="re-save it as .xlsx"):
-        xlsx_import.read_sheet(b"\xd0\xcf\x11\xe0not a zip at all")
+        read_sheet(b"\xd0\xcf\x11\xe0not a zip at all")
 
 
 def test_an_empty_sheet_says_there_is_no_header_rather_than_creating_nothing(tmp_path):
     data = _workbook(tmp_path, "")
 
     with pytest.raises(xlsx_import.XlsxImportError, match="no header row"):
-        xlsx_import.read_sheet(data)
+        read_sheet(data)
 
 
 def test_bad_base64_names_the_field_it_came_from(tmp_path):
     with pytest.raises(xlsx_import.XlsxImportError, match="xlsx_base64 is not valid base64"):
-        xlsx_import.read_sheet("this is not base64 !!!")
+        read_sheet("this is not base64 !!!")
 
 
 def test_column_references_convert_past_the_first_26(tmp_path):

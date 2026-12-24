@@ -2,28 +2,28 @@
 -- things that are not doing work, and cannot be made to.
 --
 -- `PROCESS_LIMIT` (102) already reports how full `processes` and `sessions` are. It cannot say
--- *why*, and on this platform the why is what decides the fix. Measured on 192.0.2.235 on
--- 2026-08-19, at 549 of 550 processes: 5 sessions were ACTIVE, 336 were idle, **199 were KILLED
--- and 202 threads were orphaned**.
+-- *why*, and on this platform the why is what decides the fix. Measured on one instance, at 549
+-- of 550 processes: 5 sessions were ACTIVE, 336 were idle, **199 were KILLED and 202 threads
+-- were orphaned**.
 --
 -- The two numbers this adds, and why neither is visible anywhere else:
 --
 --   killed_sessions   `ALTER SYSTEM KILL SESSION` on 8i/Windows detaches the session from its
 --                     thread and leaves the row behind as KILLED. It still holds a `sessions`
---                     slot. Measured 2026-08-19: all 199 killed sessions had a detached paddr and
---                     not one had a live thread.
+--                     slot. Measured: all 199 killed sessions had a detached paddr and not one
+--                     had a live thread.
 --
 --   orphaned_threads  ...and the thread it left behind holds a `processes` slot with nothing
 --                     pointing at it. This is the number that matters most, because `processes`
 --                     is the binding limit (ORA-00020) and because only two things clear it:
 --                     the client coming back, or Dead Connection Detection reaping a client that
---                     has gone. A kill can only ever add to it. Over 26 minutes on 2026-08-19 the
---                     estate's kill job created 50.8 orphans/hour and DCD reclaimed 30/hour.
+--                     has gone. A kill can only ever add to it. Over 26 minutes a kill job
+--                     created 50.8 orphans/hour and DCD reclaimed 30/hour.
 --
 -- Graded against the `processes` limit rather than as a raw count, because "200 orphans" means
 -- something different on a 550-process instance than on a 5000-process one. The bands come from
--- measurement, not taste: 0% is achievable and was observed immediately after the 2026-08-18
--- restart; 33% was today's incident; 45% was the 2026-08-17 outage.
+-- measurement, not taste: 0% is achievable and was observed immediately after a restart; 33%
+-- was an incident; 45% was an outage.
 --
 -- Every construct here was run against 8.1.7 before being written down - scalar subqueries in the
 -- SELECT list included, which 8i does support despite being usually described as a 9i feature.

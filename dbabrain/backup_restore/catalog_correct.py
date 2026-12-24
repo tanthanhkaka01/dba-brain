@@ -1,10 +1,9 @@
-"""``catalog-correct``: one catalogued file's type corrected through dbabrain, with who and why (2.1, G-25).
+"""``catalog-correct``: one catalogued file's type corrected through dbabrain, with who and why (2.1).
 
 Its request is the declared ``input_catalog_correct`` and its answer the declared ``output_catalog_correct``
-(2.2, 1.628 - the operator, 2026-12-15: *JSON in, JSON out, declared, every step*). The request is held to its
-declaration before anything is read: a key it does not declare, a missing fact or a wrong type is refused by
-name, and nothing is written. Until 1.628 the command checked the keys and two types it remembered, in words of
-its own, and its answer was declared nowhere.
+(2.2). The request is held to its declaration before anything is read: a key it does not declare, a missing
+fact or a wrong type is refused by name, and nothing is written. Until 2.2 the command checked the keys and
+two types it remembered, in words of its own, and its answer was declared nowhere.
 """
 
 from __future__ import annotations
@@ -15,7 +14,7 @@ REQUEST = "input_catalog_correct"
 ANSWER = "output_catalog_correct"
 
 USAGE = """\
-catalog-correct '<json>' - correct one catalogued file's type, recorded with who and why (2.1, G-25).
+catalog-correct '<json>' - correct one catalogued file's type, recorded with who and why.
 
   {"file_id": 116571, "was": "FULL", "value": "EXP_DUMP",
    "reason": "an 8i export catalogued before EXP_DUMP existed", "by": "<operator>", "apply": true}
@@ -38,7 +37,7 @@ def refused(request: Any) -> str:
     """Why the request is refused, against ``input_catalog_correct``; empty when it holds."""
     from dbabrain.lib import request_check, shared_objects
 
-    # Typed: a JSON request says a number as a number - `"file_id": "1"` was refused before 1.628 and still is.
+    # Typed: a JSON request says a number as a number - `"file_id": "1"` was refused before 2.2 and still is.
     findings = shared_objects.check_record(REQUEST, request, where="request", in_config=False,
                                            reference=request_check.reference(), typed=True)
     return "; ".join(f"{item.get('field') or 'request'}: {item.get('detail')}" for item in findings)

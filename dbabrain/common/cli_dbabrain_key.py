@@ -1,4 +1,4 @@
-"""``key-request`` / ``key-renew`` / ``key-status`` - plumbing only (1.0.0, plan K3).
+"""``key-request`` / ``key-renew`` / ``key-status`` - plumbing only (1.0.0).
 
 :mod:`dbabrain.common.dbabrain_key_admin` does the work, :mod:`dbabrain.lib.response` shapes the
 answer. These are what a person types, not what a scheduler sends: ``key-status`` bare is ``{}``;
@@ -87,26 +87,26 @@ def run(operation: str, argv: list[str], *, read_request: Any) -> int:
             if data["how_to_get"]:
                 message += f"; {data['how_to_get']}"
             if not any(data["features"].values()):
-                # 1.5.0 (1.456): every feature false read as "nothing works yet" on a new install - the
+                # 1.5.0: every feature false read as "nothing works yet" on a new install - the
                 # monitoring does not need a key, and a reader who skips it should know what still runs.
                 message += f" - without one, {admin.RUNS_WITHOUT_A_KEY} run as usual"
             # 2.3: the key no longer opens reports or backups - said, so nobody renews a key to get them back. Said as
             # where they are decided, never as missing: common reads no store (R04), so it cannot know the certificate's
-            # state, and a registered node read "need the certificate" as a fault (the operator's check, 2026-12-17).
+            # state, and a registered node read "need the certificate" as a fault.
             message += ("; the key only links this node to dbabrain.dev - reports, backups, SRE and the assistant are "
                         "opened by the node's registration certificate (its state: `dbabrain db "
                         "ops-status`; a new one: `dbabrain mcp register`)")
             return response.emit(response.ok(operation, message=message, data=data))
         if not str(request.get("server") or "").strip():
-            # 2.3 (the operator, 2026-12-17): dbabrain.dev's address is never a constant of the code - a key-request
-            # states where it asks, and the key it gets must name that address, signed.
+            # 2.3: dbabrain.dev's address is never a constant of the code - a key-request states where it asks, and
+            # the key it gets must name that address, signed.
             return response.emit(response.fail(
                 operation, "key-request states dbabrain.dev's address: {\"server\": \"https://...\"} - there is no "
                            "default; nothing was asked"))
         if not request.get("wait") and not stdin_is_a_console():
             # A sign-in nobody is looking at expires in ten minutes - a scheduler or a pipe would wait
             # for no one (what `mcp connect --wait-for-link` learnt). Said, not waited out. Not
-            # `sys.stdin.isatty()`: Windows answers it true for a null stdin (ORD 535 P03).
+            # `sys.stdin.isatty()`: Windows answers it true for a null stdin.
             return response.emit(response.fail(
                 operation, "a person must open a link and approve: run it on a terminal, or say \"wait\": true "
                            "when someone reads this command's stderr (the link is printed there at once, then "

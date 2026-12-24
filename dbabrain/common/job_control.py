@@ -18,11 +18,11 @@ disagree about what it *is*:
   guessing.
 * **PostgreSQL** — nothing built in. `pg_cron` is the usual add-on (`UPDATE cron.job SET active`),
   and when it is absent that is reported as "there is no scheduler here", never as "no jobs".
-* **MySQL** (ORD 516, E5) — events, `ALTER DEFINER = <its definer> EVENT ... DISABLE`. The definer is
+* **MySQL** — events, `ALTER DEFINER = <its definer> EVENT ... DISABLE`. The definer is
   restated because a bare `ALTER EVENT` makes the login running it the definer: on the lab an
   event of `ord516_noproc@%` became `root@localhost`'s, and would have run with root's rights.
 
-**Starting one now** (`start_job`, ORD 516 E5) is Oracle's here; SQL Server's Agent start stays in
+**Starting one now** (`start_job`) is Oracle's here; SQL Server's Agent start stays in
 `sqlserver_emergency`, which hands an Oracle request to this module. `DBMS_SCHEDULER.RUN_JOB` with
 `use_current_session => FALSE` hands the job to the scheduler and returns; a `DBMS_JOB` entry gets
 `NEXT_DATE(n, SYSDATE)`, which the job queue picks up - not `DBMS_JOB.RUN`, which runs the job in
@@ -235,7 +235,7 @@ def start_job(
     *,
     echo: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
-    """Start one Oracle job now, after looking at it - ORD 516, E5.
+    """Start one Oracle job now, after looking at it.
 
     Success means *handed to the scheduler*, never finished, as with the Agent. A job already
     running is refused (the scheduler would answer ORA-27478); a disabled scheduler job is started

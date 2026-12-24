@@ -1,7 +1,6 @@
-"""What a relayed MCP call may reach: the servers its request names, and whether its user may run it there (2.3, item
-2.3.0.1, steps A4 and the decision A5 calls; plan ``audits/20261217_plan_mcp_users_levels_grants.md`` section 3).
+"""What a relayed MCP call may reach: the servers its request names, and whether its user may run it there (2.3).
 
-**The servers a request names (A4, T03).** A user granted ``run-cmd`` on X must not reach Y by writing Y somewhere
+**The servers a request names.** A user granted ``run-cmd`` on X must not reach Y by writing Y somewhere
 other than ``server_id`` - a ``target``, one side of a copy, an item of a list. Which fields name a server is the
 reference's word, not a list here: each field of an input object that reaches a server carries ``names_server``
 (``shared_config_objects.json``):
@@ -17,12 +16,12 @@ machine* (rules R21), and the MCP schema offers it on every command the node com
 
 **The decision.** Refused unless: the user is active, calls from an app they may use, and is an admin - or their level
 reaches the operation's level **and** a grant names that operation on **each** server the call names, and on the
-node's own record, its host or its store the operation only reads (T07, T29). The operation is the one the call **runs** - its by-object
-home - never the name it was sent under (T05). A refusal names the user, the tool, the server_ids the call sent and
-the rule, and nothing else (T13): never the servers or grants the user has.
+node's own record, its host or its store the operation only reads. The operation is the one the call **runs** - its by-object
+home - never the name it was sent under. A refusal names the user, the tool, the server_ids the call sent and
+the rule, and nothing else: never the servers or grants the user has.
 
-**What a request reaches on the node itself (2.7.0.59, ORD 572).** The node holds every server's login, so below the admin
-level nothing runs there and its own host is only read (T07). That rule asked which *server* a request names, and a
+**What a request reaches on the node itself.** The node holds every server's login, so below the admin
+level nothing runs there and its own host is only read. That rule asked which *server* a request names, and a
 request reaches the node without naming it: ``run-sql-write`` reads its ``sql_file`` there and writes its ``output_path``
 there. So each input field that does carries ``on_node`` in the reference (``file`` / ``program`` / ``secret_store``), and
 :func:`decide_request` refuses, below admin, a program, a secret store and a file outside the node's output folders.
@@ -39,7 +38,7 @@ from typing import Any
 from dbabrain.lib import errors
 from dbabrain.lib import mcp_tools as M
 from dbabrain.lib.mcp_rights import ToolLevels
-from dbabrain.lib.mcp_users import McpUser, McpUsers, protected_ids, records_and_node
+from dbabrain.lib.mcp_users import McpUser, McpUsers, needed_level, protected_ids, records_and_node
 
 #: The reference's field key, and its values.
 MARKER = "names_server"
@@ -122,8 +121,8 @@ class McpAccessError(errors.RequestError):
 
 def _entry(command: str, reference: list[dict[str, Any]]) -> dict[str, Any]:
     """The command's input entry in the reference - :class:`McpAccessError` when it has none: which fields name a
-    server is the reference's word, and a command it does not describe would otherwise name no server at all (the
-    operator, 2026-12-17: no fallback - until 2.3 such a command read as naming none)."""
+    server is the reference's word, and a command it does not describe would otherwise name no server at all (no
+    fallback - until 2.3 such a command read as naming none)."""
     command = "run-sql" if command == M.SQL_WRITE_TOOL else command
     entry = M.command_entries(reference).get(command)
     if not isinstance(entry, dict):
@@ -196,9 +195,9 @@ def _node_host_rule(node: Any, tool: str, operation: M.Operation, server_ids: Se
     """Why a call on the node's own record, its host or its store is refused below admin, in a plain sentence: which
     of the three each server named is, that only the tools that only read run there, and that this one is not one.
 
-    A trial run (2026-12-17) read "below the admin level, on the node's own record, the host it runs on or its store
-    only what only reads runs" - true, and the reader had to work out which of the three it was and why run-select,
-    whose name says select, does not count as reading."""
+    A trial run read "below the admin level, on the node's own record, the host it runs on or its store only what
+    only reads runs" - true, and the reader had to work out which of the three it was and why run-select, whose name
+    says select, does not count as reading."""
     what = {node.store_server_id: "this node's store", node.host_server_id: "the host this node runs on",
             node.server_id: "this node's own record"}
     named = [server_id for server_id in server_ids if server_id in what]
@@ -339,7 +338,7 @@ def decide_request(users: McpUsers, user: McpUser | None, *, tool: str, operatio
 
 def reachable_server_ids(user: McpUser, *, inventory_document: Any, levels: ToolLevels,
                          tools: dict[str, M.Tool] | None = None) -> set[str]:
-    """The server ids ``user`` may name with some tool - what ``list-targets`` answers them (A6, T11). An admin: every
+    """The server ids ``user`` may name with some tool - what ``list-targets`` answers them. An admin: every
     record and the node's own; a switched-off user: none."""
     records, node = records_and_node(inventory_document)
     every = set(records) | ({node.server_id} if node is not None else set())
@@ -347,8 +346,11 @@ def reachable_server_ids(user: McpUser, *, inventory_document: Any, levels: Tool
         return set()
     if user.level >= levels.admin_level:
         return every
+    # A grant of nothing but tools above the user's level opens no server to them, by name neither.
+    grants = [grant for grant in user.grants if any(needed_level(tool, value, levels) <= user.level
+                                                    for tool, value in grant.tools)]
     return {server_id for server_id in every
-            if any(grant.reaches(server_id, records=records, node=node) for grant in user.grants)}
+            if any(grant.reaches(server_id, records=records, node=node) for grant in grants)}
 
 
 def tools_reachable(user: McpUser, *, levels: ToolLevels, tools: dict[str, M.Tool] | None = None) -> set[str]:

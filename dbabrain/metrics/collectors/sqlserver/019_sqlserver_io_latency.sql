@@ -1,6 +1,5 @@
 -- PERFORMANCE_IO_LATENCY (SQL Server 2012+): each file's cumulative I/O totals, stored, graded by nobody
--- (2.1.0). An average since the engine started cannot clear and cannot catch today (the operator,
--- 2026-12-11: grade I/O latency over an interval, not since the engine started), so every row is
+-- (2.1.0). An average since the engine started cannot clear and cannot catch today, so every row is
 -- LOGGING. The grading is two store metrics that difference two of these reads:
 -- SQLSERVER_DATA_FILE_READ_LATENCY_INTERVAL (data files' reads) and PERFORMANCE_LOG_WRITE_INTERVAL (log
 -- writes, from PERFORMANCE_LOG_BY_DATABASE); PERFORMANCE_IO_LATENCY_INTERVAL is the 10-second reading of
@@ -17,13 +16,13 @@
         -- The raw cumulative stall totals, carried through to the message untouched.
         --
         -- avg_*_latency_ms below is these divided by the counts, i.e. the average since the
-        -- ENGINE STARTED. On 192.0.2.250 that start was 2025-10-27, so a 95.97 ms "current"
+        -- ENGINE STARTED. On one server that start was nine months back, so a 95.97 ms "current"
         -- latency was in fact nine months of history: a bad afternoon last winter keeps the tile
         -- red forever, and a real problem starting today is diluted to invisibility by all the
         -- good months behind it. An interval figure needs the counters themselves, differenced
         -- between two collections — dbabrain.lib.interval_rates does that, and
-        -- PERFORMANCE_WORKLOAD_COUNTERS carries the instance-wide sum of these same counters
-        -- so a report can have the hour without loading a week of per-file rows.
+        -- PERFORMANCE_WORKLOAD_COUNTERS carries the instance-wide sum of these same counters so
+        -- a report can have the hour without loading a week of per-file rows.
         vfs.io_stall_read_ms,
         vfs.io_stall_write_ms,
         -- How much was moved, not just how many times. Two files with the same read count

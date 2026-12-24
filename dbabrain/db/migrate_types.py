@@ -1,12 +1,11 @@
-"""``db migrate-types`` - a PostgreSQL store made before 2.0.0 moved onto typed columns (1.504).
+"""``db migrate-types`` - a PostgreSQL store made before 2.0.0 moved onto typed columns.
 
-The operator, 2026-12-03 (translated): *PostgreSQL must not store text for a datetime column ... every
-column with its type and a clear limit, done in the DB backend*. Until 2.0.0 the store's DDL was
-SQLite's - 588 bare ``TEXT``, 247 ``INTEGER``, 11 ``REAL`` - and a PostgreSQL store took it as written:
-a moment was text, a flag an integer, a JSON document text. 2.0.0 declares each column once with its
-type (``TIMESTAMPTZ``, ``BOOLEAN``, ``NUMERIC(p, s)``, ``VARCHAR(n)``, ``JSON``); a new store is made
-typed, and an older one is refused by every store (:data:`dbabrain.db.backend.UNTYPED_STORE`) until
-this command has moved it.
+The rule: *PostgreSQL must not store text for a datetime column ... every column with its type and a
+clear limit, done in the DB backend*. Until 2.0.0 the store's DDL was SQLite's - 588 bare ``TEXT``, 247
+``INTEGER``, 11 ``REAL`` - and a PostgreSQL store took it as written: a moment was text, a flag an
+integer, a JSON document text. 2.0.0 declares each column once with its type (``TIMESTAMPTZ``,
+``BOOLEAN``, ``NUMERIC(p, s)``, ``VARCHAR(n)``, ``JSON``); a new store is made typed, and an older one
+is refused by every store (:data:`dbabrain.db.backend.UNTYPED_STORE`) until this command has moved it.
 
 **What it compares against is what the code makes.** Every store builds its schema into a scratch
 schema beside the live one (``<schema>_typed_probe``), and the live columns are read against it - one
@@ -305,9 +304,9 @@ def run(target: Any, store_classes: Iterable[type], *, apply: bool,
                 _say(f"scanning {item['table']} ({item['bytes'] / 1e9:.2f} GB, {len(item['changes'])} column(s)) ...")
                 item["blocked"] = blockers(conn, item["table"], item["changes"])
             writers = _writers(conn, target.store.postgresql.application_name)
-            # Every table has its primary key (2.0.0, the operator): the archives that had none are
-            # keyed here too, an id held twice by the same row kept once in the table - the extra copies
-            # MOVED into <table>_same_rows_<stamp>, named in the plan's keys and kept (2.3, F3: nothing is deleted).
+            # Every table has its primary key (2.0.0): the archives that had none are keyed here too, an id held
+            # twice by the same row kept once in the table - the extra copies MOVED into
+            # <table>_same_rows_<stamp>, named in the plan's keys and kept (2.3: nothing is deleted).
             from dbabrain.db import archive_keys
 
             keys_stamp = archive_keys.stamp_now()

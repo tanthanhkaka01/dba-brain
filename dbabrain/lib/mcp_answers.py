@@ -1,9 +1,9 @@
-"""Each MCP tool operation's own answers, held before they are sent (2.7.0.27) - pure: no process, no file, no store.
+"""Each MCP tool operation's own answers, held before they are sent - pure: no process, no file, no store.
 
 A command held its answer's ``data`` to its model before it printed (R49); what the MCP layer then sent around it -
 ``untrusted``, ``warning``, the slimmed rows of run-sql and query-plan, the restore entry's own shapes, read-store's -
-had no model, and only run-select stated an ``outputSchema`` (2.7.0.25). The operator, 2026-12-21: *a clear pydantic
-model in and out* for every tool.
+had no model, and only run-select stated an ``outputSchema``. The rule: *a clear pydantic model in and out* for every
+tool.
 
 So every operation has its answers in the reference (``mcp_tools``: its :func:`lib.mcp_tools.operation_key`) - a
 command's the envelope every answer carries (``output_mcp_answer``) with the command's own ``operation`` and ``data``

@@ -304,8 +304,8 @@ docker compose exec -T dbabrain dbabrain --version
 ```
 
 **Both halves, or neither.** The old image on moved files runs something other than what you had:
-an older reader does not know a newer field. Every reader takes the old names, so the new image on
-old files is safe; the other way round is not. The copy runs in a container because `data/`
+an older reader does not know a newer field. The new image on old files stops at the first field it requires and does not
+find, and says which: run `upgrade-config`. The copy runs in a container because `data/`
 belongs to uid 10001.
 
 **Not free after a schema change.** If the release notes say `SCHEMA_VERSION` moved, the store was

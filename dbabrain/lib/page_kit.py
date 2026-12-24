@@ -1,11 +1,10 @@
 """The UI kit every published report page is drawn with: Tabler, vendored, inlined per page.
 
-The operator, 2026-10-30: *restyle the report pages in petweb's style, using open-source UI
-libraries - do not design anything by hand*. petweb is built on Tabler (Bootstrap 5 underneath), so
-these pages are too: its cards, tables, badges, buttons, alerts and colour tokens, not a look drawn
-here. ``lib.page_style`` once took Tabler only as a *vocabulary* (2026-10-02); now the library
-itself is on the page and the pages' own stylesheets keep only what Tabler has no class for -
-layout grids, the chart canvas, a column's width.
+The report pages are built on an open-source UI library, with nothing designed by hand: Tabler
+(Bootstrap 5 underneath) - its cards, tables, badges, buttons, alerts and colour tokens, not a look
+drawn here. ``lib.page_style`` once took Tabler only as a *vocabulary*; now the library itself is
+on the page and the pages' own stylesheets keep only what Tabler has no class for - layout grids,
+the chart canvas, a column's width.
 
 **Vendored, never fetched.** A report is served by a worker with no internet, mailed on, printed,
 opened from disk: a CDN link would leave it unstyled in every one of those places. So
@@ -25,17 +24,15 @@ rely on. Rather than rewrite every one of those names, :data:`ALIASES` says whic
 one *is*, and the kit copies Tabler's rules for that class onto it - what Sass's ``@extend`` does.
 ``.b-crit`` gets Tabler's ``.bg-red-lt`` rules, word for word; nothing is restated by hand.
 
-**dbabrain.dev's site kit around it (2.0.0).** The operator, 2026-12-03: *the reports use the old kit -
-use the new one*. dbabrain.dev's kit (``vendor/site_kit/``, its version in ``VERSION``) is the common look
-of every page the operator publishes; its ``bs/kit-bs.css`` sets Tabler's tokens from the kit's (type,
-colours light and dark, corners) so every Tabler component on a page takes the kit's look with no
-change to its markup. The kit's own order is kept: ``kit.css``, then Tabler, then ``kit-bs.css`` -
-each filtered the same way. Its fonts are inlined, as Tabler is, because a page fetches nothing - the
-worker has no internet, and a page mailed on or opened from disk must look the same: only their latin
-subset is carried (the pages are written in English; a character outside it falls back to the kit's
-system fonts), about 110 KB, 150 KB once encoded, on each page. A kit component a page uses (``k-cal``, the calendar of the restore page) comes
-with it. The kit is copied here, never edited here: a look a page needs is added to the kit first,
-with its version raised (the kit README's rule), then copied.
+**dbabrain.dev's site kit around it (2.0.0).** dbabrain.dev's kit (``vendor/site_kit/``, its version in ``VERSION``) is
+the common look of every page the operator publishes; its ``bs/kit-bs.css`` sets Tabler's tokens from the kit's (type,
+colours light and dark, corners) so every Tabler component on a page takes the kit's look with no change to its markup.
+The kit's own order is kept: ``kit.css``, then Tabler, then ``kit-bs.css`` - each filtered the same way. Its fonts are
+inlined, as Tabler is, because a page fetches nothing - the worker has no internet, and a page mailed on or opened from
+disk must look the same: only their latin subset is carried (the pages are written in English; a character outside it
+falls back to the kit's system fonts), about 110 KB, 150 KB once encoded, on each page. A kit component a page uses
+(``k-cal``, the calendar of the restore page) comes with it. The kit is copied here, never edited here: a look a page
+needs is added to the kit first, with its version raised (the kit README's rule), then copied.
 
 Pure apart from reading the vendored files, once, the way ``lib.config`` reads its own.
 """
@@ -46,6 +43,8 @@ import base64
 import re
 from functools import lru_cache
 from pathlib import Path
+
+from dbabrain.lib import page_source
 
 LIBRARY = "Tabler"
 VERSION = "1.6.1"
@@ -79,10 +78,10 @@ ALIASES: dict[str, tuple[str, ...]] = {
     "card-title": (".hub-title",),
     "table-responsive": (".tbl-scroll", ".tbl-wrap"),
     # Every report table is Tabler's compact card table.
-    "table": (".tbl-scroll>table", "table.rpt", "table.db-tbl"),
-    "table-sm": (".tbl-scroll>table", "table.rpt", "table.db-tbl"),
-    "card-table": (".tbl-scroll>table", "table.rpt"),
-    "table-hover": (".tbl-scroll>table",),
+    "table": (".tbl-scroll>table", ".tbl-part>table", "table.rpt", "table.db-tbl"),
+    "table-sm": (".tbl-scroll>table", ".tbl-part>table", "table.rpt", "table.db-tbl"),
+    "card-table": (".tbl-scroll>table", ".tbl-part>table", "table.rpt"),
+    "table-hover": (".tbl-scroll>table", ".tbl-part>table"),
     # Small labels: a count, an address, a database name, where a value came from - Tabler's badge.
     "badge": (".sev", ".pill", ".dbchip", ".src-tag", ".gcount", ".picker-label b", ".picker .plabel b"),
     # The status palette is Tabler's colours: light on a badge, a verdict, a stat's number; solid
@@ -108,7 +107,7 @@ ALIASES: dict[str, tuple[str, ...]] = {
     "text-green": (".kpi.good .num",),
     # A sentence that qualifies the numbers, a warning about one server, "all is well": Tabler's alerts.
     "alert": (".callout", ".content .banner", ".warns li", ".all-ok", ".dbo-alert"),
-    # A lockdown above every page's banner (2.1.0, 1.509): Tabler's danger alert.
+    # A lockdown above every page's banner (2.1.0): Tabler's danger alert.
     "alert-danger": (".dbo-alert",),
     "alert-warning": (".callout", ".content .banner", ".warns li"),
     "alert-info": (".warns li.cfg",),
@@ -237,24 +236,25 @@ def _without_negations(selector: str) -> str:
         i = j
 
 
-def _selector_applies(selector: str, words: frozenset[str], tabler_part: str | None = None) -> bool:
-    """Whether ``selector`` can match on a page whose words are ``words``. ``tabler_part`` is what
-    is left of it once the page selectors an alias put in are taken out: only Tabler's own classes
-    are checked against :data:`SHADOWED`, so ``.kpi.alert .num`` (the page's) keeps its word."""
-    if "data-bs-theme=dark" in selector.replace('"', "") and "data-bs-theme" not in words:
-        return False
-    names = [name.replace("\\", "") for name in _CLASS.findall(_without_negations(selector))]
-    own = _CLASS.findall(_without_negations(selector if tabler_part is None else tabler_part))
-    return all(name in words for name in names) and not any(name in SHADOWED for name in own)
+def _needed_words(selector: str, tabler_part: str) -> frozenset[str] | None:
+    """The words a page must hold for ``selector`` to match on it, or ``None`` for one kept on no page. ``tabler_part`` is
+    what is left of it once the page selectors an alias put in are taken out: only Tabler's own classes are checked against
+    :data:`SHADOWED`, so ``.kpi.alert .num`` (the page's) keeps its word."""
+    if any(name in SHADOWED for name in _CLASS.findall(_without_negations(tabler_part))):
+        return None
+    names = {name.replace("\\", "") for name in _CLASS.findall(_without_negations(selector))}
+    if "data-bs-theme=dark" in selector.replace('"', ""):
+        names.add("data-bs-theme")
+    return frozenset(names)
 
 
-def _aliased(selector: str, aliases: dict[str, tuple[str, ...]]) -> list[tuple[str, str]]:
+def _aliased(selector: str, aliases: tuple[tuple[str, tuple[str, ...]], ...]) -> list[tuple[str, str]]:
     """``selector`` and every copy of it with an aliased Tabler class replaced by a page selector,
     each with its Tabler part (the copy with the page selectors left out). A page selector put in
     is never aliased again: ``.kpi.alert .num`` stays the page's, whatever ``alert`` is aliased to."""
     slots: list[str] = []
     out = [selector]
-    for tabler, page_selectors in aliases.items():
+    for tabler, page_selectors in aliases:
         pattern = re.compile(r"\." + re.escape(tabler) + r"(?![\w-])")
         for one in list(out):
             if not pattern.search(one):
@@ -266,26 +266,52 @@ def _aliased(selector: str, aliases: dict[str, tuple[str, ...]]) -> list[tuple[s
     return [(expand.sub(lambda m: slots[int(m.group(1))], one), expand.sub(" ", one)) for one in out]
 
 
-def _filter(css: str, words: frozenset[str], aliases: dict[str, tuple[str, ...]]) -> list[str]:
-    kept: list[str] = []
+def _read_rules(css: str, aliases: tuple[tuple[str, tuple[str, ...]], ...]) -> tuple[tuple, ...]:
+    """``css`` as :func:`_filter` reads it: each rule with, for every selector it can be kept for, the words a page must hold."""
+    read: list[tuple] = []
     for prelude, body in _split_blocks(css):
         if prelude.startswith("@"):
             if not body and prelude.endswith(";"):
-                kept.append(prelude)
+                read.append(("text", prelude))
             elif prelude.startswith(_GROUPING):
-                inner = _filter(body, words, aliases)
-                if inner:
-                    kept.append(prelude + "{" + "".join(inner) + "}")
+                read.append(("group", prelude, _read_rules(body, aliases)))
             elif prelude.startswith(("@keyframes", "@-webkit-keyframes")):
-                kept.append("\0" + prelude + "{" + body + "}")
+                read.append(("text", "\0" + prelude + "{" + body + "}"))
             else:
-                kept.append(prelude + "{" + body + "}")
+                read.append(("text", prelude + "{" + body + "}"))
             continue
-        selectors = list(dict.fromkeys(
-            one for s in _split_selectors(prelude) for one, part in _aliased(s, aliases)
-            if _selector_applies(one, words, part)))
+        selectors: dict[str, frozenset[str]] = {}
+        for selector in _split_selectors(prelude):
+            for one, part in _aliased(selector, aliases):
+                needed = _needed_words(one, part)
+                if needed is not None:
+                    selectors.setdefault(one, needed)
         if selectors:
-            kept.append(",".join(selectors) + "{" + body + "}")
+            read.append(("rule", tuple(selectors.items()), "{" + body + "}"))
+    return tuple(read)
+
+
+@lru_cache(maxsize=8)
+def _rules(css: str, aliases: tuple[tuple[str, tuple[str, ...]], ...]) -> tuple[tuple, ...]:
+    """A sheet read once a process. The sheets are the same for every page and what a page uses is a set of words, so
+    only the comparison is made per page: working the selectors and their aliases out again for each of a build's
+    thirty pages was a tenth of the build's CPU."""
+    return _read_rules(css, aliases)
+
+
+def _filter(rules: tuple[tuple, ...], words: frozenset[str]) -> list[str]:
+    kept: list[str] = []
+    for rule in rules:
+        if rule[0] == "text":
+            kept.append(rule[1])
+        elif rule[0] == "group":
+            inner = _filter(rule[2], words)
+            if inner:
+                kept.append(rule[1] + "{" + "".join(inner) + "}")
+        else:
+            selectors = [selector for selector, needed in rule[1] if needed <= words]
+            if selectors:
+                kept.append(",".join(selectors) + rule[2])
     return kept
 
 
@@ -304,7 +330,7 @@ def _site_kit_sheets() -> tuple[str, str]:
     Kit 1.16.0's ``html[data-k-font="serif"]`` (a site's choice of Noto Serif) goes too: no report sets it, and its
     face is one this copy does not carry."""
     blocks = []
-    for prelude, body in _split_blocks((SITE_KIT_DIR / "kit.css").read_text(encoding="utf-8")):
+    for prelude, body in _split_blocks(page_source.style((SITE_KIT_DIR / "kit.css").read_text(encoding="utf-8"))):
         if "data-k-font" in prelude:
             continue
         if prelude.startswith("@font-face"):
@@ -313,12 +339,12 @@ def _site_kit_sheets() -> tuple[str, str]:
                 continue
             body = _FONT_URL.sub(lambda m: f"url(data:font/woff2;base64,{_font_data(m.group(1))})", body)
         blocks.append(prelude if not body and prelude.endswith(";") else prelude + "{" + body + "}")
-    return "".join(blocks), (SITE_KIT_DIR / "bs" / "kit-bs.css").read_text(encoding="utf-8")
+    return "".join(blocks), page_source.style((SITE_KIT_DIR / "bs" / "kit-bs.css").read_text(encoding="utf-8"))
 
 
-def _kept(css: str, words: frozenset[str], aliases: dict[str, tuple[str, ...]]) -> str:
+def _kept(css: str, words: frozenset[str], aliases: tuple[tuple[str, tuple[str, ...]], ...]) -> str:
     """The rules of ``css`` that can apply to a page of ``words``; keyframes only when a kept rule names them."""
-    kept = _filter(css, words, aliases)
+    kept = _filter(_rules(css, aliases), words)
     body = "".join(rule for rule in kept if not rule.startswith("\0"))
     for rule in kept:
         if rule.startswith("\0"):
@@ -337,13 +363,13 @@ def stylesheet(page: str, aliases: dict[str, tuple[str, ...]] | None = None) -> 
     defaults to :data:`ALIASES`.
     """
     words = frozenset(_WORD.findall(page))
-    aliases = ALIASES if aliases is None else aliases
+    stated = tuple((ALIASES if aliases is None else aliases).items())
     kit_css, kit_bs = _site_kit_sheets()
     version = site_kit_version()
     # The kit's order (its README, "Bootstrap and Tabler apps"): kit.css, Tabler, kit-bs.css.
-    return (f"/* dbabrain.dev site kit {version} - kit.css */" + _kept(kit_css, words, aliases)
-            + _banner() + MARKER + _kept(_sheet(), words, aliases)
-            + f"/* dbabrain.dev site kit {version} - bs/kit-bs.css */" + _kept(kit_bs, words, aliases))
+    return (f"/* dbabrain.dev site kit {version} - kit.css */" + _kept(kit_css, words, stated)
+            + _banner() + MARKER + _kept(_sheet(), words, stated)
+            + f"/* dbabrain.dev site kit {version} - bs/kit-bs.css */" + _kept(kit_bs, words, stated))
 
 
 def inline(page: str) -> str:

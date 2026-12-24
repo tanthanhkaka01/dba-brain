@@ -1,8 +1,8 @@
 -- INSTANCE_RESTART for PostgreSQL: the start of the server in the last lookback_hours (24) as an event
 -- row - when it came back up - and a summary row with the start and the uptime.
 --
--- The operator, 2026-12-11: a restart must be one clear CRITICAL message, not metric after metric of
--- Connection failed. Whether it was planned cannot be read, so every start is CRITICAL.
+-- A restart is one clear CRITICAL message, not metric after metric of Connection failed. Whether it
+-- was planned cannot be read, so every start is CRITICAL.
 --
 -- PostgreSQL keeps only its current start (pg_postmaster_start_time). The starts before it are in the
 -- server log, which a pg_monitor login cannot read, so this says the down time is unknown. A run of

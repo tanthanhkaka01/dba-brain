@@ -51,8 +51,8 @@ The SLA/SLO Compliance App turns the history the other apps already wrote into s
 | `aggregate` | `true` = one fleet-wide result instead of per-instance (default `false`). |
 | `category` | Free-form grouping label (e.g. `availability`, `backup`). |
 | `objective_from_tier` | 2.1.0, **required** on a `minutes` policy and a `restore_drill` policy: `true` grades each unit against its tier (see *Service tiers and downtime*), `false` against the policy's own objective. |
-| `report_only` | 2.7.0.47, optional: `true` measures and shows the policy and fails nobody by it - each result is `REPORTED` with what it would have been. For an objective every unit misses, which says something of the objective; none is shipped with it |
-| `not_applicable_values` | 2.7.0.54, optional: the metric values that say there is nothing of this kind on the target (`BACKUP_JOB_STATUS` reads `NOT_FOUND` where no Agent job takes backups). Such a sample is neither good nor bad, and a target with no other reads `NOT_CONFIGURED` - it was a pass, 688 of 688, on servers with no backup job. Read by the policies counted in samples and items |
+| `report_only` | optional: `true` measures and shows the policy and fails nobody by it - each result is `REPORTED` with what it would have been. For an objective every unit misses, which says something of the objective; none is shipped with it |
+| `not_applicable_values` | optional: the metric values that say there is nothing of this kind on the target (`BACKUP_JOB_STATUS` reads `NOT_FOUND` where no Agent job takes backups). Such a sample is neither good nor bad, and a target with no other reads `NOT_CONFIGURED`, never a pass. Read by the policies counted in samples and items |
 | `sli_source` | 2.2: `metric_results` (default, every policy before 2.2) or `sql_runs` - graded from the runs of SQL tasks (see *A policy graded from SQL task runs*). |
 | `sql_codes`, `server_ids` | 2.2, with `sli_source: sql_runs` only: the tasks by `sql_code`, and optionally only their targets on these servers. They are its scope: `metric_codes`, `target_ids` and `db_types` are refused on it. |
 | `unreachable_is_down` | 2.1.0, **required** on a metric `minutes` policy (refused as `true` on a `sql_runs` one): `true` counts a minute the instance refused every connection in as down when the collector was working; `false` leaves it unobserved, as before. |
@@ -115,7 +115,7 @@ under *Not in the inventory*.
 | Masthead | the overall verdict, *N instances on M engines, x of y checks passed*, the KPI strip below |
 | Filter bar | *System*, *Engine*, *Show* (every instance / not passing / bad right now), *Find instance*; the page's own script hides what does not match; `sla.html?system=<name>` opens it on one system |
 | **By system** | one row per system, worst first: verdict, instances graded of the active machines the inventory puts in it, checks passed (x of y, %), failed, burning, at risk, cannot measure, bad now, engines, tiers. After the systems: *No system set* (a record states none), *Not in the inventory* (a result's server has no record), *Fleet-wide* (a result that names no machine) - each a state, never a system made up |
-| **By engine** | the same checks counted per engine (`lib.engine_sections`) - the 2026-10-02 question *is PostgreSQL fine while SQL Server is not* |
+| **By engine** | the same checks counted per engine (`lib.engine_sections`): is PostgreSQL fine while SQL Server is not |
 | **One section per system** | its counts; the active machines of the system that no policy graded this run, by name; its matrix (instance x SLI area, with Engine and Tier columns; a cell is the worst check in that area, the policy, objective and data quality in its tooltip); *Not passing* (folded, its count in the summary; opened when one system is picked); each instance's every check, one folded block per instance - closed until a link to it is followed |
 | Availability by calendar month | `months.py`, unchanged |
 | Service tiers, Recent runs | folded: reference, the newest `WEB_HISTORY_LIMIT` runs |
@@ -152,11 +152,10 @@ The page also states how the run differs from the previous one (`newly failing /
 | `backup_rpo` | the newest cycle of backup rows per target | count of breaches | backup RPO evaluated against data/backup_policy.json |
 | `restore_drill` | the backup catalog's restore runs, and the databases it holds a backup of | count of databases in breach | restore drill freshness and RTO evaluated against data/restore_drill_policy.json and rto_target_seconds |
 
-Why the split — measured on production, 2026-08-05:
-
-- `POSTGRESQL_SECURITY_24H` reported **50% security compliance** from one warning (`postgres@cluster` holds superuser) plus one good row. As `current_state` it reads *not compliant, 1 affected*.
-- `SQLSERVER_MAINTENANCE_7D` reported **4.09%** from 144 good and 3,377 bad rows covering 1,631 distinct objects. As `finding_inventory` it reads **1,631 objects affected** — the number someone has to work through, instead of a figure that measures how often the collector looked.
-- `SQLSERVER_RECOVERY_CHECKDB_7D` averaged 125 snapshots of 39 databases, diluting this morning's CHECKDB with a week of the old state.
+Why the split: a percentage of samples is the wrong number for what is not a stream of samples. A security check
+with one warning and one good row reads *50% compliant* where `current_state` says *not compliant, 1 affected*;
+stale statistics counted over a week measure how often the collector looked, where `finding_inventory` gives the
+number of objects someone has to work through; a week of CHECKDB snapshots dilutes this morning's with the old state.
 
 Constraints the parser enforces, because both failure modes are silent:
 
@@ -168,9 +167,8 @@ Constraints the parser enforces, because both failure modes are silent:
   tempdb; PostgreSQL postgres, template0, template1; MySQL's and Oracle's own) out of the count, naming them on a line of
   their own (`not_counted`, on the page as *Not counted: system databases master LOGGING, ...*); `all` counts every item
   the metric returns. The code supplies no default; `upgrade-config`'s step `sla-database-scope` writes `all`, how such a
-  policy counted before, into one that states none. Why: one SQL Server's CHECKDB row read **3 / 8** - its five databases
-  all unchecked for 121 days, and master, model and msdb, never checked, read as LOGGING and counted good. With `user`
-  it reads **0 / 5**. A database is the metric item itself (`msdb`) or its last part (`PLACEMENT | ACME_PROD`).
+  policy counted before, into one that states none. With `all`, a server whose five databases are all unchecked can
+  read **3 / 8**, master, model and msdb counted good; with `user` it reads **0 / 5**. A database is the metric item itself (`msdb`) or its last part (`PLACEMENT | ACME_PROD`).
 
 **What each number counts (2.1.0).** A result carries `count_unit` - `samples` (a time SLO), `minutes` (one
 counted in minutes), `databases` (backup RPO, restore drills, a `user`-scoped policy) or `items` (the newest cycle of
@@ -187,7 +185,7 @@ Coverage, freshness, `NO_DATA` and `minimum_sample_count` are always judged on t
 
 - **What it reads**: The newest cycle of backup rows (`BACKUP_LAST_RESULT` for SQL Server and Oracle, `POSTGRES_BACKUP_LAST_RESULT` for PostgreSQL) for each target instance.
 - **The rule it reuses**: Reuses `dbabrain.lib.backup_policy` (`evaluate_backup_policy`, `collect_evidence`, `policy_is_configured`) with the policy loaded from `data/backup_policy.json` via `dbabrain.lib.data_sources.load_backup_policy`.
-- **Why backups are judged here**: backups are graded against `data/backup_policy.json` in the SLA app; the metrics collectors only gather and report ages without grading them. `backup_rpo` directly grades required backup types against warning and critical hours. Data protection is judged as the newest of FULL or DIFF under the `data_backup` objective (allowing weekly-FULL plus daily-DIFF plans to meet SLA), while FULL, DIFF, and LOG are bounded by their per-type thresholds. Each required database and backup type beyond its critical hours, or required with no backup on record, is a breach. If any breach exists, the result is `FAILED`; if only warnings exist, `AT_RISK`; otherwise `PASSED`. Missing policy (`NOT_CONFIGURED`) and missing backup samples (`NO_DATA`) remain distinct from `PASSED`. Findings name the database, backup type, age, and threshold limit, and are the list the pages print (`findings` of each database): a copy to the repository that failed is a breach, a row too old to judge by or a catalog that could not be read is `AT_RISK` - docs/06, *Backup is judged per database against a policy*. How old a row may be is read off `metric_definitions.json`'s interval. The counts are of databases, the policy's own: `total_count` those a backup is asked of, `good_count` those within policy - *12 of 20* here and on every page - and `bad_count` those with at least one breach - while `actual_value` stays the number of breaches the policy compares with `target_value`: until 2026-10-19 the breaches of every (database, type) pair were subtracted from the cycle's rows, and a server whose databases each missed two or three types read `good_count` -14.
+- **Why backups are judged here**: backups are graded against `data/backup_policy.json` in the SLA app; the metrics collectors only gather and report ages without grading them. `backup_rpo` directly grades required backup types against warning and critical hours. Data protection is judged as the newest of FULL or DIFF under the `data_backup` objective (allowing weekly-FULL plus daily-DIFF plans to meet SLA), while FULL, DIFF, and LOG are bounded by their per-type thresholds. Each required database and backup type beyond its critical hours, or required with no backup on record, is a breach. If any breach exists, the result is `FAILED`; if only warnings exist, `AT_RISK`; otherwise `PASSED`. Missing policy (`NOT_CONFIGURED`) and missing backup samples (`NO_DATA`) remain distinct from `PASSED`. Findings name the database, backup type, age, and threshold limit, and are the list the pages print (`findings` of each database): a copy to the repository that failed is a breach, a row too old to judge by or a catalog that could not be read is `AT_RISK` - docs/06, *Backup is judged per database against a policy*. How old a row may be is read off `metric_definitions.json`'s interval. The counts are of databases, the policy's own: `total_count` those a backup is asked of, `good_count` those within policy - *12 of 20* here and on every page - and `bad_count` those with at least one breach - while `actual_value` stays the number of breaches - one per database and backup type - the policy compares with `target_value`.
 - **A server no backup is asked of is not judged**: where `backup_policy.json` turns every requirement off for it, the result is `NOT_CONFIGURED`, not required, and its reason says so - with or without backup rows, and never `PASSED`. A copy dbabrain was to make and that failed is still a breach.
 - **How far back a restore reaches** (0.36.0): each result carries `recovery_reach` - the server's backup entries and their point-in-time reach as each entry's newest run recorded it in the backup catalog (`backup_catalog.retention_rows`, the rows `list-backups` and the backup & restore page print). The age says the newest backup is recent; the reach says whether last week can still be restored. It is kept in `details_json`, printed after the reason in a system's *Not passing* table and in the matrix cell's title, and left empty where the catalog holds no retention for the server (or was never created) - never a failure. It does not change the verdict.
 
@@ -197,8 +195,7 @@ Coverage, freshness, `NO_DATA` and `minimum_sample_count` are always judged on t
   (`dbabrain.db.restore_drill.drill_runs`) - the whole history, not the policy's window: *never restored* and *restored too
   long ago* are different answers - and every database a backup is held of (`held_databases`), of the servers that are in
   the register and switched on. A store that is down fails the run; a catalog that cannot be read is `NO_DATA` with the
-  reason. `backup_restore_history` is not read since 2.7.0.44: it names no server, nothing has written it since 2.2.0, and on
-  2026-12-22 it was 16 of the policy's 35 failures.
+  reason. `backup_restore_history` is not read: it names no server and nothing writes it.
 - **One rule, in one place**: `dbabrain.db.restore_drill` judges, and this policy counts what it says, as the
   backup page, the restore page and `db.cli restore-drill-status` print it. Its answers: `proven`; `slow` (over the RTO,
   WARNING); `stale` (over the deadline, WARNING; over twice it, CRITICAL); `failing` (a drill failed after the last
@@ -209,8 +206,7 @@ Coverage, freshness, `NO_DATA` and `minimum_sample_count` are always judged on t
   states `objective_from_tier` (below), else the file's `defaults.max_age_hours`; the RTO is the tier's or
   `rto_target_seconds`, which the policy must state as a positive integer.
 - **Breach criteria**: every database whose answer is not OK. `total_count` is the databases a drill is asked of,
-  `actual_value` those in breach, compared `<= 0`. A database never restored counts: until 2.7.0.44 it was in no count, so an
-  estate that drilled one database of ten passed on the one. Each is named `server / database` with the reason.
+  `actual_value` those in breach, compared `<= 0`. A database never restored counts. Each is named `server / database` with the reason.
 - **A proof is a run that ended `done`** with no database failed, and - where the run kept its chain - applied a file of
   that database. A run that ended in error after its database was checked is a failure as recorded, and is named:
   `catalog-correct-run` ([08](./08_backup_restore_app.md)) is how such a row is corrected.
@@ -233,14 +229,10 @@ With `unreachable_is_down: true` a minute of a target is **down** when all three
    (`sql_access.method` / `bridge_url`, `sla_tiers.access_route`) - was measured in that minute.
 
 Anything else stays unobserved, a monitoring gap: the worker down (no rows), no key or secret, a network failure on
-the worker's side (every target fails at once - no peer), the legacy Oracle bridge down (every target behind it fails -
-on 2026-11-20 it timed out for 21 hours and both 8i rows read `CONNECT_FAILED`, because its error says "timed out"), a
-script error. On the live store's 30 days the rule finds 88 down minutes on ten instances (8 on that SQL Server, 16 on an 8i
-instance - `ORA-01034` while its twin answered through the same bridge ...) and keeps 284 bridge minutes per 8i instance
-unobserved. The cost, said plainly: an estate with one target per route never counts a down minute, and two instances
+the worker's side (every target fails at once - no peer), the legacy Oracle bridge down (every target behind it
+fails), a script error. The cost, said plainly: an estate with one target per route never counts a down minute, and two instances
 down at the same moment through one bridge are unobserved. The store reads the candidate minutes by status and error
-type and then only the samples of those minutes (`sla_store.unreachable_minute_rows`, 2.1 s on the live month; the
-same read as one statement took 33 s). The rolling windows, the burn windows and the calendar months count the same
+type and then only the samples of those minutes (`sla_store.unreachable_minute_rows`). The rolling windows, the burn windows and the calendar months count the same
 minutes (`dbabrain/sla/availability.py`); a cached closed month records which rule counted it and is recounted under
 the other. A down minute's rows stop counting as a collection failure; the result's `unreachable_minutes` and
 `failures_by_status.UNREACHABLE` carry the count, and its reason says how many minutes were down and how many stayed
@@ -293,6 +285,9 @@ The body carries the headline movement, the `new failed / recovered / unchanged`
 A key that was failing and is simply **absent** from this run is reported as "no longer evaluated", never as recovered — a retired policy must not announce a fix that never happened.
 
 A group configured for the `sla` level receives every SLA run, pass or fail. Without one it is routed by severity to `config.telegram.groups`: any `FAILED` or `BURNING` -> `critical` group, any `AT_RISK`/`NO_DATA` -> `warning` group, else `logging` group. The message's own emoji reflects the **change** (new failure -> critical, recovery-only -> success), applied centrally by `dbabrain/telegram/severity.py`; the producer does not tag. `--notify-always` bypasses all suppression. Requires `config.telegram.enabled = true` and a group for the routed level; otherwise it logs a skip (never errors).
+
+**One connection to the store for a run's reads, one for its page's** (`db.backend.one_connection`): a run asks some eighty questions, and over
+a connection each that was 25,000 new server processes of PostgreSQL a day. What a run stores goes over its own.
 
 **Web (`--publish-web`)** — renders a self-contained themed page to `<runtime>/reports/sla.html` (plus the day's `YYYYMMDD_sla.html` archive) and refreshes `<runtime>/reports/index.html`, a landing hub linking to the SLA page and the inventory report. Served by the Web host app at `http://<worker>:8080/report_dba/sla.html` and `/report_dba/`. The page is only rewritten when `validate --publish-web` runs (every 5 minutes in the shipped schedule), so a browser hard-refresh may be needed to see a new run.
 
@@ -368,11 +363,6 @@ The SLA app resolves its config file using this chain:
 The selected source is printed to stderr on startup. App-specific config file: `config.sla.json`.
 
 ## The multi-engine contract
-
-Folded in from the former `13_postgresql_metrics_and_sla.md` on 2026-08-15 — that file documented
-one engine slice across two apps, so its SLA half belongs here and its metric half in
-[`04_metrics_engine.md`](./04_metrics_engine.md). Existing policy fields and commands are
-unchanged by the move.
 
 Policies can scope SQL Server, Oracle, PostgreSQL, and MySQL/MariaDB. The app stays pure
 post-processing across all of them: it reads `metric_results` and never connects to a monitored

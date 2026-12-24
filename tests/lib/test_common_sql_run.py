@@ -242,7 +242,7 @@ def _patch(monkeypatch, conn, **resolved):
     monkeypatch.setattr(sql_run, "resolve_connection_spec", fake_resolve)
     # Records how it was asked to connect, so a test can assert on autocommit.
     def fake_connect(target, timeout_seconds, connect_timeout_seconds=0,  # noqa: ARG001
-                     autocommit=False):
+                     autocommit=False, **_kw):
         conn.opened_autocommit = autocommit
         conn.opened_timeouts = (timeout_seconds, connect_timeout_seconds)
         return conn
@@ -349,7 +349,7 @@ def test_a_target_that_drops_mid_statement_is_reported_as_the_statement_failing(
 def test_run_sql_answers_in_its_envelope_whatever_escapes(monkeypatch, capsys):
     """Rules R15: a caller parses an answer; a traceback is none. Whatever the engine raises that is
     not a SqlRunError is still one envelope on stdout."""
-    def explode(_request):
+    def explode(_request, **_kw):
         raise ConnectionResetError("network error")
 
     monkeypatch.setattr(sql_run, "run_sql", explode)
@@ -378,7 +378,7 @@ def test_run_sql_cli_prints_json_result(monkeypatch, capsys):
     monkeypatch.setattr(
         sql_run,
         "run_sql",
-        lambda payload: {"ok": True, "server_id": "ACME-x", "columns": ["Id"], "rows": [[1]],
+        lambda payload, **_kw: {"ok": True, "server_id": "ACME-x", "columns": ["Id"], "rows": [[1]],
                          "row_count": 1, "affected_rows": 0, "truncated": False,
                          "database_name": "SALESDB", "committed": False},
     )
@@ -393,7 +393,7 @@ def test_run_sql_cli_prints_json_result(monkeypatch, capsys):
 
 def test_run_sql_cli_reads_request_from_file_and_stdin(monkeypatch, stdin_holding, capsys, tmp_path):
     seen = []
-    monkeypatch.setattr(sql_run, "run_sql", lambda payload: seen.append(payload) or
+    monkeypatch.setattr(sql_run, "run_sql", lambda payload, **_kw: seen.append(payload) or
                         {"ok": True, "rows": [], "columns": [], "row_count": 0})
     request = tmp_path / "req.json"
     request.write_text('{"target": "ACME-x", "sql_text": "SELECT 1"}', encoding="utf-8")
@@ -410,7 +410,7 @@ def test_run_sql_cli_reads_request_from_file_and_stdin(monkeypatch, stdin_holdin
 
 
 def test_run_sql_cli_reports_failure_as_json_and_exit_1(monkeypatch, capsys):
-    def boom(payload):
+    def boom(payload, **_kw):
         raise sql_run.SqlRunError("Unknown target: ACME-nope.")
 
     monkeypatch.setattr(sql_run, "run_sql", boom)
@@ -431,7 +431,7 @@ def test_run_sql_cli_key_flag_sets_the_secret_env(monkeypatch):
     # setenv (not delenv) so monkeypatch owns the variable and unsets it again at teardown —
     # the CLI writes it into os.environ for real, and it must not leak into other tests.
     monkeypatch.setenv(SECRET_KEY_ENV_VAR, "")
-    monkeypatch.setattr(sql_run, "run_sql", lambda payload: {"ok": True, "rows": [], "columns": []})
+    monkeypatch.setattr(sql_run, "run_sql", lambda payload, **_kw: {"ok": True, "rows": [], "columns": []})
     assert cli.main(["run-sql", '{"target": "ACME-x", "sql_text": "SELECT 1"}', "--key", "s3cret"]) == 0
     import os
 
@@ -457,7 +457,7 @@ def test_run_sql_reports_the_login_it_connected_as(monkeypatch):
     conn = FakeConn(FakeCursor([([("Id",)], [[1]], -1)]))
     # Records how it was asked to connect, so a test can assert on autocommit.
     def fake_connect(target, timeout_seconds, connect_timeout_seconds=0,  # noqa: ARG001
-                     autocommit=False):
+                     autocommit=False, **_kw):
         conn.opened_autocommit = autocommit
         conn.opened_timeouts = (timeout_seconds, connect_timeout_seconds)
         return conn

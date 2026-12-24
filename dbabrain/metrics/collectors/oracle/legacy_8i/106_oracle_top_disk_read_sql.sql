@@ -1,6 +1,6 @@
 -- Oracle 8i incident metric - TOP_DISK_READ_SQL. Top SQL by disk_reads (v$sqlarea).
--- The 2026-05-04 tuning target was high disk-read SQL (PI_WIP_DETAIL update, then report
--- SELECTs); this surfaces the current worst offenders.
+-- The tuning target of one incident was high disk-read SQL (an update of one detail table, then
+-- report SELECTs); this surfaces the current worst offenders.
 SELECT * FROM (
     SELECT
         TO_CHAR(hash_value) AS metric_item,

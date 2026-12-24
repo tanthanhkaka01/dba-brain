@@ -74,11 +74,11 @@ class SlaPolicy:
     #: 2.1.0 (``dbabrain.lib.sla_tiers``): grade each unit against its tier's objective rather than
     #: ``objective_percent`` / ``rto_target_seconds``. Stated on every minutes and restore_drill policy.
     objective_from_tier: bool = False
-    #: 2.7.0.54: the ``metric_value``s that say there is nothing of this kind on the target - neither good nor bad. A target
-    #: with no other sample is not judged.
+    #: The ``metric_value``s that say there is nothing of this kind on the target - neither good nor bad. A target with
+    #: no other sample is not judged.
     not_applicable_values: tuple[str, ...] = ()
-    #: 2.7.0.47: measured and shown, nobody fails it - each result is REPORTED with what it would have been. For an
-    #: objective every unit misses: it says something of the objective, and holds every system red beside the ones that moved.
+    #: Measured and shown, nobody fails it - each result is REPORTED with what it would have been. For an objective
+    #: every unit misses: it says something of the objective, and holds every system red beside the ones that moved.
     report_only: bool = False
     #: 2.1.0: a minute in which the instance refused every connection while the collector reached
     #: another target the same way counts as down, not as unobserved. Stated on every minutes policy.

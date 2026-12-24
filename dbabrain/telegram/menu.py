@@ -1,15 +1,15 @@
 """The bot's command menu - what Telegram shows under "/" - set from the commands this node has.
 
-Until 0.39.0 (1.348) the menu was whatever someone last pasted into BotFather's `/setcommands`
+Until 0.39.0 the menu was whatever someone last pasted into BotFather's `/setcommands`
 from the block at the top of `data/telegram_support_commands.md`. Nothing compared the two: read on
 2026-11-13, the live menu had 29 commands while the node ran 31 - `/spbot_copy_backup` (0.34.0) and
 `/spbot_lockdown` (0.35.0) had never been pasted, so nobody saw them offered. It was put right that
 morning by calling `setMyCommands` by hand; this is that call, built in.
 
-**The menu is the node's own `telegram_support_commands.json`** (the operator, 2026-11-14: *take it
-straight from the json, not from the md file*): each command's `menu_description`, in `sort_order`,
-for the commands the node may run (``dbabrain.lib.bot_menu``). The md document keeps its block as a
-description of the shipped commands, held to the json by a test; nothing reads it to set the menu.
+**The menu is the node's own `telegram_support_commands.json`** (*take it straight from the json,
+not from the md file*): each command's `menu_description`, in `sort_order`, for the commands the
+node may run (``dbabrain.lib.bot_menu``). The md document keeps its block as a description of the
+shipped commands, held to the json by a test; nothing reads it to set the menu.
 """
 
 from __future__ import annotations

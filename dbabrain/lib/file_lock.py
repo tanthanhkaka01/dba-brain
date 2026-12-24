@@ -1,10 +1,10 @@
 """An exclusive lock on ``<file>.lock``, held for one read-modify-write of a file.
 
-Written for the secret stores (review 0.25.0, B9.1): a console password change and a
+Written for the secret stores: a console password change and a
 `rotate-password` at the same moment kept one of the two changes. The Telegram routing files have
 the same two-writer shape - the workflow every second, `group-add` / `group-level` / `user-level`
-from an operator - and an operator's change landing between the workflow's read and write was lost
-(F8.2). One lock, both callers.
+from an operator - and an operator's change landing between the workflow's read and write was lost.
+One lock, both callers.
 """
 
 from __future__ import annotations

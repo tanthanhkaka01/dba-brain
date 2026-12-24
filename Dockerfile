@@ -4,8 +4,8 @@
 # daemon's REPO_ROOT/TOOL_ROOT path math and the app_commands "working_dir"
 # values ("tools/dbabrain") resolve exactly as they do on a developer checkout.
 # Secrets are read (encrypted) from the mounted data/ dir; the passphrase is
-# supplied at runtime - --key / DBABRAIN_SECRET_KEY, or handed to a locked daemon
-# through DBABRAIN_UNLOCK_FILE (control unlock-worker) - and never baked into the image.
+# handed at runtime to a locked daemon through DBABRAIN_UNLOCK_FILE (docker-compose.yml,
+# control unlock-worker), and never baked into the image.
 FROM ubuntu:24.04
 
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -127,6 +127,12 @@ COPY pyproject.toml README.md LICENSE NOTICE THIRD_PARTY_NOTICES.md ./
 # beside the source — a stale second copy of the whole package inside the image, on the import path
 # under `build/lib/`. Removed in the same layer, or deleting it later would not reclaim the space.
 RUN pip install --no-deps .     && rm -rf build dbabrain.egg-info
+
+# dbabrain's bytecode, compiled once, here. A container writes none of its own (PYTHONDONTWRITEBYTECODE, above), so without
+# it every process compiled every module it imported before it did anything - and the scheduler starts some two hundred a
+# minute: importing `metrics collect` took 340 ms of CPU, and takes 134 from bytecode. After the install, which would
+# package it; a file that does not compile fails the build.
+RUN python -m compileall -q dbabrain
 
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh

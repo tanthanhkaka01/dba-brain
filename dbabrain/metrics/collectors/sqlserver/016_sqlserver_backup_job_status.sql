@@ -105,7 +105,7 @@ WHERE NOT EXISTS
 );
 
 -- -- check next if have critical
--- DECLARE @JobNamePattern nvarchar(200) = N'%Job_Maintain_Backup%';
+-- DECLARE @JobNamePattern nvarchar(200) = N'%Nightly_Backup%';
 
 -- WITH h AS
 -- (

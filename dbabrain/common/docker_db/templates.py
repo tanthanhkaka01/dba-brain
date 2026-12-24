@@ -634,7 +634,7 @@ def extra_files(spec: DockerDbSpec) -> list[tuple[str, str]]:
     if spec.engine in ("oracle", "oracle-xe") and not spec.is_ha and spec.resolved_backup_mount:
         # XE 11 is a non-CDB: the Free script's PLUGGABLE DATABASE lines would fail there. Missing
         # until 0.23.0 - an XE lab with a backup mount came up NOARCHIVELOG, and its first online
-        # RMAN backup would have failed (the create-db-docker pass, 2026-09-25).
+        # RMAN backup would have failed (the create-db-docker pass).
         return [("initdb/10-archivelog.sql",
                  ORACLE_ARCHIVELOG_SQL if spec.engine == "oracle" else ORACLE_XE_ARCHIVELOG_SQL)]
     if spec.engine == "postgres" and spec.is_ha:
@@ -696,7 +696,7 @@ def build_context(spec: DockerDbSpec) -> dict[str, Any]:
         "database": meta.database,
         # A list rather than a string because the renderer has {% for %} but no {% if %}: an empty
         # list is how a template says "no bind mount" without a conditional.
-        "bind_mounts": [spec.resolved_backup_mount] if spec.resolved_backup_mount else [],
+        "bind_mounts": [spec.mounted_backup_folder] if spec.mounted_backup_folder else [],
         # Always set, never blank: every template pins its network so Docker's default pool cannot
         # hand this lab a range the estate already routes to a real database. See
         # models.lab_network_subnet for the two outages that made this non-optional.
@@ -707,7 +707,7 @@ def build_context(spec: DockerDbSpec) -> dict[str, Any]:
                              else f"- {spec.name}_data:/var/lib/postgresql"),
         "named_volumes_block": "" if spec.data_host_dir else f"volumes:\n  {spec.name}_data:",
         "user_line": f'    user: "{spec.run_as}"' if spec.run_as else "",
-        # 0.40.0 (1.385): the container's clock, a pre-rendered line (no {% if %}); empty is the image's UTC.
+        # 0.40.0: the container's clock, a pre-rendered line (no {% if %}); empty is the image's UTC.
         "tz_line": f"      TZ: {spec.timezone}" if spec.timezone else "",
     }
     ctx.update(_backup_ready(spec))
@@ -768,8 +768,12 @@ ALTER DATABASE OPEN;
 """
 
 
+#: Where a restore stages a set for a SQL Server HA lab of the host, and where its containers read it.
+MSSQL_RESTORE_STAGE_LINE = "- /opt/db_ops/mssql_restore_stage:/var/opt/mssql/restore_stage:ro"
+
+
 def _backup_ready(spec: DockerDbSpec) -> dict[str, Any]:
-    """Render values that make a lab with a backup mount backup-ready as built (1.30 / 1.31).
+    """Render values that make a lab with a backup mount backup-ready as built.
 
     Without them a lab could be backed up only after a DBA had set it up by hand - PostgreSQL has
     no WAL archive, Oracle runs NOARCHIVELOG - and an HA lab had no host-visible backup folder at
@@ -778,10 +782,11 @@ def _backup_ready(spec: DockerDbSpec) -> dict[str, Any]:
     already inside a loop. Each is "" without a mount, which renders as a blank line.
     """
     folder = backup_folder(spec)
-    mount = spec.resolved_backup_mount
+    mount = spec.mounted_backup_folder
     wal = f"{folder}/wal"
     ready: dict[str, Any] = {"backup_folder": folder,
-                             "backup_volume_line": f'- "{mount}:{mount}"' if mount else ""}
+                             "backup_volume_line": f'- "{mount}:{mount}"' if mount else "",
+                             "restore_stage_line": "" if spec.own_backup_folder else MSSQL_RESTORE_STAGE_LINE}
     if spec.engine == "postgres" and folder and spec.run_as:
         # Run as a stated uid (0.37.0): the entrypoint is not root, cannot chown, and the folder is
         # the host's to own (a share mapping every user to that uid). The mount stays a plain folder -

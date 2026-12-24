@@ -3,9 +3,8 @@
 #
 # OS_MEMORY_PRESSURE counts OOM kills in the kernel log over its window, and a login that cannot read
 # the log gets "not read". The kernel also counts them (/proc/vmstat oom_kill, 4.13+), readable by any
-# login: read here once with no wait, so OS_OOM_KILLS_INTERVAL (a store metric, plan
-# audits/20261211_plan_metrics_read_from_the_store.md) tells the kills since the last read from two
-# collections. Nothing here is graded: every row is LOGGING.
+# login: read here once with no wait, so OS_OOM_KILLS_INTERVAL (a store metric) tells the kills since
+# the last read from two collections. Nothing here is graded: every row is LOGGING.
 #
 # One row per counter, value the total since boot: oom_kill (processes the OOM killer ended), pswpin /
 # pswpout (pages swapped in / out), pgmajfault (major page faults). A counter this kernel does not keep

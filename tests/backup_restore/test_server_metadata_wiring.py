@@ -19,7 +19,7 @@ import json
 
 import pytest
 
-from conftest import landing_of, no_repository, receipt_result, whole
+from conftest import landing_of, no_repository, whole
 
 from dbabrain.backup_restore import backup as backup_module
 
@@ -85,107 +85,9 @@ def test_an_entry_with_no_block_still_loads_as_inert(tmp_path):
 # Order around the restore.
 # --------------------------------------------------------------------------- #
 
-def test_pre_database_runs_before_the_restore_and_post_database_after(tmp_path, bundle, monkeypatch):
-    """Not interchangeable: logins must exist before the databases arrive or their users are
-    orphaned, and Agent job steps name databases that have to exist first."""
-    calls: list[str] = []
-
-    monkeypatch.setattr(sm, "resolve_replay_target", lambda *a, **k: TARGET_INSTANCE)
-    monkeypatch.setattr(
-        sm, "replay_for_restore",
-        lambda plan, *, phase, **k: calls.append(f"replay:{phase}") or {"ok": True, "status": "OK"},
-    )
-    monkeypatch.setattr(restore_script, "resolve_ssh_target", _fake_ssh_target)
-    monkeypatch.setattr(restore_script, "_script_path", lambda *a, **k: _FakeScript())
-    monkeypatch.setattr(restore_script, "_script_env", lambda *a, **k: {})
-    monkeypatch.setattr(restore_script, "_restore_secrets", lambda *a, **k: {})
-    monkeypatch.setattr(restore_script, "transfer_backup_to_target",
-                        lambda *a, **k: {"copied": 0, "skipped": 0, "bytes_copied": 0})
-
-    def _execute(**kwargs):
-        calls.append("restore-script")
-        return receipt_result(phase="verify") + "\n", "", 0
-
-    monkeypatch.setattr(restore_script, "execute_over_ssh", _execute)
-
-    status, _exit, out, _err = restore_script.run_script_restore(_restore(tmp_path))
-
-    assert status == "done"
-    assert calls == ["replay:pre-database", "restore-script", "replay:post-database"]
-    assert "PHASE=metadata-pre-database ok" in out
-    assert "PHASE=metadata-post-database ok" in out
-
-
-def test_post_database_is_skipped_when_the_restore_itself_failed(tmp_path, bundle, monkeypatch):
-    """Agent jobs name databases. Creating them against a restore that did not happen leaves
-    jobs pointing at databases that are not there, discovered later and out of context."""
-    calls: list[str] = []
-
-    monkeypatch.setattr(sm, "resolve_replay_target", lambda *a, **k: TARGET_INSTANCE)
-    monkeypatch.setattr(
-        sm, "replay_for_restore",
-        lambda plan, *, phase, **k: calls.append(phase) or {"ok": True, "status": "OK"},
-    )
-    monkeypatch.setattr(restore_script, "resolve_ssh_target", _fake_ssh_target)
-    monkeypatch.setattr(restore_script, "_script_path", lambda *a, **k: _FakeScript())
-    monkeypatch.setattr(restore_script, "_script_env", lambda *a, **k: {})
-    monkeypatch.setattr(restore_script, "_restore_secrets", lambda *a, **k: {})
-    monkeypatch.setattr(restore_script, "transfer_backup_to_target",
-                        lambda *a, **k: {"copied": 0, "skipped": 0, "bytes_copied": 0})
-    monkeypatch.setattr(restore_script, "execute_over_ssh",
-                        lambda **k: ("PHASE=restore-data failed\n", "boom", 1))
-
-    status, _exit, _out, _err = restore_script.run_script_restore(_restore(tmp_path))
-
-    assert status == "error"
-    assert calls == ["pre-database"]
-
-
-def test_naming_only_one_phase_runs_only_that_one(tmp_path, bundle, monkeypatch):
-    """Restoring the logins now and the jobs later is a legitimate split."""
-    calls: list[str] = []
-
-    monkeypatch.setattr(sm, "resolve_replay_target", lambda *a, **k: TARGET_INSTANCE)
-    monkeypatch.setattr(
-        sm, "replay_for_restore",
-        lambda plan, *, phase, **k: calls.append(phase) or {"ok": True, "status": "OK"},
-    )
-    monkeypatch.setattr(restore_script, "resolve_ssh_target", _fake_ssh_target)
-    monkeypatch.setattr(restore_script, "_script_path", lambda *a, **k: _FakeScript())
-    monkeypatch.setattr(restore_script, "_script_env", lambda *a, **k: {})
-    monkeypatch.setattr(restore_script, "_restore_secrets", lambda *a, **k: {})
-    monkeypatch.setattr(restore_script, "transfer_backup_to_target",
-                        lambda *a, **k: {"copied": 0, "skipped": 0, "bytes_copied": 0})
-    monkeypatch.setattr(restore_script, "execute_over_ssh", lambda **k: (receipt_result(phase="verify") + "\n", "", 0))
-
-    restore_script.run_script_restore(_restore(tmp_path, phases=("pre-database",)))
-
-    assert calls == ["pre-database"]
-
-
 # --------------------------------------------------------------------------- #
 # Failure costs a warning, never the restore.
 # --------------------------------------------------------------------------- #
-
-def test_a_replay_failure_leaves_the_restore_successful(tmp_path, bundle, monkeypatch):
-    """The databases are the deliverable. Failing the run would report that nothing was restored
-    when in fact everything was - the warning has to be loud, not fatal."""
-    monkeypatch.setattr(sm, "resolve_replay_target", lambda *a, **k: TARGET_INSTANCE)
-    monkeypatch.setattr(sm, "replay_for_restore",
-                        lambda *a, **k: {"ok": False, "status": "FAIL", "error": "login denied"})
-    monkeypatch.setattr(restore_script, "resolve_ssh_target", _fake_ssh_target)
-    monkeypatch.setattr(restore_script, "_script_path", lambda *a, **k: _FakeScript())
-    monkeypatch.setattr(restore_script, "_script_env", lambda *a, **k: {})
-    monkeypatch.setattr(restore_script, "_restore_secrets", lambda *a, **k: {})
-    monkeypatch.setattr(restore_script, "transfer_backup_to_target",
-                        lambda *a, **k: {"copied": 0, "skipped": 0, "bytes_copied": 0})
-    monkeypatch.setattr(restore_script, "execute_over_ssh", lambda **k: (receipt_result(phase="verify") + "\n", "", 0))
-
-    status, _exit, out, _err = restore_script.run_script_restore(_restore(tmp_path))
-
-    assert status == "done"
-    assert "PHASE=metadata-pre-database FAILED" in out
-
 
 def test_a_missing_bundle_names_the_backup_entry_that_should_have_written_it(tmp_path, monkeypatch):
     """server_metadata on for the restore and off for the same instance's backup - or, the cause on
@@ -326,28 +228,6 @@ class _FakeStore:
         self.last_update = kwargs
 
 
-class _FakeScript:
-    def read_text(self, encoding="utf-8"):
-        return "#!/bin/sh\necho RESULT=ok\n"
-
-
-class _FakeSshTarget:
-    def __init__(self, host, container_name):
-        self.host = host
-        self.container_name = container_name
-
-
-def _fake_ssh_target(server_id, **kwargs):
-    """Source and target on different hosts - the remote drill, which is the real entry's shape.
-
-    They must differ: `run_script_restore` refuses a restore whose target container is the source
-    container, and that guard is the reason a shared `object()` stub is not enough here.
-    """
-    if server_id == SOURCE:
-        return _FakeSshTarget("203.0.113.188", "mssql_ha-primary")
-    return _FakeSshTarget("203.0.113.121", "mssql_ha_cloud2-primary")
-
-
 # --------------------------------------------------------------------------- #
 # One decision, two restore paths.
 # --------------------------------------------------------------------------- #
@@ -404,4 +284,3 @@ def test_two_instances_on_one_ip_is_refused_not_guessed(monkeypatch):
             ServerMetadataPlan(enabled=True),
             target_server_id="", target_container="", target_host="10.0.0.1",
         )
-

@@ -22,8 +22,8 @@
 #      CATALOG_AFTER (0.34.0, from dbabrain: the newest segment its catalog holds), CATALOG_MAX_FILES
 #      (default 200: segments hashed in one run).
 # Exit: 0 on success, non-zero on failure. Prints {"result":{"status":"ok",...}} only on a completed run.
-# Receipt (0.34.0; JSON lines since 2.2, 1.620 - output_script_line): one {"backup_file": ...} line per
-# archived segment after CATALOG_AFTER - its sha256 and size - then {"result": ...} as the last line.
+# Receipt (0.34.0; JSON lines since 2.2 - output_script_line): one {"backup_file": ...} line per archived
+# segment after CATALOG_AFTER - its sha256 and size - then {"result": ...} as the last line.
 set -u
 
 container="${DOCKER_CONTAINER:-}"
@@ -33,8 +33,8 @@ retention_seconds="${RETENTION_SECONDS:-}"
 pg_user="${PG_USER:-postgres}"
 pg_os_user="${PG_OS_USER:-postgres}"
 
-# The receipt is JSON, one compact object per line (2.2, 1.620; dbabrain.lib.script_receipt): bash builds no
-# JSON, so these print its pieces - a text quoted and escaped, a whole number or null, true / false / null.
+# The receipt is JSON, one compact object per line (2.2; dbabrain.lib.script_receipt): bash builds no JSON,
+# so these print its pieces - a text quoted and escaped, a whole number or null, true / false / null.
 json_text() {
     local s="$1"
     s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\t'/\\t}"; s="${s//$'\r'/}"; s="${s//$'\n'/\\n}"
@@ -45,13 +45,22 @@ json_bool() { case "$1" in yes|true) printf 'true' ;; no|false) printf 'false' ;
 
 die() { printf '{"result":{"status":"error","reason":%s}}\n' "$(json_text "$1")" >&2; exit 1; }
 
-# Where a stop finds this run (0.34.0, 1.238): this shell's pid, under the run's tag, removed on exit.
+# Where a stop finds this run (0.34.0): this shell's pid, under the run's tag, removed on exit.
 # backup-stop ends the tree under it - killing the engine session alone left the script to start the
-# next database a second later (a production SQL Server, 2026-10-29).
+# next database a second later (a production SQL Server).
 if [ -n "${DBABRAIN_RUN_TAG:-}" ]; then
-    run_file="${TMPDIR:-/tmp}/dbabrain_runs/${DBABRAIN_RUN_TAG}.pid"
-    mkdir -p "${run_file%/*}" 2>/dev/null && printf '%s\n' "$$" > "$run_file" 2>/dev/null \
-        && trap 'rm -f "$run_file"' EXIT
+    # In this login's own folder, closed to every other: whoever makes it first in /tmp owns it, and a link of
+    # theirs there would be written through, a pid of theirs ended by the stop.
+    run_dir="${TMPDIR:-/tmp}/dbabrain_runs"
+    run_file="${run_dir}/${DBABRAIN_RUN_TAG}.pid"
+    mkdir -m 700 "$run_dir" 2>/dev/null
+    if [ -d "$run_dir" ] && [ ! -L "$run_dir" ] && [ -O "$run_dir" ] && chmod 700 "$run_dir" 2>/dev/null \
+            && rm -f "$run_file" 2>/dev/null && printf '%s\n' "$$" > "$run_file" 2>/dev/null; then
+        trap 'rm -f "$run_file"' EXIT
+    else
+        printf 'warning: %s is not a folder of this login alone, so this run left no pid there and backup-stop cannot end it\n' \
+            "$run_dir" >&2
+    fi
 fi
 
 [ -n "$backup_dir" ] || die "BACKUP_DIR is not set."
@@ -69,11 +78,11 @@ if [ -n "$retention_seconds" ]; then
         || die "RETENTION_SECONDS must be at least 60: '${retention_seconds}'."
     age_test="-mmin +$(( retention_seconds / 60 ))"
 fi
-# Per file type (0.35.0, 1.229): the WAL archive by its own window, when the job states it - keep
-# = no cleanup at all. Below, the cut line becomes the START WAL of the oldest full base backup that
+# Per file type (0.35.0): the WAL archive by its own window, when the job states it - keep = no
+# cleanup at all. Below, the cut line becomes the START WAL of the oldest full base backup that
 # began inside the window (else the newest): point-in-time reaches back the WAL window, never less
-# than from the newest base, and an older base still restores to its own end - -X stream put the
-# WAL it needs inside it.
+# than from the newest base, and an older base still restores to its own end - -X stream put the WAL
+# it needs inside it.
 wal_window="${RETENTION_WAL_SECONDS:-}"
 case "$wal_window" in
     ''|keep) ;;
@@ -91,8 +100,8 @@ if [ -n "$container" ]; then
     $DOCKER inspect "$container" >/dev/null 2>&1 \
         || die "container '${container}' not found or docker unavailable on host."
     # Present is not running. A stopped container used to fail further on, as whatever the first
-    # exec could not do - "no sqlcmd found (container X); install mssql-tools" on 2026-09-24 -
-    # which sends the reader to install tools that are there.
+    # exec could not do - "no sqlcmd found (container X); install mssql-tools" - which sends the
+    # reader to install tools that are there.
     [ "$($DOCKER inspect -f '{{.State.Running}}' "$container" 2>/dev/null)" = "true" ] \
         || die "container '${container}' is not running - start it (docker start ${container}) and run the backup again."
 
@@ -115,7 +124,8 @@ else
 fi
 printf 'reaching the cluster: %s\n' "$where"
 
-psql_1() { run_db "psql -U '${pg_user}' -tAc \"$1\"" 2>/dev/null | tr -d '\r' | tr -d '[:space:]'; }
+# The server's own functions and nobody's: a login's path ends in public, where another login may have made one.
+psql_1() { run_db "env PGOPTIONS=-csearch_path=pg_catalog psql -U '${pg_user}' -tAc \"$1\"" 2>/dev/null | tr -d '\r' | tr -d '[:space:]'; }
 
 wal_dir="${backup_dir}/wal"
 base_dir="${backup_dir}/base"
@@ -129,10 +139,10 @@ else
 fi
 
 # Writable by the database user, not only by whoever made the folder above it. A lab's bind mount
-# belongs to the SSH user, and on 2026-09-24 every backup into it failed "mkdir: Permission
-# denied" until the folder was handed over by hand. Made as root where the database runs and
-# given to the user it runs as (numeric ids: the su path cannot carry quotes) - the whole folder,
-# because what is checked is the folder this job writes, which may sit one level below it.
+# belongs to the SSH user, and every backup into it once failed "mkdir: Permission denied" until
+# the folder was handed over by hand. Made as root where the database runs and given to the user
+# it runs as (numeric ids: the su path cannot carry quotes) - the whole folder, because what is
+# checked is the folder this job writes, which may sit one level below it.
 if ! run_db "mkdir -p '${wal_dir}' && test -w '${wal_dir}'" 2>/dev/null; then
     engine_uid="$(run_db 'id -u' 2>/dev/null)"; engine_gid="$(run_db 'id -g' 2>/dev/null)"
     [ -n "$engine_uid" ] && run_root "mkdir -p '${backup_dir}' && chown -R ${engine_uid}:${engine_gid} '${backup_dir}'" >/dev/null 2>&1
@@ -173,9 +183,9 @@ if [ -n "$failed" ] && { [ -z "$archived" ] || [ "$failed" \> "$archived" ]; }; 
 
     # Name the cause, because the three have three different fixes and the counters name none of
     # them: a full disk is the host's, an unwritable directory is the container's uid, and a
-    # destination that already exists is the `archive_command` itself. On 2026-09-22 this job
-    # reported `last_archived_wal=none failed_count=108` for hours and an operator reading it could
-    # not tell which — the real cause was the third, and it does not heal on its own.
+    # destination that already exists is the `archive_command` itself. This job once reported
+    # `last_archived_wal=none failed_count=108` for hours and an operator reading it could not tell
+    # which — the real cause was the third, and it does not heal on its own.
     why=""
     if run_db "test -e '${wal_dir}/${failed}'"; then
         size="$(run_db "wc -c < '${wal_dir}/${failed}' 2>/dev/null" | tr -d '[:space:]')"
@@ -242,12 +252,12 @@ case "$catalog_after" in
 esac
 # Compared as STRINGS ("" forces it): awk compares two numeric-looking values as numbers, and a
 # segment name is one - 000000010000008400000067 reads as 1.00000084e16, ...81000000E3 as
-# 1.00000081e17 (E3 an exponent), and double precision cannot tell ...67 from ...68. On the worker
-# (2026-10-29, 10:52Z) the catalog's newest name turned all-digit, and every WAL run listed old
-# segments again (a duplicate key) and missed the new one.
-# The backup-history file each base backup leaves (<segment>.<offset>.backup) is recorded too (0.40.0,
-# 1.386: the catalog records every file): a restore copies it with the WAL, and a restore read from the
-# server found it in no row. It sorts right after its segment, so the same cursor takes it.
+# 1.00000081e17 (E3 an exponent), and double precision cannot tell ...67 from ...68. Once the
+# catalog's newest name turned all-digit, and every WAL run listed old segments again (a duplicate
+# key) and missed the new one. The backup-history file each base backup leaves
+# (<segment>.<offset>.backup) is recorded too (0.40.0: the catalog records every file): a restore
+# copies it with the WAL, and a restore read from the server found it in no row. It sorts right after
+# its segment, so the same cursor takes it.
 wal_names="$(run_db "ls -1 '${wal_dir}' 2>/dev/null" | tr -d '\r' \
     | grep -E '^[0-9A-F]{24}(\.[0-9A-F]{8}\.backup)?$' | sort | awk -v after="$catalog_after" '($0 "") > (after "")' \
     | head -n "$catalog_max" | tr '\n' ' ')"
@@ -273,7 +283,7 @@ fi
 # The oldest base backup's START WAL is the cut line. pg_archivecleanup deletes everything
 # strictly older and nothing that is still required.
 oldest_base="$(run_db "ls -1d ${base_dir}/*_FULL 2>/dev/null | sort | head -1" | tr -d '\r')"
-# >>> wal floor (1.229; tests/lib/test_postgresql_wal_and_bases_keep_their_own_windows.py runs this block)
+# >>> wal floor (tests/lib/test_postgresql_wal_and_bases_keep_their_own_windows.py runs this block)
 if [ -n "$wal_window" ] && [ "$wal_window" != keep ] && [ -n "$oldest_base" ]; then
     wal_cutoff="$(date -u -d "${wal_window} seconds ago" +%Y%m%dT%H%M%SZ)"
     floor_base="$(run_db "ls -1d ${base_dir}/*_FULL 2>/dev/null | sort" | tr -d '\r' \
@@ -292,9 +302,9 @@ elif [ -n "$oldest_base" ]; then
         # A TAR backup (0.37.0): backup_label is inside base.tar, so the start comes from the
         # manifest beside it - "WAL-Ranges": [{"Timeline": n, "Start-LSN": "hi/lo"}] - named the way
         # PostgreSQL names the segment, with the cluster's own segment size, asked of the cluster
-        # (1.518: an answer it could not read was taken as 16 MB, which cuts at the wrong segment on a
+        # (an answer it could not read was taken as 16 MB, which cuts at the wrong segment on a
         # cluster initdb gave another size). The earliest range when there are several.
-        seg_text="$(run_db "psql ${pg_conn:-} -tAc 'show wal_segment_size'" 2>/dev/null | tr -d '[:space:]')"
+        seg_text="$(run_db "env PGOPTIONS=-csearch_path=pg_catalog psql ${pg_conn:-} -tAc 'show wal_segment_size'" 2>/dev/null | tr -d '[:space:]')"
         case "$seg_text" in
             *GB) seg_bytes=$(( ${seg_text%GB} * 1024 * 1024 * 1024 )) ;;
             *MB) seg_bytes=$(( ${seg_text%MB} * 1024 * 1024 )) ;;
@@ -314,9 +324,9 @@ elif [ -n "$oldest_base" ]; then
         printf 'wal_cleanup_floor=%s from=%s\n' "$start_wal" "$oldest_base"
         # The backup-history file each base backup leaves (<segment>.<offset>.backup) is removed by
         # the same cut - without it they stayed for ever: 129 on the lab after three days, and the
-        # count below read as WAL growing when only they were (0.27.0 item 1.90). pg_archivecleanup
-        # removes them itself from PostgreSQL 17 (-b); before that, the same name-ordered cut by
-        # hand, compared without the timeline as the tool compares.
+        # count below read as WAL growing when only they were (0.27.0). pg_archivecleanup removes
+        # them itself from PostgreSQL 17 (-b); before that, the same name-ordered cut by hand,
+        # compared without the timeline as the tool compares.
         history_before="$(run_db "ls -1 '${wal_dir}' 2>/dev/null | grep -c '\.backup\$'" | tr -d '[:space:]')"
         if run_db "pg_archivecleanup --help 2>&1 | grep -q -- --clean-backup-history"; then
             run_db "pg_archivecleanup -b '${wal_dir}' '${start_wal}' 2>&1" \

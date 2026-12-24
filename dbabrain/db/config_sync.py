@@ -560,10 +560,10 @@ def _differing_fields(disk: Any, store: Any, *, limit: int = 4) -> str:
     operator who then has to choose between `keep` (ship the master's value) and `adopt` (take the
     store's) — opposite actions, on a record whose contents the message did not name.
 
-    Measured on 2026-09-22, on that exact record: the fields were `time_window` and `note`, both
-    master-side additions the store had not been synced with, which makes `keep` obviously right.
-    Had it been `active`, `keep` would have been obviously wrong. The one word that separates those
-    two readings was the one word the message left out.
+    Measured on that exact record: the fields were `time_window` and `note`, both master-side
+    additions the store had not been synced with, which makes `keep` obviously right. Had it been
+    `active`, `keep` would have been obviously wrong. The one word that separates those two
+    readings was the one word the message left out.
 
     Nested values are named at their top level: a `time_window` whose `weekdays` changed reads as
     `(time_window)`. That is the right depth for one line - the record itself is in the revision

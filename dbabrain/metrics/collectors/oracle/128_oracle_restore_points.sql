@@ -1,5 +1,5 @@
 -- ORACLE_RESTORE_POINTS (Oracle 11g+): guaranteed restore points left behind, and flashback logs.
--- Gap 8 of audits/20261211_audit_metrics_oracle_gap.md (2.1.0).
+-- Since 2.1.
 --
 -- A guaranteed restore point (CREATE RESTORE POINT ... GUARANTEE FLASHBACK DATABASE, taken before an
 -- upgrade or a release) never ages out: Oracle keeps every flashback log needed to reach it, in the

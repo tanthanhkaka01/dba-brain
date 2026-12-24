@@ -19,7 +19,7 @@
 -- and ORA-27102 are internal crashes, corruptions, and fatal resource exhausts that require a DBA to
 -- be paged immediately (CRITICAL); any other unsuppressed ORA- line is WARNING.
 --
--- Two fixes of 2.1.0 (audits/20261211_audit_metrics_oracle_gap.md, section 4):
+-- Two fixes of 2.1.0:
 --   * the cap is applied AFTER the sort. ROWNUM is assigned before ORDER BY in one query block, so
 --     `AND ROWNUM <= max_rows ORDER BY ... DESC` kept the first 50 lines in scan order - the oldest
 --     of the day - and dropped the newest exactly when a storm of errors arrived. The ordered rows

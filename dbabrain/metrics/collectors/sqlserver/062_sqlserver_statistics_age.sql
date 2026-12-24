@@ -2,23 +2,22 @@
 -- Reports statistics on user tables (> 1000 rows) that are either old (last updated > 30 days
 -- ago, or never) or modified past the engine's own auto-update threshold since the last update.
 --
--- That threshold is the engine's, not a fixed 20 % (2.1.0, the 2026-12-11 SQL Server audit, (d) 9): from
--- compatibility level 130 SQL Server updates a statistic after MIN(500 + 0.20 n, SQRT(1000 n))
--- modifications ("Statistics", Microsoft Learn) - 44 721 on a 2-million-row table, not 400 000 - and
--- before 130 after 500 + 0.20 n. A statistic past it is one auto-update has not caught up with (it
--- updates at the next compile that reads it, or never with AUTO_UPDATE_STATISTICS off).
--- Stale stats drive bad cardinality estimates and poor plans. Uses sys.dm_db_stats_properties
--- (per-database TRY/CATCH covers very old builds without it).
+-- That threshold is the engine's, not a fixed 20 % (2.1.0): from compatibility level 130 SQL Server
+-- updates a statistic after MIN(500 + 0.20 n, SQRT(1000 n)) modifications ("Statistics", Microsoft
+-- Learn) - 44 721 on a 2-million-row table, not 400 000 - and before 130 after 500 + 0.20 n. A statistic
+-- past it is one auto-update has not caught up with (it updates at the next compile that reads it, or
+-- never with AUTO_UPDATE_STATISTICS off). Stale stats drive bad cardinality estimates and poor plans.
+-- Uses sys.dm_db_stats_properties (per-database TRY/CATCH covers very old builds without it).
 --
 -- Three shapes of row, and the split is the point. Detail rows are LOGGING, one per statistics
 -- object, kept because "which object" has to be one query away. A per-database row rolls them up.
 -- An instance summary is the one that grades, so a finding is one line rather than thousands.
 --
--- Detail used to be WARNING, which is how a real finding became unreadable: 192.0.2.115 returned
--- 4,261 WARNINGs in a single pass on 2026-08-24 — 1,093 objects over 90 days old, the oldest 953
--- days, and 2,894 stale *and* modified since. Nobody reads 4,261 warnings, and the one number
--- that mattered (NUMBERSEQUENCELIST: 330,110 rows, 15,642,437 modifications, 36 days old, and
--- named in that instance's blocking chains) was in the middle of them. This is the same split
+-- Detail used to be WARNING, which is how a real finding became unreadable: one server returned
+-- 4,261 WARNINGs in a single pass — 1,093 objects over 90 days old, the oldest 953 days, and
+-- 2,894 stale *and* modified since. Nobody reads 4,261 warnings, and the one number that
+-- mattered (NUMBERSEQUENCELIST: 330,110 rows, 15,642,437 modifications, 36 days old, and named
+-- in that instance's blocking chains) was in the middle of them. This is the same split
 -- MAINTENANCE_INDEX_FRAGMENTATION already uses, for the same reason.
 --
 -- The message carries age bands because "stale" alone hides the difference between a schedule

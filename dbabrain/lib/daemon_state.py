@@ -49,7 +49,7 @@ def record_start(runtime_dir: str | Path, *, version: str = "", node_role: str =
     try:
         from dbabrain.lib.json_io import atomic_write_text
 
-        # Atomic (review 0.25.0, B9.2): `self-status` reads this while the daemon writes it.
+        # Atomic: `self-status` reads this while the daemon writes it.
         atomic_write_text(path, json.dumps(payload, indent=1) + "\n")
     except OSError:
         pass
@@ -61,10 +61,10 @@ def clear(runtime_dir: str | Path, *, pid: int | None = None) -> None:
 
     ``pid`` makes it remove only *this* process's record. One tool root can hold more than one
     daemon process at a time — a ``--once`` pass run beside a long-running one is the ordinary
-    case — and they share this file. Measured 2026-09-15: a ``--once`` run exiting deleted the
-    file a daemon 15 hours old had written, and `self-status` then reported
-    ``not running (no daemon has started in this tool root)`` for a daemon that was running. That
-    line is the operator's evidence the soak clock is going.
+    case — and they share this file. Measured: a ``--once`` run exiting deleted the file a daemon
+    15 hours old had written, and `self-status` then reported ``not running (no daemon has
+    started in this tool root)`` for a daemon that was running. That line is the operator's
+    evidence that the node is up.
     """
     if pid is not None:
         state = read_state(runtime_dir)

@@ -6,8 +6,8 @@
 -- so this collector derives the execution-weighted percentile of the plans' average durations.
 -- The spread inside any single plan is not visible in Query Store; max_ms represents the true
 -- observed maximum across all executions in the interval. A true per-execution latency percentile
--- requires an Extended Events session on each instance, which was declined on 2026-09-11 as
--- production DDL.
+-- requires an Extended Events session on each instance, which is DDL on a production server and
+-- is not done here.
 --
 -- Why completed intervals in a lookback window are read:
 -- Windows must not leave gaps or create misleading partial readings. Only Query Store intervals

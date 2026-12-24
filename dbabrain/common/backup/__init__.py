@@ -7,7 +7,7 @@ ran out of work and reported success having backed up nothing. A backup that lie
 is worse than one that fails, because the failure is only discovered by the restore that needed it.
 
 So every script ends by printing its receipt - ``{"result": {"status": "ok", ...}}``, one declared JSON line
-(2.2, 1.620; it was ``RESULT=ok``) - and success here means **that receipt was seen**.
+(2.2; it was ``RESULT=ok``) - and success here means **that receipt was seen**.
 Exit 0 without it is reported as an error naming exactly that, which is a sentence an operator can
 act on rather than a silent green run.
 """
@@ -57,7 +57,7 @@ def plan_backup(spec: BackupSpec) -> dict[str, Any]:
     return {
         "db_type": spec.db_type,
         "label": spec.label,
-        # Null when the request names none - the script decides; a sentence stood in this field (2.2, 1.617).
+        # Null when the request names none - the script decides; a sentence stood in this field (2.2).
         "level": spec.level or None,
         "script": spec.script_source,
         "script_lines": len(spec.script.splitlines()),
@@ -93,7 +93,7 @@ def run_backup(spec: BackupSpec) -> dict[str, Any]:
     err = result.get("stderr") or ""
     exit_code = result.get("exit_code")
     receipt = _ended_ok(out)
-    # A receipt line that breaks its declaration is a receipt nobody can read (2.2, 1.620): the run fails on it.
+    # A receipt line that breaks its declaration is a receipt nobody can read (2.2): the run fails on it.
     problems = script_receipt.read(out, where="backup receipt")["problems"]
     status = "done" if exit_code == 0 and receipt else "error"
 
@@ -123,7 +123,7 @@ def run_backup(spec: BackupSpec) -> dict[str, Any]:
 
 
 def _ended_ok(out: str) -> bool:
-    """Whether the script's last result line is its receipt (2.2, 1.615), read as JSON (1.620).
+    """Whether the script's last result line is its receipt (2.2), read as JSON.
 
     It was ``RECEIPT in out``: a substring anywhere in stdout, so an inner tool's line, or an early ok
     followed by an error, read as a backup that ran to its end. Only the last ``{"result": ...}`` line
@@ -132,7 +132,7 @@ def _ended_ok(out: str) -> bool:
 
 
 def _hash_over_share(spec: BackupSpec, files: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], str]:
-    """The sha256 a Windows Server 2003 script could not take, taken here (2026-12-07).
+    """The sha256 a Windows Server 2003 script could not take, taken here.
 
     NT 5 ships no SHA-256 a cmd script can call, so the script's FILE line leaves it empty and this
     node reads each file over the drive's share as soon as the script has ended
@@ -145,8 +145,8 @@ def _hash_over_share(spec: BackupSpec, files: list[dict[str, Any]]) -> tuple[lis
     if not wanted:
         return files, ""
     try:
-        # Two answers since 2.90.00: what was hashed, and what was opened and not readable (2.5.0.4: read as one,
-        # every Oracle 8i export of 2026-12-18 ran to its end and was then lost to an AttributeError here).
+        # Two answers: what was hashed, and what was opened and not readable (read as one, every Oracle 8i
+        # export once ran to its end and was then lost to an AttributeError here).
         found, unreadable = filechecksum._hash_on(spec.host, wanted, timeout=spec.hash_timeout)
     except Exception as exc:  # noqa: BLE001 - the run's own error, named
         return files, f"the backup ran, and its files could not be hashed over the share: {exc}"

@@ -1,11 +1,10 @@
 """The fleet's backup and restore pages - ``backup.html`` and ``restore.html`` (2.0.0; one page,
 ``backup-restore.html``, from 0.34.0).
 
-Asked for on 2026-10-30, beside Fleet inventory, Server metrics, SLA and Index usage: every server's
-backup files and every restore that used them. **Split in two on 2026-12-03** - the operator
-(translated): *this page is too hard to read; I can hardly find what I need. Split it into a backup page
-and a restore page; group backups and restore drills by instance, then list the databases (SQL Server)
-- one row per database is too noisy; the restore part like Databasus, a calendar of days like GitHub's*.
+Beside Fleet inventory, Server metrics, SLA and Index usage: every server's backup files and every
+restore that used them. **Two pages since 2.0**, because one was too hard to find anything on: a backup
+page and a restore page, backups and restore drills grouped by instance, then the databases (SQL Server)
+- one row per database was too noisy; the restore part is a calendar of days.
 
 * **backup.html** - each instance on one row (its databases folded under it, opened by a press):
   coverage, the newest full / diff / log, the copies off the host, the last restore, what is missing,
@@ -33,8 +32,9 @@ from html import escape
 from pathlib import Path
 from typing import Any
 
-from dbabrain.lib import backup_policy, data_sources, page_banner, page_kit, target_flags, time_window
+from dbabrain.lib import backup_policy, data_sources, page_banner, page_kit, page_source, target_flags, time_window
 from dbabrain.db import lockdown_store, restore_drill
+from dbabrain.db.backend import one_connection
 from dbabrain.lib.coerce import as_utc_datetime
 from dbabrain.lib.html_json import json_for_html
 from dbabrain.lib.timezone import format_offset, offset_minutes
@@ -58,13 +58,13 @@ from dbabrain.reports.server_report import BACKUP_FILES_JS  # noqa: E402
 def report_css() -> str:
     """The server page's stylesheet, so both pages look alike from one source: everything in its
     ``<style>`` before the banner's own block."""
-    text = SERVER_TEMPLATE.read_text(encoding="utf-8")
+    text = page_source.read(SERVER_TEMPLATE)
     start = text.index("<style>") + len("<style>")
     return text[start:text.index("__BANNER_CSS__", start)].strip("\n")
 
 
 def logs_file_name(server_id: str) -> str:
-    """A server's log backups, beside the page (0.41.0, 1.393): ``backup-restore-logs_<slug>.json``."""
+    """A server's log backups, beside the page (0.41.0): ``backup-restore-logs_<slug>.json``."""
     from dbabrain.reports.server_report import _slug
 
     return f"backup-restore-logs_{_slug(server_id)}.json"
@@ -91,7 +91,7 @@ def _toggle(group: str, count: int, what: str) -> str:
 
 def _folded(rows: list[str], what: str, head: str) -> str:
     """Rows that are history - a drill no longer configured, a server no longer in the register: kept, under
-    their table, never among the live ones (0.41.0, 1.395)."""
+    their table, never among the live ones (0.41.0)."""
     return (f"<details class='br-gone'><summary>{len(rows)} {what} - history, not counted above</summary>"
             f"<div class='table-responsive'><table class='table table-sm br-tbl'><thead>{head}</thead>"
             f"<tbody>{''.join(rows)}</tbody></table></div></details>") if rows else ""
@@ -101,7 +101,7 @@ def _folded(rows: list[str], what: str, head: str) -> str:
 # backup.html - backups by instance
 # --------------------------------------------------------------------------- #
 #: The answer first - the verdict, what is missing by name, the proof - then what it was read from: as the last column of
-#: nine, what is missing stood past the edge of a 1600 px window (2026-12-23).
+#: nine, what is missing stood past the edge of a 1600 px window.
 _BACKUP_HEAD = ("<tr><th>Instance / database</th><th>Backups</th><th>What is missing</th><th>Restore proof</th>"
                 "<th>Newest full</th><th>Newest diff / incr.</th><th>Newest log</th><th>Copied off host</th>"
                 "<th>Retention</th></tr>")
@@ -135,8 +135,8 @@ _BACKUP_BADGE = {
     "NOT_REQUIRED": ("not required", "bg-secondary-lt"), "NOT_JUDGED": ("not judged", "bg-secondary-lt"),
 }
 #: What ``db.restore_drill``'s answer reads as. A database nobody has restored yet is no warning colour: every backup of
-#: it may be there and nothing failed - the operator, 2026-12-08, read the page's old word for it as a failing backup.
-#: One whose drills all failed is another thing, and red (2.7.0.45).
+#: it may be there and nothing failed; the page's old word for it read as a failing backup. One whose drills all failed
+#: is another thing, and red.
 _PROOF_WORD = {
     "proven": "proven", "slow": "slower than its objective", "stale": "proof out of date", "failing": "restores failing",
     "never_restored": "never restored - drills failed", "never_drilled": "not drilled yet",
@@ -210,7 +210,7 @@ def _copied_cell(databases: list[dict]) -> str:
     if not held:
         return "<td>-</td>"
     copied, waiting, failed, files = (sum(item[count] for item in held) for count in ("offloaded", "waiting", "failed", "files"))
-    # *16922 of 16994* did not say whether the rest was on its way or lost (2.7.0.54, B-6).
+    # *16922 of 16994* did not say whether the rest was on its way or lost.
     rest = [f"{count} {word}" for count, word in ((failed, "failed"), (waiting, "waiting"),
                                                    (files - copied - waiting - failed, "taken when its entry copied nothing")) if count]
     return f"<td>{copied} of {files}{_note(', '.join(rest))}</td>"
@@ -312,8 +312,8 @@ def _unknown_line(instances: list[dict], records: dict[str, dict]) -> str:
 def render_backups(instances: list[dict], *, retention: list[dict], records: dict[str, dict],
                    minutes: int | None = None, now: datetime | None = None) -> str:
     """The *Backups by instance* section, from :func:`backup_catalog_sections.build_instances`: the policy's verdict of
-    every server a backup is read or held of, what the catalog holds, and whether a restore is proven (1.233, 1.252;
-    one judgement with the other pages since 2.7.0.46)."""
+    every server a backup is read or held of, what the catalog holds, and whether a restore is proven (one judgement
+    with the other pages since 2.7)."""
     minutes = offset_minutes() if minutes is None else minutes
     now = now or datetime.now(timezone.utc)
     kept = backup_catalog_sections.build_retention(retention)
@@ -358,8 +358,8 @@ def _of(server: str, instances: Iterable[dict]) -> dict | None:
 
 def _database_count(instance: dict | None, drawn: int) -> str:
     """``12 / 20 databases``: those dbabrain backs up over those a backup is asked of - the policy's count, the one of the
-    server page, the fleet page and the SLA (2.7.0.46). It was the databases ``DATABASE_CONFIG`` listed, less a list of
-    this page's own: 21 beside the others' 20. A count that was not read is said, not guessed."""
+    server page, the fleet page and the SLA. It was the databases ``DATABASE_CONFIG`` listed, less a list of this page's
+    own: 21 beside the others' 20. A count that was not read is said, not guessed."""
     if instance is None or not instance["judged"]:
         return (f"<span class='br-note' title='No backup metric is read from it, so its databases are not known'>"
                 f"{drawn} / ? databases</span>")
@@ -371,15 +371,15 @@ def _database_count(instance: dict | None, drawn: int) -> str:
 
 def not_backed_up(instance: dict | None) -> tuple[list[str], list[str]]:
     """``(nobody backs up, their server's own jobs do)``: the databases a backup is asked of that dbabrain takes none of,
-    by name (the operator, 2026-12-10: *each name is enough*)."""
+    by name."""
     asked = [one for one in (instance or {}).get("databases") or [] if one["asked"]]
     return ([one["database_name"] for one in asked if one["by"] == backup_policy.BY_NOBODY],
             [one["database_name"] for one in asked if one["by"] == backup_policy.BY_ITS_SERVER])
 
 
 def _missing_line(instance: dict | None) -> str:
-    """In the card's header, beside the count it explains (the operator, 2026-12-11: *put it up there, by the
-    1 / 2 databases*): under the calendars it sat after a row of them, where the eye had stopped looking."""
+    """In the card's header, beside the count it explains: under the calendars it sat after a row of them,
+    where the eye had stopped looking."""
     nobody, own = not_backed_up(instance)
     said = [f"<span class='rp-missing-head'>{head} ({len(names)}):</span> {escape(_named(names))}" for head, names in
             (("Nobody backs up", nobody), ("Backed up by its server's own jobs", own)) if names]
@@ -387,7 +387,7 @@ def _missing_line(instance: dict | None) -> str:
 
 
 # --------------------------------------------------------------------------- #
-# RPO and RTO - each database's and the instance's, beside its calendar (1.568)
+# RPO and RTO - each database's and the instance's, beside its calendar
 # --------------------------------------------------------------------------- #
 def _when(moment: datetime | None, minutes: int) -> str:
     return f"{moment + timedelta(minutes=minutes):%d %b %H:%M}" if moment is not None else ""
@@ -405,9 +405,9 @@ def _configured_gap(windows: tuple) -> int | None:
 
 
 def _has_log(rows: list[dict]) -> bool:
-    """Whether the unit's catalog holds a log of its own - one no full or diff run wrote (2.2, 1.638): an RMAN level 0
-    or 1 archives the redo of its own run beside it, which makes the backup consistent and carries no point in time
-    past it. Read as a log stream, such an instance was held to the LOG rule of an RPO it has no job for."""
+    """Whether the unit's catalog holds a log of its own - one no full or diff run wrote (2.2): an RMAN level 0 or 1
+    archives the redo of its own run beside it, which makes the backup consistent and carries no point in time past
+    it. Read as a log stream, such an instance was held to the LOG rule of an RPO it has no job for."""
     bases = {row.get("backup_run_id") for row in rows if not backup_catalog_sections.is_log(row)}
     return any(backup_catalog_sections.is_log(row) and (row.get("backup_run_id") is None
                                                        or row.get("backup_run_id") not in bases) for row in rows)
@@ -423,14 +423,14 @@ def _unit_jobs(schedule: list[dict], *, name: str, has_log: bool) -> list[dict]:
 def unit_rpo_seconds(rows: list[dict], *, name: str, schedule: list[dict]) -> float | None:
     """A unit's configured RPO - the longest gap its schedules allow between two restore points (:func:`_rpo`'s
     ``seconds``); ``None`` when no active job covers it. What today's day on the calendar is judged up to: now less
-    it (the operator, 2026-12-16)."""
+    it."""
     jobs = _unit_jobs(schedule, name=name, has_log=_has_log(rows))
     return _configured_gap(tuple(job["window"] for job in jobs)) if jobs else None
 
 
 def _redo_records(catalog: Any, server: str) -> list:
-    """``[(moment, threads)]`` - the redo threads each run of ``server`` found on its source (2.6.0.4), each moment a
-    UTC datetime; none for a catalog that keeps no such record."""
+    """``[(moment, threads)]`` - the redo threads each run of ``server`` found on its source, each moment a UTC
+    datetime; none for a catalog that keeps no such record."""
     reader = getattr(catalog, "redo_thread_records", None)
     if not callable(reader):
         return []
@@ -439,14 +439,13 @@ def _redo_records(catalog: Any, server: str) -> list:
 
 def _rpo(rows: list[dict], *, server: str, name: str, engine: str, cumulative: bool, now: datetime,
          minutes: int, policy: dict, schedule: list[dict], redo: list | None = None) -> dict:
-    """A unit's RPO as it is configured (the operator, 2026-12-11: *RPO is the log backup's config - 900s for
-    one database - not what the catalog measured*): the longest gap the schedules of the active backup jobs that cover it
-    allow between two restore points - every 900s where a log job takes it, a day or more where only full and diff
-    do (a database in SIMPLE recovery). When its newest restorable point is older than that and than
-    ``backup_policy.json``'s warning limit - the LOG rule when it has logs, else the data backup rule - the badge
-    says how old ("now ...s"), coloured by that rule; the gaps the catalog measured are in its title. Every number
-    is read when the page is built - the schedules, the policy, the catalog - so a changed config or a new drill
-    shows on the next one."""
+    """A unit's RPO as it is configured, not as the catalog measured it: the longest gap the schedules of the active
+    backup jobs that cover it allow between two restore points - every 900s where a log job takes it, a day or more
+    where only full and diff do (a database in SIMPLE recovery). When its newest restorable point is older than that and
+    than ``backup_policy.json``'s warning limit - the LOG rule when it has logs, else the data backup rule - the badge
+    says how old ("now ...s"), coloured by that rule; the gaps the catalog measured are in its title. Every number is
+    read when the page is built - the schedules, the policy, the catalog - so a changed config or a new drill shows on
+    the next one."""
     point = restore_calendar.recovery_point(rows, engine=engine, cumulative=cumulative, redo=redo)
     has_log = _has_log(rows)
     warn, critical = backup_policy.rpo_limits(policy, server_id=server, database=name, has_log=has_log)
@@ -462,8 +461,8 @@ def _rpo(rows: list[dict], *, server: str, name: str, engine: str, cumulative: b
     since = max(0.0, (now - point["at"]).total_seconds()) if point is not None else None
     hours = since / 3600 if since is not None else None
     objective = critical * 3600 if critical is not None else None
-    # The objective is the policy's critical limit (the operator, 2026-12-11: *these RPO, RTO are the drill's; the
-    # objective can differ*): a schedule that allows more than it misses the objective before anything fails.
+    # The objective is the policy's critical limit, which may differ from what the drills give: a schedule that
+    # allows more than it misses the objective before anything fails.
     asked = backup_policy.is_asked(policy, server_id=server, database=name, recovery_model="FULL" if has_log else "SIMPLE")
     state = ("" if not asked else
              "critical" if point is None or configured is None else
@@ -491,15 +490,15 @@ def _rpo(rows: list[dict], *, server: str, name: str, engine: str, cumulative: b
 
 
 def _span(seconds: float | None) -> str:
-    """``360s``, ``7,200s``: RPO and RTO in seconds, every one (the operator, 2026-12-11: *show it all in seconds -
-    6 min = 360 seconds*), so two of them compare at a glance and with the SLA's ``rto_target_seconds``."""
+    """``360s``, ``7,200s``: RPO and RTO in seconds, every one, so two of them compare at a glance and with the
+    SLA's ``rto_target_seconds``."""
     return "-" if seconds is None else f"{round(seconds):,}s"
 
 
 def _predict(parts: dict | None, most_logs: int) -> dict | None:
-    """The RTO to expect, from one measured restore's steps (the operator, 2026-12-11: *max = full + diff + log /
-    files x the most files in 24 h*): its copy's, full's and diff's own times, and its logs' average - a failure
-    right after a base needs no log (the fewest), one just before the next base every log since (``most_logs``)."""
+    """The RTO to expect, from one measured restore's steps (full + diff + the average log x the most logs in 24
+    h): its copy's, full's and diff's own times, and its logs' average - a failure right after a base needs no log
+    (the fewest), one just before the next base every log since (``most_logs``)."""
     if not parts:
         return None
     per_log = parts["logs"] / parts["n"] if parts["n"] else 0.0
@@ -511,7 +510,7 @@ def _predict(parts: dict | None, most_logs: int) -> dict | None:
 
 def _predict_run(run: dict | None, most_logs: dict[str, int]) -> dict | None:
     """:func:`_predict` for a whole restore: the steps of **that** run, every database's, added - so what it took lies
-    within what it says to expect (2.7.0.48). Each database's own newest restore may be another run's."""
+    within what it says to expect. Each database's own newest restore may be another run's."""
     if run is None:
         return None
     parts = [_predict(part, most_logs.get(name, 0)) for name, part in run["parts"].items()]
@@ -570,9 +569,8 @@ def _online_runs(online: list[dict], server: str) -> dict[int, dict]:
     "parts": {database: {copy, full, diff, logs: seconds, n: logs applied}}}}`` for one source instance.
 
     A restore began at its job's START (``job_started_at``) - the copy and decryption from the repository come
-    before its first step (the operator, 2026-12-11: *count the copy and decryption too*). Each database's own time is
-    its share of the copy, by its files' bytes, and its own steps, in whatever order the run applied them
-    (``BackupCatalogStore.restore_online_times``)."""
+    before its first step and are counted. Each database's own time is its share of the copy, by its files' bytes, and
+    its own steps, in whatever order the run applied them (``BackupCatalogStore.restore_online_times``)."""
     runs: dict[int, dict] = {}
     for row in online:
         if str(row.get("source_server_id") or "").lower() != server.lower():
@@ -601,8 +599,8 @@ def _online_runs(online: list[dict], server: str) -> dict[int, dict]:
 
 
 def _rpo_head(rpos: dict[str, dict], names: list[str]) -> str:
-    """The instance's RPO: its databases grouped by their configured RPO (the operator, 2026-12-11: *with two of
-    five in SIMPLE, show them apart - 900s for these, 86,400s for those*); one value for all says just that."""
+    """The instance's RPO: its databases grouped by their configured RPO (with two of five in SIMPLE recovery,
+    900s for these and 86,400s for those); one value for all says just that."""
     groups: dict[str, list[str]] = {}
     for name in names:
         groups.setdefault(_span(rpos[name]["seconds"]), []).append(name)
@@ -627,9 +625,8 @@ def _rpo_head(rpos: dict[str, dict], names: list[str]) -> str:
 
 
 def _after_badge(run: dict) -> str:
-    """What the last restore did after its databases were back, outside the RTO (the operator, 2026-12-11: *RTO
-    5,585s is fine, but show how long the check took and the clearing of the files too*): the check of every
-    database and the clearing of the plain files, and the whole job. Nothing when its lines do not say."""
+    """What the last restore did after its databases were back, outside the RTO: the check of every database
+    and the clearing of the plain files, and the whole job. Nothing when its lines do not say."""
     if run.get("check") is None and run.get("clear") is None:
         return ""
     parts = [f"check {_span(run['check'])}" if run.get("check") is not None else "",
@@ -642,10 +639,10 @@ def _after_badge(run: dict) -> str:
 
 
 def _objective_badge(rpos: dict[str, dict], names: list[str], objective: tuple[float | None, str]) -> str:
-    """The objectives, apart from what the schedules and the drills give (the operator, 2026-12-11: *these RPO, RTO
-    are the drill's; the RPO, RTO objective can differ*): the RPO objective is ``backup_policy.json``'s critical
-    limit - the LOG rule's for a database with logs, the data backup rule's for one without (SIMPLE recovery) - and
-    the RTO objective its tier's (2.7.0.48: one number, Tier 1's two hours, stood on every server)."""
+    """The objectives, apart from what the schedules and the drills give, which may differ: the RPO objective is
+    ``backup_policy.json``'s critical limit - the LOG rule's for a database with logs, the data backup rule's for
+    one without (SIMPLE recovery) - and the RTO objective its tier's (one number, Tier 1's two hours, stood on
+    every server)."""
     target, tier = objective
     groups: dict[str, list[str]] = {}
     for name in names:
@@ -669,9 +666,8 @@ def _objectives(server: str, units: list, runs: dict[int, dict], *, now: datetim
     rpos: dict[str, dict] = {}
     names = [name for name, _e, _c, _r in units]
     ordered = sorted(runs.values(), key=lambda run: run["begin"])
-    # RTO only where the instance has been restored (the operator, 2026-12-11: *an instance with a restore drill,
-    # show it*): one never restored carries no RTO at all; a database of a restored instance with none of its own
-    # says "RTO -".
+    # RTO only where the instance has been restored: one never restored carries no RTO at all; a database of
+    # a restored instance with none of its own says "RTO -".
     drilled = bool(ordered)
     most_logs_of: dict[str, int] = {}
     for name, engine, cumulative, rows in units:
@@ -709,7 +705,7 @@ def _objectives(server: str, units: list, runs: dict[int, dict], *, now: datetim
     if summed:
         rto["title"] = rto["title"].replace(" To expect:", " To expect, every database's steps added:")
     if most and most < len(names):
-        # A restore of some of its databases measured those: green for one of seven read as the instance's (2.7.0.48).
+        # A restore of some of its databases measured those: green for one of seven read as the instance's.
         rto.update(state="", text=f"RTO not measured whole: {most} of {len(names)} databases back in {_span(times[-1][0])}",
                    title=f"No restore brought back all {len(names)} databases, so the instance's own RTO is not known. {rto['title']}")
     return (_rpo_head(rpos, names) + (_badge(rto["text"], rto["state"], rto["title"]) if drilled else "")
@@ -727,7 +723,7 @@ def _ages(hours: list[float]) -> str:
 def _not_ours(instances: list[dict]) -> str:
     """The servers dbabrain takes no backup of, in one table: what their own history shows of each, and what nobody backs
     up. Fourteen cards of a header and nothing under it stood here, amber alike whether the server's own jobs took a log
-    every half hour or no backup existed (2.7.0.48)."""
+    every half hour or no backup existed."""
     rows = []
     for instance in instances:
         nobody, own = not_backed_up(instance)
@@ -760,10 +756,10 @@ def render_calendars(catalog, *, servers: set[str] | None = None, now: datetime 
     """The *Restore points* section: each instance's calendar (:mod:`restore_calendar`) from its oldest day
     with a backup - the last 30 days at least, a year at most - in the configured clock's days, as every
     moment on the page. ``instances`` (:func:`backup_catalog_sections.build_instances`) says how many of each SQL
-    Server's databases dbabrain backs up, beside its name, and the ones it does not by name (in the header since
-    2026-12-11). An instance with none in the catalog has no calendar: the last table names those with what is known of
-    their own backups (:func:`_not_ours`). ``rule``: what each server's RTO is held to, its tier's or the drill
-    policy's (``db.restore_drill``)."""
+    Server's databases dbabrain backs up, beside its name, and the ones it does not by name, in the header. An instance
+    with none in the catalog has no calendar: the last table names those with what is known of their own backups
+    (:func:`_not_ours`). ``rule``: what each server's RTO is held to, its tier's or the drill policy's
+    (``db.restore_drill``)."""
     rule = rule or restore_drill.DrillRule()
     now = now or datetime.now(timezone.utc)
     minutes = offset_minutes() if minutes is None else minutes
@@ -781,14 +777,14 @@ def render_calendars(catalog, *, servers: set[str] | None = None, now: datetime 
             continue
         units = _units(rows)
         schedule = (schedules or {}).get(server.lower(), [])
-        # Each run's redo threads as its source stated them (2.6.0.4): a thread closed then holds back nothing.
+        # Each run's redo threads as its source stated them: a thread closed then holds back nothing.
         redo = _redo_records(catalog, server)
         drawn = [(name, engine, restore_calendar.unit_days(
                      unit_rows, engine=engine, cumulative=cumulative, now=now, offset_minutes=minutes, since=since,
                      rpo_seconds=unit_rpo_seconds(unit_rows, name=name, schedule=schedule), redo=redo))
                  for name, engine, cumulative, unit_rows in units]
         # One width per instance, so its databases' days line up: from its oldest day with a backup,
-        # at least the last 30 days (the operator, 2026-12-08: empty weeks before it are not drawn).
+        # at least the last 30 days (empty weeks before it are not drawn).
         weeks = restore_calendar.weeks_for(min((day for _n, _e, days in drawn for day in days), default=None), today)
         head_objectives, unit_objectives = _objectives(
             server, units, _online_runs(online, server), now=now, minutes=minutes, policy=policy or {},
@@ -884,7 +880,7 @@ def _repository_part(part: dict) -> str:
 
 
 def render_repositories(lines: list[dict], *, minutes: int | None = None, why_none: str = "") -> str:
-    """The backup repositories at the head of the backup and restore pages (2.1, 1.564): one row per repository,
+    """The backup repositories at the head of the backup and restore pages (2.1): one row per repository,
     however many - its size, level and forecast - and, folded, what each entry and file type holds there."""
     if not lines:
         text = escape(why_none or "No backup entry offloads to a repository.")
@@ -917,7 +913,7 @@ def render_repositories(lines: list[dict], *, minutes: int | None = None, why_no
 
 
 def _entry_row(d: dict, *, group: str = "", minutes: int) -> str:
-    """One restore entry: what ran. Whether its databases are proven is the instance's, never the entry's (2.7.0.44)."""
+    """One restore entry: what ran. Whether its databases are proven is the instance's, never the entry's."""
     hidden = f" class='br-db' data-of='{escape(group)}' hidden" if group else " class='br-db'"
     meant = f" <span class='br-note'>meant to run {escape(d['tier'])}</span>" if d.get("tier") else ""
     return (f"<tr{hidden}><td class='br-name'>{escape(d['restore_id'])}{meant}</td>"
@@ -929,9 +925,9 @@ def _entry_row(d: dict, *, group: str = "", minutes: int) -> str:
 
 def render_drills(catalog, *, proofs: list[dict], now: datetime | None = None, entries: list[dict] | None = None,
                   minutes: int | None = None) -> str:
-    """The *Restore drills* section (0.35.0, 1.253): every instance dbabrain holds a backup of, with the one answer to
-    whether a restore of its databases is proven (``db.restore_drill``, what the backup page and the SLA print - 2.7.0.44)
-    and, folded, the drills that ran. The whole history: the last success of a drill may be older than any window."""
+    """The *Restore drills* section (0.35.0): every instance dbabrain holds a backup of, with the one answer to whether
+    a restore of its databases is proven (``db.restore_drill``, what the backup page and the SLA print) and, folded, the
+    drills that ran. The whole history: the last success of a drill may be older than any window."""
     now = now or datetime.now(timezone.utc)
     minutes = offset_minutes() if minutes is None else minutes
     drills = backup_catalog_sections.build_drills(catalog.drill_runs(), now=now, entries=entries)
@@ -975,11 +971,11 @@ def render_drills(catalog, *, proofs: list[dict], now: datetime | None = None, e
 
 
 def render_restores(catalog, *, limit: int | None = None) -> str:
-    """The *Restores* section (0.39.0, 1.365): each of the newest restores - how it ended, the moment
-    asked, where the target says each database stopped, and under it the files it applied, in the
-    order they went in. From the catalog alone (``restore_history``); what a run did not record is
-    said, not left blank. The table is :func:`restores_table.restores_table`, the one a server page
-    folds under its backup section."""
+    """The *Restores* section (0.39.0): each of the newest restores - how it ended, the moment asked,
+    where the target says each database stopped, and under it the files it applied, in the order they
+    went in. From the catalog alone (``restore_history``); what a run did not record is said, not
+    left blank. The table is :func:`restores_table.restores_table`, the one a server page folds under
+    its backup section."""
     limit = limit or restores_table.restore_rows()
     restores = backup_catalog_sections.build_restores(catalog.restore_history(limit=limit))
     return (
@@ -1028,30 +1024,30 @@ GROUPED_CSS = """
   .br-repo-line:last-child{border-bottom:0}
   .br-repo,.br-repo-fc{margin:2px 0}
   .br-repo .br-note{display:block}
-  /* The restore points: six kinds of day, six colours, not shades - each level means something else (the
-     operator: at least four different colours). They are six of the kit's first seven (kit 1.22.0, --k-c1 ..
+  /* The restore points: six kinds of day, six colours, not shades - each level means something else (at
+     least four different colours). They are six of the kit's first seven (kit 1.22.0, --k-c1 ..
      --k-c7), the ones any two of which stay apart for normal and colour-blind sight, in light and in dark: Tabler's
-     azure and indigo, a diff's day and a day of logs only, were nearly the same (the operator, 2026-12-16). Green
-     and blue: a full's or a diff's day a point-in-time restore covers all 24h of; rust and gold: one it reaches only
-     in part, or at the backup's own moment (2.2, 1.638). */
+     azure and indigo, a diff's day and a day of logs only, were nearly the same. Green and blue: a full's or a
+     diff's day a point-in-time restore covers all 24h of; rust and gold: one it reaches only in part, or at the
+     backup's own moment (2.2). */
   .rp-cal{--k-cal-4:var(--k-c4);--k-cal-3:var(--k-c3);--k-cal-2:var(--k-c5);--k-cal-1:var(--k-c7)}
   /* An Oracle logical full (expdp / exp) only: a colour none of the others is near - it is imported, not restored
-     (the operator, 2026-12-11: a completely different colour). The kit draws levels 0-4; this one is the page's. */
+     (a completely different colour). The kit draws levels 0-4; this one is the page's. */
   .rp-cal [data-k-level="5"]{background:var(--k-c1)}
-  /* A day with no full or diff of its own that a log chain from an earlier one covers all 24h of (2.2, 1.638; the
-     operator, 2026-12-16: only logs, but the whole day covered, is another colour, between the blue and the red).
-     Violet: past the blue on the way to the red, and not the magenta an Oracle dump already is. */
+  /* A day with no full or diff of its own that a log chain from an earlier one covers all 24h of (2.2: only logs,
+     but the whole day covered, is another colour, between the blue and the red). Violet: past the blue on the way
+     to the red, and not the magenta an Oracle dump already is. */
   .rp-cal [data-k-level="6"]{background:var(--k-c2)}
   .rp-legend{margin:2px 0 12px}
-  /* RPO and RTO (1.568): the instance's in its card's header, each database's under its name. */
+  /* RPO and RTO: the instance's in its card's header, each database's under its name. */
   .rp-objs{display:inline-flex;flex-wrap:wrap;gap:4px;margin:2px 0 4px}
   .rp-objs-head{margin:0 0 0 8px}
   .rp-row .rp-objs{display:flex;flex-direction:column;align-items:flex-start;gap:2px}
   .rp-obj{font-weight:600}
   /* A calendar is as wide as its weeks (from the oldest backup, 30 days at least). Each server_id is a
-     row of its own (the operator, 2026-12-09: several servers sharing a row grouped too much, and a
-     server's days were read against its neighbour's); the databases inside one sit side by side and
-     wrap onto more rows when they do not fit. */
+     row of its own (several servers sharing a row grouped too much, and a server's days were read
+     against its neighbour's); the databases inside one sit side by side and wrap onto more rows when
+     they do not fit. */
   .rp-cards{display:flex;flex-direction:column;align-items:stretch;gap:14px}
   .rp-card{margin-bottom:0;width:100%}
   .rp-card .card-header{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px}
@@ -1077,8 +1073,8 @@ GROUPED_JS = """document.addEventListener("click", function (event) {
 
 
 def _fill(template: Path, replacements: dict[str, str]) -> str:
-    replacements = {"__GROUPED_CSS__": GROUPED_CSS, "__GROUPED_JS__": GROUPED_JS, **replacements}
-    html = template.read_text(encoding="utf-8")
+    replacements = {"__GROUPED_CSS__": page_source.style(GROUPED_CSS), "__GROUPED_JS__": GROUPED_JS, **replacements}
+    html = page_source.read(template)
     for key, value in replacements.items():
         html = html.replace(key, value)
     return page_kit.inline(html)
@@ -1087,7 +1083,7 @@ def _fill(template: Path, replacements: dict[str, str]) -> str:
 def render_page(*, files: dict, snapshot_date: str, report_dir: str | Path | None = None,
                 backups: str = "", stamp: str = "", repositories: str = "", state: tuple[str, str] = ("", "")) -> str:
     """``backup.html``, its file rows baked in - every file but the logs, whose rows are each server's own
-    file, fetched when *Log backups* is opened (0.41.0, 1.393)."""
+    file, fetched when *Log backups* is opened (0.41.0)."""
     return _fill(TEMPLATE_HTML, {
         "__REPORT_CSS__": report_css(),
         "__BANNER_CSS__": page_banner.CSS,
@@ -1101,7 +1097,7 @@ def render_page(*, files: dict, snapshot_date: str, report_dir: str | Path | Non
         "__BACKUPS__": backups,
         "__REPOSITORIES__": repositories,
         "__FILES__": json_for_html(files, separators=(",", ":")),
-        "__BACKUP_FILES_JS__": BACKUP_FILES_JS.read_text(encoding="utf-8"),
+        "__BACKUP_FILES_JS__": page_source.read(BACKUP_FILES_JS),
     })
 
 
@@ -1153,7 +1149,7 @@ def load_instances(source, catalog, *, records: dict[str, dict], days: float, no
 
 
 def _repository_section(source, catalog) -> str:
-    """The backup repositories' section (2.1, 1.564), from the backup entries, the catalog's copies and the
+    """The backup repositories' section (2.1), from the backup entries, the catalog's copies and the
     repository hosts' disk readings - a page is still built when any of them cannot be read, saying which."""
     from dbabrain.db.metric_store import MetricStore
     from dbabrain.lib import repository_capacity
@@ -1176,6 +1172,7 @@ def _repository_section(source, catalog) -> str:
                                                          why_no_settings=why, now=now))
 
 
+@one_connection()
 def build_page(*, sqlite_path, output_dir: str | Path, stamp: str, snapshot_date: str, days: float) -> str:
     """Write ``backup.html``, ``restore.html`` and the old ``backup-restore.html`` (each with its dated copy)
     from the catalog; ``""`` when the catalog cannot be opened - no page, so no banner offers a link to one
@@ -1188,9 +1185,10 @@ def build_page(*, sqlite_path, output_dir: str | Path, stamp: str, snapshot_date
     try:
         catalog = BackupCatalogStore(sqlite_path)
         catalog.initialize()
-        # The logs apart (0.41.0, 1.393): the newest 500 files of a server with a log every 15 minutes
-        # were its last hours' logs, and the full every restore of them needs was not on the page. Every
-        # other file is embedded; the logs are each server's own file, read when they are asked for.
+        catalog = backup_catalog_sections.ChainRowsOnce(catalog)
+        # The logs apart (0.41.0): the newest 500 files of a server with a log every 15 minutes were its
+        # last hours' logs, and the full every restore of them needs was not on the page. Every other
+        # file is embedded; the logs are each server's own file, read when they are asked for.
         is_log = backup_catalog_sections.is_log
         per_server: dict[str, tuple[list[dict], list[dict]]] = {}
         logs_of: dict[str, tuple[list[dict], list[dict]]] = {}
@@ -1215,7 +1213,7 @@ def build_page(*, sqlite_path, output_dir: str | Path, stamp: str, snapshot_date
         repositories = _repository_section(sqlite_path, catalog)
         repository = backup_catalog_sections.load_repository(
             catalog, [row for group in (per_server, logs_of) for rows, _r in group.values() for row in rows])
-        # Every server's backup steps left open, for the line above the table (2.2.0.5 S7).
+        # Every server's backup steps left open, for the line above the table.
         open_steps = [{**step, "server": server_id} for server_id in sorted(per_server)
                       for step in backup_catalog_sections.build_open_steps(catalog.open_backup_steps(server_id=server_id))]
         signatures = backup_catalog_sections.load_signatures(

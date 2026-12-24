@@ -14,9 +14,9 @@ try {
     $status = if ($cpuUsage -ge 90) { 'CRITICAL' } elseif ($cpuUsage -ge 80) { 'WARNING' } else { 'OK' }
 
     # One Win32_Processor per socket, each with its own counts. A virtual machine can present
-    # sockets of different sizes (8 + 6 + 3 cores on one guest of the estate, 2026-10-26), so the
-    # sockets are written one by one, in DeviceID order, and nothing reading the row has to assume
-    # they are alike.
+    # sockets of different sizes (8 + 6 + 3 cores on one guest of the estate), so the sockets are
+    # written one by one, in DeviceID order, and nothing reading the row has to assume they are
+    # alike.
     $cpus = @(Get-CimInstance Win32_Processor | Sort-Object { [int]($_.DeviceID -replace '\D', '') })
     $model = ($cpus | Select-Object -First 1).Name
     $sockets = $cpus.Count

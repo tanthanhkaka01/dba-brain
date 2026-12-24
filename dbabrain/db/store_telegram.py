@@ -16,6 +16,19 @@ from datetime import datetime, timedelta, timezone
 from dbabrain.lib.rows import row_value
 from dbabrain.db.store_base import epoch_moment, utc_now_text
 from dbabrain.db.store_schema import _redacted_raw_json
+from dbabrain.lib.workflow_steps import SECRET_MASK, without_secrets
+
+
+def _without_values(held: Any, values: list[str]) -> Any:
+    """``held`` with each of ``values`` masked in every text it holds, at any depth."""
+    if isinstance(held, dict):
+        return {key: _without_values(value, values) for key, value in held.items()}
+    if isinstance(held, list):
+        return [_without_values(value, values) for value in held]
+    if isinstance(held, str):
+        for value in values:
+            held = held.replace(value, SECRET_MASK)
+    return held
 
 
 def insert_send_message(
@@ -317,6 +330,10 @@ class TelegramMixin:
         self.initialize()
         state_json = json.dumps(state_data or {}, ensure_ascii=False, sort_keys=True)
         with self.connect() as conn:
+            for waiting in conn.execute(
+                    "SELECT state_id, state_json FROM telegram_conversation_states "
+                    "WHERE chat_id = ? AND user_id = ? AND status = 'waiting';", (chat_id, user_id)).fetchall():
+                self._keep_no_secret(conn, waiting)
             conn.execute(
                 """
                 UPDATE telegram_conversation_states
@@ -415,6 +432,20 @@ class TelegramMixin:
                 (chat_id, user_id, after_message_id),
             ).fetchone()
 
+    @staticmethod
+    def _keep_no_secret(conn: Any, state: Any) -> bool:
+        """Mask the secret answers of one stored state. ``True`` when there was one."""
+        try:
+            held = json.loads(state["state_json"] or "{}")
+        except ValueError:
+            return False
+        kept = without_secrets(held) if isinstance(held, dict) else held
+        if kept == held:
+            return False
+        conn.execute("UPDATE telegram_conversation_states SET state_json = ? WHERE state_id = ?;",
+                     (json.dumps(kept, ensure_ascii=False, sort_keys=True), int(state["state_id"])))
+        return True
+
     def update_telegram_conversation_state(
         self,
         *,
@@ -424,8 +455,11 @@ class TelegramMixin:
         consumed_telegram_message_id: int | None = None,
         note: str = "",
     ) -> None:
+        """A state that no longer waits keeps no secret answer: the run has ended, or a new state goes on with it.
+        Here and not where each run ends, so that no way of ending one can leave a password behind."""
         self.initialize()
-        state_json = json.dumps(state_data or {}, ensure_ascii=False, sort_keys=True)
+        kept = state_data or {}
+        state_json = json.dumps(kept if status == "waiting" else without_secrets(kept), ensure_ascii=False, sort_keys=True)
         with self.connect() as conn:
             conn.execute(
                 """
@@ -508,26 +542,89 @@ class TelegramMixin:
             return int(cursor.lastrowid)
 
     def redact_telegram_message(self, *, telegram_message_id: int, replacement: str = "***") -> int:
-        """Replace one stored message's text - its row and the command copy of it - with ``replacement``.
+        """Replace one stored message's text - its row and the command copy of it, in each column that holds it - with
+        ``replacement``: ``***``, or a command's line with its secret answers masked.
 
         A password answered to the bot was masked in the step trail only; ``telegram_messages`` and
         ``telegram_command_messages`` kept it verbatim, in ``text`` and in ``raw_json``, readable
-        from the console and any psql prompt (review 0.25.0, F8.4). Returns rows changed.
+        from the console and any psql prompt. Returns rows changed.
         """
         self.initialize()
         changed = 0
         with self.connect() as conn:
             for table in ("telegram_messages", "telegram_command_messages"):
                 rows = conn.execute(
-                    f"SELECT raw_json FROM {table} WHERE telegram_message_id = ?;",
+                    f"SELECT * FROM {table} WHERE telegram_message_id = ?;",
                     (int(telegram_message_id),)).fetchall()
                 for row in rows:
                     raw = _redacted_raw_json(row["raw_json"], replacement)
+                    if table == "telegram_command_messages":
+                        # The line once more, without its prefix.
+                        prefix = str(row["command_prefix"] or "")
+                        payload = replacement[len(prefix):] if prefix and replacement.startswith(prefix) else replacement
+                        conn.execute("UPDATE telegram_command_messages SET command_payload = ? WHERE telegram_message_id = ?;",
+                                     (payload.strip(), int(telegram_message_id)))
                     cursor = conn.execute(
                         f"UPDATE {table} SET text = ?, raw_json = ? WHERE telegram_message_id = ?;",
                         (replacement, raw, int(telegram_message_id)))
                     changed += int(cursor.rowcount or 0)
         return changed
+
+    def mask_stored_secret_answers(self, *, positions: dict[int, list[int]], lines: dict[str, Any], apply: bool) -> dict[str, int]:
+        """What this store kept of secret answers before a closed run kept none: found, and with ``apply`` masked.
+
+        ``positions``: each command's id and the positions of its secret steps. ``lines``: the text a command message
+        starts with, and a function that answers the message's masked line (the same line when it holds no secret).
+        A listing of a person's commands was sent with the value in it: those of the chat are masked by the value.
+        """
+        self.initialize()
+        found = {"states": 0, "command_messages": 0, "sent_messages": 0}
+        values: dict[str, set[str]] = {}
+        with self.connect() as conn:
+            for state in conn.execute("SELECT state_id, chat_id, command_id, state_json FROM telegram_conversation_states "
+                                      "WHERE status <> 'waiting' ORDER BY state_id;").fetchall():
+                secret = positions.get(int(state["command_id"] or 0))
+                try:
+                    held = json.loads(state["state_json"] or "{}")
+                except ValueError:
+                    continue
+                if not secret or not isinstance(held, dict):
+                    continue
+                kept = without_secrets({**held, "secret_positions": secret})
+                gone = [str(was) for was, now in zip(held.get("args") or [], kept.get("args") or []) if was != now]
+                if not gone:
+                    continue
+                found["states"] += 1
+                values.setdefault(str(state["chat_id"]), set()).update(gone)
+                if apply:
+                    conn.execute("UPDATE telegram_conversation_states SET state_json = ? WHERE state_id = ?;",
+                                 (json.dumps(kept, ensure_ascii=False, sort_keys=True), int(state["state_id"])))
+            typed = []
+            for start, masked_line in lines.items():
+                for row in conn.execute("SELECT telegram_message_id, chat_id, text FROM telegram_command_messages "
+                                        "WHERE text LIKE ? AND command_status <> 0;", (f"{start}%",)).fetchall():
+                    line, gone = masked_line(str(row["text"] or ""))
+                    if gone:
+                        typed.append((int(row["telegram_message_id"]), line))
+                        values.setdefault(str(row["chat_id"]), set()).update(gone)
+            found["command_messages"] = len(typed)
+            for chat_id, secrets in values.items():
+                # Shorter than four characters it is a word of every other message too.
+                long_enough = sorted((value for value in secrets if len(value) >= 4), key=len, reverse=True)
+                for row in conn.execute("SELECT send_tlgmsg_id, message_text, metadata_json FROM telegram_send_messages "
+                                        "WHERE tlgchat_id = ?;", (chat_id,)).fetchall():
+                    held = [str(row["message_text"] or ""), json.loads(row["metadata_json"] or "{}")]
+                    kept = _without_values(held, long_enough)
+                    if kept != held:
+                        found["sent_messages"] += 1
+                        if apply:
+                            conn.execute("UPDATE telegram_send_messages SET message_text = ?, metadata_json = ? "
+                                         "WHERE send_tlgmsg_id = ?;",
+                                         (kept[0], json.dumps(kept[1], ensure_ascii=False, sort_keys=True), int(row["send_tlgmsg_id"])))
+        if apply:
+            for telegram_message_id, line in typed:
+                self.redact_telegram_message(telegram_message_id=telegram_message_id, replacement=line)
+        return found
 
     def finish_telegram_workflow_step(
         self,
@@ -865,7 +962,7 @@ class TelegramMixin:
 
         It replaced the whole object with ``{"fail_text": ...}``, dropping `document_path`,
         `reply_markup`, the level and the SQL task id - so a failed report row no longer said which
-        file it had carried (review 0.25.0, B3.2), the very loss `reset_..._pending` says it avoids.
+        file it had carried, the very loss `reset_..._pending` says it avoids.
         """
         self.initialize()
         with self.connect() as conn:

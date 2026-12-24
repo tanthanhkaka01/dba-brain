@@ -1,5 +1,5 @@
-' OS_CLOCK (2.1.0, 1.505) for a Windows host reached over WMI (Windows Server 2003: no PowerShell), run
-' by cscript on the host. The same row as os/windows/018_os_clock.ps1: server_utc, utc_offset_minutes,
+' OS_CLOCK (2.1.0) for a Windows host reached over WMI (Windows Server 2003: no PowerShell), run by
+' cscript on the host. The same row as os/windows/018_os_clock.ps1: server_utc, utc_offset_minutes,
 ' time_zone - the host's clock as the operating system reads it, beside the database's own reading.
 Option Explicit
 On Error Resume Next

@@ -1,11 +1,10 @@
-"""The public keys people sign their changing MCP calls with, and the nonce each signed call spends (2.7.0.31).
+"""The public keys people sign their changing MCP calls with, and the nonce each signed call spends.
 
-The operator, 2026-12-14 (translated): *a private + public pair is made; the node keeps the public key, the AI's side
-the private one; a call gets an increasing nonce and is signed; a nonce below the stored one is refused, like a
-blockchain*. ``lib.signed_intent`` reads a signed call and holds its signature; this module answers what only the store
-knows: whose key that is, whether it still runs anything, whether it may run this tool, and whether its nonce is new.
-The contract is ``audits/plan_mcp_signed_calls_and_users.md`` section 7; the tables are ``mcp_signing_keys`` and
-``mcp_request_signatures`` of ``store_schema.MCP_SCHEMA_SQL`` (store schema 14).
+The rule: *a private + public pair is made; the node keeps the public key, the AI's side the private one; a call gets
+an increasing nonce and is signed; a nonce below the stored one is refused, like a blockchain*. ``lib.signed_intent``
+reads a signed call and holds its signature; this module answers what only the store knows: whose key that is, whether
+it still runs anything, whether it may run this tool, and whether its nonce is new. The tables are ``mcp_signing_keys``
+and ``mcp_request_signatures`` of ``store_schema.MCP_SCHEMA_SQL`` (store schema 14).
 
 * :func:`signing_key_add`, :func:`signing_key_rotate`, :func:`signing_key_revoke`, :func:`signing_keys_listed` - the
   admin's, at the node only (``dbabrain mcp signing-key-*``): a key dbabrain.dev could hand over would be its own. Each
@@ -14,11 +13,11 @@ The contract is ``audits/plan_mcp_signed_calls_and_users.md`` section 7; the tab
   crash between here and the run loses the call and never runs it twice.
 * :func:`revoke_keys_of_user` - ``mcp_requests.user_remove``'s, in the transaction that removes the user.
 
-**No row is ever deleted** (the operator, 2026-12-22, translated: *these tables are never deleted from, only updated - a
-key expired or rotated: update its status and insert the new key*). An ended key keeps its row and never goes live again:
-every UPDATE here that ends a key or spends a nonce carries ``status = 'live'``. And a public key this node ever held is
-never taken again, because added anew it would start at nonce 0 and every call it once signed would pass. A key is the
-user's, not the email's: an untie or a new tie leaves it.
+**No row is ever deleted** (translated: *these tables are never deleted from, only updated - a key expired or rotated:
+update its status and insert the new key*). An ended key keeps its row and never goes live again: every UPDATE here that
+ends a key or spends a nonce carries ``status = 'live'``. And a public key this node ever held is never taken again,
+because added anew it would start at nonce 0 and every call it once signed would pass. A key is the user's, not the
+email's: an untie or a new tie leaves it.
 """
 
 from __future__ import annotations

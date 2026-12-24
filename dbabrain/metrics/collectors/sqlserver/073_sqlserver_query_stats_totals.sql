@@ -26,12 +26,12 @@
 --
 -- **This is the expensive one, and it runs at half the cadence of the other two for that reason.**
 -- The aggregate below scans the whole plan cache. On one measured instance -- 86,400 cached plans, 70,109
--- of them carrying statistics -- it exceeded the 60-second timeout on three consecutive runs on
--- 2026-09-03, and the identical query returned in 0.4 seconds once warm. Raising the timeout is
--- the wrong fix: holding a plan-cache scan open on a production instance for minutes is worse than
--- a missing reading. So the interval is 1800 seconds, which still fills the hour from two
--- collections, and an instance where this keeps timing out is telling you about its own plan cache
--- ("optimize for ad hoc workloads") rather than about this query.
+-- of them carrying statistics -- it exceeded the 60-second timeout on three consecutive runs, and the
+-- identical query returned in 0.4 seconds once warm. Raising the timeout is the wrong fix: holding a
+-- plan-cache scan open on a production instance for minutes is worse than a missing reading. So the
+-- interval is 1800 seconds, which still fills the hour from two collections, and an instance where this
+-- keeps timing out is telling you about its own plan cache ("optimize for ad hoc workloads") rather than
+-- about this query.
 
 SET NOCOUNT ON;
 

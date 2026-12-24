@@ -53,15 +53,19 @@ class LocalFs:
     def write_text(self, path: str, content: str, *, mode: int | None = None) -> None:
         target = Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content, encoding="utf-8", newline="\n")
-        if mode is not None:
-            try:
+        # Made with its mode, and a file that was there given it, before a byte is written: a lab's `.env` holds its
+        # password. A mode that cannot be set is an error - the password would lie there for everybody.
+        with os.fdopen(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o666 if mode is None else mode), "w",
+                       encoding="utf-8", newline="\n") as handle:
+            if mode is not None:
                 os.chmod(target, mode)
-            except OSError:
-                pass
+            handle.write(content)
 
     def rmtree(self, path: str) -> None:
         shutil.rmtree(path, ignore_errors=True)
+
+    def holds_anything(self, path: str) -> bool:
+        return Path(path).is_dir() and any(Path(path).iterdir())
 
 
 def validate_password(spec: DockerDbSpec, password: str | None) -> None:
@@ -167,7 +171,7 @@ def check_image_exists(spec: DockerDbSpec, runner, *, images: list[str] | None =
 
     Every image the compose file names, not only the engine's own: the MySQL ha-lab's image had
     left Docker Hub, and this check - asking only about `mysql:8.4` - passed, so `compose up` failed
-    minutes later instead (the create-db-docker pass, 2026-09-25).
+    minutes later instead (the create-db-docker pass).
     """
     own = f"{spec.meta.image_repo}:{spec.version}"
     for image in images or [own]:
@@ -296,6 +300,13 @@ def provision(
             f"pass --force (from Telegram: answer 'yes' to the recreate question). "
             f"To keep it, choose another --name."
         )
+    # A lab that is to see its own folder alone sees whatever lies there: the name is chosen by whoever asks, and a
+    # restore's staging folder or another lab's backups beside it have names too. A lab built again keeps its own.
+    if not dry_run and not force and spec.own_backup_folder and spec.mounted_backup_folder \
+            and fs.holds_anything(spec.mounted_backup_folder):
+        raise ProvisionError(
+            f"{spec.mounted_backup_folder} would be the backup folder of '{spec.name}', and it already holds files that are "
+            "not this lab's. Choose another --name.")
     if not dry_run and not password:
         raise ProvisionError(
             f"No password for {spec.name}: the request must carry the resolved value of "
@@ -345,9 +356,8 @@ def provision(
     # The bind mount has to exist before `compose up`: Docker would otherwise create it itself,
     # as root, and the restore workflow copies its .bak files in over SSH as an ordinary user.
     # The failure that produces is a permission error on a directory that plainly exists.
-    backup_mount = spec.resolved_backup_mount
-    if backup_mount:
-        fs.mkdirs(backup_mount)
+    if spec.mounted_backup_folder:
+        fs.mkdirs(spec.mounted_backup_folder)
     _write_plan(plan, fs)
 
     # From here on the instance exists on disk. If bringing it up fails, undo what this run

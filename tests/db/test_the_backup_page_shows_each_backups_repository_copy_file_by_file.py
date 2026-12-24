@@ -116,7 +116,9 @@ def _draw(files):
     table = {**S.summarize(files, total=len(files)), "retention": []}
     shared = Path(page.BACKUP_FILES_JS).read_text(encoding="utf-8")
     script = ('const esc = s => String(s ?? "");\nconst when = v => v ? String(v) : "";\n' + shared
-              + f"\nprocess.stdout.write(backupFilesBlock({json.dumps(table)}, {{fleet: true}}));")
+              + f"\nconst t = {json.dumps(table)};"
+              # The table, then each of its rows as it is drawn when it is opened.
+              + "\nprocess.stdout.write(backupFilesBlock(t, {fleet: true}) + t.files.map(f => bfDetailCell(f, 11)).join(''));")
     # On stdin, not as `-e`'s argument: the shared table with a row's data is longer than a Windows
     # command line may be (32,767 characters) since the row gained its timeline and chain (1.345).
     done = subprocess.run([NODE, "-"], input=script, capture_output=True, text=True, encoding="utf-8", timeout=60)

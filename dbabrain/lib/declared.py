@@ -1,8 +1,8 @@
-"""``@declared``: a function takes and answers its declared objects, checked every time it runs (2.2, plan P1).
+"""``@declared``: a function takes and answers its declared objects, checked every time it runs (2.2).
 
-The operator, 2026-12-16: *"every input and output accepts only these objects - no fallback"*. A step that takes a
-JSON request names its ``input_*`` object; a step that answers JSON names its ``output_*`` object. Each call is
-validated against the strict model rendered from the reference (``lib.models``), in the product as in the tests:
+The rule: *"every input and output accepts only these objects - no fallback"*. A step that takes a JSON request
+names its ``input_*`` object; a step that answers JSON names its ``output_*`` object. Each call is validated
+against the strict model rendered from the reference (``lib.models``), in the product as in the tests:
 
 - the request is refused before the step does anything - :class:`~dbabrain.lib.model_rules.DeclarationError`,
   kind ``request``, naming the step and every field;

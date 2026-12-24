@@ -1,10 +1,10 @@
 -- STORAGE_DATA_FILE_SPACE (SQL Server): the data files of each database, graded by their FILEGROUP.
 --
--- 2.1.0, the 2026-12-11 SQL Server audit, (d) 4: this graded the growth SETTING, not the space - a
--- file with autogrowth off (max_size = 0) was CRITICAL at any fullness, and so was one at its max_size,
--- so a pre-sized file at 10 % used paged. Error 1105 happens only when the FILEGROUP is full: SQL Server
--- fills every file of a filegroup in proportion, and a full file beside one that can grow is no
--- incident (the Oracle variant grades the tablespace, not the file, for the same reason). Now:
+-- Until 2.1.0 this graded the growth SETTING, not the space - a file with autogrowth off (max_size =
+-- 0) was CRITICAL at any fullness, and so was one at its max_size, so a pre-sized file at 10 % used
+-- paged. Error 1105 happens only when the FILEGROUP is full: SQL Server fills every file of a
+-- filegroup in proportion, and a full file beside one that can grow is no incident (the Oracle variant
+-- grades the tablespace, not the file, for the same reason). Now:
 -- * a filegroup none of whose files can grow (max_size = 0, growth = 0, or at max_size) is graded on
 --   its used share - >= @fg_critical_pct CRITICAL, >= @fg_warning_pct WARNING - as LOG_FILE_SPACE
 --   grades a log that cannot grow (85 / 95 %); Azure SQL's recommended alert is data space > 95 %;

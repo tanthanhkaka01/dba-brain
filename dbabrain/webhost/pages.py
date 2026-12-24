@@ -234,7 +234,7 @@ pre.ai { white-space: pre-wrap; word-break: break-word; margin: 6px 0; padding: 
 
 #: The sign-in and password pages: Tabler's sign-in layout - the product mark above a centred card
 #: on a light page - in the report pages' palette (lib.page_style), so the first thing a person sees
-#: looks like the pages they came to read (the operator, 2026-10-02).
+#: looks like the pages they came to read.
 _AUTH_STYLE = """
 :root { --bg:#f5f6f8; --surface:#ffffff; --ink:#1b2430; --muted:#64748b; --line:#e5e9ef;
         --brand:#0f2540; --brand-2:#1d3b5e; --link:#1d4ed8; --crit:#dc2626; --ok:#15803d; }
@@ -454,7 +454,7 @@ AI_PAGE_KIND = "AI assistant"
 
 
 def assistant_label(session: dict[str, Any]) -> str:
-    """The assistant's page and link, by name (0.38.0, 1.326).
+    """The assistant's page and link, by name (0.38.0).
 
     The name is ``data/ai_assist.json`` ``assistant_name``, which the app reads into the session on
     each request (``WebApp.assistant_name``) - the field the Telegram job answers under, so the
@@ -540,10 +540,10 @@ def users_page(*, prefix: str, session: dict[str, Any], blocks: list[dict[str, A
                notice: str = "", error: str = "") -> str:
     """Accounts: who can sign in, as what, since when - and the forms that change it.
 
-    Grafana's *Users* page is the model (the operator, 2026-10-02): a list with each user's role
-    and state, a form for a new user, and per user the four things an administrator does - change
-    the role, reset the password, sign them out everywhere, disable. Every form asks for the
-    actor's own password again; the server holds the rules (see ``WebApp._route_users``).
+    Grafana's *Users* page is the model: a list with each user's role and state, a form for a new
+    user, and per user the four things an administrator does - change the role, reset the
+    password, sign them out everywhere, disable. Every form asks for the actor's own password
+    again; the server holds the rules (see ``WebApp._route_users``).
     """
     from dbabrain.lib.web_auth import role_name
 
@@ -718,15 +718,14 @@ def ai_page(*, prefix: str, session: dict[str, Any], blocks: list[dict[str, Any]
             report_links: list[tuple[str, str]] | tuple = (), usage: dict[str, Any] | None,
             requests: list[dict[str, Any]], days: int, by: str, page: int, has_more: bool,
             feedback: list[dict[str, Any]] | tuple = ()) -> str:
-    """The AI assistant: what it cost, and every question it was asked (0.35.0, 1.266).
+    """The AI assistant: what it cost, and every question it was asked (0.35.0).
 
-    And what readers left in the report pages' corner box (2.1, 1.569): feedback, a page's bug, a question for a
-    person - newest first, with who left it. A question asked there is a request like any other, by
-    ``web:<username>``.
+    And what readers left in the report pages' corner box (2.1): feedback, a page's bug, a question for a person
+    - newest first, with who left it. A question asked there is a request like any other, by ``web:<username>``.
 
-    petweb's admin page is the model (0.34.0 D-AI8): usage by day, user or model over a window,
-    then the questions newest first - refusals included, since a refusal is the row an operator
-    most often comes looking for - each opening its whole transcript.
+    The assistant's admin page: usage by day, user or model over a window, then the questions
+    newest first - refusals included, since a refusal is the row an operator most often comes
+    looking for - each opening its whole transcript.
     """
     label = assistant_label(session)
     name = str(session.get("assistant_name") or "").strip()
@@ -958,8 +957,8 @@ def overview_page(*, prefix: str, session: dict[str, Any], blocks: list[dict[str
     # five zeroed tiles and "nothing is failing". The console draws *blocks*, which come from
     # `webhost_config.json` **through the store**, so a tool root whose config has never been
     # synced shows nothing however many app commands are configured and active. That is what a
-    # fresh install looked like until 2026-08-24 — and it looks like a working console with no
-    # work in it, which is the worst thing it could look like.
+    # fresh install once looked like — and it looks like a working console with no work in it,
+    # which is the worst thing it could look like.
     if not blocks:
         empty = (
             '<div class="alert warn" style="margin-bottom:16px">'
@@ -974,9 +973,9 @@ def overview_page(*, prefix: str, session: dict[str, Any], blocks: list[dict[str
     else:
         empty = ""
 
-    # Each node serves its own console (2.7.0.20). On the node that stands by, the schedule below is run
-    # by the other node - said first, or a page full of healthy commands reads as "this machine runs them".
-    # "Run now" still works from here: the request goes into the shared store and the lease holder answers.
+    # Each node serves its own console. On the node that stands by, the schedule below is run by the other
+    # node - said first, or a page full of healthy commands reads as "this machine runs them". "Run now"
+    # still works from here: the request goes into the shared store and the lease holder answers.
     if scheduler is None:
         who_schedules = ""
     elif scheduler.get("schedules_here"):

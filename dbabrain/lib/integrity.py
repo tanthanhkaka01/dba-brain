@@ -1,6 +1,6 @@
 """What a backup file is, and what a restore must prove about it before it runs - one place for both.
 
-Two things live here, and they are the same subject (0.34.0, 1.211):
+Two things live here, and they are the same subject (0.34.0):
 
 * **The words the backup catalog stores.** ``file_type``, the verdicts, the check results and the
   virus-scan status are each one list, read by the store's ``CHECK`` constraints
@@ -8,11 +8,11 @@ Two things live here, and they are the same subject (0.34.0, 1.211):
   would be a row nobody can group with the rest.
 * **The ``integrity`` object on a restore entry** - parsed once here, like ``time_window`` and
   ``cleanup_retention``, never by each app. ``copy_max_retry`` is in it, and **it is stated on every
-  entry** (the operator, 2026-10-29: *mandatory, default 3, declared in full in the shared object
-  json*): ``upgrade-config`` writes it into each entry that has none, ``restore-add`` writes it into
-  each new one, and the reference marks the block required, so ``check-objects`` names an entry
-  without it. An entry that states nothing is never quietly given 3 at the moment of a copy (rules
-  R50): :func:`require_restore_integrity` refuses it where the gate reads it.
+  entry** (*mandatory, default 3, declared in full in the shared object json*): ``upgrade-config``
+  writes it into each entry that has none, ``restore-add`` writes it into each new one, and the
+  reference marks the block required, so ``check-objects`` names an entry without it. An entry that
+  states nothing is never quietly given 3 at the moment of a copy (rules R50):
+  :func:`require_restore_integrity` refuses it where the gate reads it.
 
 Imports nothing from ``dbabrain`` but ``lib`` (rules R04's mirror for ``lib``).
 """
@@ -28,7 +28,7 @@ from dbabrain.lib import chain_coordinates, coerce, errors
 SHA256 = "sha256"
 ALGORITHMS = (SHA256,)
 #: A SHA-256 and a SHA-1 as lowercase hex - what a request, a catalog row and a script's answer are
-#: each held to. One spelling of each: they were written in five modules and in two (0.38.0, 1.339).
+#: each held to. One spelling of each: they were written in five modules and in two (0.38.0).
 SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
 SHA1_HEX = re.compile(r"^[0-9a-f]{40}$")
 
@@ -55,13 +55,13 @@ FILE_TYPES = (
     "FULL", "DIFF", "LOG",                                  # SQL Server: .bak, differential .bak, .trn
     "FULL_BASE", "INCR_BASE", "MANIFEST", "WAL",            # PostgreSQL
     "RMAN_L0", "RMAN_L1", "ARCHIVELOG", "CONTROLFILE", "SPFILE",  # Oracle, RMAN
-    # Oracle, logical (2.88.28): an `exp` dump (8i on, read by imp) and a Data Pump `expdp` dump (10g
-    # on, read by impdp) - neither is a FULL, a DIFF or a LOG, and neither reads the other's file.
+    # Oracle, logical: an `exp` dump (8i on, read by imp) and a Data Pump `expdp` dump (10g on, read
+    # by impdp) - neither is a FULL, a DIFF or a LOG, and neither reads the other's file.
     "EXP_DUMP", "EXPDP_DUMP",
     "CERT",                                                 # a backup certificate a restore stages
 )
 
-#: The restore operation each file type goes in by (2.5.0, item 2.2.0.5): what a restore's step 0 reads a chain it has
+#: The restore operation each file type goes in by (2.5.0): what a restore's step 0 reads a chain it has
 #: not staged yet by, to name each step by the types it applies. A type not here travels with its chain and is
 #: applied by no operation of its own - a PostgreSQL manifest, an RMAN controlfile or spfile piece, a certificate.
 APPLIED_BY = {
@@ -71,12 +71,12 @@ APPLIED_BY = {
     "EXP_DUMP": "restore-full", "EXPDP_DUMP": "restore-full",
 }
 
-#: File types never copied to the repository (0.37.0, the operator 2026-11-10): *certificates and
-#: keys are not kept where the backups are* - a stolen repository must not hold both the encrypted
-#: backups and what decrypts them. They are kept apart, encrypted, by dbabrain.
+#: File types never copied to the repository (0.37.0): *certificates and keys are not kept where
+#: the backups are* - a stolen repository must not hold both the encrypted backups and what
+#: decrypts them. They are kept apart, encrypted, by dbabrain.
 NEVER_ON_REPOSITORY = ("CERT",)
-#: The fields of a backup file row that never change after it is written - what its row_hash covers
-#: (1.224, the plan of 2026-10-29, A3.7), and what its signature signs (2.4.0.1). The state, the checks and the
+#: The fields of a backup file row that never change after it is written - what its row_hash covers,
+#: and what its signature signs. The state, the checks and the
 #: offload move afterwards and are not in it: they are the record of what happened later, not of what the backup
 #: wrote. One tuple here, read by ``db.backup_catalog`` (the hash) and ``db.data_signing`` (the signature): two
 #: copies held equal by a test was a duplicate the tree's guard refused in 2.6.0's public suite.
@@ -89,8 +89,8 @@ INSTANCE_LEVEL = "_instance"
 
 
 def is_certificate_file(relative_path: str) -> bool:
-    """A backup certificate or its key - never copied anywhere (the operator, 2026-11-10: *keep them
-    in dbabrain and delete them on the server_id; copy the backups to the repository, never _cert*).
+    """A backup certificate or its key - never copied anywhere (*keep them in dbabrain and delete
+    them on the server_id; copy the backups to the repository, never _cert*).
 
     The pair the SQL Server script exports (``_cert/<name>.cer`` + ``.pvk``) goes to dbabrain's
     vault with ``take-certificate``; a restore imports it from there. A copy that carried it - to a
@@ -99,13 +99,13 @@ def is_certificate_file(relative_path: str) -> bool:
 
 BACKUP_RUN_STATUSES = ("RUNNING", "DONE", "ERROR")
 ENGINE_VERIFY_RESULTS = ("passed", "failed", "not_run")
-#: ``size_failed``: hashed, but its size in bytes could not be read - every file records its size
-#: (the operator, 2026-10-29), and a file that does not is not ``ok``.
+#: ``size_failed``: hashed, but its size in bytes could not be read - every file records its
+#: size, and a file that does not is not ``ok``.
 BACKUP_FILE_VERDICTS = ("ok", "verify_failed", "hash_failed", "size_failed")
-#: ``damaged`` (2026-12-18): the file is on its server and its bytes could not be read there - a bad block, a CRC
-#: error (``file-checksum``'s ``unreadable``). Said once, CRITICAL, and never read again by a scrub; no restore and
-#: no copy takes it (they take ``present`` files). Its reason and moment are ``damaged_why`` / ``damaged_at``.
-#: The state a file its server cannot read is in - named once: the scrub writes it, the pages read it (2.4.0.2).
+#: ``damaged``: the file is on its server and its bytes could not be read there - a bad block, a CRC error
+#: (``file-checksum``'s ``unreadable``). Said once, CRITICAL, and never read again by a scrub; no restore and no
+#: copy takes it (they take ``present`` files). Its reason and moment are ``damaged_why`` / ``damaged_at``. The
+#: state a file its server cannot read is in - named once: the scrub writes it, the pages read it.
 DAMAGED_STATE = "damaged"
 BACKUP_FILE_STATES = ("present", "pruned", "missing", "mismatch", DAMAGED_STATE)
 BASELINES = ("backup", "backfill")
@@ -114,10 +114,10 @@ CHECK_RESULTS = ("match", "mismatch", "missing")
 CHECKED_BY = ("scrub", "restore", "copy_only", "vault", "av_scan", "backfill", "offload")
 CHECK_LOCATIONS = ("source", "vault", "repository")
 
-#: What a restore ENTRY may state as its ``action`` (1.216).
+#: What a restore ENTRY may state as its ``action``.
 RESTORE_ACTIONS = ("restore", "copy_only")
 #: What a run row in ``restore_runs`` may be: an entry's action, or the repository copy a backup
-#: entry makes of its own files (``offload``, 1.240) - a copy no entry asks for by action, so it is
+#: entry makes of its own files (``offload``) - a copy no entry asks for by action, so it is
 #: never an entry's word, and never a restore or a drill.
 ACTION_OFFLOAD = "offload"
 RUN_ACTIONS = (*RESTORE_ACTIONS, ACTION_OFFLOAD)
@@ -132,7 +132,7 @@ RESTORE_PHASES = ("planning", "copying", "verified", "restoring", "verifying_db"
                   "copied", "done", "refused", "error")
 #: One file of a restore or a copy-only run. `copying` while it is in flight; the three that end
 #: with the copy proven are `match` (already on the target, not copied), `copied`, `recopied`.
-#: ``interrupted`` (2.1.0, 1.506): the file was in flight when its run's process ended - a container a
+#: ``interrupted`` (2.1.0): the file was in flight when its run's process ended - a container a
 #: deploy replaced, a child killed - and the sweep that closed the run closed it too.
 RUN_FILE_VERDICTS = ("copying", "match", "copied", "recopied", "source_mismatch", "source_missing",
                      "uncatalogued_refused", "copy_failed_after_retries", "interrupted")
@@ -154,22 +154,21 @@ MAX_COPY_MAX_RETRY = 10
 DEFAULT_COPY_RETRY_INTERVAL_SECONDS = 30
 UNCATALOGUED_CHOICES = ("compare_copy", "refuse")
 
-#: How many of an entry's older files each backup run re-hashes (0.35.0, 1.218 - the plan of
-#: 2026-10-29, B.4). Ransomware encrypts last week's backups, not tonight's: within days every
+#: How many of an entry's older files each backup run re-hashes (0.35.0).
+#: Ransomware encrypts last week's backups, not tonight's: within days every
 #: file on disk has been re-read. A backup entry's `scrub_files_per_run` changes it; 0 is off.
 SCRUB_FILES_PER_RUN = 20
 
 
-#: What ransomware leaves in a folder it encrypted (0.35.0, 1.219 - the plans of 2026-10-29 A3.4 and
-#: 2026-10-30): the C3RB3R wave's `read-me3.txt` and `*.L0CK3D`, and the generic notes and
+#: What ransomware leaves in a folder it encrypted (0.35.0): the C3RB3R wave's `read-me3.txt` and `*.L0CK3D`, and the generic notes and
 #: extensions. No engine writes any of these, so one in a backup folder is an attack, not a backup.
 RANSOM_MARKERS = ("read-me*.txt", "*.L0CK3D", "*README*", "*DECRYPT*", "*RESTORE_FILES*",
                   "*HOW_TO_RECOVER*", "*.locked", "*.encrypted", "*.crypt", "*.crypted")
 
-#: A new file this many times bigger or smaller than its own history's median is reported (1.219,
-#: BACKUP_SIZE_ANOMALY): encrypted data does not compress, so a FULL that suddenly triples is a sign,
+#: A new file this many times bigger or smaller than its own history's median is reported
+#: (BACKUP_SIZE_ANOMALY): encrypted data does not compress, so a FULL that suddenly triples is a sign,
 #: and one that shrinks to a third is a backup that lost most of what it should hold. Each backup entry
-#: states its own since 1.518 (``size_anomaly_factor``); this is the value ``upgrade-config`` writes.
+#: states its own since 2.1 (``size_anomaly_factor``); this is the value ``upgrade-config`` writes.
 SIZE_ANOMALY_FACTOR = 3.0
 #: Fewer earlier files than this is no history to judge by (``size_history_min``, the same).
 SIZE_HISTORY_MIN = 5
@@ -183,23 +182,23 @@ PARTIAL_SETTLE_SECONDS = 15
 #: (``staging_copy_timeout_seconds``, the same).
 STAGING_COPY_TIMEOUT_SECONDS = 24 * 3600
 #: How long one hashing of files where they lie may take - a fresh FULL hashed at disk speed, the scrub, a
-#: restore's staged files (``hash_timeout_seconds``, 1.518 phase 4: ``common.cli file-checksum``'s and
+#: restore's staged files (``hash_timeout_seconds``: ``common.cli file-checksum``'s and
 #: ``backup-database``'s own default until then).
 HASH_TIMEOUT_SECONDS = 3600
-#: How long one listing of a restore's staging folder may take before its prune (``staging_listing_timeout_seconds``,
-#: 1.518 phase 4: ``common.cli list-files``' own default until then).
+#: How long one listing of a restore's staging folder may take before its prune (``staging_listing_timeout_seconds``:
+#: ``common.cli list-files``' own default until then).
 STAGING_LISTING_TIMEOUT_SECONDS = 600
 #: How long one read or write of a restore's staging copy may stop moving before its file fails
-#: (``staging_stall_seconds``, 1.518 phase 4: ``common.cli copy-files``' own ``STALL_SECONDS`` until then).
+#: (``staging_stall_seconds``: ``common.cli copy-files``' own ``STALL_SECONDS`` until then).
 STAGING_STALL_SECONDS = 300
 #: How long one listing of a server's metadata-bundle folder may take (``server_metadata.listing_timeout_seconds``,
-#: 1.518 phase 4: a literal in ``instance_bundle_store`` until then).
+#: a literal in ``instance_bundle_store`` until then).
 BUNDLE_LISTING_TIMEOUT_SECONDS = 600
-#: How long stopping one running backup may take - its process tree, then its sessions (``stop_timeout_seconds``,
-#: 1.518 phase 4: ``common.cli backup-stop``'s own default until then).
+#: How long stopping one running backup may take - its process tree, then its sessions (``stop_timeout_seconds``:
+#: ``common.cli backup-stop``'s own default until then).
 STOP_TIMEOUT_SECONDS = 120
 #: How long one listing of a backup directory may run (``list-backup-files`` through a shell), by engine:
-#: what an entry that stated no ``listing_timeout_seconds`` ran on (1.518 phase 4 - it was the listing's
+#: what an entry that stated no ``listing_timeout_seconds`` ran on (it was the listing's
 #: own default). SQL Server is listed through the instance and has no such limit.
 LISTING_TIMEOUT_SECONDS = {"oracle": 600, "postgresql": 300}
 
@@ -214,7 +213,7 @@ def listed_through_a_shell(db_type: Any) -> str:
 
 def size_anomaly(size: int | None, history: list[int], *, factor: float, history_min: int) -> str:
     """Why ``size`` is far from ``history`` (the same database and type, newest first); empty when not.
-    ``factor`` and ``history_min`` are the entry's own (1.518) - no value of the code's decides."""
+    ``factor`` and ``history_min`` are the entry's own - no value of the code's decides."""
     sizes = sorted(int(s) for s in history if s)
     if size is None or len(sizes) < history_min:
         return ""
@@ -226,7 +225,7 @@ def size_anomaly(size: int | None, history: list[int], *, factor: float, history
 
 def tuning_value(record: dict[str, Any] | None, name: str, *, ran_on: Any, low: float, high: float,
                  label: str, whole: bool = True) -> Any:
-    """One tuning field of a backup / restore record (1.518), refused when malformed. Left out, the record
+    """One tuning field of a backup / restore record, refused when malformed. Left out, the record
     loads on ``ran_on`` - what it had run on - and its run is refused by name (lib.restore.stated)."""
     value = (record or {}).get(name, ran_on)
     kinds = (int,) if whole else (int, float)
@@ -237,11 +236,11 @@ def tuning_value(record: dict[str, Any] | None, name: str, *, ran_on: Any, low: 
 
 
 def recovery_windows(entry: dict[str, Any] | None, *, label: str) -> dict[str, int | None]:
-    """An entry's two windows for what its run left unproven (2.5.0, 2.2.0.5): ``late_hash_window_seconds`` (a file its
+    """An entry's two windows for what its run left unproven (2.5.0): ``late_hash_window_seconds`` (a file its
     run could not hash, hashed by a later pass) and ``unrecorded_recover_window_seconds`` (a run the catalog could not
     be written for, recorded by a later backup). Each only as the entry states it - one it leaves out is None, and
-    whoever needs it refuses by name (the operator, 2026-12-17: *no hard code*). The second below the first is refused:
-    a run in between would be too old to hash and too old to record, and still neither."""
+    whoever needs it refuses by name (*no hard code*). The second below the first is refused: a run in between would be
+    too old to hash and too old to record, and still neither."""
     held = {name: tuning_value(entry, name, ran_on=0, low=0, high=604800, label=label) if name in (entry or {}) else None
             for name in ("late_hash_window_seconds", "unrecorded_recover_window_seconds")}
     late, recover = held.values()
@@ -294,11 +293,11 @@ def stated_restore_integrity() -> dict[str, Any]:
 
 
 def new_restore_integrity() -> dict[str, Any]:
-    """The block ``restore-add`` writes into a NEW entry (0.35.0, 1.249 - gap G9 *never drill an
+    """The block ``restore-add`` writes into a NEW entry (0.35.0: *never drill an
     unverified file*): ``uncatalogued: refuse``. Every backup a new entry restores was written by a
     dbabrain job that catalogued it, or by an older one ``catalog-backfill`` can catalogue; a file
-    neither recorded is not one to drill. The operator, 2026-11-02: new entries only - the entries
-    already running keep ``compare_copy`` until their backups are backfilled and each is switched."""
+    neither recorded is not one to drill. New entries only - the entries already running keep
+    ``compare_copy`` until their backups are backfilled and each is switched."""
     return RestoreIntegrity(uncatalogued="refuse").as_record()
 
 
@@ -352,7 +351,7 @@ def parse_restore_integrity(entry: dict[str, Any] | None, *, label: str = "resto
                                    f"{', '.join(UNCATALOGUED_CHOICES)}, got {raw.get('uncatalogued')!r}.")
     engine_verify = _bool(raw, "engine_verify_before_restore", False, label)
     if engine_verify:
-        # 1.4.0, 1.445: accepted until now and read by nothing - an entry stating true promised a check no run
+        # Accepted until now and read by nothing - an entry stating true promised a check no run
         # made. Refused until it is built; what a restore proves already is said with the refusal.
         raise IntegrityConfigError(
             f"{label}: integrity.engine_verify_before_restore true is not built - no restore runs an engine-level "
@@ -381,7 +380,7 @@ def require_restore_integrity(entry: dict[str, Any] | None, *, label: str = "res
     return parsed
 
 
-#: What an entry does, written into every entry (0.34.0, 1.216): ``restore`` - copy, gate, RESTORE,
+#: What an entry does, written into every entry (0.34.0): ``restore`` - copy, gate, RESTORE,
 #: verify, cleanup - or ``copy_only`` - copy from ``server_id`` to the target, gate, and stop.
 ACTION_RESTORE, ACTION_COPY_ONLY = RESTORE_ACTIONS
 #: The value ``upgrade-config`` writes into an entry that states none: what every entry did before.
@@ -411,17 +410,17 @@ def require_restore_action(action: str | None, *, label: str = "restore") -> str
 
 def stated_overwrite(value: Any) -> bool | None:
     """An entry's ``overwrite_existing`` as it stated it: ``True`` / ``False``, or ``None`` when it states
-    none - or something that is not one of the two, which says nothing either (0.39.0, 1.362)."""
+    none - or something that is not one of the two, which says nothing either (0.39.0)."""
     return value if isinstance(value, bool) else None
 
 
 def require_overwrite_stated(value: bool | None, *, label: str = "restore") -> bool:
     """Whether a restore may replace a database that exists on its target - as the entry STATED it.
 
-    The operator, 2026-11-13 (translated): *overwriting a DB must be a required field in the config, set
-    explicitly, off by default (no overwriting).* Until 0.39.0 an entry that said nothing was read as
-    false, and PostgreSQL and Oracle never read the field at all. Refused inside the entry's own run, as
-    an unstated ``action`` is (R50), so one entry cannot stop the others loading.
+    The rule: *overwriting a DB must be a required field in the config, set explicitly, off by default
+    (no overwriting).* Until 0.39.0 an entry that said nothing was read as false, and PostgreSQL and
+    Oracle never read the field at all. Refused inside the entry's own run, as an unstated ``action`` is
+    (R50), so one entry cannot stop the others loading.
     """
     if value is None:
         raise IntegrityConfigError(
@@ -451,7 +450,7 @@ def state_restore_integrity(document: dict[str, Any]) -> list[dict[str, str]]:
                             "value": f"{STATED_ACTION}, stated - what the entry has always done"})
         if not isinstance(entry.get("overwrite_existing"), bool):
             # Off, never the old reading of a missing field: replacing what exists is stated, not
-            # inherited (the operator, 2026-11-13). A non-boolean value is the operator's to read.
+            # inherited. A non-boolean value is the operator's to read.
             if "overwrite_existing" not in entry:
                 entry["overwrite_existing"] = False
                 changes.append({"where": f"backup_restore.restores[{label}]", "field": "overwrite_existing",
@@ -465,20 +464,20 @@ def state_restore_integrity(document: dict[str, Any]) -> list[dict[str, str]]:
 
 
 # --------------------------------------------------------------------------- #
-# The receipt a backup script prints for each file it wrote (0.34.0, 1.212)
+# The receipt a backup script prints for each file it wrote (0.34.0)
 # --------------------------------------------------------------------------- #
-#: One compact JSON line per file since 2.2 (1.620; dbabrain.lib.script_receipt), the declared
+#: One compact JSON line per file since 2.2 (dbabrain.lib.script_receipt), the declared
 #: ``output_receipt_backup_file`` under ``{"backup_file": ...}``: ``db``, ``type``, ``size``, ``sha256``,
 #: ``verify`` (passed | failed | not_run) and ``note`` (why), ``encrypted`` (true | false; null unknown),
 #: ``start`` (UTC ``YYYY-MM-DDTHH:MM:SSZ``, when that file's backup began - the run's start is the first
 #: database's), ``chain`` (``output_receipt_chain``: its place in the engine's log sequence) or a PostgreSQL
 #: base backup's ``wal_ranges`` / ``parent_wal_ranges``, ``path`` where the engine wrote it (inside
 #: ``container`` when there is one) and ``host_path`` the same file on the server itself, through the
-#: container's mount - empty for a file in no mount. It was ``FILE<TAB>key=value`` text until 1.620.
+#: container's mount - empty for a file in no mount. It was ``FILE<TAB>key=value`` text until 2.2.
 _UTC_STAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 
 #: What level a file's type belongs to - a run's level is its files'. An Oracle export's dump
-#: (2.88.28) is a type of its own and a whole backup: it restores alone, so its level is full.
+#: is a type of its own and a whole backup: it restores alone, so its level is full.
 LEVEL_OF_FILE_TYPE = {
     "FULL": "full", "FULL_BASE": "full", "RMAN_L0": "full", "EXP_DUMP": "full", "EXPDP_DUMP": "full",
     "DIFF": "diff", "INCR_BASE": "diff", "RMAN_L1": "diff",
@@ -486,8 +485,8 @@ LEVEL_OF_FILE_TYPE = {
 }
 
 #: The file types each shipped backup script writes, by its name without the extension - SQL Server's by the level
-#: its job asks for (``SQLSERVER_FILE_TYPES``). What a dead run's files are adopted by (2.2, 1.609), and what
-#: ``upgrade-config`` reads a job's level from where its job names none (2.5.0, 2.2.0.5 Q10): a script that writes
+#: its job asks for (``SQLSERVER_FILE_TYPES``). What a dead run's files are adopted by (2.2), and what
+#: ``upgrade-config`` reads a job's level from where its job names none (2.5.0): a script that writes
 #: only one level's files takes that level.
 SQLSERVER_FILE_TYPES = {"full": frozenset({"FULL", "CERT"}), "diff": frozenset({"DIFF"}), "log": frozenset({"LOG"})}
 SQLSERVER_SCRIPT = "mssql_backup_database"
@@ -503,9 +502,9 @@ def script_stem(script: Any) -> str:
     """A job's script by its name without folder or extension: ``pg_archive_wal``."""
     return str(script or "").replace("\\", "/").rsplit("/", 1)[-1].rsplit(".", 1)[0]
 
-#: The files a point-in-time chain is walked through, one after the other (2026-12-18): one lost breaks the chain
-#: from its own start to the next full or differential of its database - SQL Server's log, PostgreSQL's WAL, an
-#: Oracle archivelog.
+#: The files a point-in-time chain is walked through, one after the other: one lost breaks the chain from its own
+#: start to the next full or differential of its database - SQL Server's log, PostgreSQL's WAL, an Oracle
+#: archivelog.
 CHAIN_LOG_TYPES = ("LOG", "WAL", "ARCHIVELOG")
 #: What a broken chain starts again from: a full or a differential of the same database. An Oracle export's dump is
 #: a whole backup of its own and no base of the RMAN chain.
@@ -565,7 +564,7 @@ def _chain_loss(lost: dict[str, Any], rows: Any) -> tuple[dict[str, Any] | None,
     logs = [(row, c) for row, c in sound if str(row.get("file_type") or "").upper() == file_type
             and chain_coordinates.placed_log(engine, c) and chain_coordinates.thread_of(engine, c) == thread]
     if engine == "oracle":
-        # By sequence (2.6.0.4): every sequence it held is in another sound set of its thread.
+        # By sequence: every sequence it held is in another sound set of its thread.
         held = {n for _row, c in logs for n in range(c.seq_first, c.seq_last + 1)}
         whole = all(n in held for n in range(at.seq_first, at.seq_last + 1))
     else:
@@ -592,15 +591,15 @@ def _chain_loss(lost: dict[str, Any], rows: Any) -> tuple[dict[str, Any] | None,
 
 
 def chain_gap(lost: dict[str, Any], rows: Any) -> dict[str, Any] | None:
-    """What losing ``lost`` - a catalog row - costs its point-in-time chain, or None when it costs none (2026-12-18).
+    """What losing ``lost`` - a catalog row - costs its point-in-time chain, or None when it costs none.
 
-    The operator, 2026-12-18, after a LOG landed on a bad block: *a damaged stored file is a broken backup chain*.
-    A log, a WAL segment or an archivelog is walked one after the other: with one lost, no moment past the file it
-    follows is reached until a full or a differential of the same database that needs nothing of it. None for a full or
-    a differential (a later log still rolls from the one before it), and for a file whose repository copy is proven
-    (``offload_state`` verified) - that copy carries the chain.
+    The rule: *a damaged stored file is a broken backup chain*. A log, a WAL segment or an archivelog is walked one
+    after the other: with one lost, no moment past the file it follows is reached until a full or a differential of the
+    same database that needs nothing of it. None for a full or a differential (a later log still rolls from the one
+    before it), and for a file whose repository copy is proven (``offload_state`` verified) - that copy carries the
+    chain.
 
-    **Read by the engine's numbers only** (2.5.0.4, the rule of 2.5.0.1: *never by the time*). It was the first full
+    **Read by the engine's numbers only** (the rule of 2.5: *never by the time*). It was the first full
     or differential that began after the file, so the file it was made for was said to break eight hours of a
     database that wrote nothing in them: a SQL Server log whose first and last LSN are the same holds no change, and
     the next log begins at the same LSN - the restore page drew that chain whole, rightly, while the alert said BROKEN.
@@ -617,7 +616,7 @@ def chain_gap(lost: dict[str, Any], rows: Any) -> dict[str, Any] | None:
 
 
 def chain_whole_said(lost: dict[str, Any], rows: Any) -> str:
-    """Why a lost log breaks nothing, in one sentence (2.5.0.4); "" when it breaks its chain, is no log, or its
+    """Why a lost log breaks nothing, in one sentence; "" when it breaks its chain, is no log, or its
     repository copy carries it."""
     return _chain_loss(lost, rows)[1]
 
@@ -673,16 +672,16 @@ def parse_file_lines(text: str) -> list[dict[str, Any]]:
             "size_bytes": size,
             "sha256": sha if valid else None,
             # A verify the script named in a word this reader does not know is a verify that did not pass
-            # (2.2, 1.615): read as not_run, the file was graded ok.
+            # (2.2): read as not_run, the file was graded ok.
             "engine_verify": verify if verify in ENGINE_VERIFY_RESULTS else "failed",
             "engine_verify_text": (str(item.get("note") or "") if verify in ENGINE_VERIFY_RESULTS else
                                    f"the script said verify={verify}, which is none of "
                                    f"{', '.join(ENGINE_VERIFY_RESULTS)}. {item.get('note') or ''}".strip()),
-            # A boolean, as the catalog's column is (1.616: it was 1 / 0); null is unknown, never false.
+            # A boolean, as the catalog's column is (it was 1 / 0); null is unknown, never false.
             "encrypted": encrypted if isinstance(encrypted, bool) else None,
             # Anything but a UTC stamp is unknown, never a guess: the catalog falls back to the run's.
             "backup_started_at": started if _UTC_STAMP.match(started) else None,
-            # Where the file sits in its engine's log sequence (2.1.0, 1.570): absent when unknown.
+            # Where the file sits in its engine's log sequence (2.1.0): absent when unknown.
             **chain_coordinates.from_receipt(item, file_type=file_type, file_name=path, size_bytes=size),
         })
     return files
@@ -700,9 +699,9 @@ def catalog_name(path: str) -> str:
     """The name a backup file is catalogued under - what makes it the one file of that name on its server.
 
     A backup's own file name carries its database and its UTC stamp. A PostgreSQL base backup's files do
-    not: every one holds a ``base.tar.zst`` and a ``backup_manifest``. Since 0.40.0 (1.386; the operator,
-    2026-11-16: *the catalog records every file*, *3NF*) each is its own row, named from its backup's
-    directory on - ``20261116T093216Z_FULL/base.tar.zst`` - so a name is still one file.
+    not: every one holds a ``base.tar.zst`` and a ``backup_manifest``. Since 0.40.0 (*the catalog
+    records every file*, *3NF*) each is its own row, named from its backup's directory on -
+    ``20261116T093216Z_FULL/base.tar.zst`` - so a name is still one file.
     """
     parts = [part for part in str(path or "").replace("\\", "/").rstrip("/").split("/") if part]
     for index in range(len(parts) - 2, -1, -1):
@@ -712,20 +711,20 @@ def catalog_name(path: str) -> str:
 
 
 def is_base_directory(file_type: Any, file_name: Any) -> bool:
-    """A PostgreSQL base backup catalogued as ONE row for its whole directory - the shape before 0.40.0
-    (1.386). Such rows stay readable until their retention removes them; a backup since is a row per file."""
+    """A PostgreSQL base backup catalogued as ONE row for its whole directory - the shape before 0.40.0.
+    Such rows stay readable until their retention removes them; a backup since is a row per file."""
     return str(file_type or "").upper() in HASHED_MEMBER and bool(_BASE_DIRECTORY.match(str(file_name or "").strip()))
 
 
 def directory_member(file_type: Any, file_name: Any) -> str | None:
-    """``backup_manifest`` for a base backup catalogued as its directory (before 1.386) - the file its
+    """``backup_manifest`` for a base backup catalogued as its directory (before 0.40.0) - the file its
     checksum was taken of - else ``None``: every other row is one file."""
     return HASHED_MEMBER.get(str(file_type or "").upper()) if is_base_directory(file_type, file_name) else None
 
 
 def hashed_path(file_type: str, path: str) -> str:
     """The path whose sha256 is the catalogued checksum of a file of ``file_type`` at ``path``: the
-    manifest of a base backup directory (the shape before 1.386), else the file itself."""
+    manifest of a base backup directory (the shape before 0.40.0), else the file itself."""
     member = HASHED_MEMBER.get(str(file_type or "").upper())
     if not member or not path:
         return path
@@ -780,20 +779,20 @@ def script_file_type(db_type: str, relative: str) -> str:
     return sqlserver_file_type(path)
 
 
-#: The inventory's `environment` values that mean a production instance (1.223). A restore target
-#: with no `environment` at all is refused too (D-39.6) - see :func:`production_target_refusal`.
+#: The inventory's `environment` values that mean a production instance. A restore target
+#: with no `environment` at all is refused too - see :func:`production_target_refusal`.
 PRODUCTION_ENVIRONMENTS = ("prod", "production")
 
 
 def production_target_refusal(environment: str | None, *, allowed: bool, restore_id: str, target: str) -> str:
-    """Why a restore into ``target`` is refused, or ``""`` (0.35.0, 1.223 - the plan of 2026-10-29, A3.3).
+    """Why a restore into ``target`` is refused, or ``""`` (0.35.0).
 
     A restore REPLACEs what it lands on, and an entry mis-edited to name a production instance as its
     target would overwrite it at the next scheduled drill. R47's spirit: the target is named *and*
     allowed - a production target needs the entry's own ``allow_production_target: true``.
 
     ``environment`` is the target's inventory ``environment``: ``None`` when the inventory has no
-    record of the target, ``""`` when its record states none. Both are refused (0.39.0, D-39.6):
+    record of the target, ``""`` when its record states none. Both are refused (0.39.0):
     until then an unmarked target passed as if it were known not to be production, so the guard held
     only where somebody had remembered the label - and ``instance-add`` wrote records without one.
     Unknown is not "not production"; nobody but the machine's owner knows which it is, so the refusal
@@ -829,7 +828,7 @@ def production_target_refusal(environment: str | None, *, allowed: bool, restore
 def sqlserver_chain_break(full: dict[str, Any], diff: dict[str, Any] | None,
                           logs: list[dict[str, Any]]) -> str:
     """The first break in a SQL Server restore chain, in words naming the piece; ``""`` when it holds
-    (0.35.0, 1.250 - gap G10, *chain completeness*).
+    (0.35.0: *chain completeness*).
 
     Read from ``RESTORE HEADERONLY``'s LSNs, which the listing already takes:
 
@@ -887,8 +886,8 @@ def postgresql_start_wal_from_manifest(wal_ranges: str, *, segment_bytes: int) -
     are several (a timeline switch during the backup). ``""`` when nothing can be read.
 
     ``segment_bytes`` is the cluster's own ``wal_segment_size`` - the size of the segments the backup
-    carries (1.518, the operator 2026-12-10). It was 16 MiB of this module's own, which named the wrong
-    segment on a cluster initdb gave another size; no size, no name."""
+    carries. It was 16 MiB of this module's own, which named the wrong segment on a cluster initdb
+    gave another size; no size, no name."""
     import json as _json
 
     text = str(wal_ranges or "").strip()
@@ -914,7 +913,7 @@ def postgresql_start_wal_from_manifest(wal_ranges: str, *, segment_bytes: int) -
 
 def postgresql_wal_break(start_wal: str, segments: list[str], *, to_latest: bool = True) -> str:
     """The first hole in the WAL a PostgreSQL restore replays from its base backup's start segment;
-    ``""`` when it holds or cannot be judged (0.35.0, 1.250 - gap G10).
+    ``""`` when it holds or cannot be judged (0.35.0).
 
     A recovery to *latest* replays segment after segment and stops at the first one missing - and then
     opens, as if that were the end: the drill reports done and has restored an older state. So:
@@ -962,7 +961,7 @@ def postgresql_wal_break(start_wal: str, segments: list[str], *, to_latest: bool
 #: ``.history`` files are not segments a restore replays.
 WAL_SEGMENT_NAME = re.compile(r"^[0-9A-F]{24}$")
 #: The backup-history file a base backup leaves in the archive (``<segment>.<offset>.backup``) - not a
-#: segment a restore replays, but a file it copies, so the WAL job records it (1.386). Matched upper-cased.
+#: segment a restore replays, but a file it copies, so the WAL job records it. Matched upper-cased.
 WAL_HISTORY_NAME = re.compile(r"^[0-9A-F]{24}\.[0-9A-F]{8}\.BACKUP$")
 
 

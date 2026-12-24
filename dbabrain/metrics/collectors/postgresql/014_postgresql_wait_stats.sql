@@ -1,5 +1,5 @@
 -- PERFORMANCE_WAIT_STATS (PostgreSQL 10+): what the server's sessions are waiting on right now,
--- sampled over five seconds inside one statement (1.162).
+-- sampled over five seconds inside one statement.
 --
 -- PostgreSQL keeps no cumulative wait counters, so the SQL Server variant's two reads of a DMV
 -- have no equivalent here. What it has is pg_stat_activity's wait_event at the instant it is read,
@@ -7,15 +7,15 @@
 -- samples spent about 70% of the five seconds reading pages. That is sampling, the way ASH and
 -- pg_wait_sampling measure it - every sample is one instant, the count is the time.
 --
--- **Why the samples are independent, which was the hard part.** 1.162 was first tried with 14 reads
--- of pg_stat_activity 0.5 s apart and pg_stat_clear_snapshot() between them, while a second session
--- ran pg_sleep(6) and ended part-way: it was in all 14 (2026-10-15). Two things held the first read.
--- The backend status is a snapshot kept for the transaction, which pg_stat_clear_snapshot() drops -
--- and a function in FROM is materialised once and rewound on every later scan while its argument
--- does not change, so a cleared snapshot was never read again. Here the function is
--- pg_stat_get_activity() itself, its argument depends on the sample row, so each sample calls it
--- anew after its own pause and clear. Measured on the .251 lab (2026-10-16): a pg_sleep(4) session
--- in samples 1 - 4 of 8 taken one second apart and gone from 5 - 8.
+-- **Why the samples are independent, which was the hard part.** It was first tried with 14 reads of
+-- pg_stat_activity 0.5 s apart and pg_stat_clear_snapshot() between them, while a second session
+-- ran pg_sleep(6) and ended part-way: it was in all 14. Two things held the first read. The backend
+-- status is a snapshot kept for the transaction, which pg_stat_clear_snapshot() drops - and a
+-- function in FROM is materialised once and rewound on every later scan while its argument does not
+-- change, so a cleared snapshot was never read again. Here the function is pg_stat_get_activity()
+-- itself, its argument depends on the sample row, so each sample calls it anew after its own pause
+-- and clear. Measured on a lab: a pg_sleep(4) session in samples 1 - 4 of 8 taken one second apart
+-- and gone from 5 - 8.
 --
 -- **The grading is SQL Server's, ported** (014_sqlserver_wait_stats.sql), not re-invented:
 --

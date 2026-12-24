@@ -133,7 +133,7 @@ def test_oracle_steps_run_with_that_environment(monkeypatch):
 
     def fake_run(host, command, **kw):
         seen.append(command)
-        return instance.reply(command) or {"exit_code": 0, "stdout": "", "stderr": ""}
+        return instance.reply(command, kw.get("stdin")) or {"exit_code": 0, "stdout": "", "stderr": ""}
 
     monkeypatch.setattr(ora, "run", fake_run)
     monkeypatch.setattr(ora, "_target_holds", lambda *a, **k: {"read": True, "empty": True, "what": "empty",

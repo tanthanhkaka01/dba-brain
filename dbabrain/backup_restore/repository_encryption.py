@@ -1,9 +1,9 @@
 """Encrypt each proven repository copy with age, AT the repository, then let the plain file go (0.37.0).
 
-The operator, 2026-11-10 (translated): *copy to the shared repository, compare checksum and bytes;
-when that is OK, encrypt at the repository; when the encryption is OK, delete the old file - on the
-repository and on the server_id. The option is declared, required, off by default*; *the key has a
-lifetime, 90 days by default - past it the old key no longer encrypts, it only decrypts*.
+A file is copied to the shared repository and compared by checksum and bytes; when that holds, it
+is encrypted at the repository; when the encryption holds, the plain file is deleted - on the
+repository and on the server_id. The option is declared, required, off by default. The key has a
+lifetime, 90 days by default: past it the old key no longer encrypts, it only decrypts.
 
 For an entry with ``offload_encrypt``, after its copies are proven on the repository, each catalog
 row whose copy is not yet encrypted goes through, file by file (a base backup directory is several):
@@ -51,7 +51,7 @@ class EncryptRefused(errors.Refused):
 # Keys
 # --------------------------------------------------------------------------- #
 class Sealing:
-    """A pass that encrypts its copies ON THE WAY (1.330): the key, and each copy proven to decrypt back.
+    """A pass that encrypts its copies ON THE WAY: the key, and each copy proven to decrypt back.
 
     ``copy-files`` lands ``<file>.age`` with the plain bytes held to the backup's facts; the gate's
     target hash is then ``verify-encrypted-file`` - the ``.age`` streamed back and decrypted, its
@@ -200,7 +200,7 @@ def encrypt_rows(entry: Any, *, app_config: Any, store: RepositoryEncryptionStor
     moment = now or datetime.now(timezone.utc)
     done = store.done_rows(backup_id=entry.backup_id)
     todo = [r for r in rows if int(r["file_id"]) not in done and r.get("offload_state") == "verified"]
-    # Which rows, not only how many: a backup's step 7 is its own rows, step 9 the earlier ones (1.374).
+    # Which rows, not only how many: a backup's step 7 is its own rows, step 9 the earlier ones.
     answer: dict[str, Any] = {"rows": len(todo), "encrypted": 0, "files": 0, "failed": [], "waiting": [],
                               "file_ids": [], "waiting_ids": [], "failed_ids": []}
     if not todo:
@@ -233,9 +233,9 @@ class StillEncrypting(errors.Refused):
     """A row whose file an earlier pass is still encrypting on the repository: it waits, it has not failed."""
 
 
-# How long apart the two listings of a partial are is the entry's ``partial_settle_seconds`` (1.518).
-# Sizes are compared, not modification times: the repository's clock and this node's need not agree, and
-# a growing file says it is being written whatever either clock reads.
+# How long apart the two listings of a partial are is the entry's ``partial_settle_seconds``. Sizes are
+# compared, not modification times: the repository's clock and this node's need not agree, and a growing
+# file says it is being written whatever either clock reads.
 _sleep = __import__("time").sleep
 
 
@@ -256,8 +256,8 @@ def _still_being_written(row: dict[str, Any], files: list[tuple[str, int, str]],
     A pass killed while the repository encrypts (a deploy, a restart) does not stop the script there: it
     runs to its end and moves its ``.age`` into place. A pass started meanwhile found no ``.age`` yet and
     encrypted the same file a second time - an hour of disk for a 53 GB FULL, ending ``EXISTS_AFTER``
-    (1.331, the operator 2026-11-11: *wait*). A partial that has stopped growing is a dead one: this
-    pass encrypts, and the leftover is the repository check's to name - never deleted here."""
+    (*wait*). A partial that has stopped growing is a dead one: this pass encrypts, and the leftover is
+    the repository check's to name - never deleted here."""
     wanted = {path for path, _size, _sha in files if path not in recorded and path not in orphans}
     if not wanted:
         return []
@@ -276,9 +276,9 @@ def _orphans(files: list[tuple[str, int, str]], *, recorded: dict[str, Any], hos
 
     An encryption killed after its ``.age`` was moved into place - its run stopped by a deploy, an
     out-of-memory, a lost connection - and before the store recorded it left a file ``encrypt-file``
-    refuses (``EXISTS``: never replaced), so every later pass failed the row for good (1.331 b,
-    read from the code 2026-11-11). One ``file-checksum`` for the whole row: a base backup is
-    thousands of files, and one round trip each would cost every pass, not only the rare one."""
+    refuses (``EXISTS``: never replaced), so every later pass failed the row for good. One
+    ``file-checksum`` for the whole row: a base backup is thousands of files, and one round trip
+    each would cost every pass, not only the rare one."""
     wanted = [path + K.SUFFIX for path, _size, _sha in files if path not in recorded]
     if not wanted:
         return {}
@@ -317,7 +317,7 @@ def _adopt_orphan(entry: Any, row: dict[str, Any], *, path: str, size: int, sha:
         encrypted_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
     store.mark_proven(int(adopted["encrypted_file_id"]))
     # The row as the store now holds it - proven_at the moment it was proven - and adopted said as its own fact
-    # (2.2, 1.617): proven_at carried the word "adopted" where a time belongs.
+    # (2.2): proven_at carried the word "adopted" where a time belongs.
     return {**(store.encrypted_file_by_id(int(adopted["encrypted_file_id"])) or adopted), "adopted": True}
 
 
@@ -391,7 +391,7 @@ def sealed_rows(store: RepositoryEncryptionStore, *, backup_id: str) -> dict[int
     decrypt to the backup's bytes and its plain file gone - each with those files. Only such a row's
     source may be released: a row encrypted in part has no whole proven copy on the repository."""
     sealed: dict[int, list[dict[str, Any]]] = {}
-    # Two reads for the whole entry, never one per row: see files_of_backup (2026-11-20).
+    # Two reads for the whole entry, never one per row: see files_of_backup.
     recorded = store.files_of_backup(backup_id=backup_id)
     for file_id, done in store.done_rows(backup_id=backup_id).items():
         files = recorded.get(file_id) or []

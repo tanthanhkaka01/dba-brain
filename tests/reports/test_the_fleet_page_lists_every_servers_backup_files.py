@@ -163,7 +163,8 @@ def test_each_backup_file_says_whether_it_is_encrypted_and_unknown_is_not_no(cat
         "A_FULL_1.bak": True, "A_FULL_2.bak": False, "A_FULL_3.bak": None}
     shared = Path(page.BACKUP_FILES_JS).read_text(encoding="utf-8")
     script = ('const esc = s => String(s ?? "");\nconst when = v => v ? String(v) : "";\n' + shared
-              + f"\nprocess.stdout.write(backupFilesBlock({json.dumps(table)}, {{}}));")
+              + f"\nconst t = {json.dumps(table)};"
+              + "\nprocess.stdout.write(backupFilesBlock(t) + t.files.map(f => bfDetailCell(f, 10)).join(''));")
     done = subprocess.run([NODE, "-"], input=script, capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert done.returncode == 0, done.stderr
     html = done.stdout

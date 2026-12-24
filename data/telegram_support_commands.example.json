@@ -593,6 +593,7 @@
             "action_type": "create_table_from_xlsx",
             "_note": "Attach an .xlsx or a delimited text file (.txt/.csv/.tsv, incl. a block pasted out of Excel) and get a queryable table; the format is detected from the file's bytes, not its name. Private-only (is_private 1 / is_group 0): it writes to a real database, and a group chat is the wrong place for a command whose effect nobody else in the room can see. if_exists stays at the module default of 'error' rather than being pinned to 'drop' here - a Telegram user must not be able to destroy an existing table by re-sending a file. table_name is not prompted for; blank means temp_<random>, and the generated name is in the reply. Pass a 5th word to choose one. Every column is NVARCHAR(4000) - see dbabrain/common/table_load.py for why.",
             "action_config": {
+                "max_unpacked_mb": 256,
                 "parameters": [
                     {
                         "name": "server_id",
@@ -1344,14 +1345,6 @@
                         ]
                     },
                     {
-                        "parameter": "remote_key_name",
-                        "not_equals": "-",
-                        "argv": [
-                            "--remote-key",
-                            "{remote_key_name}"
-                        ]
-                    },
-                    {
                         "parameter": "recreate",
                         "equals": "yes",
                         "argv": [
@@ -1373,7 +1366,7 @@
                             "--backup-mount",
                             "/opt/db_ops/backup"
                         ],
-                        "_note": "Without it a lab created from the bot could be backed up only after a DBA had prepared it by hand, and an HA lab never (2026-09-24). The mount is the tool's default path; --backup-mount with any other path is the CLI's."
+                        "_note": "Without it a lab created from the bot could be backed up only after a DBA had prepared it by hand, and an HA lab never. The mount is the tool's default path; --backup-mount with any other path is the CLI's."
                     }
                 ],
                 "env_from_parameters": {
@@ -1553,16 +1546,12 @@
                             {
                                 "label": "Password",
                                 "value": "password"
-                            },
-                            {
-                                "label": "SSH key file",
-                                "value": "key_file"
                             }
                         ],
                         "validator": "regex",
-                        "pattern": "secret_ref|password|key_file",
-                        "validation_error": "choose one of: secret_ref, password, key_file",
-                        "prompt_text": "How does dbabrain authenticate to that host?\nSecret ref = a credential already in the encrypted secret store (nothing more to type).\nPassword = type it here once.\nSSH key file = a private key already in data/ssh_keys/ on this node."
+                        "pattern": "secret_ref|password",
+                        "validation_error": "choose one of: secret_ref, password",
+                        "prompt_text": "How does dbabrain sign in to that host?\nSecret ref = the stored login of a host the inventory already holds.\nPassword = type it here once, for any other host.\nA host that takes an SSH key: run sre create-db-docker --remote-key on this node instead - a stored key is not used from a chat."
                     },
                     {
                         "name": "remote_password_ref",
@@ -1595,23 +1584,9 @@
                         }
                     },
                     {
-                        "name": "remote_key_name",
-                        "source": "arg",
-                        "position": 13,
-                        "required": true,
-                        "validator": "regex",
-                        "pattern": "[A-Za-z0-9._-]{1,128}",
-                        "validation_error": "remote_key_name must be a file name in data/ssh_keys/",
-                        "prompt_text": "Which key file in data/ssh_keys/ on this node? (e.g. oracle-cloud.key)",
-                        "ask_when": {
-                            "parameter": "remote_auth",
-                            "equals": "key_file"
-                        }
-                    },
-                    {
                         "name": "recreate",
                         "source": "arg",
-                        "position": 14,
+                        "position": 13,
                         "required": true,
                         "validator": "regex",
                         "pattern": "yes|no",
@@ -1634,7 +1609,7 @@
                     {
                         "name": "install_docker",
                         "source": "arg",
-                        "position": 15,
+                        "position": 14,
                         "required": true,
                         "validator": "regex",
                         "pattern": "yes|no",
@@ -1661,12 +1636,12 @@
                     {
                         "name": "backup_ready",
                         "source": "arg",
-                        "position": 16,
+                        "position": 15,
                         "required": false,
                         "validator": "regex",
                         "pattern": "yes|no|-",
                         "validation_error": "answer yes or no",
-                        "prompt_text": "Make the lab backup-ready? yes / no\nyes = mount /opt/db_ops/backup at the same path and prepare the database for backups (PostgreSQL archives WAL, Oracle runs ARCHIVELOG; HA labs mount it on the primary). Its backups then go under /opt/db_ops/backup/<name> - the backup entry's backup_dir. SQL Server mounts it either way. Skip = no.",
+                        "prompt_text": "Make the lab backup-ready? yes / no\nyes = mount its own folder, /opt/db_ops/backup/<name>, at the same path and prepare the database for backups (PostgreSQL archives WAL, Oracle runs ARCHIVELOG; HA labs mount it on the primary). Its backups then go there - the backup entry's backup_dir. SQL Server mounts it either way. Skip = no.",
                         "input_type": "choice",
                         "allow_text_input": false,
                         "allow_skip": true,
@@ -1917,7 +1892,7 @@
             "is_private": 1,
             "need_file": 0,
             "action_type": "cli_execute",
-            "_note": "The lockdown (0.35.0, 1.220): while it is on, no prune, no backup delete, no restore over an existing database and no free SQL write; backups and checks keep running. It engages by itself when the scrub finds three or more stored backup files changed or gone, or ransomware's marks in a backup folder. status reads it; on needs a reason and off a note - both are kept with who typed them - and both a typed yes. Private-only and clearance 50, like the other commands that change a live system: turning it off is what lets the cleanup delete again, so it is not something a group member should be able to do by accident.",
+            "_note": "The lockdown (0.35.0): while it is on, no prune, no backup delete, no restore over an existing database and no free SQL write; backups and checks keep running. It engages by itself when the scrub finds three or more stored backup files changed or gone, or ransomware's marks in a backup folder. status reads it; on needs a reason and off a note - both are kept with who typed them - and both a typed yes. Private-only and clearance 50, like the other commands that change a live system: turning it off is what lets the cleanup delete again, so it is not something a group member should be able to do by accident.",
             "action_config": {
                 "working_dir": "tools/dbabrain",
                 "command_argv": [

@@ -1,7 +1,7 @@
 """Reproduce one SQL Server schema from instance A on instance B — plan first, then apply.
 
 PostgreSQL, MySQL and Oracle take the same request and answer the same way, through
-:mod:`dbabrain.common.schema_copy_engines` (ORD 516, E8).
+:mod:`dbabrain.common.schema_copy_engines`.
 
 ``table_load`` covers "a spreadsheet into one table". This covers the other half of the same
 question and the one that kept being answered outside the tool: *reproduce schema ``X`` from
@@ -15,8 +15,8 @@ and each time the thing that went wrong was something ``sys.tables`` scripting d
       "source": {"target": "ACME-192-0-2-111", "database_name": "APPDB_TEST", "schema": "sched"},
       "destination": {"target": "ACME-192-0-2-250", "database_name": "APPDB", "schema": "sched"},
       "assert_dest_instance": "APP-DB\\\\PROD",     // SERVERPROPERTY('ServerName') must match
-      "exclude_tables": ["dataLock", "*Staging"], // shell globs, case-insensitive
-      "with_data":      ["config", "config_version", "CalendarDay"],
+      "exclude_tables": ["rowLock", "*Staging"], // shell globs, case-insensitive
+      "with_data":      ["config", "config_version", "Holiday"],
       "exclude_modules": ["usp_*_Golden*", "usp_build_trace"],
       "phases": ["tables", "indexes", "modules"], // default: all of them, in order
       "plan": true                                // DEFAULT. false = write.
@@ -173,6 +173,10 @@ class SchemaCopyRequest:
     lock_name: str = ""
     lock_timeout_seconds: int = DEFAULT_LOCK_TIMEOUT_SECONDS
     module_passes: int = DEFAULT_MODULE_PASSES
+    #: A routine, view or trigger that runs with its owner's rights is owned, once copied, by the login of the
+    #: copy. False gives it its caller's rights instead - SQL Server's EXECUTE AS, PostgreSQL's and MySQL's definer;
+    #: the plan names each either way.
+    keep_definer_rights: bool = False
 
     @classmethod
     def from_json(cls, payload: Any) -> "SchemaCopyRequest":
@@ -220,6 +224,7 @@ class SchemaCopyRequest:
                                            DEFAULT_LOCK_TIMEOUT_SECONDS, "lock_timeout_seconds"),
             module_passes=_positive(payload.get("module_passes"), DEFAULT_MODULE_PASSES,
                                     "module_passes"),
+            keep_definer_rights=bool(payload.get("keep_definer_rights", False)),
         )
 
     def resource_name(self) -> str:
@@ -296,6 +301,36 @@ class Step:
     def to_json(self) -> dict[str, Any]:
         return {"phase": self.phase, "name": self.name, "kind": self.kind,
                 "sql": self.sql, "guard": self.guard, "detail": dict(self.detail)}
+
+
+class Rights:
+    """What runs with somebody's rights that are not its caller's, said one by one in the plan's notes.
+
+    The owner of a copied object is the login that runs the copy, commonly an administrator: what a developer of the
+    source wrote to run as themselves would run as that login, for everybody who may use the schema.
+    """
+
+    def __init__(self, request: SchemaCopyRequest, notes: list[str]) -> None:
+        self.keep, self.notes, self.said = request.keep_definer_rights, notes, False
+
+    def _why(self) -> None:
+        if not self.said:
+            self.said = True
+            self.notes.append(
+                "keep_definer_rights is true: what follows runs on the destination with the rights of its owner there - the "
+                "login that runs this copy, or the schema's - or of a user it names, for whoever may use it" if self.keep else
+                "what follows runs on the source with the rights of its owner or of a user it names; on the destination that "
+                "is the login that runs this copy, or whoever stands in that place there, so it is made to run with its "
+                "caller's. keep_definer_rights: true keeps it")
+
+    def say(self, label: str, whose: str = "owner's") -> None:
+        self._why()
+        whose = whose if self.keep else "caller's"
+        self.notes.append(f"{label}: {whose} rights")
+
+    def left_out(self, label: str, why: str) -> None:
+        self._why()
+        self.notes.append(f"{label}: LEFT OUT - {why}")
 
 
 @dataclass
@@ -402,7 +437,11 @@ def _plan_tables(ctx: PlanContext) -> list[Step]:
     steps = []
     for table in ctx.tables:
         by_index = schema_catalog.index_columns(ctx.cursor, ctx.source_schema, table)
-        columns = schema_catalog.table_columns(ctx.cursor, ctx.source_schema, table)
+        # A type of the schema being copied is the destination schema's own, as a foreign key's table is; one of
+        # another schema keeps its schema's name.
+        columns = [{**column, "type_schema": ctx.dest_schema}
+                   if column.get("is_user_defined") and column.get("type_schema") == ctx.source_schema else column
+                   for column in schema_catalog.table_columns(ctx.cursor, ctx.source_schema, table)]
         keys = schema_catalog.table_key_constraints(ctx.cursor, ctx.source_schema, table, by_index)
         storage = ctx.storage(schema_catalog.table_storage(
             ctx.cursor, ctx.source_schema, table, by_index))
@@ -490,10 +529,24 @@ def _plan_data(ctx: PlanContext) -> list[Step]:
 
 
 def _plan_modules(ctx: PlanContext) -> list[Step]:
-    return [Step(phase="modules", name=module["name"],
-                 sql=mssql_ddl.as_create_or_alter(module["definition"]),
-                 detail={"type": module["type_desc"]})
-            for module in ctx.modules]
+    steps, rights = [], Rights(ctx.request, ctx.notes)
+    for module in ctx.modules:
+        definition, whose = module["definition"], module.get("runs_as")
+        if whose:
+            label = f"{_MODULE_KIND.get(module['type'], 'module')} {module['name']}"
+            if not rights.keep:
+                definition = mssql_ddl.with_the_callers_rights(definition)
+                if not definition:
+                    rights.left_out(label, "its text does not say for certain where its EXECUTE AS stands")
+                    continue
+            rights.say(label, whose)
+        steps.append(Step(phase="modules", name=module["name"], sql=mssql_ddl.as_create_or_alter(definition),
+                          detail={"type": module["type_desc"]}))
+    return steps
+
+
+#: How a module is called in the plan's notes, by its type in ``sys.objects``.
+_MODULE_KIND = {"FN": "function", "IF": "function", "TF": "function", "V": "view", "P": "procedure"}
 
 
 def _plan_foreign_keys(ctx: PlanContext) -> list[Step]:
@@ -958,7 +1011,7 @@ def copy_schema(request: Any, *, progress: Callable[[str], None] | None = None) 
     parsed = SchemaCopyRequest.from_json(request)
     say = progress or (lambda _message: None)
     # PostgreSQL, MySQL and Oracle: the same request, plan and answer, read from their own catalogs
-    # (ORD 516, E8 - schema_copy_engines).
+    # (schema_copy_engines).
     if db_connect.normalize_db_type(str(parsed.source.connection.get("db_type") or "sqlserver")) != "sqlserver":
         from dbabrain.common import schema_copy_engines
 
@@ -1014,7 +1067,7 @@ def format_plan(plan: Mapping[str, Any], *, show_sql: bool = False) -> str:
     Counts first and statements only on request: the question at approval time is "how many of
     what, and what is it not carrying", and 400 statements in front of that answer buries it.
     """
-    lines = [f"source : {plan.get('source')}", f"dest   : {plan.get('dest')}", ""]
+    lines = [f"source : {plan.get('source')}", f"dest   : {plan.get('destination')}", ""]
     lines.append(f"tables : {name_filter.describe(plan.get('tables') or [], plan.get('skipped_tables') or [], noun='table')}")
     lines.append(f"modules: {name_filter.describe(plan.get('modules') or [], plan.get('skipped_modules') or [], noun='module')}")
     lines.append("")

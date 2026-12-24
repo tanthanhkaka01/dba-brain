@@ -51,12 +51,12 @@ __all__ = ["BUNDLES", "MANIFEST_NAME", "POST_DATABASE", "PRE_DATABASE", "SERVER_
 
 def one_line(value: Any) -> str:
     """``value`` on one line, for a ``--`` comment: what follows a line break there is a statement the replay runs with
-    the node's own login - a job's name on the source server is enough to write one (the review of 2026-12-22, R-07)."""
+    the node's own login - a job's name on the source server is enough to write one."""
     return " ".join("".join(char if ord(char) >= 32 and ord(char) != 127 else " " for char in str("" if value is None else value)).split())
 
 
 def secret_prefix(request: dict[str, Any], resolved: dict[str, Any], otherwise: str) -> str:
-    """What this bundle's secret references begin with: ``secret_prefix`` as asked - a name, or refused (R-01) - else the
+    """What this bundle's secret references begin with: ``secret_prefix`` as asked - a name, or refused - else the
     server's id, else ``otherwise``."""
     stated = str(request.get("secret_prefix") or "").strip()
     if stated and (not _PREFIX.fullmatch(stated) or not stated.strip(".")):
@@ -66,7 +66,7 @@ def secret_prefix(request: dict[str, Any], resolved: dict[str, Any], otherwise: 
 
 def bundle_folder(request: dict[str, Any], resolved: dict[str, Any], prefix: str, *, root: Path) -> Path:
     """Where the bundle is written: ``output_dir`` as asked, else the server's own folder under :data:`BUNDLES`. Never a
-    folder the prefix names while the server has an id: that wrote one server's bundle over another's (R-01)."""
+    folder the prefix names while the server has an id: that wrote one server's bundle over another's."""
     stated = str(request.get("output_dir") or "").strip()
     return Path(stated) if stated else root / BUNDLES / str(resolved.get("server_id") or prefix)
 

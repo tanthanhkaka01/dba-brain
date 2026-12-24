@@ -1,9 +1,9 @@
 """A host or instance restart, told as one event: read from its row, written for Telegram and for a page.
 
-The operator, 2026-12-11: a Windows database host installed Windows Update and restarted twice between 08:38 and
-08:46 +07. Telegram carried "Connection failed" on metric after metric, and nothing said *the host
-restarted, from when to when, by whom*. Every restart is CRITICAL - whether it was planned cannot be
-read (the operator, translated: "every reboot is critical").
+A Windows database host installed Windows Update and restarted twice between 08:38 and 08:46 +07. Telegram
+carried "Connection failed" on metric after metric, and nothing said *the host restarted, from when to when, by
+whom*. Every restart is CRITICAL - whether it was planned cannot be read (translated: "every reboot is
+critical").
 
 ``HOST_RESTART`` (the OS) and ``INSTANCE_RESTART`` (the database engine) write one row per start in
 their look-back window: ``metric_unit`` ``event``, ``metric_item`` ``restart:<up, UTC>``, the facts as
@@ -13,8 +13,8 @@ stored; the level report tells an event once (``reports.metrics_reports._events_
 an event once is the report side's job); this module turns those rows into:
 
 * :func:`telegram_text` - one message per server, its own header, each restart on its line, the restarts
-  of the window already told, and the reads that failed while it was down (card item 4: the
-  "Connection failed" rows are named as part of the restart, not left as unexplained noise);
+  of the window already told, and the reads that failed while it was down (the "Connection failed" rows
+  are named as part of the restart, not left as unexplained noise);
 * :func:`page_line` - a server's line in the block the inventory leads with (``reports_config.json``
   ``restart_notice_hours``), which is red unless :func:`clean_and_asked` holds outside production.
 
@@ -250,7 +250,7 @@ def telegram_text(
 
 def page_line(server: str, events: list[Any], *, zone: Any = None) -> tuple[str, tuple[str, ...]]:
     """One server in the page block: its line - how many restarts, and the newest of them - and the earlier ones, newest
-    first, which the page folds under it. Six restarts of one host on one line filled a screen by themselves (2.7.0.53)."""
+    first, which the page folds under it. Six restarts of one host on one line filled a screen by themselves."""
     ip = next((str(_get(r, "ip") or "") for r in events if _get(r, "ip")), "")
     hosts = [r for r in events if _is_host(r)]
     count = len({str(_get(r, "metric_item")) for r in (hosts or events)})

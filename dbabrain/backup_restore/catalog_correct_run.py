@@ -1,16 +1,16 @@
 """``catalog-correct-run``: one run row's column corrected through dbabrain, where the store proves the new value,
-recorded with who and why (2.5.0, 2.2.0.11 / 2.2.0.13).
+recorded with who and why (2.5.0).
 
-Two runs' records were wrong after the work they record was right, and the operator's rule is *everything through
-dbabrain - never by hand in the store*:
+Two runs' records were wrong after the work they record was right, and a record is corrected through dbabrain,
+never by hand in the store:
 
-- ``restore_runs`` 21577 restored, verified and deleted its 409 plain files, and keeps ``phase = error`` because its
-  answer was refused by a declaration fixed since (1.653) - so the pages count a failed drill (2.2.0.11);
-- ``backup_runs`` 25517 and 1378 ended before they started: both moments were the worker's wall clock, set back
-  about a minute every day at ~12:00Z (2.2.0.13).
+- a ``restore_runs`` row whose run restored, verified and deleted its 409 plain files kept ``phase = error`` because
+  its answer was refused by a declaration fixed since - so the pages count a failed drill;
+- two ``backup_runs`` rows ended before they started: both moments were the node's wall clock, which its host
+  set back about a minute every day.
 
-``catalog-correct`` (G-25) corrects a catalogued FILE, whose row is hashed; a run row is not, and has its own table
-of corrections, ``run_corrections`` (catalog schema 22). The request is the declared ``input_catalog_correct_run``,
+``catalog-correct`` corrects a catalogued FILE, whose row is hashed; a run row is not, and has its own table of
+corrections, ``run_corrections`` (catalog schema 22). The request is the declared ``input_catalog_correct_run``,
 held before the store is opened; the answer is ``output_catalog_correct_run``. A dry run unless the request says
 ``apply``.
 """
@@ -26,7 +26,7 @@ USAGE = """\
 catalog-correct-run '<json>' - correct one run row's column where the store proves it, recorded with who and why.
 
   {"table": "restore_runs", "run_id": 21577, "column": "phase", "value": "done",
-   "reason": "its answer was refused by output_restore_by_id before 1.653 declared plain_deleted.recorded",
+   "reason": "its answer was refused by output_restore_by_id before 2.2 declared plain_deleted.recorded",
    "by": "<operator>", "apply": true}
 
   {"table": "backup_runs", "run_id": 25517, "column": "ended_at", "value": "<start + its job's duration_ms>",

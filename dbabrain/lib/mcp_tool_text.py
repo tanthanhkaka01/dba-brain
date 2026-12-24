@@ -1,4 +1,4 @@
-"""What each MCP tool says it does - its own sentence, a verb first, and which sibling to take instead (1.3.0, 1.439).
+"""What each MCP tool says it does - its own sentence, a verb first, and which sibling to take instead (1.3.0).
 
 Glama's TDQS review of 1.2.0 (2026-11-27, C 2.5/5): *many tool families overlap heavily - fetch/send/pull/push/relay/
 copy-files, run-sql / run-sql-write / run-sqlcmd, delete-file / delete-verified-files / delete-empty-folders ... an
@@ -6,10 +6,10 @@ agent can easily pick the wrong variant.* Until 1.3.0 a tool's description was i
 sentence written to describe a REQUEST - opened by ``dbabrain common.cli `x`:``, which pushed what the tool does out
 of the first words an agent reads.
 
-ORD 516 (the operator, 2026-12-08) made the tools one per object (``lib.mcp_tools.TOOLS``). The operator's condition
-for grouping, from 2026-12-02: *a grouped tool's description gets long and the AI runs the wrong thing - e.g. deletes
-a folder that still has files*. So a tool of several operations says each one's effect in one line, the destructive
-ones first, each with its own guard (``empty-folders: ... only if empty``) - never one sentence for all of them.
+2.1 made the tools one per object (``lib.mcp_tools.TOOLS``). The operator's condition for grouping, from 2026-12-02:
+*a grouped tool's description gets long and the AI runs the wrong thing - e.g. deletes a folder that still has
+files*. So a tool of several operations says each one's effect in one line, the destructive ones first, each with its
+own guard (``empty-folders: ... only if empty``) - never one sentence for all of them.
 
 The reference's ``one_line`` stays what it is for: describing a request (``read-config-reference``, ``--help``).
 """
@@ -17,7 +17,7 @@ The reference's ``one_line`` stays what it is for: describing a request (``read-
 from __future__ import annotations
 
 #: ``run-sql-write`` - the write half of run-sql, its own tool.
-#: What run-sql and run-sql-write answer for a server the inventory reaches on its host (1.517).
+#: What run-sql and run-sql-write answer for a server the inventory reaches on its host.
 HOST_ROUTE_TEXT = ("A server the inventory reaches on its own host (sql_access host) is run there by the engine's "
                    "client, signed in as the host's OS user (login: os in the answer): values come back as text on "
                    "Oracle, PostgreSQL and MySQL, and params / named_params are refused - put the values in the SQL.")

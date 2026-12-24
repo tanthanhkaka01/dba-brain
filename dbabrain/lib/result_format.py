@@ -65,7 +65,7 @@ __all__ = [
 
 #: What run-sql answers about HOW it connected - the login, the driver it chose and why, the engine it found.
 #: A person debugging a connection reads them; an agent reading rows pays for them on every call and every turn
-#: after (the 2026-12-02 bench, S01: 62 rows were 2,195 characters as a table and 14,602 as the MCP sent them).
+#: after (measured: 62 rows were 2,195 characters as a table and 14,602 as the MCP sent them).
 CONNECTION_DIAGNOSTICS = ("ok", "credential_name", "username", "target_profile", "tool", "transport", "db_version")
 
 
@@ -98,10 +98,10 @@ _REPEATED = re.compile(r"(.{40,}?)\1+", re.DOTALL)
 
 
 def said_once(envelope: dict[str, Any]) -> dict[str, Any]:
-    """A failed answer that says its error once (ORD 526, 2026-12-12): ``message`` is left out when it is the
-    ``error`` word for word, and a run the driver repeated back to back is kept once - pymssql prints its DB-Lib
-    lines twice, so a SQL Server that could not be reached read as the same three lines two times over, and then
-    again in ``message``. An answer that succeeded comes back unchanged."""
+    """A failed answer that says its error once: ``message`` is left out when it is the ``error`` word for word,
+    and a run the driver repeated back to back is kept once - pymssql prints its DB-Lib lines twice, so a SQL
+    Server that could not be reached read as the same three lines two times over, and then again in ``message``.
+    An answer that succeeded comes back unchanged."""
     if envelope.get("success") is not False:
         return envelope
     error = envelope.get("error")
@@ -118,9 +118,9 @@ def slim_plan_envelope(envelope: dict[str, Any], *, keep_plan: bool = False) -> 
     """A ``query-plan`` answer an agent reads: the summary (cost, top operators, missing indexes) without the plan
     document itself unless ``keep_plan`` - its length said instead - and without how the connection was opened.
 
-    Claude bench S08 (2026-12-02): each plan came back as ~35,000 characters of showplan XML beside the summary
-    that already said what it showed; two of them were a fifth of the run's input. An answer that is not
-    query-plan's comes back unchanged."""
+    Measured with an agent: each plan came back as ~35,000 characters of showplan XML beside the summary that already
+    said what it showed; two of them were a fifth of the run's input. An answer that is not query-plan's comes back
+    unchanged."""
     data = envelope.get("data")
     if not isinstance(data, dict) or "plan" not in data:
         return envelope

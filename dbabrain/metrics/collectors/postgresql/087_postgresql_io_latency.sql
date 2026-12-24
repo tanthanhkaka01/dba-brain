@@ -1,8 +1,8 @@
--- PERFORMANCE_IO_LATENCY (PostgreSQL 16+): I/O time per operation, from pg_stat_io (audit
--- 2026-12-11, gap 9). The SQL Server variant reads sys.dm_io_virtual_file_stats per file; PostgreSQL
--- has no per-file counters, and pg_stat_io is its nearest: reads, writes and fsyncs with their time,
--- per backend type (client backend, checkpointer, background writer, autovacuum ...), object
--- (relation, temp relation; wal from 18) and context (normal, vacuum, bulkread, bulkwrite).
+-- PERFORMANCE_IO_LATENCY (PostgreSQL 16+): I/O time per operation, from pg_stat_io. The SQL Server
+-- variant reads sys.dm_io_virtual_file_stats per file; PostgreSQL has no per-file counters, and
+-- pg_stat_io is its nearest: reads, writes and fsyncs with their time, per backend type (client
+-- backend, checkpointer, background writer, autovacuum ...), object (relation, temp relation; wal
+-- from 18) and context (normal, vacuum, bulkread, bulkwrite).
 --
 -- **The same row contract as SQL Server's**, so the pages read it alike: one row per
 -- "<backend_type> / <object> / <context>" with any I/O, the slower average of read and write the

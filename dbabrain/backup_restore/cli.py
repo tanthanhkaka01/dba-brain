@@ -20,7 +20,7 @@ from dbabrain.backup_restore.restore_script import load_script_restores, unusabl
 from dbabrain.lib.time_window import weekdays_text
 from dbabrain.lib.backup_runbook import LOG_STREAM_JOBS
 from dbabrain.lib.listing import active_only, hidden_note
-# The backup's and the offload's messages are the workflow's (0.40.0, 1.374): a hand run goes through it too.
+# The backup's and the offload's messages are the workflow's (0.40.0): a hand run goes through it too.
 from dbabrain.backup_restore.workflow import run_backup, run_offloads, run_workflow
 from dbabrain.backup_restore.config import (
     BACKUP_RESTORE_NOTIFY_DEFAULTS,
@@ -55,7 +55,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
     # `copy-backup`, `delete-backup`, `restore-latest` and `import-certificate` ran an SMB entry
     # (source.backup_share), which chose its files by the names and times on the share; one restore route
-    # since 2.2 (1.596): a script entry, its chain read by LSN from the backup catalog.
+    # since 2.2: a script entry, its chain read by LSN from the backup catalog.
 
     backup = subparsers.add_parser(
         "backup",
@@ -142,7 +142,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     )
     prune.add_argument(
         "--allow-mass-delete", action="store_true",
-        help="Delete even when more than half of an entry's files would go in one run (1.221). "
+        help="Delete even when more than half of an entry's files would go in one run. "
              "Refused without it: a window cut by mistake or a folder rewritten by ransomware looks "
              "exactly like that.",
     )
@@ -186,7 +186,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     verify_files.add_argument("--limit", type=int, default=500,
                               help="At most this many files, the ones checked longest ago first (500).")
 
-    # 0.34.0 (1.240): the repository copy on its own - what the workflow runs after its restores.
+    # 0.34.0: the repository copy on its own - what the workflow runs after its restores.
     offload = subparsers.add_parser(
         "offload", parents=[config_parent],
         help="Copy every catalogued file of the entries with offload_enabled to their repository, prove "
@@ -195,22 +195,22 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     )
     offload.add_argument("--backup-id", help="Only this backup entry.")
     offload.add_argument("--dry-run", action="store_true", help="Say what each entry would copy and release.")
-    # No default of its own (0.38.0, 1.340): a stated 100 replaced every entry's
-    # `offload_files_per_pass` on each run started by hand, so the same entry took 5 files from the
-    # scheduler and 100 from a terminal.
+    # No default of its own (0.38.0): a stated 100 replaced every entry's `offload_files_per_pass`
+    # on each run started by hand, so the same entry took 5 files from the scheduler and 100 from a
+    # terminal.
     offload.add_argument("--limit", type=_files_per_run, default=None,
                          help="At most this many files per entry, for this run only "
                               "(default: each entry's offload_files_per_pass).")
 
-    # 0.34.0 (1.215): the backups taken before the catalog, hashed where they lie and recorded as
+    # 0.34.0: the backups taken before the catalog, hashed where they lie and recorded as
     # `baseline=backfill` - so a restore's gate has a checksum to hold each one to.
     chain = subparsers.add_parser(
         "catalog-verify-chain", parents=[config_parent],
-        help="Recompute the backup catalog's hash chain (1.224): a row edited after it was written breaks "
+        help="Recompute the backup catalog's hash chain: a row edited after it was written breaks "
              "it, and the first broken row of each entry is named. Exit 1 when one is.")
     chain.add_argument("--backup-id", default="", help="Only this entry.")
-    # 2.1 (G-25): a catalogued file's type corrected through dbabrain, with who and why - the two first
-    # Oracle 8i dumps were retyped FULL -> EXP_DUMP by a scratch script that wrote the live store.
+    # 2.1: a catalogued file's type corrected through dbabrain, with who and why - the two first Oracle
+    # 8i dumps were retyped FULL -> EXP_DUMP by a scratch script that wrote the live store.
     correct = subparsers.add_parser(
         "catalog-correct", parents=[config_parent],
         help="Correct one catalogued file's type, recorded with who and why; the row hash chain still holds "
@@ -218,8 +218,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     correct.add_argument(
         "request", nargs="?",
         help="A JSON object, @path/to/file.json, or - to read stdin. Omit for the full help.")
-    # 2.5.0 (2.2.0.11, 2.2.0.13): a run row's record corrected through dbabrain where the store proves it - restore
-    # run 21577 said error after it worked; backup runs 25517 and 1378 ended before they started.
+    # 2.5.0: a run row's record corrected through dbabrain where the store proves it - a restore run that said
+    # error after it worked, a backup run that ended before it started.
     correct_run = subparsers.add_parser(
         "catalog-correct-run", parents=[config_parent],
         help="Correct one run row's column (backup_runs.ended_at, restore_runs.phase) where the store proves the new "
@@ -227,7 +227,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     correct_run.add_argument(
         "request", nargs="?",
         help="A JSON object, @path/to/file.json, or - to read stdin. Omit for the full help.")
-    # 2.4.0.1 (phase 2.4): the rows written before the catalog signed, signed once per node on the admin's word.
+    # 2.4: the rows written before the catalog signed, signed once per node on the admin's word.
     sign_existing = subparsers.add_parser(
         "catalog-sign-existing", parents=[config_parent],
         help="Sign the backup catalog's rows written before it signed, once per node; a broken row is refused and "
@@ -238,7 +238,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     candidates = subparsers.add_parser(
         "restore-candidates", parents=[config_parent],
         help="Each backup chain of an entry, newest first: verified or not, and whether it ended before "
-             "the first sign of an attack - the clean points to restore from (1.244).")
+             "the first sign of an attack - the clean points to restore from.")
     candidates.add_argument("--backup-id", required=True, help="The backup entry.")
     backfill = subparsers.add_parser(
         "catalog-backfill", parents=[config_parent],
@@ -249,14 +249,14 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     backfill.add_argument("--apply", action="store_true", help="Write the rows; without it, only say what would be written.")
     backfill.add_argument("--max-files", type=int, default=5000,
                           help="At most this many files per folder (5000); more is answered as truncated.")
-    # 2.1.0 (1.570): the chain coordinates of the files catalogued before them - SQL Server's LSNs from msdb,
-    # Oracle's SCNs from V$BACKUP_*, a WAL segment's from its name - so the restore page reads their chains by them.
+    # 2.1.0: the chain coordinates of the files catalogued before them - SQL Server's LSNs from msdb, Oracle's SCNs
+    # from V$BACKUP_*, a WAL segment's from its name - so the restore page reads their chains by them.
     coordinates = subparsers.add_parser(
         "catalog-chain-coordinates", parents=[config_parent],
         help="Fill the chain coordinates (LSN / WAL position / SCN) of an entry's catalogued files that have none, "
              "read from the source - msdb for SQL Server, V$BACKUP_* for Oracle, the WAL name for PostgreSQL - and, "
              "on SQL Server, a start or end the row was written without, from msdb in UTC, each a recorded "
-             "correction (2.5.0.3). A dry run unless --apply; a coordinate or moment already known is never "
+             "correction. A dry run unless --apply; a coordinate or moment already known is never "
              "rewritten.")
     coordinates.add_argument("--backup-id", required=True, help="The backup entry whose files are read.")
     coordinates.add_argument("--apply", action="store_true",
@@ -265,14 +265,26 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                              help="At most this many files, oldest first; `left` answers how many it left out. Not "
                                   "given: every file of the entry.")
 
-    # 0.34.0 (1.238): stop a running backup the right way round - its process tree on the host, then
-    # its sessions. Killing the session alone let the script back up the next database (a production SQL Server).
+    # 0.34.0: stop a running backup the right way round - its process tree on the host, then its sessions.
+    # Killing the session alone let the script back up the next database (a production SQL Server).
     backup_stop = subparsers.add_parser(
         "backup-stop", parents=[config_parent],
         help="Stop the running run(s) of one backup entry: its script's process tree on the host first, "
              "then (SQL Server) every session the run opened; the run is recorded as stopped by the operator.",
     )
     backup_stop.add_argument("--backup-id", required=True, help="The backup entry whose running run is stopped.")
+
+    # Its twin: a restore ended from outside left its run and its catalog row in flight, and its claim refused the
+    # next one of the entry.
+    restore_stop = subparsers.add_parser(
+        "restore-stop", parents=[config_parent],
+        help="Stop the running run(s) of one restore entry, on the host they run on: the restore's process and all it "
+             "started there, then its run and its catalog row are closed as stopped by the operator. What a step had "
+             "started on the target is named, not ended.",
+    )
+    restore_stop.add_argument("--restore-id", required=True,
+                              help="The restore whose running run is stopped; its entry may be gone from the "
+                                   "configuration.")
 
     # The JSON-request contract, the same one `instance-add` takes: one object, inline, @file or
     # `-`. Never flags for the payload - a backup entry is a nested object with an array of jobs
@@ -368,11 +380,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 
 def check_entries(config_path: str | Path | None) -> dict[str, Any]:
-    """Which backup and restore entries the scheduled passes would keep out, as ``output_check_entries`` (1.623).
+    """Which backup and restore entries the scheduled passes would keep out, as ``output_check_entries``.
 
     Both loaders, non-strict - exactly what a pass reads. ``ok`` is false when an active entry is kept out:
-    a push of such a file stops that entry on the worker, and on 2026-12-15 one such push (an RMAN entry
-    stating offload_delete_source true) stopped every backup for 18 minutes before 1.622."""
+    a push of such a file stops that entry on the worker, and before 2.2 one such push (an RMAN entry
+    stating offload_delete_source true) stopped every backup for 18 minutes."""
     backups = load_backup_jobs(config_path)
     restores = load_script_restores(config_path)
     refused_backups = list(getattr(backups, "refused", None) or [])
@@ -389,11 +401,11 @@ def check_entries(config_path: str | Path | None) -> dict[str, Any]:
 def _format_restore_list(script_jobs: list | None = None, retired: dict[str, dict] | None = None) -> str:
     """Human/Telegram-friendly listing of the restore_ids that can actually be run.
 
-    Every entry that runs is a script entry since 2.2 (1.596). An SMB entry still in the file is listed after
-    them, by name, with how to restate it: it is not run, and this is where an operator looks first.
+    Every entry that runs is a script entry since 2.2. An SMB entry still in the file is listed after them,
+    by name, with how to restate it: it is not run, and this is where an operator looks first.
     """
     scripts, hidden_scripts = active_only(script_jobs or [])
-    # Entries the loader could not read (`ScriptRestores.refused`, active ones too since 1.623): they stop
+    # Entries the loader could not read (`ScriptRestores.refused`, active ones too since 2.2): they stop
     # nothing else, and they are said here, each with what it lacks.
     refused = sorted(getattr(script_jobs, "refused", None) or [], key=lambda item: item["restore_id"])
     incomplete = ([f"Kept out - their configuration cannot be read ({len(refused)}), not run until fixed:"]
@@ -477,8 +489,8 @@ def _catalog_correct_command(args, app_config) -> int:
 
 
 def _catalog_for_the_door(args) -> Any:
-    """The backup catalog the node's config names, initialized - None when it cannot be opened (2.4.0.1): the door then
-    leaves the command to report its own catalog's state, as every command did before."""
+    """The backup catalog the node's config names, initialized - None when it cannot be opened: the door then leaves
+    the command to report its own catalog's state, as every command did before."""
     try:
         from dbabrain.db.backup_catalog import BackupCatalogStore
 
@@ -492,7 +504,7 @@ def _catalog_for_the_door(args) -> Any:
 
 def _catalog_sign_existing_command(args, app_config) -> int:
     """``catalog-sign-existing`` - :mod:`dbabrain.backup_restore.catalog_sign_existing` behind the JSON-request
-    contract (2.4.0.1)."""
+    contract."""
     from dbabrain.backup_restore import catalog_sign_existing
     from dbabrain.db.backup_catalog import BackupCatalogStore
     from dbabrain.lib import response
@@ -627,8 +639,8 @@ def _emit(result: dict) -> int:
 
 
 def _retention_text(job: Any) -> str:
-    """The job's windows, and how far back point-in-time reaches (1.233, T3) - the number an
-    operator means by "retention", printed rather than inferred."""
+    """The job's windows, and how far back point-in-time reaches - the number an operator
+    means by "retention", printed rather than inferred."""
     from dbabrain.lib import cleanup_retention
 
     retention = getattr(job, "retention", None)
@@ -649,7 +661,7 @@ def _format_backup_list(jobs: list) -> str:
     sense for the derived ones.
     """
     active, hidden = active_only(jobs)
-    # The entries the loader kept out (2.2, 1.622): said first, with why - they back up nothing.
+    # The entries the loader kept out (2.2): said first, with why - they back up nothing.
     refused = [f"- {item['backup_id']}{'' if item['active'] else ' (inactive)'}: {item['reason']}"
                for item in getattr(jobs, "refused", [])]
     refused = [f"Kept out - their configuration cannot be read ({len(refused)}):", *refused, ""] if refused else []
@@ -758,8 +770,8 @@ def _run_script_restore_on_demand(args, app_config, config_path: str, restore_id
         key_base64=getattr(args, "key_base64", None),
         point_in_time=str(getattr(args, "point_in_time", "") or ""),
         copy_only=bool(getattr(args, "copy_only", False)),
-        # It was not passed (found 2026-11-10): `--dry-run` on a script-driven entry ran the restore
-        # for real - stopped that day only because the target's cmd_access was not enabled yet.
+        # It was not passed: `--dry-run` on a script-driven entry ran the restore for real - stopped
+        # that day only because the target's cmd_access was not enabled yet.
         dry_run=bool(getattr(args, "dry_run", False)))
     if getattr(args, "dry_run", False):
         # One sentence for the chat that asked (/spbot_restore_plan, 0.39.0): its reply reads `said`.
@@ -813,17 +825,17 @@ def _default_log_scope(command: str) -> str:
 
 def _export_instance_bundle(config_path: str, backup_id: str, *, key: str | None = None,
                             key_base64: str | None = None, carry: bool = True) -> int:
-    """The bundle a restore on this node replays, exported here (1.88).
+    """The bundle a restore on this node replays, exported here.
 
     It is written by the node that runs the source's backup, beside that backup - so a node that
-    restores a source whose backup another node runs (the soak node; the worker runs that source's
-    backups) never has one, and the restore replays no login. Two scripts did this by hand (1.78,
-    1.88); this is that call, for any backup entry, active here or not. Read-only on the source.
+    restores a source whose backup another node runs never has one, and the restore replays no
+    login. Two scripts did this by hand; this is that call, for any backup entry, active here or
+    not. Read-only on the source.
 
-    Carried to the repository too when the entry states ``server_metadata.repository_path`` (1.5.0,
-    the operator, 2026-12-01: *run it on its own, by a dbabrain command*) - sealed for the server's
-    repository key, as step 5 of its FULL carries it - so a restore from the repository need not wait
-    for the next FULL. ``carry=False`` (``--no-carry``) keeps it on this node only.
+    Carried to the repository too when the entry states ``server_metadata.repository_path`` (1.5.0)
+    - sealed for the server's repository key, as step 5 of its FULL carries it - so a restore from
+    the repository need not wait for the next FULL. ``carry=False`` (``--no-carry``) keeps it on
+    this node only.
     """
     import json as _json
 
@@ -869,9 +881,9 @@ def _export_instance_bundle(config_path: str, backup_id: str, *, key: str | None
     return _response.exit_code(result)
 
 
-#: Commands that only read what is configured or recorded (1.5.0, 1.463): not a run, so not held at the key's
-#: door - `list-backups` on a node with no key printed "CRITICAL: no valid dbabrain key ... this asked-for
-#: run goes on" before a list (a new install's walk, 2026-11-30). The MCP tools that only read answer the same way.
+#: Commands that only read what is configured or recorded (1.5.0): not a run, so not held at the key's door -
+#: `list-backups` on a node with no key printed "CRITICAL: no valid dbabrain key ... this asked-for run goes on"
+#: before a list. The MCP tools that only read answer the same way.
 READ_ONLY_COMMANDS = frozenset({"list-backups", "list-restores", "check-entries", "certificates", "restore-candidates",
                                 "catalog-verify-chain"})
 
@@ -880,15 +892,14 @@ def main(argv: list[str]) -> int:
     args = parse_args(argv)
     set_key_env(getattr(args, "key", None), getattr(args, "key_base64", None))
     from dbabrain.lib import dbabrain_key
-    # 1.5.0 (1.476): `backup-add` / `restore-add` with no request print their full help ("Omit for the
-    # full help") - on a node with no key the walk got the key's sentence instead of the fields.
-    # 2.3: `entry-active` too - it says the same "Omit for the full help" and the gate answered its help with the
-    # certificate's sentence (the 2.3 gate's full suite, 2026-12-17).
+    # 1.5.0: `backup-add` / `restore-add` with no request print their full help ("Omit for the full help") - on a
+    # node with no key a new install got the key's sentence instead of the fields. 2.3: `entry-active` too - it
+    # says the same "Omit for the full help" and the gate answered its help with the certificate's sentence.
     asks_for_help = (args.command in {"backup-add", "restore-add", "entry-active", "catalog-sign-existing"}
                      and not getattr(args, "request", None))
     if args.command not in READ_ONLY_COMMANDS and not asks_for_help:
         # 2.3: the node's registration certificate decides, not the dbabrain key (db.node_certificate) - a restore
-        # a person asks for included (the operator, 2026-12-17: 1.0.0 to 2.2 let it go on, said CRITICAL).
+        # a person asks for included (1.0.0 to 2.2 let it go on, said CRITICAL).
         from dbabrain.db import node_certificate
 
         refused = dbabrain_key.said_at_the_door(
@@ -896,8 +907,8 @@ def main(argv: list[str]) -> int:
             app="backup_restore")
         if refused is not None:
             return refused
-        # 2.4.0.1: every catalog fact a restore, prune or release acts on is signed with the node's data key - opened
-        # here, right after the gate, so a node that cannot sign refuses before a file is written on any server.
+        # Every catalog fact a restore, prune or release acts on is signed with the node's data key - opened here,
+        # right after the gate, so a node that cannot sign refuses before a file is written on any server.
         from dbabrain.db import data_signing
 
         try:
@@ -922,8 +933,7 @@ def main(argv: list[str]) -> int:
     # a failure that happens before restore_configs resolve still says which ids it meant.
     _id_meta: dict[str, object] = {}
     # The id the operator typed, before anything resolves it: the refusal of an unknown id is the
-    # message that most needs to name it, and it said `backup_id=<unknown>` for NO_SUCH_BACKUP
-    # (the bot's refusal cases, 2026-09-25).
+    # message that most needs to name it, and it said `backup_id=<unknown>` for NO_SUCH_BACKUP.
     for _arg, _key in (("restore_id", "restore_id"), ("restore_id_pos", "restore_id"),
                        ("backup_id", "backup_id")):
         if getattr(args, _arg, None) and _key not in _id_meta:
@@ -973,31 +983,32 @@ def main(argv: list[str]) -> int:
                 )
 
             # A dry run is bracketed like a run - whoever starts one reports it - but in its own
-            # words (0.38.0, 1.341): it used to say "started" and "finished: done" to the entry's
-            # group, which reads as a database restored when nothing was touched.
+            # words (0.38.0): it used to say "started" and "finished: done" to the entry's group,
+            # which reads as a database restored when nothing was touched.
             _rbid_dry = _request_is_dry_run(args.request)
             _rbid_noun = f"Restore {_rbid_id} dry run" if _rbid_dry else f"Restore {_rbid_id}"
             if _rbid_dry:
                 _rbid_meta["dry_run"] = True
             # A restore by hand says the same steps as a scheduled one - its kind's rows, said by the workflow that
-            # runs them (0.40.0, 1.375; 2.2.0.5); a dry run keeps its own two words - it touches nothing.
+            # runs them (0.40.0); a dry run keeps its own two words - it touches nothing.
             from dbabrain.backup_restore.restore_script import load_script_restores as _load_scripts
             from dbabrain.backup_restore.workflow import _RestoreSay, run_restore_by_id
 
             _rbid_job = next((j for j in _load_scripts(resolved_config_path) if j.restore_id == _rbid_id), None)
             _rbid_say = None
-            # The run claim first (1.4.0, 1.444): an entry already running refuses before anything is said or
+            # The run claim first (1.4.0): an entry already running refuses before anything is said or
             # touched; a dry run claims nothing, it only reads.
             _rbid_store, _rbid_log_id = None, None
             if _rbid_job is not None and not _rbid_dry:
                 try:
-                    _rbid_store, _rbid_log_id = _claim_restore_by_id(_rbid_app_config, _rbid_job)
+                    _rbid_store, _rbid_log_id = _claim_restore_by_id(
+                        _rbid_app_config, _rbid_job, config_path=resolved_config_path)
                 except AlreadyRunning as exc:
                     refused = _response.fail("restore-by-id", str(exc))
                     sys.stdout.write(_json.dumps(refused, ensure_ascii=False, default=str) + chr(10))
                     return _response.exit_code(refused)
             if _rbid_job is not None and not _rbid_dry:
-                # Its steps said as its rows run - step 1 by the run itself, once step 0 planned it (2.2.0.5).
+                # Its steps said as its rows run - step 1 by the run itself, once step 0 planned it.
                 _rbid_say = _RestoreSay(app_config=_rbid_app_config, logger=None, notify=_rbid_notify,
                                         metadata=_rbid_meta, restore_id=_rbid_id, command="restore-by-id",
                                         target=str(_rbid_job.target_server_id or _rbid_job.server_id),
@@ -1009,8 +1020,7 @@ def main(argv: list[str]) -> int:
                 payload = _json.loads(args.request)
                 # A dry run is handed the catalog too, as the workflow's is: an entry restoring from the
                 # repository plans from it (where each copy is, what it was proven as), and without it the
-                # dry run refused what the real run then restored (a lab drill, 2026-11-16). It only
-                # reads there.
+                # dry run refused what the real run then restored. It only reads there.
                 data = run_restore_by_id(payload, key=getattr(args, "key", None),
                                          key_base64=getattr(args, "key_base64", None), say=_rbid_say,
                                          catalog=_open_catalog(_rbid_app_config, None),
@@ -1020,8 +1030,8 @@ def main(argv: list[str]) -> int:
                 result = _response.ok("restore-by-id",
                                       message=(f"{data['restore_id']} dry run: the plan was read, nothing restored "
                                                f"({data['db_type']})." if _rbid_dry
-                                               # A copy-only run restores nothing (1.510's live copy, 2026-12-10,
-                                               # answered "restored"): it says what it did.
+                                               # A copy-only run restores nothing (one once answered "restored"):
+                                               # it says what it did.
                                                else f"{data['restore_id']} copied, nothing restored "
                                                f"({data['db_type']})." if data.get("copy_only")
                                                else f"{data['restore_id']} restored ({data['db_type']})."),
@@ -1166,6 +1176,19 @@ def main(argv: list[str]) -> int:
                 sys.stdout.write(f"backup-stop: {args.backup_id} has no running run - nothing to stop.\n")
                 return 0
             return 0 if summary["stopped"] else 1
+        if args.command == "restore-stop":
+            from dbabrain.backup_restore.restore_stop import stop_restore
+
+            logger = setup_app_logger(app_config, app_name=log_scope, log_scope=log_scope,
+                                      enable_telegram_alerts=False, enable_console=False)
+            summary = stop_restore(
+                app_config=app_config, config_path=resolved_config_path, restore_id=args.restore_id,
+                notify=_restore_entry_notify(resolved_config_path, args.restore_id), logger=logger)
+            sys.stdout.write(json.dumps(summary, ensure_ascii=False, indent=2, default=str) + "\n")
+            if not summary["running"]:
+                sys.stdout.write(f"restore-stop: {args.restore_id} has no running run - nothing to stop.\n")
+                return 0
+            return 0 if summary["stopped"] else 1
         if args.command == "verify-backup-files":
             from dbabrain.backup_restore.backup import verify_backup_files
 
@@ -1250,9 +1273,9 @@ def main(argv: list[str]) -> int:
             )
             sys.stdout.write(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
             return 1 if summary.get("failed") else 0
-        # One restore route since 2.2 (1.596; the operator, 2026-12-14: *every backup and restore by LSN*): a
-        # restore entry is a script entry, its chain read by LSN from the backup catalog, run here by the
-        # scheduler's own runner. An SMB entry (source.backup_share) is named with how to restate it.
+        # One restore route since 2.2 (every backup and restore by LSN): a restore entry is a script entry,
+        # its chain read by LSN from the backup catalog, run here by the scheduler's own runner. An SMB entry
+        # (source.backup_share) is named with how to restate it.
         restore_id_filter = getattr(args, "restore_id", None) or getattr(args, "restore_id_pos", None)
         if not restore_id_filter:
             raise ValueError(
@@ -1271,7 +1294,7 @@ def main(argv: list[str]) -> int:
             return _run_script_restore_on_demand(args, app_config, resolved_config_path,
                                                  restore_id_filter, log_scope)
         if not script_jobs and not getattr(script_jobs, "unusable", None) and not retired:
-            # Nothing configured: name the file, not an entry the operator never wrote (2026-09-11).
+            # Nothing configured: name the file, not an entry the operator never wrote.
             raise ValueError(
                 f"`{args.command}` needs a restore entry and none is configured: "
                 "data/restore_config.json declares no `backup_restore.restores`. Add one with restore-add "
@@ -1279,10 +1302,10 @@ def main(argv: list[str]) -> int:
         raise ValueError(f"No backup_restore entry found with restore_id={restore_id_filter}.")
     except Exception as exc:  # noqa: BLE001 - command-line failure path.
         if bool(getattr(args, "dry_run", False)):
-            # A plan that cannot be made answers so to its caller only (2.7.0.13): nothing ran, so nothing is
-            # alerted. On 2026-12-19 08:21Z `check-instance` view `restore` - a read-only plan, run as
-            # `restore-workflow --dry-run` - asked for a restore_id not yet registered, and a CRITICAL
-            # *Restore workflow FAILED ... No backup_restore entry found* reached Telegram.
+            # A plan that cannot be made answers so to its caller only: nothing ran, so nothing is alerted.
+            # `check-instance` view `restore` - a read-only plan, run as `restore-workflow --dry-run` -
+            # once asked for a restore_id not yet registered, and a CRITICAL *Restore workflow FAILED ...
+            # No backup_restore entry found* reached Telegram.
             print(sanitize_text(f"ERROR: {exc}"), file=sys.stderr)
             return 1
         if logger:
@@ -1385,12 +1408,12 @@ class AlreadyRunning(errors.Refused):
     """A hand-started restore whose entry has a run in flight: nothing is started."""
 
 
-def _claim_restore_by_id(app_config: object, job: object) -> tuple[object, int | None]:
-    """The RUNNING row of a script-driven entry, taken before ``restore-by-id`` touches anything (1.4.0, 1.444).
+def _claim_restore_by_id(app_config: object, job: object, *, config_path: str) -> tuple[object, int | None]:
+    """The RUNNING row of a script-driven entry, taken before ``restore-by-id`` touches anything (1.4.0).
     ``(store, job run id)``; ``(None, None)`` when the store cannot be used.
 
     ``restore-by-id`` claimed none: a restore of an entry started by hand could run beside the scheduled one or the
-    bot's ``/spbot_restore`` of the same entry (two restores into one database, the failure of 2026-09-14), and its
+    bot's ``/spbot_restore`` of the same entry (two restores into one database, which has happened), and its
     ``time_window.timeout`` meant nothing - the reaper closes only a claimed row past it. ``active`` still does not
     stop a hand run: running an inactive entry on demand is what such an entry is for. A store that cannot be
     reached is not a refusal, as for every restore by hand (``_claim_hand_started``)."""
@@ -1401,11 +1424,14 @@ def _claim_restore_by_id(app_config: object, job: object) -> tuple[object, int |
     job_code = schedule.restore_job_code(restore_id)
     try:
         store = DbaBrainStore.from_config(app_config)
+        # First, so a run of this entry that died here does not refuse the one that would do its work again.
+        schedule.close_this_hosts_ended_runs(app_config=app_config, config_path=config_path, store=store)
         if schedule.is_running(job_code, store.fetch_latest_job_runs_by_job_code()):
             raise AlreadyRunning(
                 f"restore_id={restore_id} is already running - two restores into one database is what the run "
-                "claim stops. Nothing was started. Wait for it; a run abandoned at RUNNING is closed by itself once "
-                "it is past its time_window.timeout.")
+                f"claim stops. Nothing was started. Wait for it, or stop it on the host it runs on: restore-stop "
+                f"--restore-id {restore_id}. A run whose process ended is closed on that host by its next pass, or "
+                "its next restore by hand.")
         try:
             log_id, _started = schedule.start_run(
                 store=store, job_code=job_code, message=f"Restore {restore_id} started by hand.",
@@ -1417,22 +1443,7 @@ def _claim_restore_by_id(app_config: object, job: object) -> tuple[object, int |
         raise
     except Exception:  # noqa: BLE001 - the claim is a guard, not a condition of a restore by hand
         return None, None
-    _close_this_hosts_ended_runs(app_config, store)
     return store, log_id
-
-
-def _close_this_hosts_ended_runs(app_config: object, store: object) -> list[dict[str, object]]:
-    """The catalog's runs whose process is proven ended, closed as abandoned with why (2.7.0.4) - before this restore
-    opens its own. A host with no daemon runs no restore scan or offload pass, the only places that swept: restores
-    run by hand on the master PC on 2026-12-14 (19941, 19954) ended with their processes and stayed open a week, and
-    only the host a run ran on can prove its pid gone. Bookkeeping: never raises, never stops the restore."""
-    from dbabrain.backup_restore import schedule
-    from dbabrain.db.backup_catalog import BackupCatalogStore
-
-    try:
-        return schedule.close_ended_restore_runs(catalog=BackupCatalogStore.from_config(app_config), store=store)
-    except Exception:  # noqa: BLE001 - a catalog that cannot be opened closes nothing; the restore goes on
-        return []
 
 
 def _close_restore_by_id(store: object, log_id: int | None, *, restore_id: str, started: float, status: str,
@@ -1454,7 +1465,7 @@ def _close_restore_by_id(store: object, log_id: int | None, *, restore_id: str, 
 
 def _open_catalog(app_config: object, logger: object | None):
     """The backup catalog on this node's store, or None when it cannot be opened - said as a warning. A restore then
-    refuses at its start (2.5.0, item 2.2.0.5): its kind's list of steps is kept there."""
+    refuses at its start (2.5.0): its kind's list of steps is kept there."""
     try:
         from dbabrain.db.backup_catalog import BackupCatalogStore
 

@@ -12,7 +12,7 @@ through :mod:`dbabrain.common.sql_run` like every catalog command (:mod:`dbabrai
 * ``query-plan`` - the estimated plan of one statement: **compiled, never run** (SQL Server
   ``SHOWPLAN_XML``, PostgreSQL and MySQL ``EXPLAIN`` without ``ANALYZE``, Oracle ``EXPLAIN PLAN``). Oracle's
   writes its rows to ``PLAN_TABLE`` - a global temporary table, private to the session - and the run is rolled
-  back, so nothing of it stays (ORD 516, E3: the reason it was left out, re-examined and proven on a lab).
+  back, so nothing of it stays (the reason it was left out, re-examined and proven on a lab).
 
 Each runs with the rights of the login the request states (rules R09) - the one the node stores for
 the server. A name the request gives is checked to be a name and written in as a literal; nothing
@@ -46,8 +46,8 @@ VIEWS = ("requests", "blocking", "waits", "top_queries", "deadlocks", "errorlog"
 #: Views only SQL Server answers: its system_health session keeps the deadlocks; PostgreSQL and Oracle write theirs
 #: to the server log and the alert log, which this command does not read. The error log is read through
 #: sp_readerrorlog, which a read-only run-sql refuses (it is an EXEC) - so an agent had no way to it at all.
-#: MySQL answers deadlocks too (ORD 516, E2): InnoDB keeps the latest one in its status. Every engine reads its
-#: error log since E3 (PostgreSQL's log files, Oracle's alert log, MySQL's performance_schema.error_log).
+#: MySQL answers deadlocks too: InnoDB keeps the latest one in its status. Every engine reads its
+#: error log (PostgreSQL's log files, Oracle's alert log, MySQL's performance_schema.error_log).
 SQLSERVER_ONLY_VIEWS = ("deadlocks",)
 #: The tail of a PostgreSQL log file read: a file of the day can be hundreds of MB, and the lines asked for are its last.
 PG_LOG_TAIL_BYTES = 1_048_576
@@ -98,8 +98,10 @@ def _split_name(raw: str) -> list[str]:
     return parts + [current]
 
 
-def _run(parsed: dict[str, Any], sql: str, *, database: str = "", max_rows: int = 0) -> list[list[dict[str, Any]]]:
-    """Every result set of ``sql`` (its statements separated by GO lines), as lists of dicts, lower-case keys."""
+def _run(parsed: dict[str, Any], sql: str, *, database: str = "", max_rows: int = 0,
+         login_names: bool = False) -> list[list[dict[str, Any]]]:
+    """Every result set of ``sql`` (its statements separated by GO lines), as lists of dicts, lower-case keys.
+    ``login_names``: it holds a statement a person wrote (``sql_run.run_sql``)."""
     request: dict[str, Any] = {"target": parsed["target"], "connection": parsed["connection"], "sql_text": sql,
                                "sql_access": parsed["sql_access"], "capture": "all", "max_result_sets": 0}
     if parsed.get("secrets"):
@@ -111,7 +113,7 @@ def _run(parsed: dict[str, Any], sql: str, *, database: str = "", max_rows: int 
     if parsed["timeout_seconds"]:
         request["timeout_seconds"] = parsed["timeout_seconds"]
     try:
-        result = sql_run.json_safe_result(sql_run.run_sql(request))
+        result = sql_run.json_safe_result(sql_run.run_sql(request, login_names=login_names))
     except sql_run.SqlRunError as exc:
         raise DbInspectError(str(exc)) from exc
     sets = []
@@ -139,7 +141,23 @@ def _head(resolved: dict[str, Any], db_type: str, database: str) -> dict[str, An
 # --------------------------------------------------------------------------- #
 # table-info
 # --------------------------------------------------------------------------- #
-def _table_sql(db_type: str, whole: str, schema: str, name: str) -> str:
+def _postgresql_relation(parsed: dict[str, Any], whole: str, database: str) -> str:
+    """The oid of the table a person named, as SQL. A bare name is looked for where their login looks, so it is asked on
+    the login's own path - in a statement whose own names all say whose they are."""
+    rows = (_run(parsed, f"SELECT pg_catalog.to_regclass('{_literal(whole)}')::pg_catalog.oid AS oid", database=database,
+                 login_names=True) or [[]])[0]
+    oid = rows[0].get("oid") if rows else None
+    return f"{int(oid)}::oid" if oid else "NULL::oid"
+
+
+def _postgresql_schemas(parsed: dict[str, Any], database: str) -> str:
+    """The schemas the login looks a bare name up in, as a list of literals - asked as :func:`_postgresql_relation` asks."""
+    rows = (_run(parsed, "SELECT pg_catalog.unnest(pg_catalog.current_schemas(false)) AS schema_name", database=database,
+                 login_names=True) or [[]])[0]
+    return ", ".join(f"'{_literal(str(row['schema_name']))}'" for row in rows) or "NULL"
+
+
+def _table_sql(db_type: str, whole: str, schema: str, name: str, *, relation: str = "") -> str:
     w, s, n = _literal(whole), _literal(schema), _literal(name)
     if db_type == "sqlserver":
         return f"""
@@ -170,7 +188,7 @@ SELECT SUM(CASE WHEN ps.index_id IN (0, 1) THEN ps.row_count ELSE 0 END) AS row_
 FROM sys.dm_db_partition_stats ps WHERE ps.object_id = OBJECT_ID(N'{w}')
 """
     if db_type == "postgresql":
-        rel = f"to_regclass('{w}')"
+        rel = relation
         return f"""
 SELECT n.nspname AS schema_name, c.relname AS table_name, a.attnum AS ordinal, a.attname AS column_name,
        format_type(a.atttypid, a.atttypmod) AS data_type, NULL AS max_length, NULL AS numeric_precision,
@@ -187,7 +205,8 @@ SELECT ic.relname AS index_name, am.amname AS index_type, CASE WHEN x.indisuniqu
 FROM pg_index x JOIN pg_class ic ON ic.oid = x.indexrelid JOIN pg_am am ON am.oid = ic.relam
 WHERE x.indrelid = {rel} ORDER BY ic.relname
 GO
-SELECT c.reltuples::bigint AS row_count, round(pg_total_relation_size(c.oid) / 1048576.0, 1) AS reserved_mb
+-- -1 is a table never analyzed: how many rows it has is not known, and is said as nothing.
+SELECT CASE WHEN c.reltuples >= 0 THEN c.reltuples::bigint END AS row_count, round(pg_total_relation_size(c.oid) / 1048576.0, 1) AS reserved_mb
 FROM pg_class c WHERE c.oid = {rel}
 """
     if db_type == "oracle":
@@ -239,7 +258,8 @@ def table_info(request: Any) -> dict[str, Any]:
     parsed, resolved, db_type = _setup(request, "table-info")
     whole, schema, name = _object(request)
     database = parsed["database"]
-    sets = _run(parsed, _table_sql(db_type, whole, schema, name), database=database, max_rows=5000)
+    relation = _postgresql_relation(parsed, whole, database) if db_type == "postgresql" else ""
+    sets = _run(parsed, _table_sql(db_type, whole, schema, name, relation=relation), database=database, max_rows=5000)
     columns, indexes, size = (sets + [[], [], []])[:3]
     if not columns:
         raise DbInspectError(f"no table or view {whole!r} in {database or 'the login default database'} on "
@@ -262,7 +282,7 @@ def _number(value: Any) -> float | None:
 # --------------------------------------------------------------------------- #
 # object-source
 # --------------------------------------------------------------------------- #
-def _source_sql(db_type: str, whole: str, schema: str, name: str) -> str:
+def _source_sql(db_type: str, whole: str, schema: str, name: str, *, schemas: str = "") -> str:
     w, s, n = _literal(whole), _literal(schema), _literal(name)
     if db_type == "sqlserver":
         return f"""
@@ -271,7 +291,7 @@ SELECT OBJECT_SCHEMA_NAME(o.object_id) + '.' + o.name AS object_name, o.type_des
 FROM sys.objects o WHERE o.object_id = OBJECT_ID(N'{w}')
 """
     if db_type == "postgresql":
-        sch = f"n.nspname = '{s}'" if s else "n.nspname = ANY (current_schemas(false))"
+        sch = f"n.nspname = '{s}'" if s else f"n.nspname IN ({schemas})"
         return f"""
 SELECT n.nspname || '.' || p.proname AS object_name, CASE p.prokind WHEN 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END AS object_type,
        pg_get_functiondef(p.oid) AS definition, NULL AS modified_at
@@ -319,7 +339,8 @@ def object_source(request: Any) -> dict[str, Any]:
     parsed, resolved, db_type = _setup(request, "object-source")
     whole, schema, name = _object(request)
     database = parsed["database"]
-    sets = _run(parsed, _source_sql(db_type, whole, schema, name), database=database, max_rows=200000)
+    schemas = _postgresql_schemas(parsed, database) if db_type == "postgresql" and not schema else ""
+    sets = _run(parsed, _source_sql(db_type, whole, schema, name, schemas=schemas), database=database, max_rows=200000)
     if db_type == "oracle":
         joined: dict[tuple[str, str], dict[str, Any]] = {}
         for row in (row for rows in sets for row in rows):
@@ -380,7 +401,7 @@ FROM sys.dm_exec_query_stats qs CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) 
 ORDER BY qs.total_worker_time DESC
 """,
     # The last {n} deadlocks system_health kept (SQL Server 2017+: timestamp_utc), one row per process: what it ran,
-    # what it held and what it waited for. Claude bench S10 (2026-12-03): every agent wrote this XQuery by hand.
+    # what it held and what it waited for. Without it every agent wrote this XQuery by hand.
     ("sqlserver", "deadlocks"): """
 WITH d AS (
     SELECT TOP ({n}) CAST(event_data AS xml) AS x, timestamp_utc
@@ -411,10 +432,10 @@ SELECT CONVERT(varchar(33), d.timestamp_utc, 126) AS deadlock_utc, p.value('@id'
 FROM d CROSS APPLY d.x.nodes('event/data/value/deadlock/process-list/process') AS q(p)
 ORDER BY d.timestamp_utc DESC, victim DESC
 """,
-    # The error log, newest line first: log 0 is the current one, 1 the one before the last restart or cycle. A
-    # search is the procedure's own (a substring, case-insensitive). Claude bench round 2 (2026-12-03): an outage
-    # is traced in the log, and an agent on MCP could not read it - run-sql refuses an EXEC. sp_readerrorlog, not
-    # xp_readerrorlog: VIEW ANY ERROR LOG (2022+) opens the procedure only - the xp stays refused (229), measured.
+    # The error log, newest line first: log 0 is the current one, 1 the one before the last restart or cycle.
+    # A search is the procedure's own (a substring, case-insensitive). An outage is traced in the log, and an
+    # agent on MCP could not read it - run-sql refuses an EXEC. sp_readerrorlog, not xp_readerrorlog: VIEW ANY
+    # ERROR LOG (2022+) opens the procedure only - the xp stays refused (229), measured.
     ("sqlserver", "errorlog"): """
 SET NOCOUNT ON;
 DECLARE @log TABLE (log_date datetime, process_info nvarchar(64), text nvarchar(max));
@@ -447,7 +468,7 @@ GROUP BY 1 ORDER BY 2 DESC LIMIT {n}
     ("postgresql", "top_queries"): """
 SELECT calls AS execution_count, round(total_exec_time) AS total_elapsed_ms, round(mean_exec_time) AS avg_elapsed_ms,
        rows, shared_blks_hit + shared_blks_read AS blocks, left(query, 2000) AS sql_text
-FROM pg_stat_statements ORDER BY total_exec_time DESC LIMIT {n}
+FROM {extension}.pg_stat_statements ORDER BY total_exec_time DESC LIMIT {n}
 """,
     ("oracle", "requests"): """
 SELECT s.sid AS session_id, s.username AS login_name, s.machine AS host_name, s.program AS program_name,
@@ -474,10 +495,10 @@ SELECT * FROM (SELECT executions AS execution_count, ROUND(cpu_time / 1000) AS t
        sql_id, SUBSTR(sql_text, 1, 1000) AS sql_text
 FROM v$sql ORDER BY cpu_time DESC) WHERE ROWNUM <= {n}
 """,
-    # ORD 516, E3 (proven on PostgreSQL 16, Oracle 23ai Free and MySQL 8.4 labs, 2026-12-08). PostgreSQL: the
-    # newest log file but `log_number` in the log directory, its last PG_LOG_TAIL_BYTES split into lines, newest
-    # first; the first line of a cut tail is partial and left out. Needs logging_collector on (checked first) and
-    # pg_monitor + pg_read_server_files, or a superuser.
+    # Proven on PostgreSQL 16, Oracle 23ai Free and MySQL 8.4 labs. PostgreSQL: the newest log file but
+    # `log_number` in the log directory, its last PG_LOG_TAIL_BYTES split into lines, newest first; the first
+    # line of a cut tail is partial and left out. Needs logging_collector on (checked first) and pg_monitor +
+    # pg_read_server_files, or a superuser.
     ("postgresql", "errorlog"): """
 WITH f AS (
     SELECT name, size FROM pg_ls_logdir() WHERE name ~ '\\.(log|csv|json)$' ORDER BY modification DESC
@@ -512,9 +533,9 @@ SELECT id AS session_id, user AS login_name, host AS host_name, db AS database_n
        time AS elapsed_seconds, LEFT(info, 2000) AS sql_text
 FROM information_schema.processlist WHERE command <> 'Sleep' AND id <> CONNECTION_ID() ORDER BY time DESC LIMIT {n}
 """,
-    # ORD 516, E2 (proven on a MySQL 8.4.13 lab, 2026-12-08): InnoDB's row-lock waits, each with the session that
-    # holds the lock. sys.innodb_lock_waits is MySQL 5.7+ and MariaDB 10.6+; a metadata lock is not in it - it shows
-    # in `waits` as the session's state ("Waiting for table metadata lock").
+    # Proven on a MySQL 8.4.13 lab: InnoDB's row-lock waits, each with the session that holds the lock.
+    # sys.innodb_lock_waits is MySQL 5.7+ and MariaDB 10.6+; a metadata lock is not in it - it shows in `waits` as
+    # the session's state ("Waiting for table metadata lock").
     ("mysql", "blocking"): """
 SELECT waiting_pid AS waiting_session_id, blocking_pid AS blocking_session_id, wait_age_secs AS wait_seconds,
        locked_table, locked_index, locked_type, waiting_lock_mode, blocking_lock_mode,
@@ -585,6 +606,21 @@ WHERE p.name = 'background_dump_dest'
 """
 
 
+NO_STATEMENTS = ("top_queries on PostgreSQL reads pg_stat_statements, which this database does not have: it needs "
+                 "shared_preload_libraries = 'pg_stat_statements' and CREATE EXTENSION pg_stat_statements - a change the "
+                 "DBA makes.")
+
+
+def _statements_schema(parsed: dict[str, Any]) -> str:
+    """The schema ``pg_stat_statements`` was created in - the one view here that is not the catalog's."""
+    rows = (_run(parsed, "SELECT quote_ident(n.nspname) AS schema_name FROM pg_extension e JOIN pg_namespace n "
+                         "ON n.oid = e.extnamespace WHERE e.extname = 'pg_stat_statements'",
+                 database=parsed["database"]) or [[]])[0]
+    if not rows:
+        raise DbInspectError(NO_STATEMENTS)
+    return str(rows[0]["schema_name"])
+
+
 def _oracle8i_alert_log(parsed: dict[str, Any]) -> None:
     """An 8i instance keeps its alert log as a file only - said, with where it is, rather than a view that fails."""
     try:
@@ -622,7 +658,8 @@ def db_activity(request: Any) -> dict[str, Any]:
         raise DbInspectError(f"{db_type} keeps one error log here; log_number is 0 only, got {log_number}.")
     if (db_type, view) == ("postgresql", "errorlog"):
         _postgresql_log_collected(parsed)
-    text = sql.format(n=limit, log_number=log_number, tail=PG_LOG_TAIL_BYTES, search=_search_literal(search, db_type))
+    extension = _statements_schema(parsed) if (db_type, view) == ("postgresql", "top_queries") else ""
+    text = sql.format(n=limit, extension=extension, log_number=log_number, tail=PG_LOG_TAIL_BYTES, search=_search_literal(search, db_type))
     try:
         rows = (_run(parsed, text, database=parsed["database"], max_rows=rows_cap) or [[]])[0]
     except DbInspectError as exc:
@@ -636,9 +673,7 @@ def db_activity(request: Any) -> dict[str, Any]:
             raise DbInspectError(f"{view} on MySQL needs the PROCESS privilege (GRANT PROCESS ON *.* TO <login>) - a "
                                  "grant the DBA makes. The server said: " + str(exc)) from exc
         if "pg_stat_statements" in str(exc):
-            raise DbInspectError("top_queries on PostgreSQL reads pg_stat_statements, which this database does not "
-                                 "have: it needs shared_preload_libraries = 'pg_stat_statements' and CREATE EXTENSION "
-                                 "pg_stat_statements - a change the DBA makes.") from exc
+            raise DbInspectError(NO_STATEMENTS) from exc
         raise
     if (db_type, view) == ("mysql", "deadlocks"):
         rows = _mysql_deadlocks(rows)
@@ -777,7 +812,7 @@ def _statement(request: dict[str, Any], db_type: str) -> str:
         # The plan is asked with SHOWPLAN_XML on, in a batch of its own. A GO line in the statement would
         # make a batch that could switch it off and run what follows.
         # Its lines are cut where run-sql cuts them (lib.sql_reading) - at a line separator too, which the search for a GO
-        # line here did not see (the review of 2026-12-22, R-11).
+        # line here did not see.
         try:
             text = sql_reading.statement(text, db_type).text
         except ReadOnlyRefusal as exc:
@@ -787,9 +822,9 @@ def _statement(request: dict[str, Any], db_type: str) -> str:
                                  "PARSEONLY or FMTONLY setting in it is refused.")
     elif db_type in ("postgresql", "mysql", "oracle"):
         # A GO line is a batch of its own to sql_run on every engine, so it would run whatever follows it (until
-        # 2.7.0.33 only Oracle's was refused: EXPLAIN SELECT 1 / GO / DROP TABLE t / GO / COMMIT ran the DROP).
+        # 2.7 only Oracle's was refused: EXPLAIN SELECT 1 / GO / DROP TABLE t / GO / COMMIT ran the DROP).
         # Read by the engine's own quotes (lib.sql_reading): split by PostgreSQL's alone, a DROP stood in what was
-        # taken for a string (the review of 2026-12-22).
+        # taken for a string.
         try:
             read = sql_reading.statement(text, db_type)
         except ReadOnlyRefusal as exc:
@@ -860,7 +895,7 @@ def query_plan(request: Any) -> dict[str, Any]:
         summary = _sqlserver_plan_summary(plans[0]) if plans else {}
         form = "showplan_xml"
     elif db_type == "postgresql":
-        rows = (_run(parsed, f"EXPLAIN (FORMAT JSON) {text}", database=database) or [[]])[0]
+        rows = (_run(parsed, f"EXPLAIN (FORMAT JSON) {text}", database=database, login_names=True) or [[]])[0]
         value = next(iter(rows[0].values()), "") if rows else ""
         plan = value if isinstance(value, str) else json.dumps(value)
         try:

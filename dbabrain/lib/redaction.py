@@ -1,4 +1,4 @@
-"""What a secret looks like on its way out, and taking it out (0.34.0; moved down in 0.38.0, 1.312).
+"""What a secret looks like on its way out, and taking it out (0.34.0; moved down in 0.38.0).
 
 Two layers, and both are needed:
 
@@ -18,7 +18,7 @@ import re
 
 
 def mask_sensitive_text(text: str) -> str:
-    # On one line (1.5.0, 1.481): `\s*` crossed line breaks, so the assistant's "it holds the password:"
+    # On one line (1.5.0): `\s*` crossed line breaks, so the assistant's "it holds the password:"
     # followed by a blank line and `Remove-Item instance.json` came out "the password=*** instance.json" -
     # the command to delete the file with the password in it was what got masked.
     masked = re.sub(r"(?i)(password|token|secret|pwd)[ \t]*[:=][ \t]*([^,\s]+)",
@@ -34,8 +34,8 @@ def mask_sensitive_text(text: str) -> str:
 
 
 #: Words that follow "password:" in a sentence, never as the password: the assistant's "username and password: the
-#: monitoring login" came out "password=*** monitoring login" (ORD 535 P15, 2026-12-15). A secret the store holds is
-#: still taken out by its value, whatever word it is.
+#: monitoring login" came out "password=*** monitoring login". A secret the store holds is still taken out by its
+#: value, whatever word it is.
 _PROSE_WORDS = frozenset({"the", "a", "an", "your", "its", "their", "this", "that", "these", "those", "each", "every",
                           "one", "any", "some", "both", "no", "not", "and", "or", "it", "is", "are"})
 
@@ -45,7 +45,7 @@ class Redactor:
 
     def __init__(self, secrets: dict[str, str] | None = None) -> None:
         # The account a node was linked for is no secret of this file since 2.3 (it lives in the runtime store beside
-        # the node's token), so it is no longer taken out of `asked_by` (ORD 535 P14) - and no ref is let through here.
+        # the node's token), so it is no longer taken out of `asked_by` - and no ref is let through here.
         values = {str(value) for value in (secrets or {}).values() if len(str(value or "").strip()) >= 4}
         spellings: set[str] = set()
         for value in values:

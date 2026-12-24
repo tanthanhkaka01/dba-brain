@@ -23,15 +23,15 @@ channel becomes something people mute. The still-broken ones are carried by the 
 instead, so nothing is forgotten and nothing repeats. That is the same split
 ``sla_policies.json`` makes with ``reminder_after_seconds`` and for the same reason.
 
-**A transition is found over a period, never sampled at an instant (2026-08-14).** The first
-version of this compared the two newest ``job_runs`` rows at the moment it happened to run, and in
-seven weeks it never sent a single alert — while 16 APP-TELEGRAM failures, 15 APP-SQL_TASKS
-failures and 4 APP-METRICS failures went out unreported. The arithmetic says why: this app is
-scheduled once a minute, APP-TELEGRAM runs every ~4 seconds, and the two-row test only holds
-between an app's *first* failure and its *next run of any kind*. On 2026-08-13 APP-TELEGRAM failed
-at 09:41:09 and again at 09:41:31 and was healthy again by 09:41:52 — a 22-second window in which
-the sample had to land, out of 60. Asking a once-a-minute observer for an instantaneous edge is
-asking it to miss almost everything.
+**A transition is found over a period, never sampled at an instant.** The first version of this
+compared the two newest ``job_runs`` rows at the moment it happened to run, and in seven weeks it
+never sent a single alert — while 16 APP-TELEGRAM failures, 15 APP-SQL_TASKS failures and 4
+APP-METRICS failures went out unreported. The arithmetic says why: this app is scheduled once a
+minute, APP-TELEGRAM runs every ~4 seconds, and the two-row test only holds between an app's
+*first* failure and its *next run of any kind*. On 2026-08-13 APP-TELEGRAM failed at 09:41:09 and
+again at 09:41:31 and was healthy again by 09:41:52 — a 22-second window in which the sample had
+to land, out of 60. Asking a once-a-minute observer for an instantaneous edge is asking it to miss
+almost everything.
 
 So the failure question is now asked over an interval instead: *which apps have a failed run newer
 than the last failure alert we sent*. The queue row is still the only state (see
@@ -71,9 +71,9 @@ SHUTDOWN_MARKER = "was interrupted: the daemon stopped"
 #: The other half of the same story, written by ``daemon.recover_stale_running_jobs``: on startup
 #: the daemon closes every row still marked ``running``, because their processes died with the old
 #: container. Same restart, opposite end of it — and just as much not a fault. It surfaced the
-#: moment the failure alert began working (2026-08-14): the first replay reported APP-TELEGRAM and
-#: APP-WEBHOST as having "started failing" at 05:43 and 05:58, which were the two deploys done that
-#: morning. An alert that fires on every deploy is an alert people turn off.
+#: moment the failure alert began working: the first replay reported APP-TELEGRAM and APP-WEBHOST
+#: as having "started failing" at 05:43 and 05:58, which were the two deploys done that morning. An
+#: alert that fires on every deploy is an alert people turn off.
 STALE_RECOVERY_MARKER = "recovered from stale RUNNING state on daemon startup"
 
 #: Messages that mean "the daemon restarted", not "the app failed". Matched on the message text
@@ -269,7 +269,7 @@ def build_ops_status(
     apps: list[dict[str, Any]] = []
     codes = [str(c.get("app_command_id") or c.get("app_code") or "").strip() for c in commands]
     with store.connect() as conn:
-        # ORD 535 P08 / P18 (a first-install run): on a root whose scheduler never ran, this answered a raw
+        # On a first install: on a root whose scheduler never ran, this answered a raw
         # `no such table: job_runs`, and once a hand collect had made the table, "8 overdue" - for apps nothing had
         # ever been asked to run. A scheduler that never started is a state, said as one; an app that has not run
         # while others have is still the one worth naming (overdue, as before).
@@ -291,7 +291,7 @@ def build_ops_status(
             if interval > 0 and started:
                 grace = max(interval * DEFAULT_OVERDUE_FACTOR, MIN_OVERDUE_GRACE_SECONDS)
                 overdue = age_seconds is None or age_seconds > grace
-            # 1.5.0 (1.467): an app the dbabrain key holds back - reports, backup / restore on a node with no key
+            # 1.5.0: an app the dbabrain key holds back - reports, backup / restore on a node with no key
             # - is waiting for it, not overdue. A new install's walk got "2 overdue" from ops-status for the
             # two apps the scheduler skips, said once, until a key comes.
             waiting = _waiting_for_key(standing, command)
@@ -356,7 +356,7 @@ def _metrics_scheduled(commands: list[dict[str, Any]]) -> bool:
 
 
 def metrics_silence(store: Any, *, now: datetime, after_seconds: int, scheduled: bool) -> dict[str, Any] | None:
-    """``{newest, seconds}`` when no metric row has been written for ``after_seconds``, else ``None`` (G-12, 2.1).
+    """``{newest, seconds}`` when no metric row has been written for ``after_seconds``, else ``None`` (2.1).
 
     2026-12-08 04:41-04:56Z every metric stopped for 15 minutes and it was found by reading the store after a
     deploy, not from an alert: the four passes were *running* - held, not failing - so no run failed and none
@@ -394,16 +394,16 @@ def metrics_silent_lines(silent: dict[str, Any]) -> list[str]:
 
 
 def format_metrics_silent_alert(status: dict[str, Any]) -> str:
-    """The silence's own message, repeated while it lasts (G-12)."""
+    """The silence's own message, repeated while it lasts."""
     return "\n".join(metrics_silent_lines(status["metrics_silent"]))
 
 
 def active_lockdown(store: Any) -> dict[str, Any] | None:
-    """The open lockdown (1.220), or ``None`` - read here so the watcher says it (2.1.0, 1.509).
+    """The open lockdown, or ``None`` - read here so the watcher says it (2.1.0).
 
-    Lockdown 3 (2026-12-03 17:29Z) held for 34 hours and the operator never knew: the one backup
-    alert that engaged it said "gone: 3" and not the word lockdown, and every control summary in
-    those 34 hours said *all 10 app(s) OK*. A store with no ``lockdowns`` table has never had one.
+    Lockdown 3 held for 34 hours and the operator never knew: the one backup alert that engaged it
+    said "gone: 3" and not the word lockdown, and every control summary in those 34 hours said
+    *all 10 app(s) OK*. A store with no ``lockdowns`` table has never had one.
     """
     try:
         with store.connect() as conn:
@@ -431,7 +431,7 @@ def lockdown_lines(lockdown: dict[str, Any], *, now: datetime | None = None) -> 
 
 
 def format_lockdown_alert(status: dict[str, Any]) -> str:
-    """The lockdown's own message, repeated while it is on (1.509)."""
+    """The lockdown's own message, repeated while it is on."""
     return "\n".join(lockdown_lines(status["lockdown"]))
 
 
@@ -509,10 +509,10 @@ def format_summary(status: dict[str, Any]) -> str:
     """
     apps = status.get("apps") or []
     failing, overdue = status.get("failing") or [], status.get("overdue") or []
-    # A lockdown heads the summary, above the apps' verdict (1.509): "all OK" was the only thing said
+    # A lockdown heads the summary, above the apps' verdict: "all OK" was the only thing said
     # for the 34 hours of lockdown 3.
     locked = lockdown_lines(status["lockdown"]) if status.get("lockdown") else []
-    # A metrics stop heads it too (G-12): on 2026-12-08 it said all OK over 15 minutes with no metric.
+    # A metrics stop heads it too: on 2026-12-08 it said all OK over 15 minutes with no metric.
     if status.get("metrics_silent"):
         locked = [*locked, *([""] if locked else []), *metrics_silent_lines(status["metrics_silent"])]
     if failing:
@@ -548,9 +548,9 @@ def format_failure_alert(status: dict[str, Any]) -> str:
     """The immediate message, for apps that have failed since the last one went out.
 
     It names the failing **run**, not the app's newest run, and says whether the app is still down.
-    A short failure that has already recovered is still reported — it is the thing the operator
-    asked to hear about — but "recovered" has to be on the line, or a message about a 20-second
-    blip reads as an outage in progress.
+    A short failure that has already recovered is still reported — it is a thing to hear about —
+    but "recovered" has to be on the line, or a message about a 20-second blip reads as an outage
+    in progress.
     """
     just = status.get("just_failed") or []
     head = f"dbabrain control: {len(just)} app(s) started failing"
@@ -577,9 +577,9 @@ SUMMARY_NOTE = "control-summary"
 #: constant both the sender and the reader use — a mismatch here would look exactly like the bug
 #: this replaced: no alerts, ever, and nothing to show why.
 FAILURE_NOTE = "control-failure"
-#: The lockdown alert's note (1.509): its own watermark, apart from the summary's schedule.
+#: The lockdown alert's note: its own watermark, apart from the summary's schedule.
 LOCKDOWN_NOTE = "control-lockdown"
-#: The metrics-silence alert's note (G-12): its own watermark, as the lockdown's.
+#: The metrics-silence alert's note: its own watermark, as the lockdown's.
 METRICS_SILENT_NOTE = "control-metrics-silent"
 
 
@@ -599,12 +599,12 @@ def last_summary_sent_at(*, store: Any, chat_id: str) -> datetime | None:
 
 
 def last_lockdown_alert_at(*, store: Any, chat_id: str) -> datetime | None:
-    """When the last lockdown alert was queued for this chat (1.509)."""
+    """When the last lockdown alert was queued for this chat."""
     return _last_queued_at(store=store, chat_id=chat_id, note=LOCKDOWN_NOTE)
 
 
 def last_metrics_silent_alert_at(*, store: Any, chat_id: str) -> datetime | None:
-    """When the last metrics-silence alert was queued for this chat (G-12)."""
+    """When the last metrics-silence alert was queued for this chat."""
     return _last_queued_at(store=store, chat_id=chat_id, note=METRICS_SILENT_NOTE)
 
 

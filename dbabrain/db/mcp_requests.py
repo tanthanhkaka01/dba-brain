@@ -1,12 +1,12 @@
-"""The MCP users and roles, their emails, their tunnel keys and every MCP request - kept for ever in the store (2.3.0.1).
+"""The MCP users and roles, their emails, their tunnel keys and every MCP request - kept for ever in the store.
 
-The operator, 2026-12-17: *each time dbabrain receives an MCP request it must store the whole request: the user
-calling, the moment, from which app, which client ...; after it runs, store its result too; each request with a
-primary key entirely its own, a foreign key to the users table* - and *never delete: these requests are much
-needed*. The same day: the users and roles live in the store, not in a file - written only by the admin's commands,
-the whole set checked by ``lib`` before a write, each write here one transaction with its ``mcp_user_changes`` row.
-The build plan is ``audits/20261217_plan_mcp_users_levels_grants.md`` (2.4, 2.5, 2.6, 2.6a); the tables are
-``store_schema.MCP_SCHEMA_SQL`` (store schema 8), made by ``DbaBrainStore.initialize`` on SQLite and PostgreSQL.
+The rule: *each time dbabrain receives an MCP request it must store the whole request: the user calling, the
+moment, from which app, which client ...; after it runs, store its result too; each request with a primary key
+entirely its own, a foreign key to the users table* - and *never delete: these requests are much needed*. The same
+day: the users and roles live in the store, not in a file - written only by the admin's commands, the whole set
+checked by ``lib`` before a write, each write here one transaction with its ``mcp_user_changes`` row. The tables
+are ``store_schema.MCP_SCHEMA_SQL`` (store schema 8), made by ``DbaBrainStore.initialize`` on SQLite and
+PostgreSQL.
 
 What the node's commands and runtime call, each on a store with ``connect()`` and ``initialize()`` (a
 ``DbaBrainStore``):
@@ -18,8 +18,8 @@ What the node's commands and runtime call, each on a store with ``connect()`` an
 * a user's email (one live tie per user and per email) - :func:`tie_account` (the admin's direct tie),
   :func:`invite_created` / :func:`invite_redeem` / :func:`invite_revoke` (the person ties their own sign-in),
   :func:`account_untie`; read by :func:`live_tie_of_account`, :func:`live_ties`, :func:`live_binding`. A live tie
-  ends only by a redeemed invite of that user or the explicit untie (the operator, 2026-12-17) - and with the user,
-  when it is removed. :func:`tie_account` ties only a user tied to no email.
+  ends only by a redeemed invite of that user or the explicit untie - and with the user, when it is removed.
+  :func:`tie_account` ties only a user tied to no email.
 * :func:`key_seen` - a tunnel key recorded at its first sight, the app's key before it ended ``rotated``.
 * :func:`request_received` **before** a verdict, then :func:`request_verdict`, :func:`request_running`,
   :func:`request_finished`. A row that cannot be written raises :class:`McpRequestNotStored`: the caller refuses
@@ -62,15 +62,15 @@ KEY_EXPIRED = "refused_key_expired"
 KEY_ENDED = "refused_key_ended"
 KEY_TOO_LONG = "refused_key_too_long"
 KEY_UNKNOWN = "refused_key_unknown"
-#: A key issued before the tie it would open (2.6.0.3) - recorded ended ``before_tie`` at its first sight.
+#: A key issued before the tie it would open - recorded ended ``before_tie`` at its first sight.
 KEY_BEFORE_TIE = "refused_key_before_tie"
 #: A key refused because dbabrain.dev has not stated its term for the account to this node yet (2.3: no key is held
 #: to the node's word alone).
 KEY_TERM_NOT_HELD = "refused_key_term_not_held"
-#: A key from an app (OAuth client_id) its tie does not list in ``mcp_user_clients``, or one the admin revoked (2.90.07,
-#: ORD 568): the app's name is the app's own word, so the node holds each tie to the client_ids it allowed.
+#: A key from an app (OAuth client_id) its tie does not list in ``mcp_user_clients``, or one the admin
+#: revoked: the app's name is the app's own word, so the node holds each tie to the client_ids it allowed.
 KEY_CLIENT_NOT_ALLOWED = "refused_key_client_not_allowed"
-#: ORD 568 (2.90.07): the pass says the key's sign-in sent its code to a host this node does not allow
+#: The pass says the key's sign-in sent its code to a host this node does not allow
 #: (``mcp_tools.json`` redirect_hosts), or names none while redirect_host_required - kept apart, no key recorded.
 REDIRECT_HOST_REFUSED = "refused_redirect_host"
 #: Who listed a tie's first app: the node, at the first key it saw for the tie - or, for a tie whose keys came before
@@ -109,11 +109,11 @@ class McpInviteRefused(McpUsersRefused):
 
 @dataclass(frozen=True)
 class Notice:
-    """The Telegram message a change of the users is said in - written in **the change's own transaction** (the
-    operator, 2026-12-17: no fallback - until 2.3 a change stood when its message could not be queued, and nobody
-    heard of it). ``text_of`` is given what the change answers and says the message, or None for nothing (a record
-    left unchanged); ``sent`` collects each message's ``send_tlgmsg_id``. A write given no notice says nothing -
-    ``mcp.users`` gives one to every change an admin or an invite makes."""
+    """The Telegram message a change of the users is said in - written in **the change's own transaction** (no
+    fallback - until 2.3 a change stood when its message could not be queued, and nobody heard of it). ``text_of``
+    is given what the change answers and says the message, or None for nothing (a record left unchanged); ``sent``
+    collects each message's ``send_tlgmsg_id``. A write given no notice says nothing - ``mcp.users`` gives one to
+    every change an admin or an invite makes."""
 
     chat_id: str
     text_of: Callable[[Any], str | None]
@@ -198,7 +198,7 @@ def _masked(command: str, request: Any) -> Any:
 
     Raises ``ValueError`` when that cannot be done whole - a request that is not JSON, or a secret's path that does not
     lead to it: the row is then not written (``McpRequestNotStored``) and the call it records does not run. Until 2.3 a
-    path that led nowhere was skipped, and what it named was stored as sent (the operator, 2026-12-17: no fallback)."""
+    path that led nowhere was skipped, and what it named was stored as sent (no fallback)."""
     from dbabrain.lib import mcp_tools
 
     if isinstance(request, str):
@@ -231,7 +231,7 @@ def _new_id() -> str:
 
 
 def _normal_account(account: Any) -> str:
-    """The email as it is compared and tied (T02): stripped, lower-case."""
+    """The email as it is compared and tied: stripped, lower-case."""
     return str(account or "").strip().lower()
 
 
@@ -255,10 +255,10 @@ def _changed(conn: Any, *, at: str, by: str, object: str, object_id: str, action
 
 
 def node_id(store: Any, *, now: Any = None, host_name: str | None = None) -> str:
-    """This dbabrain's node_id - made once, then always the same (the operator, 2026-12-17: *one node_id, shared by the
-    master and the worker*). Both read this store, so whichever asks first makes it and the other reads it; two asking
-    at the same moment meet the one-row key, and the loser reads the winner's id. A random UUID4, never derived from a
-    machine, so no two installations repeat one; dbabrain.dev binds it to the node token at registration."""
+    """This dbabrain's node_id - made once, then always the same (*one node_id, shared by the master and the worker*).
+    Both read this store, so whichever asks first makes it and the other reads it; two asking at the same moment meet
+    the one-row key, and the loser reads the winner's id. A random UUID4, never derived from a machine, so no two
+    installations repeat one; dbabrain.dev binds it to the node token at registration."""
     store.initialize()
     with store.connect() as conn:
         row = conn.execute("SELECT node_id FROM mcp_node_identity WHERE one_row = 1").fetchone()
@@ -613,7 +613,7 @@ def account_untie(store: Any, user_id: str, *, by: str, now: Any = None,
 
 
 # --------------------------------------------------------------------------- #
-# The apps a tie may call from (2.90.07, ORD 568)
+# The apps a tie may call from
 # --------------------------------------------------------------------------- #
 def _live_tie(conn: Any, user_id: str) -> Any:
     tie = conn.execute("SELECT binding_id, account FROM mcp_user_accounts WHERE user_id = ? AND unbound_at IS NULL",
@@ -724,7 +724,7 @@ def live_ties(store: Any) -> list[dict[str, Any]]:
 
 
 # --------------------------------------------------------------------------- #
-# Invites - an email tied by the person who has it (the operator, 2026-12-17)
+# Invites - an email tied by the person who has it
 # --------------------------------------------------------------------------- #
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
@@ -739,8 +739,8 @@ def _token_hash(token_sha256: Any) -> str:
 def invite_created(store: Any, *, user_id: str, token_sha256: str, created_by: str, expires_at: Any,
                    expected_account: str | None = None, now: Any = None, notice: Notice | None = None) -> str:
     """Record an invite for ``user_id`` (a user not removed); answers its ``invite_id``. Only the token's SHA-256 is
-    kept: whoever reads the store cannot redeem an invite. The user's live tie is not touched. ``expected_account``
-    (2.7.0.36): the one email that may redeem it; ``None`` - the first person who opens it."""
+    kept: whoever reads the store cannot redeem an invite. The user's live tie is not touched. ``expected_account``:
+    the one email that may redeem it; ``None`` - the first person who opens it."""
     token, who = _token_hash(token_sha256), _by(created_by)
     expected = None if expected_account is None else _normal_account(expected_account)
     if expected == "":
@@ -766,7 +766,7 @@ def invite_created(store: Any, *, user_id: str, token_sha256: str, created_by: s
 
 
 def _tie_as_it_is(conn: Any, user_id: str, account: str) -> dict[str, Any]:
-    """The user's live tie when it is to ``account`` - an admin's invite confirms a tie and never makes one (T21)."""
+    """The user's live tie when it is to ``account`` - an admin's invite confirms a tie and never makes one."""
     live = conn.execute("SELECT binding_id, account FROM mcp_user_accounts WHERE user_id = ? AND unbound_at IS NULL",
                         (user_id,)).fetchone()
     if live is None or live["account"] != account:
@@ -894,12 +894,12 @@ def invites_listed(store: Any, *, limit: int = 200, now: Any = None) -> list[dic
 def key_seen(store: Any, *, user_id: str, account: str, key_id: str, oauth_client_id: str, issued_at: Any,
              expires_at: Any, lifetime_seconds: int, clock_slack_seconds: int, now: Any = None,
              oauth_client_name: str | None = None) -> str:
-    """The verdict on the tunnel key a frame came with, the key recorded at its first sight (plan 2.5, 2.6a).
+    """The verdict on the tunnel key a frame came with, the key recorded at its first sight.
 
     ``lifetime_seconds`` is the user's ``tunnel_key_seconds``. Answers :data:`KEY_OK`, :data:`KEY_EXPIRED` (now past
     the key's stated end or past issue + the lifetime - the stricter of the one it was first seen with and the one
     given now), :data:`KEY_ENDED` (rotated or revoked), :data:`KEY_TOO_LONG` (its stated end lies beyond issue + the
-    lifetime: a Worker set longer does not lengthen a key on the node), :data:`KEY_BEFORE_TIE` (2.6.0.3: issued before
+    lifetime: a Worker set longer does not lengthen a key on the node), :data:`KEY_BEFORE_TIE` (issued before
     the tie it would open, by more than ``clock_slack_seconds`` - the node's ``pass_clock_slack_seconds``, how far its
     clock may be from dbabrain.dev's, which issued the key), :data:`KEY_UNKNOWN` (the key is another
     user's or another app's, or the user has no tie to ``account``) or :data:`KEY_CLIENT_NOT_ALLOWED` (the app is not
@@ -936,7 +936,7 @@ def key_seen(store: Any, *, user_id: str, account: str, key_id: str, oauth_clien
 
 def _client_allowed(conn: Any, binding_id: str, client: str, *, client_name: str | None, at: str) -> bool:
     """Whether ``client`` is an app the tie ``binding_id`` may call from - listing the tie's first app when it lists
-    none yet: the apps of the keys it already has (a tie from before 2.90.07), else ``client`` itself."""
+    none yet: the apps of the keys it already has (a tie older than that list), else ``client`` itself."""
     rows = conn.execute("SELECT oauth_client_id, revoked_at FROM mcp_user_clients WHERE binding_id = ?",
                         (binding_id,)).fetchall()
     if not rows:
@@ -991,7 +991,7 @@ def _key_seen(conn: Any, *, user_id: str, account: str, key_id: str, client: str
         conn.execute(insert, (*base, at, "expired"))
         return KEY_EXPIRED
     if issued < _utc(tie["bound_at"]) - timedelta(seconds=slack):
-        # Issued before this tie was made (2.6.0.3): untying ends only the keys the node has seen, so one it had not
+        # Issued before this tie was made: untying ends only the keys the node has seen, so one it had not
         # seen yet would come alive when the same email is tied again - to this user or to another. Only at its first
         # sight: a key already live is never ended by this rule, so an upgrade ends none.
         conn.execute(insert, (*base, at, "before_tie"))
@@ -1029,7 +1029,7 @@ def request_received(store: Any, *, user_id: str, account: str, via: str, securi
     normalisation - and its tunnel key (``key_id``, recorded by :func:`key_seen` first). ``frame_id`` and
     ``relay_request_id`` are the frame's id and dbabrain.dev's request id (``DBB_REQUESTS.request_id``) as the verified
     pass names them - both ids of the call, kept on both sides (oracle/0005); a local call has neither (NULL). A call of the
-    AI assistant's is ``local`` with ``oauth_client_name`` its app and ``oauth_client_id`` who asked (2.7.0.75); one over
+    AI assistant's is ``local`` with ``oauth_client_name`` its app and ``oauth_client_id`` who asked; one over
     stdio has neither. ``request_json`` is the
     request as received after the node's redactor; a value of a secret-shaped field is stored :data:`REDACTED`.
     ``tool`` / ``operation`` / ``command`` are as resolved, ``None`` when the name sent resolves to nothing.
@@ -1211,7 +1211,7 @@ def close_interrupted(store: Any, *, host_name: str | None = None, now: Any = No
 def close_stale(store: Any, *, client_name: str, received_before: Any, now: Any = None) -> int:
     """Close the calls one app of the node itself (``via = 'local'``, ``oauth_client_name``) left ``received`` or
     ``running`` since before ``received_before`` - the run that made them ended in between - as ``interrupted``; answers
-    how many (2.7.0.75). By age and not by host: the AI assistant's job runs beside a live server, and in another
+    how many. By age and not by host: the AI assistant's job runs beside a live server, and in another
     container after a deploy."""
     store.initialize()
     with store.connect() as conn:

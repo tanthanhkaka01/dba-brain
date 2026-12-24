@@ -2,7 +2,7 @@
 """
 SQL Server 2025 Always On – deployment orchestrator.
 Reads  : <config_json>  (default: dbabrain/sre/data_folder/install_sql_server.example.json)
-Writes : <date>_result_install_sql_server.json  in the same directory
+Writes : <date>_result_install_sql_server.json  in the same directory (result_<its name> for an input named otherwise)
 
 Rule   : no VMware / vmrun on the 3 SQL target nodes (18.31-18.33).
          vmrun on bastion-01 (18.3) is allowed for key bootstrap.
@@ -77,8 +77,7 @@ def remote(host: str, command_text: str, *, timeout: int = 1800) -> tuple[int, s
     """Run ``command_text`` on ``host`` through ``sre ssh --stdin``.
 
     On stdin, not as an argument: these commands carry the SQL nodes' password (``SSHPASS=...``),
-    and an argument is in the process table here and on the bastion while it runs (review 0.25.0,
-    B8.1 - the quoting was fixed in batch 3, this was the residual).
+    and an argument is in the process table here and on the bastion while it runs.
     """
     # Before the host: everything after it is the remote command (argparse REMAINDER).
     return cli("ssh", "--stdin", host, timeout=timeout, stdin_text=command_text)
@@ -101,6 +100,22 @@ def bastion_ip() -> str:
         "No bastion host found in sre_config.json sre.inventory.groups.shared "
         "(expected an entry with role='bastion' or name='bastion-01')."
     )
+
+
+def login_user(install: dict) -> str:
+    """Who signs in on the nodes, and sudoes there: the input's ``ssh.sudo_user``. Every step takes it from here."""
+    user = str((install.get("ssh") or {}).get("sudo_user") or "").strip()
+    if not user:
+        raise errors.NotConfigured("the install JSON states no ssh.sudo_user: the login of the bastion and of the nodes.")
+    return user
+
+
+def result_path(install_json: Path) -> Path:
+    """Where the answer goes, beside the input and never over it: ``<date>_install_<rest>.json`` is answered in
+    ``<date>_result_install_<rest>.json``, an input named any other way in ``result_<its name>``."""
+    name = install_json.name
+    return install_json.with_name(name.replace("_install_", "_result_install_", 1) if "_install_" in name
+                                  else f"result_{name}")
 
 
 # ── Step result ───────────────────────────────────────────────────────────────
@@ -151,7 +166,7 @@ def preflight_update_configs(install: dict) -> None:
 
     lines = [
         "all:", "  children:", "    sqlserver:",
-        "      vars:", "        ansible_user: tuser",
+        "      vars:", f"        ansible_user: {json.dumps(login_user(install))}",
         "      hosts:",
     ]
     for n in [primary] + others:
@@ -234,7 +249,7 @@ def sudo_password(install: dict) -> str:
 def step_repo_sync(install: dict) -> StepResult:
     """Package dbabrain/sre/ and SCP to bastion, then extract."""
     s = StepResult("repo-sync-bastion")
-    user  = install["ssh"]["sudo_user"]
+    user  = login_user(install)
     spwd  = sudo_password(install)
     bip   = bastion_ip()
     idf   = ssh_key()
@@ -267,12 +282,15 @@ def step_repo_sync(install: dict) -> StepResult:
             return s.fail(f"push-file failed: {err}")
 
     # Extract + fix line endings on bastion via CLI ssh
+    # The password and the script sudo runs are each quoted whole: a password with a quote in it ended the literal
+    # it stood in, and the rest of it was a command of the bastion.
+    owner = shlex.quote(user)
+    as_root = ("rm -rf /opt/db-sre/repo && "
+               "install -d -m755 /opt/db-sre/repo && "
+               "tar -xf /tmp/db-sre-repo.tar -C /opt/db-sre/repo && "
+               f"chown -R {owner}:{owner} /opt/db-sre")
     extract_remote = (
-        f"echo '{spwd}' | sudo -S bash -c '"
-        "rm -rf /opt/db-sre/repo && "
-        "install -d -m755 /opt/db-sre/repo && "
-        "tar -xf /tmp/db-sre-repo.tar -C /opt/db-sre/repo && "
-        f"chown -R {user}:{user} /opt/db-sre' && "
+        f"printf '%s\\n' {shlex.quote(spwd)} | sudo -S bash -c {shlex.quote(as_root)} && "
         "find /opt/db-sre/repo/automation/bash -name '*.sh' -exec sed -i 's/\\r//' {} \\; && "
         "find /opt/db-sre/repo/automation/ansible \\( -name '*.yml' -o -name '*.j2' \\) -exec sed -i 's/\\r//' {} \\;"
     )
@@ -284,13 +302,13 @@ def step_bastion_key_to_sql_nodes(install: dict) -> StepResult:
     """From bastion: gen key, install sshpass, push pubkey → each SQL node via SSH+password (NO vmrun)."""
     s = StepResult("bastion-key-to-sql-nodes")
     bip  = bastion_ip()
-    user = install["ssh"]["sudo_user"]
+    user = login_user(install)
     spwd = sudo_password(install)
     ips  = [n["host"] for n in install["nodes"]]
 
     # 1. Install sshpass + gen bastion key
     # Every value quoted: a password with a `'` closed the old '{spwd}' literal and ran the rest as a
-    # command on the bastion (review 0.25.0, B8.1). sshpass reads SSHPASS (`-e`), not `-p <pw>`.
+    # command on the bastion. sshpass reads SSHPASS (`-e`), not `-p <pw>`.
     qpwd = shlex.quote(spwd)
     setup = (
         f"printf '%s\\n' {qpwd} | sudo -S apt-get install -y -q sshpass 2>&1 | tail -3; "
@@ -307,8 +325,8 @@ def step_bastion_key_to_sql_nodes(install: dict) -> StepResult:
         deploy = (
             "PUBKEY=$(cat ~/.ssh/id_ed25519.pub); "
             f"SSHPASS={qpwd} sshpass -e ssh "
-            # 1.223: the node's key pinned on first use in the bastion's known_hosts, refused if
-            # it changes - never "no".
+            # The node's key pinned on first use in the bastion's known_hosts, refused if it
+            # changes - never "no".
             "-o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 "
             f"{shlex.quote(user)}@{shlex.quote(ip)} "
             "\"mkdir -p ~/.ssh && chmod 700 ~/.ssh && "
@@ -342,10 +360,20 @@ def step_playbook_sqlserver_ag() -> StepResult:
     return s.done(rc, out, err)
 
 
+def sa_password() -> str:
+    """The SA password the playbook installed the lab with: read from the file the playbook reads it from. This step had
+    one of its own, so a lab whose password had been set was signed in to with another."""
+    import yaml
+
+    stated = str((yaml.safe_load(GROUP_VARS.read_text(encoding="utf-8")) or {}).get("mssql_sa_password") or "")
+    if not stated:
+        raise errors.NotConfigured(f"{GROUP_VARS.name} states no mssql_sa_password: the lab's SA password.")
+    return stated
+
+
 def step_verify(install: dict) -> StepResult:
     s     = StepResult("verify-always-on")
     prim  = install["availability_group"]["primary_node"]
-    sa_pw = "ChangeMe_SA_123!"
     sql   = (
         "SELECT ag.name, ar.replica_server_name, ars.role_desc "
         "FROM sys.availability_groups ag "
@@ -354,9 +382,9 @@ def step_verify(install: dict) -> StepResult:
         "  ON ar.replica_id=ars.replica_id;"
     )
     cmd   = (
-        f"SQLCMDPASSWORD='{sa_pw}' "
+        f"SQLCMDPASSWORD={shlex.quote(sa_password())} "
         "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U SA "
-        f"-Q \"{sql}\""
+        f"-Q {shlex.quote(sql)}"
     )
     rc, out, err = remote(prim, cmd, timeout=120)
     return s.done(rc, out, err)
@@ -377,8 +405,7 @@ def main() -> int:
     args = parser.parse_args()
 
     INSTALL_JSON = Path(args.config).resolve()
-    # Convention: <date>_install_<rest>.json → <date>_result_install_<rest>.json
-    RESULT_JSON  = INSTALL_JSON.parent / re.sub(r"_install_", "_result_install_", INSTALL_JSON.name, count=1)
+    RESULT_JSON  = result_path(INSTALL_JSON)
 
     install = load_json(INSTALL_JSON)
     print("=" * 62)

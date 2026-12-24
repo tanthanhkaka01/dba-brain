@@ -3,10 +3,10 @@
 -- A volume SQL Server cannot name: on Linux sys.dm_os_volume_stats returns volume_mount_point NULL, always (Microsoft
 -- Learn, sys.dm_os_volume_stats), and so do volume_id and the logical name. The row then had no item, the pages printed
 -- `__collector__` - the name of a collector that failed - over a true reading of 83 GB free, and two volumes would have been
--- one row (2.7.0.74). Such a volume is named by what is read: the folder of the files on it, and the message says
--- named_by=folder. Two folders whose volumes have the same size, and free space within 1 % of that size, are taken for one
--- volume and one row, named by the first of them: nothing read here tells two equal disks, equally full, apart, and the
--- row keeps the smaller free space. A volume with a name reads as it did.
+-- one row. Such a volume is named by what is read: the folder of the files on it, and the message says named_by=folder.
+-- Two folders whose volumes have the same size, and free space within 1 % of that size, are taken for one volume and
+-- one row, named by the first of them: nothing read here tells two equal disks, equally full, apart, and the row keeps
+-- the smaller free space. A volume with a name reads as it did.
 SET NOCOUNT ON;
 DECLARE @files TABLE (volume nvarchar(512) COLLATE DATABASE_DEFAULT NULL, folder nvarchar(260) COLLATE DATABASE_DEFAULT,
                       available_bytes bigint, total_bytes bigint);

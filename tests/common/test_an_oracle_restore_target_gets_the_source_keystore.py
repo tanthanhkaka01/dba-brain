@@ -15,7 +15,6 @@ What the the lab host lab taught, 2026-12-08:
 
 from __future__ import annotations
 
-import base64
 import re
 
 import pytest
@@ -95,11 +94,12 @@ class FakeHost:
         self.sent, self.there, self.state, self.after = sent, there, state, after
         self.sql: list[str] = []
         self.shell: list[str] = []
+        self.commands: list[str] = []
 
-    def __call__(self, host, command, timeout=300):
-        encoded = re.search(r"printf %s '?([A-Za-z0-9+/=]+)'? \| base64 -d", command)
-        if encoded and "sqlplus" in command:
-            script = base64.b64decode(encoded.group(1)).decode()
+    def __call__(self, host, command, timeout=300, stdin=None):
+        self.commands.append(command)
+        script = stdin or ""
+        if script and "sqlplus" in command:
             if "v$instance" in script:
                 return {"exit_code": 0, "stdout": self.after if self.sql else self.state, "stderr": ""}
             self.sql.append(script)

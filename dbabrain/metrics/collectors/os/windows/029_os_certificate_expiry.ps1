@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
-# OS_CERTIFICATE_EXPIRY (Windows, 2.1.0; audit 20261211 Windows gap 7): the server certificates in the
-# machine store, and the one SQL Server is configured to serve.
+# OS_CERTIFICATE_EXPIRY (Windows, 2.1.0): the server certificates in the machine store, and the one
+# SQL Server is configured to serve.
 #
 # OS_TCP_PORT_STATUS grades the certificate a probed port hands out; nothing read the store, where a
 # certificate SQL Server is configured with can expire unseen until the service will not start with

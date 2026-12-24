@@ -9,14 +9,14 @@ would. ``SQL033-NIGHTLY-ENGINE`` was recorded ``error`` on 2026-09-24 after its 
 finished and committed.
 
 What pyodbc does at that moment decides what a reader may conclude, and it was measured on a lab
-SQL Server (2026-09-24) rather than assumed: it **closes the statement**, the driver **drains the
-rest of the batch** - every later statement still runs on the server - and the next ``nextset()``
-answers ``False``. So nothing after that point reaches the client: not its result sets, and not an
-error raised after it either (a second ``RAISERROR`` in the drained part was never seen). A reader
-that stops at a warning therefore knows the batch ran to its end on the server and does *not* know
-that the rest of it succeeded. :func:`read_next_set` records the warning with exactly that caveat;
-what to do with an open transaction is the caller's decision, because only the caller knows
-whether it holds one.
+SQL Server rather than assumed: it **closes the statement**, the driver **drains the rest of the
+batch** - every later statement still runs on the server - and the next ``nextset()`` answers
+``False``. So nothing after that point reaches the client: not its result sets, and not an error
+raised after it either (a second ``RAISERROR`` in the drained part was never seen). A reader that
+stops at a warning therefore knows the batch ran to its end on the server and does *not* know that
+the rest of it succeeded. :func:`read_next_set` records the warning with exactly that caveat; what
+to do with an open transaction is the caller's decision, because only the caller knows whether it
+holds one.
 
 Pure: it reads an exception and a cursor and imports nothing from ``dbabrain``.
 """

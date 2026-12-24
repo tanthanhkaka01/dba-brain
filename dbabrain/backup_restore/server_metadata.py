@@ -107,19 +107,19 @@ class ServerMetadataPlan:
     #: off the block, never a key of it - so not one of the block's own fields (:func:`block_fields`).
     extras: dict[str, Any] = field(default_factory=dict, metadata={_READ_OFF_THE_BLOCK: True})
     #: Why the block is as it is - the operator's words, read back through Telegram. The block's own: it was
-    #: carried into the export's request as an extra until 2.5.0 and refused there (2.2.0.2).
+    #: carried into the export's request as an extra until 2.5.0 and refused there.
     note: str = ""
-    #: A restore's bundle (0.40.0, 1.376): ``node`` (where the export writes it), ``server`` (``server_id``
-    #: and ``path``) or ``repository`` (``path`` on the source's repository, sealed with age).
+    #: A restore's bundle (0.40.0): ``node`` (where the export writes it), ``server`` (``server_id`` and
+    #: ``path``) or ``repository`` (``path`` on the source's repository, sealed with age).
     source: str = "node"
     server_id: str = ""
     path: str = ""
-    #: How long listing a ``server`` source's folder may take (1.518 phase 4) - stated with that source.
+    #: How long listing a ``server`` source's folder may take - stated with that source.
     listing_timeout_seconds: int = 0
     #: A backup's: where its offload carries the bundle on the repository - ``""``: not carried.
     repository_path: str = ""
-    #: A restore's (2.7.0.9): the Agent jobs it replays are created enabled (``True``) or disabled (``False``) - stated
-    #: whenever its post-database phase replays them, never a default: run 23953's 14 jobs came enabled on their source
+    #: A restore's: the Agent jobs it replays are created enabled (``True``) or disabled (``False``) - stated whenever
+    #: its post-database phase replays them, never a default: the 14 jobs of one restore came enabled on their source
     #: schedules, some reaching the source's linked servers. ``None``: not stated, and the run is refused by name
     #: (lib.restore.stated).
     agent_jobs_enabled: bool | None = None
@@ -154,9 +154,9 @@ def request_fields(command: str) -> frozenset[str]:
     """The fields the request of ``command`` declares, as the reference has them (``lib.models``, rendered from
     it): what may cross from the block into that request.
 
-    Read from the reference and never listed here (2.2.0.2): 1.635 made ``input_sqlserver_instance`` strict, and
-    the block's ``note``, carried as an extra, then refused every SQL Server FULL's export - the list of what
-    not to carry was the parser's own, and a key it did not name crossed."""
+    Read from the reference and never listed here: ``input_sqlserver_instance`` was made strict, and the block's
+    ``note``, carried as an extra, then refused every SQL Server FULL's export - the list of what not to carry
+    was the parser's own, and a key it did not name crossed."""
     from dbabrain.lib import models
 
     model = models.MODELS[models.COMMAND_REQUESTS[command]]
@@ -250,7 +250,7 @@ def parse_server_metadata(
     # resolve_replay_target. Stated only to override a chain that cannot resolve.
     target = str(raw.get("target") or "").strip()
 
-    # Stated since 1.518 (lib.restore.stated); left out, the block loads on what it ran on and its run is
+    # Stated since 2.1 (lib.restore.stated); left out, the block loads on what it ran on and its run is
     # refused by name.
     from dbabrain.lib.restore import stated as record_stated
 
@@ -260,9 +260,8 @@ def parse_server_metadata(
             f"{label}: server_metadata.on_unsupported must be 'skip' or 'fail'."
         )
 
-    # Where the bundle is read from, or carried to (0.40.0, 1.376 - the operator, 2026-11-16): stated
-    # when the block is on, never a default - a restore that read the wrong bundle replays another
-    # instance's logins.
+    # Where the bundle is read from, or carried to (0.40.0): stated when the block is on, never a
+    # default - a restore that read the wrong bundle replays another instance's logins.
     source, server_id, path, repository_path, listing_timeout = "node", "", "", "", 0
     if for_restore:
         # Left out, the entry still loads - one entry must not stop its file - and is refused inside its
@@ -290,7 +289,7 @@ def parse_server_metadata(
             + ("" if for_restore else " on a backup entry, which replays nothing") + ".")
     if for_restore and "database_mappings" in raw:
         # The replay's request declares it, so it would cross as an extra: the entry's own database_mappings /
-        # restore_all_databases say which databases land under which names (2.7.0.9), once.
+        # restore_all_databases say which databases land under which names, once.
         raise ServerMetadataConfigError(
             f"{label}: server_metadata.database_mappings - the databases a restore lands are its entry's own "
             "database_mappings or restore_all_databases, which its Agent jobs follow. Remove it from the block.")
@@ -358,8 +357,8 @@ def resolve_replay_target(
     targets = _inventory_instances(data_dir)
     by_id = {str(item.server_id): item for item in targets}
 
-    # The target only - never the source's id (owner decision 2026-10-01, rules R47): replaying
-    # logins onto the source would be the one target that is certainly wrong.
+    # The target only - never the source's id (rules R47): replaying logins onto the source
+    # would be the one target that is certainly wrong.
     host_id = str(target_server_id or "").strip()
     if not host_id and not str(target_host or "").strip():
         raise ServerMetadataConfigError(
@@ -419,9 +418,8 @@ def _inventory_instances(data_dir: str | Path | None = None) -> list:
     The resolver read the METRIC targets until 0.26.0, and those are the active instances with
     metrics on. A restore target is very often neither: every lab instance is ``active: false``
     with metrics off, so a lab target was never found and the replay refused *No SQL Server instance
-    matches container* - though the entry named it exactly (0.26.0 section 1.78, a production drill
-    onto a lab; a disabled site did the same to this module's tests on 2026-08-12). Whether
-    an instance is monitored has nothing to do with whether logins can be replayed onto it.
+    matches container* - though the entry named it exactly. Whether an instance is monitored has
+    nothing to do with whether logins can be replayed onto it.
 
     A lab's container is in ``container_name``; older inventories put it in ``instance_name``.
     Both are matched.
@@ -462,18 +460,18 @@ def summarize(result: dict[str, Any] | None) -> dict[str, Any]:
     evidence = str(result.get("evidence_file") or "")
     if evidence:
         summary["evidence_file"] = evidence
-    # What a WARN warned about, gate by gate (the 1.376 drill, 2026-11-16: the chat read "replayed ·
-    # WARN" while a linked server had been skipped for a missing secret and two Windows logins did not
-    # exist on the target - the reader could not tell without the evidence file).
+    # What a WARN warned about, gate by gate (the chat once read "replayed · WARN" while a linked
+    # server had been skipped for a missing secret and two Windows logins did not exist on the target
+    # - the reader could not tell without the evidence file).
     gates = result.get("gates") or []
-    # 400: a warning names the logins it is about and what to run - cut at 200 the 2026-12-01 drill's
-    # step 3 ended "ALTER LOGIN ." (1.5.0, 1.493).
+    # 400: a warning names the logins it is about and what to run - cut at 200 a drill's step 3 ended
+    # "ALTER LOGIN ." (1.5.0).
     warned = [f"{gate.get('name')}: {' '.join(str(gate.get('detail') or '').split())[:400]}"
               for gate in (gates if isinstance(gates, list) else [])
               if isinstance(gate, dict) and str(gate.get("status") or "").upper() == "WARN"]
     if warned:
         summary["warnings"] = warned[:5]
-    # What FAILED, gate by gate, with why (1.5.0, 1.488): the drill of 2026-12-01 said only "blocked by
+    # What FAILED, gate by gate, with why (1.5.0): a drill once said only "blocked by
     # replay.logins", and the 9 logins and their 15010 were in an evidence file on the worker.
     failed = [_failure_said(gate) for gate in (gates if isinstance(gates, list) else [])
               if isinstance(gate, dict) and str(gate.get("status") or "").upper() == "FAIL"]
@@ -486,7 +484,7 @@ def summarize(result: dict[str, Any] | None) -> dict[str, Any]:
                 and str(gate.get("name")) != "replay.include"]
     if replayed:
         summary["replayed"] = replayed[:10]
-    # What the replay left out on purpose, and why (2.7.0.9): the Agent jobs of databases the restore did not land.
+    # What the replay left out on purpose, and why: the Agent jobs of databases the restore did not land.
     left_out = [f"{str(gate.get('name'))[len('replay.'):-len('.left_out')]}: "
                 f"{' '.join(str(gate.get('detail') or '').split())[:400]}"
                 for gate in (gates if isinstance(gates, list) else [])
@@ -527,11 +525,11 @@ def _failure_said(gate: dict[str, Any]) -> str:
 
 
 def replay_said(plan: Any, phase: str) -> str:
-    """What a restore's metadata ``phase`` replays and from where - the plan of its step, said by a dry run (1.5.0,
-    1.489; a step of the kind's list since 2.5.0, 2.2.0.5).
+    """What a restore's metadata ``phase`` replays and from where - the plan of its step, said by a dry run (1.5.0;
+    a step of the kind's list since 2.5.0).
 
-    The drill of 2026-12-01 was run for its metadata, and its dry run listed copy, full, log, check and
-    delete - not a word of the logins it was there to replay."""
+    A drill was run for its metadata, and its dry run listed copy, full, log, check and delete - not a
+    word of the logins it was there to replay."""
     what = ", ".join(plan.artifacts) if plan.artifacts else "every artifact of the bundle"
     where = {"repository": f"the repository's sealed bundle {plan.path} (decrypted on this node)",
              "server": f"{plan.server_id}:{plan.path}"}.get(plan.source, "this node's bundle")
@@ -540,15 +538,15 @@ def replay_said(plan: Any, phase: str) -> str:
                 "(logins with their SIDs, so the restored users are not orphaned)")
     said = f"{what} replayed from {where}, after the databases"
     if replays_agent_jobs(plan):
-        # 2.7.0.9: what its jobs become on the target.
+        # What its jobs become on the target.
         state = {True: "enabled", False: "disabled"}.get(plan.agent_jobs_enabled, "enabled or disabled - NOT STATED")
         said += (f"; Agent jobs created {state}, each step's database as the restore lands it, a job naming a "
                  "database it does not restore left out and named")
     return said
 
 
-# `_announce` is `dbabrain.backup_restore.events.announce` since 2026-08-16 — it was four
-# near-copies in this app, one of which had already drifted its parameter names.
+# `_announce` is `dbabrain.backup_restore.events.announce` — it was four near-copies in
+# this app, one of which had already drifted its parameter names.
 
 
 def replay_phase(
@@ -566,9 +564,9 @@ def replay_phase(
 ) -> tuple[str, dict[str, Any] | None]:
     """Replay one metadata phase around a restore. Returns (a ``PHASE=`` line, summary).
 
-    ``restored``: the databases the restore landed, ``(source, target)`` each (2.7.0.9) - what its Agent jobs are
-    taken through in the post-database phase. ``None`` there, when the phase replays Agent jobs, skips the phase and
-    says why: a job is never created for a database the restore cannot name.
+    ``restored``: the databases the restore landed, ``(source, target)`` each - what its Agent jobs are taken
+    through in the post-database phase. ``None`` there, when the phase replays Agent jobs, skips the phase and says
+    why: a job is never created for a database the restore cannot name.
 
     Shared by **both** restore paths, which is the point of it living here. The script path
     (Oracle/PostgreSQL/container-to-container SQL Server) and the engine path (the SMB +
@@ -596,8 +594,8 @@ def replay_phase(
     if not plan.enabled or phase not in plan.phases:
         return "", None
     if phase == instance_bundle.POST_DATABASE and replays_agent_jobs(plan):
-        # Both stated before a job is made (2.7.0.9) - never a default: the entry's run is refused when the field is
-        # left out (lib.restore.stated), and this says it should anything reach here without it.
+        # Both stated before a job is made - never a default: the entry's run is refused when the field is left out
+        # (lib.restore.stated), and this says it should anything reach here without it.
         why = ("server_metadata.agent_jobs_enabled is not stated - whether the Agent jobs it replays are created "
                "enabled or disabled" if plan.agent_jobs_enabled is None else
                "the databases this restore landed are not known to it, so no Agent job can be taken through them"
@@ -606,8 +604,8 @@ def replay_phase(
             events.announce(announce, "METADATA_SKIP", f"Restore {label}: {phase} instance metadata skipped - {why}.")
             return f"PHASE=metadata-{phase} SKIPPED {why}\n", {"ok": False, "status": "SKIPPED", "error": why}
 
-    # The bundle from where the entry says (0.40.0, 1.376): the node's own export, a server's folder, or
-    # the repository's sealed copy decrypted on the node - fetched for this phase, removed after it.
+    # The bundle from where the entry says (0.40.0): the node's own export, a server's folder, or the
+    # repository's sealed copy decrypted on the node - fetched for this phase, removed after it.
     from dbabrain.backup_restore import instance_bundle_store
 
     opened = None
@@ -659,8 +657,8 @@ def _replay_from(plan: ServerMetadataPlan, *, phase: str, label: str, bundle_dir
     if not (bundle_dir / instance_bundle.SERVER_DIR).is_dir():
         # The bundle is written by the node that RUNS the source's backup entry, with its
         # server_metadata on. Asking for `server_metadata.enabled` was right for one cause and
-        # wrong for the other: on the 0.26 soak node that entry had it on and was inactive (the
-        # worker runs it), and the advice sent the reader to a setting that was already set (1.88).
+        # wrong for the other: on one node that entry had it on and was inactive (another node runs
+        # it), and the advice sent the reader to a setting that was already set.
         why = (f"no bundle at {bundle_dir}: it is written by the node that runs the backup entry "
                f"of {source_server_id} with server_metadata on - here that entry is inactive, or "
                f"has it off. `python -m dbabrain.backup_restore.cli export-instance-bundle "
@@ -723,7 +721,17 @@ def export_for_backup(
     # Across the CLI, not by importing the function: the app supplies a finished request and
     # `common` performs it. `data_dir`/`echo` do not cross - a data directory is a lookup the
     # other side must not do, and there is nobody to echo to on the far side of a process.
-    return export_instance(plan.request(target=server_id, output_dir=str(bundle_dir)))
+    result = export_instance(plan.request(target=server_id, output_dir=str(bundle_dir)))
+    if not result.get("ok"):
+        return result
+    # Signed here, where it is known to be what the export wrote: a copy of it from anywhere else is held to this.
+    from dbabrain.backup_restore import instance_bundle_store
+
+    try:
+        instance_bundle_store.sign_bundle(Path(bundle_dir), server_id=server_id)
+    except Exception as exc:  # noqa: BLE001 - returned as the export's failure, the backup stands
+        return {**result, "ok": False, "error": f"the bundle was exported and could not be signed: {exc}"[:500]}
+    return result
 
 
 def replay_for_restore(
@@ -745,8 +753,8 @@ def replay_for_restore(
     """
     if not plan.enabled or phase not in plan.phases:
         return None
-    # The post-database phase's Agent jobs, as the entry lands its databases and states them (2.7.0.9): each step's
-    # database taken through what the restore landed, a job naming one it did not left out and named.
+    # The post-database phase's Agent jobs, as the entry lands its databases and states them: each step's database
+    # taken through what the restore landed, a job naming one it did not left out and named.
     jobs: dict[str, Any] = {}
     if phase == instance_bundle.POST_DATABASE and replays_agent_jobs(plan):
         jobs = {"database_mappings": [{"source_database": source, "target_database": target_name}
@@ -765,10 +773,10 @@ def replay_for_restore(
         reason=f"restore workflow: {phase} instance metadata from {bundle_dir}",
         **jobs,
     )
-    # `artifacts` is THIS entry's choice of what comes back (1.5.0, 1.486), carried as `include`.
-    # It was popped here while a restore replayed a bundle it had exported itself; since 1.452 the
-    # bundle is the source FULL's - every artifact - and the drill of 2026-12-01 replayed sp_configure,
-    # credentials and endpoints onto a lab that asked for logins, server roles and permissions.
+    # `artifacts` is THIS entry's choice of what comes back (1.5.0), carried as `include`. It was
+    # popped here while a restore replayed a bundle it had exported itself; since 1.5 the bundle is the
+    # source FULL's - every artifact - and a drill replayed sp_configure, credentials and endpoints
+    # onto a lab that asked for logins, server roles and permissions.
     from dbabrain.backup_restore.instance_metadata import replay_instance
 
     return replay_instance(request)

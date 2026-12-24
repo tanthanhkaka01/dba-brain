@@ -189,7 +189,7 @@ _MEMORY_ROWS: list[tuple[str, list[tuple[str, str, str, str]]]] = [
         ("available_physical_kb", "Available to the host", "kb", "min"),
         ("total_physical_kb", "Installed on the host", "kb", ""),
         # The operating system's low-memory signal (sys.dm_os_sys_memory): it said "Windows" on a
-        # SQL Server running on Linux too (0.39.0, 1.368).
+        # SQL Server running on Linux too (0.39.0).
         ("system_low_memory_signal", "The operating system asked for memory back", "flag", "max"),
         ("process_physical_memory_low", "Process reported low memory", "flag", "max"),
     ]),
@@ -295,10 +295,10 @@ def _latest(samples: list[dict[str, Any]], name: str) -> str:
 # CPU
 #
 # The one group whose rows do not come from a single counter. "CPU used 0.0%" sat on a busy 2019
-# Standard ERP instance for weeks (2026-10-16): the resource pools it was read from count nothing
-# outside Enterprise and Developer, and the page differenced a flat zero. Where the engine keeps no
-# total of its own the CPU is still knowable - the host counts the process, the scheduler monitor
-# samples it every minute - so each row takes the best source this target has, and names it.
+# Standard ERP instance for weeks: the resource pools it was read from count nothing outside
+# Enterprise and Developer, and the page differenced a flat zero. Where the engine keeps no total
+# of its own the CPU is still knowable - the host counts the process, the scheduler monitor samples
+# it every minute - so each row takes the best source this target has, and names it.
 # --------------------------------------------------------------------------------------------- #
 
 #: Where a database-CPU figure came from, by the ``source`` its collector wrote.
@@ -693,10 +693,10 @@ def build_workload(rows: list[dict]) -> dict:
 def _build_memory(samples: list[dict[str, Any]]) -> dict:
     """The Memory block: gauges summarised over the same three windows, never differenced.
 
-    Written on 2026-09-11 because the page had workload, I/O, waits and CPU and no memory at all,
-    so every memory question about this estate was answered by running a DMV by hand — and the
-    conclusion drawn that way ("page life expectancy is 54 seconds, this instance is short of
-    memory") did not survive reading the same counter again.
+    Written because the page had workload, I/O, waits and CPU and no memory at all, so every
+    memory question was answered by running a DMV by hand — and the conclusion drawn that way
+    ("page life expectancy is 54 seconds, this instance is short of memory") did not survive
+    reading the same counter again.
 
     Two things stop that happening here. Each cell states the **range** over its window rather than
     a reading, so a value that swung by a factor of three cannot be quoted as the profile of the

@@ -1,12 +1,11 @@
 $ErrorActionPreference = 'Stop'
 # OS_MEMORY_USAGE (Windows): physical memory used, WARNING 85 / CRITICAL 95; page file used WARNING 90.
-# On a host that runs SQL Server the used % is LOGGING (2.1.0, audit 20261211 Windows (d) 4): SQL
-# Server takes most memory by design and gives it back when Windows signals low memory (Microsoft,
-# "Monitor memory usage"), so 95 % used is its normal state; OS_MEMORY_PRESSURE grades the signal
-# itself (low_memory, available_mb, commit charge). SQL Server is known from the target
-# (DBABRAIN_DB_TYPE) or from a sqlservr process on the host - read, never assumed.
-# OS_MEMORY_FIXTURE (JSON: TotalVisibleMemorySize, FreePhysicalMemory, kB) and OS_SQLSERVR_RUNNING
-# (0 / 1) stand for the host in the tests; nothing sets them on a host.
+# On a host that runs SQL Server the used % is LOGGING (2.1.0): SQL Server takes most memory by design
+# and gives it back when Windows signals low memory (Microsoft, "Monitor memory usage"), so 95 % used
+# is its normal state; OS_MEMORY_PRESSURE grades the signal itself (low_memory, available_mb, commit
+# charge). SQL Server is known from the target (DBABRAIN_DB_TYPE) or from a sqlservr process on the
+# host - read, never assumed. OS_MEMORY_FIXTURE (JSON: TotalVisibleMemorySize, FreePhysicalMemory, kB)
+# and OS_SQLSERVR_RUNNING (0 / 1) stand for the host in the tests; nothing sets them on a host.
 function New-MetricRow($Item, $Value, $Unit, $Status, $Message) {
     [ordered]@{ metric_item = [string]$Item; metric_value = [string]$Value; metric_unit = [string]$Unit; status = [string]$Status; message = [string]$Message }
 }

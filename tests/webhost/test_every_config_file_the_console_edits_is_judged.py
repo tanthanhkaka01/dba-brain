@@ -25,14 +25,58 @@ EDITABLE = sorted({str(source["file"]) for source in CATALOGUE["config_sources"]
 REFERENCE = shared_objects.load(PACKAGE / "common" / "catalogue")
 
 
+#: What a server's `metrics` block holds, which the reference tells in the words of its `metrics` field.
+METRICS_BLOCK = {"enabled", "metric_overrides", "disabled_collector_types", "severity_map", "severity_map_note", "off_notes",
+                 "env_secrets", "collector_env", "sql_settings"}
+
+
 def declared_fields(file_name: str) -> set[str]:
     """The fields the reference declares for the records of ``file_name`` themselves - not of a block inside one."""
-    fields: set[str] = set()
+    fields: set[str] = METRICS_BLOCK if file_name == "db_instances.json" else set()
     for item in REFERENCE:
         for site in item.get("used_in") or []:
-            if str(site.get("file")) == file_name and re.fullmatch(r"[\w.]+(\[\])?", str(site.get("path") or "")):
-                fields |= {str(field["field"]) for field in item.get("fields") or []}
+            if str(site.get("file")) == file_name and re.fullmatch(r"(?:[\w.]+(?:\[\])?)?", str(site.get("path") or "")):
+                fields = fields | {str(field["field"]) for field in item.get("fields") or []}
     return fields
+
+
+#: The two files whose records decide the most: every field that is an edit like any other is said here, with why. One the
+#: reference is given later is in neither list, and fails until somebody has judged it.
+EDITS = {
+    "db_instances.json": {
+        "what it is called, and who it belongs to": {
+            "site", "environment", "system", "owner", "note", "db_instance_name", "sort_order", "os", "major_version",
+            "database_name", "database_names", "target_id"},
+        "whether it is watched, and how loudly": {
+            "active", "status_os", "status_db", "status_connect", "report_policy", "reports", "metrics", "enabled",
+            "metric_overrides", "disabled_collector_types", "severity_map", "severity_map_note", "off_notes"},
+    },
+    "restore_config.json": {
+        "its name, and the lists the entries stand in": {"backup_id", "restore_id", "note", "backups", "restores"},
+        "whether, when and how loudly it runs": {"active", "time_window", "notify", "logging_on_run", "alert_on_warning",
+                                                 "alert_on_error", "tier"},
+        "how long a step may take, and how much it does at once": {
+            "offload_copy_max_retry", "offload_copy_retry_interval_seconds", "offload_copy_timeout_seconds",
+            "offload_files_per_pass", "offload_hash_timeout_seconds", "offload_retry_interval_seconds",
+            "offload_run_timeout_seconds", "offload_smb_timeout_seconds", "offload_stall_seconds", "scrub_files_per_run",
+            "late_hash_window_seconds", "unrecorded_recover_window_seconds", "checkdb_timeout_seconds", "checkdb_jobs"},
+        "which of the files are copied, by what road, and what is checked": {
+            "offload_scan", "offload_files_since", "offload_transfer", "offload_repository_check", "offload_encrypt_key_days",
+            "oracle_rman_compression", "copy_file_patterns", "copy_recent_hours", "copy_selection", "copy_mode", "checkdb",
+            "integrity", "space_check"},
+    },
+}
+
+
+@pytest.mark.parametrize("file_name", sorted(EDITS))
+def test_every_field_of_a_backup_and_of_a_server_is_judged(file_name):
+    declared, edits = declared_fields(file_name), set().union(*EDITS[file_name].values())
+    # What stands inside one of these is judged with the field that holds it.
+    parts = {str(field["field"]) for item in REFERENCE
+             if item["object"] in ("time_window", "integrity", "cmd_access", "sql_access") for field in item["fields"]}
+
+    assert not edits & F.EXEC_FIELDS[file_name], "a field is an edit or asks for the password, not both"
+    assert declared - F.EXEC_FIELDS[file_name] - edits - parts == set(), "say what a change of these may do"
 
 
 @pytest.mark.parametrize("file_name", EDITABLE)
@@ -76,14 +120,54 @@ def test_a_file_in_no_list_is_asked_for_like_a_permission_file():
     ("sql_targets.json", {"server_id": "A", "active": True}, {"server_id": "A", "active": False}, []),
     ("sql_commands.json", {"final_script_paths": ["a.sql"]}, {"final_script_paths": ["b.sql"]}, ["final_script_paths"]),
     ("telegram_support_commands.json", {"command_type": 100}, {"command_type": 1}, ["command_type"]),
-    ("restore_config.json", {"cleanup_retention": 864000}, {"cleanup_retention": 1}, ["cleanup_retention"]),
     ("reports_config.json", {"restart_notice_hours": 1}, {"restart_notice_hours": 2}, []),
     ("app_commands.json", {"command_text": "a"}, ["command_text"], ["app_commands.json (not a record)"]),
 ], ids=["the bot's address", "the MCP's protections", "a server's address", "a server's note", "the node's own host",
         "where a SQL task runs", "a SQL task switched off", "a task's last script", "a bot command's level",
-        "how long backups are kept", "a page's setting", "no record at all"])
+        "a page's setting", "no record at all"])
 def test_what_a_change_asks_for(file_name, before, after, changed):
     assert F.sensitive_changes(file_name, before, after) == changed
+
+
+BACKUP = {"backup_id": "B1", "server_id": "A", "active": True, "note": "nightly", "backup_dir": "/backup", "cleanup_retention": 864000,
+          "jobs": [{"job": "full", "script": "assets/backup/full.sh", "env": {}}], "env_secrets": {}}
+RESTORE = {"restore_id": "R1", "server_id": "A", "target_server_id": "LAB", "database_mappings": {"SALES": "SALES_TRY"}}
+
+
+def _the_file(*, backup=None, restore=None, more=()):
+    """`restore_config.json` as it is and as the console holds it: one record, every entry inside it."""
+    return {"backup_restore": {"backups": [{**BACKUP, **(backup or {})}, *more], "restores": [{**RESTORE, **(restore or {})}]}}
+
+
+@pytest.mark.parametrize("after, asked", [
+    (_the_file(), []),
+    (_the_file(backup={"note": "every night", "active": False, "offload_stall_seconds": 60}), []),
+    (_the_file(backup={"server_id": "ELSEWHERE"}), ["server_id"]),
+    (_the_file(backup={"env_secrets": {"X": "ANY_REF"}}), ["env_secrets"]),
+    (_the_file(backup={"cleanup_retention": 60}), ["cleanup_retention"]),
+    (_the_file(backup={"jobs": [{"job": "full", "script": "assets/backup/full.sh", "env": {"X": "1"}}]}), ["jobs"]),
+    (_the_file(restore={"database_mappings": {"SALES": "PAYROLL"}}), ["database_mappings"]),
+    (_the_file(more=[{**BACKUP, "backup_id": "B2"}]), ["backup_dir", "cleanup_retention", "env_secrets", "jobs", "server_id"]),
+    ({"backup_restore": {"backups": {"0": {**BACKUP, "server_id": "ELSEWHERE"}}, "restores": [RESTORE]}},
+     ["backup_dir", "cleanup_retention", "env_secrets", "jobs", "server_id"]),
+    ({}, ["backup_dir", "cleanup_retention", "database_mappings", "env_secrets", "jobs", "server_id", "target_server_id"]),
+], ids=["nothing", "a note, a switch, a limit", "the server", "a stored secret", "how long backups are kept", "a job's variables",
+        "which database is written over", "one more backup", "a list turned into a record", "all of it gone"])
+def test_a_field_counts_wherever_it_stands_in_the_record(after, asked):
+    """The whole file is one record. Only its outermost field was compared, so nothing in it was ever asked for."""
+    assert F.sensitive_changes("restore_config.json", _the_file(), after) == asked
+
+
+@pytest.mark.parametrize("before, after, asked", [
+    ({"dbabrain_node": {"server_id": "0", "store_server_id": "S"}}, {"dbabrain_node": {"server_id": "0", "store_server_id": "X"}},
+     ["store_server_id"]),
+    ({"metrics": {"enabled": True}}, {"metrics": {"enabled": False, "severity_map": {"DISK_FREE": {"WARNING": "OK"}}}}, []),
+    ({"metrics": {"enabled": True}}, {"metrics": {"enabled": True, "env_secrets": {"X": "ANY_REF"}}}, ["env_secrets"]),
+    ({"metrics": {}}, {"metrics": {"metric_overrides": {"OS_SERVICE_STATUS": {"collector_env": {"X": "1"}}}}}, ["collector_env"]),
+    ({"pg_bin_dir": "/usr/pgsql/bin"}, {"pg_bin_dir": "/tmp/mine"}, ["pg_bin_dir"]),
+], ids=["the node's store", "metrics off, a severity", "a secret for the collectors", "one metric's variables", "where programs are"])
+def test_what_a_server_hands_its_scripts_is_asked_for(before, after, asked):
+    assert F.sensitive_changes("db_instances.json", before, after) == asked
 
 
 def test_a_path_before_the_file_name_changes_nothing():

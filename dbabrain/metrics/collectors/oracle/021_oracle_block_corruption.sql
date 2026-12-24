@@ -1,11 +1,11 @@
 -- DATABASE_SUSPECT_PAGES (Oracle 10g+): blocks RMAN has found corrupt, from v$database_block_corruption.
 --
--- Oracle's counterpart of msdb.dbo.suspect_pages: until 1.160 (2026-10-15) this metric was SQL
--- Server's only, and a corrupt block on Oracle paged nobody. The view is filled by RMAN - every
--- BACKUP, and BACKUP VALIDATE / VALIDATE - and emptied when a later RMAN pass finds the block
--- repaired, so a row is corruption Oracle still believes is there. It knows only what RMAN has read:
--- a database whose backups skip a tablespace, or that is backed up by something other than RMAN,
--- is not covered by it.
+-- Oracle's counterpart of msdb.dbo.suspect_pages: until 0.30.0 this metric was SQL Server's only,
+-- and a corrupt block on Oracle paged nobody. The view is filled by RMAN - every BACKUP, and BACKUP
+-- VALIDATE / VALIDATE - and emptied when a later RMAN pass finds the block repaired, so a row is
+-- corruption Oracle still believes is there. It knows only what RMAN has read: a database whose
+-- backups skip a tablespace, or that is backed up by something other than RMAN, is not covered by
+-- it.
 --
 -- NOLOGGING is not damage: the block was loaded without redo, and is unrecoverable from a backup
 -- taken before that load - a reason to take one, WARNING. Every other type (ALL ZERO, FRACTURED,

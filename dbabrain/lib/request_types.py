@@ -2,8 +2,8 @@
 
 The reference (``shared_config_objects.json``, rules R16) already describes every request and answer
 field by field, with a machine-readable kind for each. A hand-written class per command would be a
-second description of the same fields, and the 2026-10-02 assessment
-(``audits/20261002_audit_typed_requests_and_errors.md`` section 2) chose one description: the types
+second description of the same fields, so there is
+one description: the types
 are *rendered* from the reference into ``lib/cli_types.py``, and a guard renders them again and
 fails when the committed file differs - so they cannot drift from the reference any more than the
 reference can drift from the parsers.
@@ -241,7 +241,7 @@ def _scalar(kind: str, constraint: dict[str, Any], *, item: bool = False) -> str
         return "dict[str, Any]"
     if kind == "json":
         # Any JSON value - a cell of a row, which an engine answers as text, a number, true/false, null, or a json
-        # or array column's own list or object (2.7.0.25). Still strict: never a Python object JSON cannot carry.
+        # or array column's own list or object. Still strict: never a Python object JSON cannot carry.
         return "JsonValue"
     return "Any"
 
@@ -254,7 +254,7 @@ def _annotation(constraint: dict[str, Any], names: set[str]) -> str:
         if item_object and item_object in names:
             inner = model_name(item_object)
         elif isinstance(item_constraint, dict):
-            # An item that is itself a list (a row of cells, 2.7.0.25): its own constraint, never null.
+            # An item that is itself a list (a row of cells): its own constraint, never null.
             inner = _annotation({"nullable": False, **item_constraint}, names)
         else:
             inner = _scalar(str(constraint.get("item_kind") or ""), constraint, item=True)
@@ -264,7 +264,7 @@ def _annotation(constraint: dict[str, Any], names: set[str]) -> str:
     elif kind == "object":
         target = str(constraint.get("object") or constraint.get("checked_by") or "")
         if constraint.get("map_of") and target in names:
-            # A map of the object (P4, Q3: a backup policy's `{FULL|DIFF|LOG: backup_type_rule}`), its keys the
+            # A map of the object (a backup policy's `{FULL|DIFF|LOG: backup_type_rule}`), its keys the
             # estate's own; a key that documents the map (`note`) is text, named in `map_document_keys`.
             document_keys = tuple(str(key) for key in constraint.get("map_document_keys") or ())
             text = (f"Annotated[dict[str, Any], map_of({target!r}, {document_keys!r})]" if document_keys
@@ -274,7 +274,7 @@ def _annotation(constraint: dict[str, Any], names: set[str]) -> str:
         elif target in names and not constraint.get("free_form"):
             text = model_name(target)
         elif isinstance(constraint.get("value_constraint"), dict):
-            # The keys are the caller's own, the values are not (2.7.0.38): {NAME: text}, held as a map of texts.
+            # The keys are the caller's own, the values are not: {NAME: text}, held as a map of texts.
             text = f"dict[str, {_annotation({'nullable': False, **constraint['value_constraint']}, names)}]"
         else:
             # free_form: the keys are the estate's own (a job's env, server_metadata) - a map, not an object.
@@ -287,7 +287,7 @@ def _annotation(constraint: dict[str, Any], names: set[str]) -> str:
             text = (f"{text} | Annotated[dict[str, Any], "
                     f"checked_by({str(constraint['object_checked_by'])!r})]")
         elif other == "array":
-            # Its own items, where they are not the single value's (copy-schema's partition_boundaries, 2.7.0.38).
+            # Its own items, where they are not the single value's (copy-schema's partition_boundaries).
             items = constraint.get("item_constraint")
             inner = _annotation({"nullable": False, **items}, names) if isinstance(items, dict) else text
             text = f"{text} | list[{inner}]"
@@ -307,7 +307,7 @@ def _children(constraint: dict[str, Any], names: set[str]) -> list[str]:
 
 def _said_to_agents(reference: list[dict[str, Any]]) -> set[str]:
     """The objects an MCP tool's request is made of - its own entry, and every object below it, at any depth: the
-    models that carry each field's purpose (2.7.0.38). Only these: a purpose on every model of the module would be
+    models that carry each field's purpose. Only these: a purpose on every model of the module would be
     read by each ``common.cli`` process and shown to nobody."""
     entries = {str(entry.get("object") or ""): entry for entry in reference}
 
@@ -362,7 +362,7 @@ def render_models(reference: list[dict[str, Any]]) -> str:
                 requests[str(command)] = name
             elif command != "*" and entry.get("kind") == "output" and name.startswith("output_"):
                 answers[str(command)] = name
-        # An MCP tool's own request or answers, where they are not its command's (2.7.0.25: run-select). One request
+        # An MCP tool's own request or answers, where they are not its command's (run-select). One request
         # each; an answer per shape the request can choose (run-select's format: rows as data, or as text).
         for tool in entry.get("mcp_tools") or []:
             if entry.get("kind") == "input":

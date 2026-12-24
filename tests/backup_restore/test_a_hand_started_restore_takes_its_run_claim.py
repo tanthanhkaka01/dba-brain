@@ -20,6 +20,10 @@ from dbabrain.backup_restore import cli, schedule
 from dbabrain.db.store import DbaBrainStore
 
 
+#: No configuration to read: the claim is taken all the same, and the runs of other entries are left.
+NO_CONFIG = "no/restore_config.json"
+
+
 @pytest.fixture
 def store(tmp_path, monkeypatch):
     opened = DbaBrainStore(tmp_path / "store.sqlite")
@@ -51,7 +55,7 @@ def _script_job(restore_id="LAB_DRILL"):
 
 
 def test_restore_by_id_claims_its_entry_and_closes_the_row_with_the_outcome(store):
-    opened, log_id = cli._claim_restore_by_id(object(), _script_job())
+    opened, log_id = cli._claim_restore_by_id(object(), _script_job(), config_path=NO_CONFIG)
 
     row = _latest(store, "LAB_DRILL")
     assert log_id is not None and str(row["status"]).lower() == "running" and "started by hand" in row["message"]
@@ -65,7 +69,7 @@ def test_restore_by_id_of_an_entry_already_running_starts_nothing(store):
     schedule.start_run(store=store, job_code=schedule.restore_job_code("LAB_DRILL"), message="scheduled", metadata={})
 
     with pytest.raises(cli.AlreadyRunning) as busy:
-        cli._claim_restore_by_id(object(), _script_job())
+        cli._claim_restore_by_id(object(), _script_job(), config_path=NO_CONFIG)
     assert "restore_id=LAB_DRILL is already running" in str(busy.value) and "Nothing was started" in str(busy.value)
 
 
@@ -74,5 +78,5 @@ def test_restore_by_id_with_no_store_goes_on_unclaimed(monkeypatch):
         raise OSError("the store did not answer")
     monkeypatch.setattr(DbaBrainStore, "from_config", classmethod(down))
 
-    assert cli._claim_restore_by_id(object(), _script_job()) == (None, None)
+    assert cli._claim_restore_by_id(object(), _script_job(), config_path=NO_CONFIG) == (None, None)
     cli._close_restore_by_id(None, None, restore_id="LAB_DRILL", started=time.monotonic(), status="error", error="x")

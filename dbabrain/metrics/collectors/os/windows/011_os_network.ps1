@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 # OS_NETWORK (Windows): one row per adapter that is up (value: its IPv4 addresses) with send / receive
 # Mbps rows, from Win32_PerfRawData_Tcpip_NetworkInterface read twice a second apart.
-# Graded since 2.1.0 (audit 20261211 Windows (d) 6 and gap 9):
+# Graded since 2.1.0:
 # - errors in the sample: received + outbound packet errors as % of the packets the sample moved,
 #   WARNING at OS_NET_ERROR_WARN_PERCENT (1) once it moved OS_NET_MIN_PACKETS (100). The errors since
 #   boot stay in the message, never graded: one error after boot held the adapter WARNING until the

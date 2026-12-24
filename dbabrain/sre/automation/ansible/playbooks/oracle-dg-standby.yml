@@ -20,6 +20,18 @@
          selectattr('oracle_dg_role', 'equalto', 'standby') |
          map(attribute='inventory_hostname') | first }}
 
+  pre_tasks:
+    - name: The passwords are this lab's own
+      ansible.builtin.include_tasks: ../tasks/refuse-shipped-passwords.yml
+      vars:
+        passwords: [oracle_sys_password]
+    - name: Refuse a SYS password Oracle's tools cannot be given
+      ansible.builtin.assert:
+        that: oracle_sys_password is not search("['" ~ '"' ~ "]")
+        fail_msg: oracle_sys_password holds a quote. Oracle takes no double quote in a password, and RMAN's CONNECT no single one.
+        quiet: true
+      run_once: true
+
   tasks:
     - name: Check DG broker configuration marker on primary
       ansible.builtin.stat:
@@ -51,12 +63,14 @@
       when: not dg_marker.stat.exists or oracle_standby_force_reseed
 
     - name: Create Oracle password file on standby
-      ansible.builtin.shell: |
-        {{ oracle_db_home }}/bin/orapwd \
-          file={{ oracle_db_home }}/dbs/orapw{{ hostvars[dg_standby_host].oracle_db_sid }} \
-          password={{ oracle_sys_password | quote }} \
+      ansible.builtin.shell:
+        # Without password= orapwd asks for it, on stdin. SYS's password stands on no command line of this playbook: there the
+        # node's process list shows it.
+        cmd: >-
+          {{ oracle_db_home }}/bin/orapwd
+          file={{ oracle_db_home }}/dbs/orapw{{ hostvars[dg_standby_host].oracle_db_sid }}
           force=yes
-      args:
+        stdin: "{{ oracle_sys_password }}"
         executable: /bin/bash
       become_user: oracle
       environment:
@@ -99,33 +113,33 @@
       changed_when: true
 
     - name: Duplicate primary to standby with RMAN
-      ansible.builtin.shell: |
-        {{ oracle_db_home }}/bin/rman <<RMANEOF
-        CONNECT TARGET sys/{{ oracle_sys_password | quote }}@{{ oracle_primary_db_unique_name }};
-        CONNECT AUXILIARY sys/{{ oracle_sys_password | quote }}@{{ oracle_standby_db_unique_name }};
-        RUN {
-          ALLOCATE CHANNEL prm1 TYPE DISK;
-          ALLOCATE AUXILIARY CHANNEL stby1 TYPE DISK;
-          DUPLICATE TARGET DATABASE FOR STANDBY FROM ACTIVE DATABASE
-            SPFILE
-              PARAMETER_VALUE_CONVERT
-                '{{ oracle_primary_db_unique_name }}', '{{ oracle_standby_db_unique_name }}',
-                '{{ hostvars[dg_primary_host].oracle_db_sid }}', '{{ hostvars[dg_standby_host].oracle_db_sid }}'
-              SET db_unique_name='{{ oracle_standby_db_unique_name }}'
-              SET db_file_name_convert
-                '{{ oracle_redo_log_dir }}/{{ oracle_primary_db_unique_name }}',
-                '{{ oracle_redo_log_dir }}/{{ oracle_standby_db_unique_name }}'
-              SET log_file_name_convert
-                '{{ oracle_redo_log_dir }}/{{ oracle_primary_db_unique_name }}',
-                '{{ oracle_redo_log_dir }}/{{ oracle_standby_db_unique_name }}'
-              SET fal_server='{{ oracle_primary_db_unique_name }}'
-              SET fal_client='{{ oracle_standby_db_unique_name }}'
-              SET standby_file_management='AUTO'
-            NOFILENAMECHECK;
-        }
-        EXIT;
-        RMANEOF
-      args:
+      ansible.builtin.shell:
+        cmd: "{{ oracle_db_home }}/bin/rman"
+        # Between RMAN's own quotes, or a # in the password begins a comment and a space ends the statement.
+        stdin: |
+          CONNECT TARGET 'sys/"{{ oracle_sys_password }}"@{{ oracle_primary_db_unique_name }}';
+          CONNECT AUXILIARY 'sys/"{{ oracle_sys_password }}"@{{ oracle_standby_db_unique_name }}';
+          RUN {
+            ALLOCATE CHANNEL prm1 TYPE DISK;
+            ALLOCATE AUXILIARY CHANNEL stby1 TYPE DISK;
+            DUPLICATE TARGET DATABASE FOR STANDBY FROM ACTIVE DATABASE
+              SPFILE
+                PARAMETER_VALUE_CONVERT
+                  '{{ oracle_primary_db_unique_name }}', '{{ oracle_standby_db_unique_name }}',
+                  '{{ hostvars[dg_primary_host].oracle_db_sid }}', '{{ hostvars[dg_standby_host].oracle_db_sid }}'
+                SET db_unique_name='{{ oracle_standby_db_unique_name }}'
+                SET db_file_name_convert
+                  '{{ oracle_redo_log_dir }}/{{ oracle_primary_db_unique_name }}',
+                  '{{ oracle_redo_log_dir }}/{{ oracle_standby_db_unique_name }}'
+                SET log_file_name_convert
+                  '{{ oracle_redo_log_dir }}/{{ oracle_primary_db_unique_name }}',
+                  '{{ oracle_redo_log_dir }}/{{ oracle_standby_db_unique_name }}'
+                SET fal_server='{{ oracle_primary_db_unique_name }}'
+                SET fal_client='{{ oracle_standby_db_unique_name }}'
+                SET standby_file_management='AUTO'
+              NOFILENAMECHECK;
+          }
+          EXIT;
         executable: /bin/bash
       become_user: oracle
       environment:
@@ -180,18 +194,18 @@
       changed_when: true
 
     - name: Configure DataGuard broker with DGMGRL
-      ansible.builtin.shell: |
-        {{ oracle_db_home }}/bin/dgmgrl sys/{{ oracle_sys_password | quote }}@{{ oracle_primary_db_unique_name }} <<'DGEOF'
-        CREATE CONFIGURATION '{{ oracle_dg_config_name }}'
-          AS PRIMARY DATABASE IS '{{ oracle_primary_db_unique_name }}'
-          CONNECT IDENTIFIER IS '{{ oracle_primary_db_unique_name }}';
-        ADD DATABASE '{{ oracle_standby_db_unique_name }}'
-          AS CONNECT IDENTIFIER IS '{{ oracle_standby_db_unique_name }}'
-          MAINTAINED AS PHYSICAL;
-        ENABLE CONFIGURATION;
-        EXIT;
-        DGEOF
-      args:
+      ansible.builtin.shell:
+        cmd: "{{ oracle_db_home }}/bin/dgmgrl"
+        stdin: |
+          CONNECT sys/"{{ oracle_sys_password }}"@{{ oracle_primary_db_unique_name }}
+          CREATE CONFIGURATION '{{ oracle_dg_config_name }}'
+            AS PRIMARY DATABASE IS '{{ oracle_primary_db_unique_name }}'
+            CONNECT IDENTIFIER IS '{{ oracle_primary_db_unique_name }}';
+          ADD DATABASE '{{ oracle_standby_db_unique_name }}'
+            AS CONNECT IDENTIFIER IS '{{ oracle_standby_db_unique_name }}'
+            MAINTAINED AS PHYSICAL;
+          ENABLE CONFIGURATION;
+          EXIT;
         executable: /bin/bash
       become_user: oracle
       environment:
@@ -203,20 +217,22 @@
       when: not dg_marker.stat.exists or oracle_dg_force_reconfigure
       no_log: true
       register: dgmgrl_config
+      # dgmgrl ends with 0 after a login that was refused, and the marker below would say the broker is set up.
       failed_when: >
-        dgmgrl_config.rc != 0 and
-        'ORA-16532' not in (dgmgrl_config.stdout | default(''))
+        'ORA-01017' in (dgmgrl_config.stdout | default('')) or
+        (dgmgrl_config.rc != 0 and
+        'ORA-16532' not in (dgmgrl_config.stdout | default('')))
       changed_when: true
 
     - name: Set protection mode and log transport on primary
-      ansible.builtin.shell: |
-        {{ oracle_db_home }}/bin/dgmgrl sys/{{ oracle_sys_password | quote }}@{{ oracle_primary_db_unique_name }} <<'DGEOF'
-        EDIT CONFIGURATION SET PROTECTION MODE AS MAX{{ oracle_dg_protection_mode | upper | replace('MAXAVAILABILITY', 'AVAILABILITY') | replace('MAXPERFORMANCE', 'PERFORMANCE') | replace('MAXPROTECTION', 'PROTECTION') }};
-        EDIT DATABASE '{{ oracle_primary_db_unique_name }}' SET PROPERTY LogXptMode='{{ oracle_dg_log_shipping }}';
-        EDIT DATABASE '{{ oracle_standby_db_unique_name }}' SET PROPERTY LogXptMode='{{ oracle_dg_log_shipping }}';
-        EXIT;
-        DGEOF
-      args:
+      ansible.builtin.shell:
+        cmd: "{{ oracle_db_home }}/bin/dgmgrl"
+        stdin: |
+          CONNECT sys/"{{ oracle_sys_password }}"@{{ oracle_primary_db_unique_name }}
+          EDIT CONFIGURATION SET PROTECTION MODE AS MAX{{ oracle_dg_protection_mode | upper | replace('MAXAVAILABILITY', 'AVAILABILITY') | replace('MAXPERFORMANCE', 'PERFORMANCE') | replace('MAXPROTECTION', 'PROTECTION') }};
+          EDIT DATABASE '{{ oracle_primary_db_unique_name }}' SET PROPERTY LogXptMode='{{ oracle_dg_log_shipping }}';
+          EDIT DATABASE '{{ oracle_standby_db_unique_name }}' SET PROPERTY LogXptMode='{{ oracle_dg_log_shipping }}';
+          EXIT;
         executable: /bin/bash
       become_user: oracle
       environment:
@@ -227,6 +243,8 @@
       run_once: true
       when: not dg_marker.stat.exists or oracle_dg_force_reconfigure
       no_log: true
+      register: dgmgrl_mode
+      failed_when: dgmgrl_mode.rc != 0 or 'ORA-01017' in (dgmgrl_mode.stdout | default(''))
       changed_when: true
 
     - name: Write DG broker ready marker on primary

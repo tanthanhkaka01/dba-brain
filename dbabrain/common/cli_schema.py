@@ -29,7 +29,7 @@ COPY_SCHEMA_USAGE = (
     "Reproduce one SQL Server schema from instance A on instance B: partition objects, tables,\n"
     "change tracking, indexes, checks, catalogue data, modules, then foreign keys - in that\n"
     "order, because that order is the dependency graph.\n"
-    "PostgreSQL, MySQL and Oracle (ORD 516, E8): the same request and phases, read through\n"
+    "PostgreSQL, MySQL and Oracle: the same request and phases, read through\n"
     "pg_get_*def, SHOW CREATE and DBMS_METADATA; source and destination of one engine. On MySQL\n"
     "\"schema\" is the database copied and database_name the one the login connects to; on Oracle\n"
     "\"schema\" is a user (made NO AUTHENTICATION when missing) and database_name the service.\n"
@@ -41,8 +41,8 @@ COPY_SCHEMA_USAGE = (
     '  {"source": {"target": "ACME-192-0-2-111", "database_name": "APPDB_TEST", "schema": "sched"},\n'
     '   "destination": {"target": "ACME-192-0-2-250", "database_name": "APPDB", "schema": "sched"},\n'
     '   "assert_dest_instance": "APP-DB\\\\PROD",\n'
-    '   "exclude_tables": ["dataLock", "*Staging"],\n'
-    '   "with_data": ["config", "config_version", "CalendarDay"],\n'
+    '   "exclude_tables": ["rowLock", "*Staging"],\n'
+    '   "with_data": ["config", "config_version", "Holiday"],\n'
     '   "exclude_modules": ["usp_*_Golden*"],\n'
     '   "plan": true}\n'
     "\n"
@@ -68,6 +68,11 @@ COPY_SCHEMA_USAGE = (
     "  partition_boundaries \"all\" (default) | \"none\" | [explicit boundary values]\n"
     "  map_filegroups       {\"FG_ARCHIVE\": \"PRIMARY\"} - redirect a missing filegroup\n"
     "  report_unsupported   list what this will NOT carry (default: true)\n"
+    "  keep_definer_rights  true keeps a routine or view that runs with its owner's rights, or a\n"
+    "                       user's (EXECUTE AS on SQL Server, a definer on PostgreSQL and MySQL).\n"
+    "                       On the destination that is the login that runs the copy, so by default\n"
+    "                       each runs with its caller's rights and a MySQL trigger, which has no\n"
+    "                       such form, is left out; the plan names each one\n"
     "  skip_nonempty_tables leave a with_data table alone if it already has rows (default: true)\n"
     "  create_schema        CREATE SCHEMA on the destination if absent (default: true)\n"
     "  verify               compare source and destination afterwards (default: true)\n"
@@ -174,11 +179,11 @@ def _copy_schema(request: dict[str, Any], *, show_sql: bool, quiet: bool) -> int
     if applied is None:
         message = (f"PLAN ONLY - nothing was written. {len(plan.get('steps') or [])} statement(s) "
                    f"for {len(plan.get('tables') or [])} table(s) from {plan.get('source')} to "
-                   f"{plan.get('dest')}.")
+                   f"{plan.get('destination')}.")
     else:
         errors = applied.get("errors") or []
         message = (f"Applied {sum(phase.get('done', 0) for phase in (applied.get('phases') or {}).values())}"
-                   f" of {len(plan.get('steps') or [])} step(s) to {plan.get('dest')}"
+                   f" of {len(plan.get('steps') or [])} step(s) to {plan.get('destination')}"
                    f", {applied.get('rows_copied', 0):,} row(s) copied")
         message += f"; {len(errors)} step(s) FAILED." if errors else "."
         mismatches = (data.get("verification") or {}).get("mismatches") or []

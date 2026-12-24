@@ -2,7 +2,7 @@
 # OS_NETWORK (Linux): one row per interface (value: its IPv4 addresses) with send / receive Mbps rows,
 # from two reads of /sys/class/net/*/statistics OS_SAMPLE_SECONDS (1) apart.
 #
-# Graded (2.1.0, audit 20261211 Linux 4.2 / Windows (d) 6):
+# Graded (2.1.0):
 # - errors in the sample: rx + tx errors as % of the packets the sample moved, WARNING at
 #   OS_NET_ERROR_WARN_PERCENT (1) once it moved OS_NET_MIN_PACKETS (100) - awesome-prometheus-alerts
 #   and the node_exporter mixin grade errors > 1 % of packets. The errors since boot are in the

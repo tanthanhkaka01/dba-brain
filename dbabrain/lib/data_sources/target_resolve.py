@@ -205,7 +205,7 @@ def list_target_instances(data_dir: str | Path | None = None) -> list[dict[str, 
                 "port": _port_of(instance),
                 "instance_name": str(instance.get("instance_name") or ""),
                 # `active`, the record's own name for it (lib.field_names, one name per concept); this answered `enabled`
-                # until ORD 535 P16 - the loader reads either spelling into `enabled`, the listing said the old one.
+                # until 2.2 - the loader reads either spelling into `enabled`, the listing said the old one.
                 "active": bool(instance.get("enabled", True)),
             }
         )

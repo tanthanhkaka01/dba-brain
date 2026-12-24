@@ -21,7 +21,7 @@ import os
 import stat as stat_mod
 import sys
 import tempfile
-from pathlib import Path
+from pathlib import Path, PurePath, PureWindowsPath
 
 from dbabrain.control._support import (
     DBABRAIN_ROOT,
@@ -91,7 +91,7 @@ FIELD_MERGED_ON_DEPLOY: tuple[tuple[str, str, tuple[str, ...], tuple[tuple[str, 
             ("metrics", "enabled"),
             ("metrics", "disabled_collector_types"),
             ("metrics", "metric_overrides"),
-            # Why and since when the two above are off (G-15): written by the same toggle, so owned with them.
+            # Why and since when the two above are off: written by the same toggle, so owned with them.
             ("metrics", "off_notes"),
             ("report_policy", "disabled_metric_codes"),
         ),
@@ -149,9 +149,9 @@ def merge_record_lists(
     The third value is the half that was missing. "Master wins" is the right rule and it was also
     completely silent: a `--merge` reported `+0 added / SAME` while discarding a worker record that
     differed, and the deploy that followed uploaded the master's copy over it. Measured on
-    2026-09-22 on `sql_targets[29|1]`, a task deliberately `active: false` on the master because it
-    writes to production and must only run where it is meant to — which is exactly the record whose
-    override an operator needs to see named before it ships, not after the task stops running.
+    `sql_targets[29|1]`, a task deliberately `active: false` on the master because it writes to
+    production and must only run where it is meant to — which is exactly the record whose override
+    an operator needs to see named before it ships, not after the task stops running.
     """
     worker_by_key = {
         _record_key(item, key_fields): item for item in worker if isinstance(item, dict)
@@ -307,7 +307,7 @@ def _detect_json_indent(text: str, default: int = 4) -> int:
 
 def _write_json_atomic(path: Path, data: dict, *, indent: int = 4) -> None:
     # Through the one atomic writer, which keeps the replaced file's mode and owner: this copy made
-    # every merged file 0600 and owned by whoever ran the deploy (review 0.25.0, B9.2).
+    # every merged file 0600 and owned by whoever ran the deploy.
     atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=indent) + "\n")
 
 
@@ -813,11 +813,11 @@ def compare_data_config(
 ) -> int:
     """Are the master's ``data/*.json`` and the worker's the same? Reads both; changes nothing on either.
 
-    The operator, 2026-12-07: *master and worker data/ must not differ.* Proving it took a pull of every file into a
-    scratch folder and a ``sha256sum`` inside the container, by hand, before every push (sessions of 12-07 to 12-11).
-    Every file the manifest lets travel is read from the worker - on a sealed worker its opened copy, as the pull
-    reads it - and held to the master's: byte-equal, equal in meaning, or the records that differ. The secret store
-    is left out: it is encrypted per write, so its bytes never match; ``deploy --merge`` compares its refs.
+    The rule: *master and worker data/ must not differ.* Proving it took a pull of every file into a scratch folder
+    and a ``sha256sum`` inside the container, by hand, before every push (sessions of 12-07 to 12-11). Every file the
+    manifest lets travel is read from the worker - on a sealed worker its opened copy, as the pull reads it - and
+    held to the master's: byte-equal, equal in meaning, or the records that differ. The secret store is left out: it
+    is encrypted per write, so its bytes never match; ``deploy --merge`` compares its refs.
     Exit 0 when nothing differs, 1 when something does.
     """
     stream = out or sys.stdout
@@ -880,14 +880,14 @@ def pull_root_config(
     overwrite: bool = False,
     dry_run: bool = False,
 ) -> int:
-    """Copy the worker's tool-root ``config.json`` to *to_path* on the master (G-17, 2.1).
+    """Copy the worker's tool-root ``config.json`` to *to_path* on the master (2.1).
 
-    Reading it for 1.505 took a hand-written command inside the container: this pull reached only
-    ``data/``, while the push side has had ``deploy --type config.json`` since 91177d5a. On a sealed
-    worker the file is ``sealed/config.json.age`` and is opened here (``worker_connect``), with the
-    passphrase. The master's own ``config.json`` is refused as the destination: the two are different
-    files - each names its own store and paths - and a pull that replaced the master's would point it
-    at the worker's.
+    Reading it took a hand-written command inside the container: this pull reached only ``data/``,
+    while the push side has ``deploy --type config.json``. On a sealed worker the file is
+    ``sealed/config.json.age`` and is opened here (``worker_connect``), with the passphrase. The
+    master's own ``config.json`` is refused as the destination: the two are different files - each
+    names its own store and paths - and a pull that replaced the master's would point it at the
+    worker's.
     """
     from dbabrain.lib.paths import TOOL_ROOT
 
@@ -958,6 +958,23 @@ def _iter_remote_sql_files(client, remote_dir: str, rel: str = "") -> list[str]:
     return out
 
 
+def landing_of(root: PurePath, rel: str) -> PurePath:
+    """Where the file the worker calls ``rel`` lands under ``root`` here; a name that would take it elsewhere is refused.
+
+    A backslash, a drive letter or a colon is a character of a Linux file's name and a direction on Windows: a file called
+    ``..\\..\\x.sql`` under the worker's ``assets/tasks`` was written two folders above the master's ``assets/tasks``.
+    """
+    local = root / rel
+    try:
+        same = local.relative_to(root).as_posix() == rel
+    except ValueError:
+        same = False
+    if not same or ".." in rel.split("/") or (isinstance(root, PureWindowsPath) and ":" in rel):
+        raise SystemExit(f"The worker holds a file whose name this machine would write elsewhere: {rel!r} would land at {local}. "
+                         "Nothing was pulled. Look at that file on the worker; renamed, it is pulled like the others.")
+    return local
+
+
 def pull_sql_tree(
     *,
     host: str,
@@ -983,9 +1000,10 @@ def pull_sql_tree(
         rel_files = _iter_remote_sql_files(client, from_worker_path)
         print(f"# pull-sql {user}@{host}:{from_worker_path} -> {to_master} "
               f"({'dry-run' if dry_run else 'copy'}; overwrite={overwrite}); {len(rel_files)} file(s)", flush=True)
+        # Every name before the first file: a pull that stops half way has written some of them.
+        places = [(rel, Path(landing_of(to_master, rel))) for rel in rel_files]
         wanted: list[tuple[str, Path]] = []
-        for rel in rel_files:
-            local = to_master / Path(rel)
+        for rel, local in places:
             if local.exists() and not overwrite:
                 print(f"  SKIP     {rel} (exists; pass --overwrite)", flush=True)
                 skipped.append(rel)
@@ -1085,7 +1103,7 @@ def create_db_docker_on_worker(
             db_password, _source = registry.resolve_password_value(
                 spec.password_env, key=key, key_base64=key_base64, data_dir=data_dir,
                 allow_missing=dry_run)
-        # The worker's sshd takes no password from the master (1.0.0, 1.413): its key, when the node
+        # The worker's sshd takes no password from the master (1.0.0): its key, when the node
         # names one; the password still rides along - it is what `sudo -S` is fed there.
         from dbabrain.control._support import worker_key_login
 
@@ -1158,7 +1176,7 @@ def merge_node_config(
     ``deploy --merge`` and ``worker-pull-data-config`` already do this for the worker **container**
     over SSH. The estate has since moved to an ordinary directory on a PC, where neither applies —
     so the carry-back was being done by hand, which is how a secret ref and a
-    `docker_db_connections` record sat on a soak node on 2026-09-09 with no copy in this tree.
+    `docker_db_connections` record sat on a node with no copy in this tree.
 
     Same rules as the SSH path, because it is the same function underneath: union by key for
     :data:`MERGED_ON_DEPLOY`, the master winning a shared key; the named leaves only for

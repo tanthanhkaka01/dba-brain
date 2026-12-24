@@ -1,4 +1,4 @@
-"""``build-digest`` - which build of dbabrain this is: the files of its package, measured (2.4.0.1, layer 3).
+"""``build-digest`` - which build of dbabrain this is: the files of its package, measured (layer 3).
 
 Plumbing only: :mod:`dbabrain.lib.build_digest` measures, :mod:`dbabrain.lib.response` shapes the answer. It reads
 nothing but the package's own files - no store, no configuration, no secret - so it answers the same on an empty

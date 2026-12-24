@@ -1,14 +1,14 @@
-"""What a backup, stop or restore script answers: one compact JSON object per line (2.2, 1.620).
+"""What a backup, stop or restore script answers: one compact JSON object per line (2.2).
 
-The operator, 2026-12-15: *JSON in, JSON out, declared* - and where the tool has no JSON of its own, *make a
-compact JSON string and read it as JSON in Python*. A script's receipt was ``FILE<TAB>key=value`` lines and a
-``RESULT=ok`` word: a tab in a path, a ``=`` in a note or a word the reader did not know was read wrong or not
-at all. Each line a script answers is now one object of the declared ``output_script_line`` - exactly one of
-``backup_file`` (``output_receipt_backup_file``), ``stop_step`` (``output_receipt_stop_step``, 1.624),
-``restore_phase`` (``output_receipt_restore_phase``, 1.625) or ``result`` (``output_script_result``) - printed
-by the script itself (bash ``printf``, PowerShell string
-concatenation, a ``cmd`` ``echo``), since none of the shells it runs in builds JSON on every version this
-estate has (PowerShell 2.0 on SQL Server 2008 R2, ``cmd`` on Windows Server 2003).
+The rule: *JSON in, JSON out, declared* - and where the tool has no JSON of its own, *make a compact JSON
+string and read it as JSON in Python*. A script's receipt was ``FILE<TAB>key=value`` lines and a ``RESULT=ok``
+word: a tab in a path, a ``=`` in a note or a word the reader did not know was read wrong or not at all. Each
+line a script answers is now one object of the declared ``output_script_line`` - exactly one of
+``backup_file`` (``output_receipt_backup_file``), ``stop_step`` (``output_receipt_stop_step``),
+``restore_phase`` (``output_receipt_restore_phase``) or ``result`` (``output_script_result``) - printed by the
+script itself (bash ``printf``, PowerShell string concatenation, a ``cmd`` ``echo``), since none of the shells
+it runs in builds JSON on every version this estate has (PowerShell 2.0 on SQL Server 2008 R2, ``cmd`` on
+Windows Server 2003).
 
 A line that is JSON but none of these is another tool's output and is left alone. A line that IS one of these
 and does not match its declaration is never dropped: it is named in ``problems``, and the caller fails the run -
@@ -35,7 +35,9 @@ def read(output: str, *, where: str, reference: list[dict[str, Any]] | None = No
     """``{"backup_files": [...], "stop_steps": [...], "restore_phases": [...], "results": [...], "problems": [...]}`` from a
     script's output, in output order. Each item is the object as the script printed it."""
     found: dict[str, Any] = {"backup_files": [], "stop_steps": [], "restore_phases": [], "results": [], "problems": []}
-    for number, raw in enumerate(str(output or "").splitlines(), start=1):
+    # A line ends at a line feed and nowhere else: `splitlines` ends one at U+2028 and U+0085 too, which a database's
+    # name may hold and a JSON text need not escape - one receipt became two halves nobody could read.
+    for number, raw in enumerate(str(output or "").split("\n"), start=1):
         text = raw.strip()
         if not text.startswith("{"):
             continue
@@ -62,7 +64,7 @@ def read(output: str, *, where: str, reference: list[dict[str, Any]] | None = No
 
 def ended_ok(output: str, *, where: str = "script") -> bool:
     """The script ran to its end: its LAST result line says ``ok``, and no receipt line broke its declaration.
-    Only the last result speaks for the run (2.2, 1.615) - an early ok followed by an error is an error."""
+    Only the last result speaks for the run (2.2) - an early ok followed by an error is an error."""
     found = read(output, where=where)
     return bool(found["results"]) and found["results"][-1].get("status") == "ok" and not found["problems"]
 

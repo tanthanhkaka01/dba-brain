@@ -1,10 +1,10 @@
-"""``catalog-sign-existing``: the rows written before the catalog signed, signed once per node (2.4.0.1, phase 2.4).
+"""``catalog-sign-existing``: the rows written before the catalog signed, signed once per node.
 
 Since phase 2.3 every writer signs the fact it writes with the node's data key; the rows written before carry no
 signature, and a restore, a prune or a release refuses a row that does not verify. This signs them once, on the admin's
 word - each entry's backup files walked as ``catalog-verify-chain`` walks them: a row whose hash holds signed, a row from
-before the chain signed as found, a broken row and every row of its entry after it refused and named for ever (the
-operator, 2026-12-18, Q3). Until it has run the ``backup_restore`` door refuses every changing command, naming this one.
+before the chain signed as found, a broken row and every row of its entry after it refused and named for ever. Until it
+has run the ``backup_restore`` door refuses every changing command, naming this one.
 
 The request is the declared ``input_catalog_sign_existing``, held before the store is opened; the answer is
 ``output_catalog_sign_existing``. A dry run unless the request says ``apply``.
@@ -17,7 +17,7 @@ from typing import Any
 REQUEST = "input_catalog_sign_existing"
 COMMAND = "catalog-sign-existing"
 USAGE = """\
-catalog-sign-existing '<json>' - sign the rows written before the catalog signed, once per node (2.4.0.1).
+catalog-sign-existing '<json>' - sign the rows written before the catalog signed, once per node.
   {"by": "<operator>"}                  a dry run: what would be signed, signed as found and refused
   {"by": "<operator>", "apply": true}   sign them and record the run
 

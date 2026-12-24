@@ -1,8 +1,8 @@
 """Service tiers for the SLA, and the rule that makes an unreachable minute downtime (2.1.0).
 
 **Tiers.** One availability objective, one RTO and one drill age for every database judged a lab VM by
-production's numbers and gave a 5 GB and a 500 GB database the same two hours (audit 2026-12-11, gaps 1
-and 2; AWS REL13-BP01 tiers recovery objectives by business impact). ``data/sla_policies.json`` states:
+production's numbers and gave a 5 GB and a 500 GB database the same two hours (AWS
+REL13-BP01 tiers recovery objectives by business impact). ``data/sla_policies.json`` states:
 
 * ``tiers`` - ``{name: tier}``, each tier stating every field of :data:`TIER_FIELDS`. An
   ``availability_objective_percent`` of ``null`` is a tier that is *reported, never judged* (non-production).

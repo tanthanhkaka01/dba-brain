@@ -7,13 +7,13 @@ address stops leaving the machine. The database is healthy, reachable from every
 and simply absent from that one worker — which surfaces as an ordinary connect timeout and tells
 the reader nothing.
 
-That has now cost three outages on the same instance (2026-08-05, 2026-08-14, 2026-08-26), and the
-third one is why this module exists. The first two were answered by pinning: dbabrain's own compose
-network, then every generated lab compose file, then ``/etc/docker/daemon.json`` on the worker
-host. Pinning is necessary and it held — but only on hosts where somebody applied it. When the
-worker moved to a new VM the code-side pins travelled inside the image and the host-side one did
-not, so ``docker0`` took 172.18.0.0/16 on a machine nobody had prepared, and the same SQL Server
-disappeared for the third time.
+That has now cost three outages on the same instance (2026-08-05, 2026-08-14), and the third one is
+why this module exists. The first two were answered by pinning: dbabrain's own compose network,
+then every generated lab compose file, then ``/etc/docker/daemon.json`` on the worker host. Pinning
+is necessary and it held — but only on hosts where somebody applied it. When the worker moved to a
+new VM the code-side pins travelled inside the image and the host-side one did not, so ``docker0``
+took 172.18.0.0/16 on a machine nobody had prepared, and the same SQL Server disappeared for the
+third time.
 
 So the rule here is not "pin things" — that is already done elsewhere. It is **detection**: given
 what a host's networks actually are, say whether they collide, in one line, before a human spends
@@ -33,8 +33,8 @@ an afternoon on driver timeouts. The three findings answer three different quest
     pool is unpinned and the *next* network is a coin flip. This is the finding that would have
     named the new worker VM on the day it was built.
 
-Pure values and rules (ORD 14): the caller collects the host's networks and the inventory's
-addresses, this decides what they mean.
+Pure values and rules (docs/14): the caller collects the host's networks and the
+inventory's addresses, this decides what they mean.
 """
 
 from __future__ import annotations

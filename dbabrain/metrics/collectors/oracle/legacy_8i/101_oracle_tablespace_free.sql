@@ -1,10 +1,10 @@
 -- Oracle 8i incident metric - TABLESPACE_FREE_SPACE. Space a tablespace can still hand out,
 -- which is free space inside its datafiles PLUS the growth its autoextending files have left.
--- Guards ORA-01652 / capacity incidents (2026-05-04 added 9 datafiles because tablespaces were
--- short on capacity).
+-- Guards ORA-01652 / capacity incidents (one added 9 datafiles because tablespaces were short
+-- on capacity).
 --
 -- It reports *effective* free rather than current free because current free alone was raising
--- false alarms: LBR_TS showed 89.98 MB free and went CRITICAL on 2026-08-13 while its second
+-- false alarms: one tablespace showed 89.98 MB free and went CRITICAL while its second
 -- datafile was autoextending with 31.8 GB of headroom left. A DBA looking at that tablespace
 -- would not act, so neither should the monitor - an alert nobody acts on teaches everyone to
 -- ignore the next one.

@@ -1,10 +1,10 @@
 -- DATABASE_SUSPECT_PAGES (PostgreSQL 12+): data pages whose checksum did not verify when read.
 --
 -- A checksum failure is PostgreSQL's 824: a page came back from storage different from what was
--- written. The read fails with an ERROR in the server log, and nothing else says so - until 1.159
--- (2026-10-15) no dbabrain metric read it, so corruption on PostgreSQL paged nobody while the same
--- event on SQL Server (msdb.dbo.suspect_pages) is CRITICAL. pg_stat_database.checksum_failures
--- and checksum_last_failure exist from 12; 10 and 11 have no counter to read.
+-- written. The read fails with an ERROR in the server log, and nothing else says so - until 0.30.0
+-- no dbabrain metric read it, so corruption on PostgreSQL paged nobody while the same event on SQL
+-- Server (msdb.dbo.suspect_pages) is CRITICAL. pg_stat_database.checksum_failures and
+-- checksum_last_failure exist from 12; 10 and 11 have no counter to read.
 --
 -- The counter is cumulative since the statistics were last reset and never goes down, so it is
 -- graded by when the last failure happened, not by the count: within the window CRITICAL, older

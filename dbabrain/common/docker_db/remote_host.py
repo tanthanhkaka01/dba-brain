@@ -188,6 +188,15 @@ class RemoteUbuntuHost:
         # provisioner itself created under the containers dir.
         self.run(["rm", "-rf", str(path)], capture_output=True)
 
+    def holds_anything(self, path: str) -> bool:
+        """Whether a folder is there with something in it. One that may not be listed is somebody's: it does."""
+        try:
+            return bool(self._get_sftp().listdir(str(path)))
+        except FileNotFoundError:
+            return False
+        except PermissionError:
+            return True
+
     def is_dir(self, path: str) -> bool:
         try:
             return stat.S_ISDIR(self._get_sftp().stat(str(path)).st_mode)

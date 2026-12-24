@@ -1,15 +1,15 @@
 """POSTGRES_CHECKPOINT_INTERVAL - the share of checkpoints that were requested, between two reads (2.1.0).
 
-A ``store`` collector (plan audits/20261211_plan_metrics_read_from_the_store.md): it runs on the dbabrain
+A ``store`` collector (docs/04): it runs on the dbabrain
 node, reaches no host and no database, and reads only what the catalog hands it - ``DBABRAIN_STORE_READS``,
 the newest reads of ``POSTGRES_CHECKPOINT_PRESSURE`` (073 from ``pg_stat_checkpointer`` on 17+, 074 from
 ``pg_stat_bgwriter`` before: ``checkpoints_timed``, ``checkpoints_req`` and ``counters_since``, the newest
 ``stats_reset`` or the postmaster's start; stored ungraded, LOGGING, every 15 minutes) - and its thresholds.
 
 A requested checkpoint is one ``max_wal_size`` forced before ``checkpoint_timeout``: I/O spikes and more
-full-page writes. The rule approved in 1.145 - requested share >= 40 % WARNING, >= 70 % CRITICAL - is of an
+full-page writes. The rule - requested share >= 40 % WARNING, >= 70 % CRITICAL - is of an
 interval; read once, the totals are an average since the last reset, where a bulk load months ago keeps the
-share high and a storm today is diluted (audit 20261211 PostgreSQL D10, gap 7). So: Δ``checkpoints_req`` /
+share high and a storm today is diluted. So: Δ``checkpoints_req`` /
 Δ(``checkpoints_timed`` + ``checkpoints_req``) between two reads, graded once the interval counted
 ``CHECKPOINT_MIN_COUNT`` checkpoints, at the lowest level of the newest ``SUSTAIN_INTERVALS`` intervals.
 

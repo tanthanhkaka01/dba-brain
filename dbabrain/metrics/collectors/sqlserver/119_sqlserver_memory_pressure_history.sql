@@ -1,11 +1,11 @@
 -- MEMORY_PRESSURE_HISTORY (SQL Server, every version): a low-memory signal between two samples, and
 -- the buffer pool held below its target.
 --
--- The 2026-12-11 SQL Server audit, gap 5: SYSTEM_CPU_MEMORY grades the low-memory flags as they are
--- at the instant it runs, every 10 minutes; a pressure event that came and went between two runs was
--- never seen. SQL Server keeps its own history of them: the resource monitor writes a record to
--- RING_BUFFER_RESOURCE_MONITOR at each memory notification, and this reads the last @lookback_hours of
--- it in one collection (sp_Blitz check 270 reads 4 hours of the 2025 memory health history, priority 1).
+-- SYSTEM_CPU_MEMORY grades the low-memory flags as they are at the instant it runs, every 10 minutes; a
+-- pressure event that came and went between two runs was never seen. SQL Server keeps its own history of
+-- them: the resource monitor writes a record to RING_BUFFER_RESOURCE_MONITOR at each memory
+-- notification, and this reads the last @lookback_hours of it in one collection (sp_Blitz check 270
+-- reads 4 hours of the 2025 memory health history, priority 1).
 --
 -- Rows:
 -- * low_memory_notifications - RESOURCE_MEMPHYSICAL_LOW / RESOURCE_MEMVIRTUAL_LOW records inside the
@@ -19,14 +19,13 @@
 --   IndicatorsPool=2, at 142 GB used, 177 GB free on the host and a page life expectancy of 7.9 days.
 --   A record has three indicators, not two: the process's, the system's and, since 2012, a resource pool's
 --   (IndicatorsPool). One raised for a pool alone was counted by neither count and the row said *raised by the engine* over
---   raised_by_os=0, raised_by_engine=0 - 257 events of one server (2.7.0.74). It is counted now (raised_by_pool) and
---   graded_on says so. Its grade is what it was, the engine's: Microsoft documents the first two ("How It Works: What are the
+--   raised_by_os=0, raised_by_engine=0 - 257 events of one server. It is counted now (raised_by_pool) and graded_on
+--   says so. Its grade is what it was, the engine's: Microsoft documents the first two ("How It Works: What are the
 --   RING_BUFFER_RESOURCE_MONITOR telling me?", 2009) and nothing says that a pool's alone means the host, or the
---   instance, is short - nor that it does not.
---   An indicator is a set of bits, 1 = memory is HIGH, 2 = physical LOW, 4 = virtual LOW (the same article), so it raised
---   a low-memory record only where a LOW bit is set.
---   The message says how far back the ring buffer reaches, because it is bounded: a window older than
---   the oldest record kept was not seen, and the row says so.
+--   instance, is short - nor that it does not. An indicator is a set of bits, 1 = memory is HIGH, 2 = physical LOW, 4 =
+--   virtual LOW (the same article), so it raised a low-memory record only where a LOW bit is set. The message says how
+--   far back the ring buffer reaches, because it is bounded: a window older than the oldest record kept was not seen,
+--   and the row says so.
 -- * total_vs_target - Memory Manager's Total Server Memory against Target Server Memory. Microsoft:
 --   Total significantly below Target after the instance warmed up indicates pressure ("Monitor memory
 --   usage"); no source gives a number, so this is LOGGING, not paging, below @total_below_target_pct

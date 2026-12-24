@@ -295,10 +295,10 @@ def dbabrain_uptime(runtime_dir: str | Path | None) -> dict[str, Any]:
 def store_line(store: dict[str, Any]) -> str:
     """The store object as the report's one line: ``postgresql user@host:port/database schema=s`` or ``sqlite path``.
 
-    The schema is part of the answer: on PostgreSQL one database routinely holds several stores (this estate kept
-    the production store and every soak node in one), told apart only by schema - asked 2026-09-15 by an operator
-    who could not tell from the line which one was live. ``schema=`` with nothing after it reads as a missing value,
-    so an empty schema is left off."""
+    The schema is part of the answer: on PostgreSQL one database routinely holds several stores (one estate kept the
+    production store and every test node in one), told apart only by schema - asked by an operator who could not
+    tell from the line which one was live. ``schema=`` with nothing after it reads as a missing value, so an empty
+    schema is left off."""
     if store.get("backend") == "postgresql":
         schema = str(store.get("schema") or "")
         return (f"postgresql {store.get('username') or '?'}@{store.get('host') or '?'}:{store.get('port') or '?'}"
@@ -322,9 +322,9 @@ def collect(*, tool_root: Path, version: str, public_version: str | None = None,
     # The role of the DAEMON, not of this process. `DBABRAIN_NODE_ROLE` is read from the environment,
     # and self-status runs in its own — usually a shell where nobody exported it, and over Telegram
     # in a worker the daemon spawned. So the node whose daemon was started as `worker` answered
-    # `master (default)`, which is the only line anyone reads to find out. Measured 2026-09-15.
-    # The daemon records the role it came up with, so when one is running that is the answer; with
-    # none running this process's own environment is all there is.
+    # `master (default)`, which is the only line anyone reads to find out. Measured. The daemon
+    # records the role it came up with, so when one is running that is the answer; with none running
+    # this process's own environment is all there is.
     running_role = str((ours or {}).get("node_role") or "") if (ours or {}).get(
         "status") == "running" else ""
 

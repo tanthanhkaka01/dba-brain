@@ -1,7 +1,7 @@
-"""A dbabrain key, read offline - what links a node to dbabrain.dev the first time (1.0.0, plan K2; 2.3).
+"""A dbabrain key, read offline - what links a node to dbabrain.dev the first time (1.0.0; 2.3).
 
-**Since 2.3 the key opens no premium feature** (the operator, 2026-12-17, plan
-``audits/20261217_plan_mcp_users_levels_grants.md`` 0b item 10: *the node's key, with the admin email, is the key
+**Since 2.3 the key opens no premium feature** (2026-12-17:
+*the node's key, with the admin email, is the key
 that runs the premium features*; *a node not registered does not run them at all*). Reports, backup / restore, SRE,
 the MCP tools that change something and the assistant are decided by the node's registration certificate
 (``lib.node_registration.may_run``, read by ``db.node_certificate.gate_here``) - whatever key the node holds. The key
@@ -9,10 +9,9 @@ stays what links a node to dbabrain.dev (``dbabrain mcp connect``, :func:`link_g
 the node must be linked before its admin can register it. What follows is the key's rule as 1.0.0 wrote it; where it
 says "a gated feature", read "linking" since 2.3.
 
-The operator, 2026-11-21 (translated): *dbabrain needs the email verified through dbabrain.dev and a
-key issued for a term; when it ends a new key is fetched* - and *without a key dbabrain still does
-the metrics and the instant alerts, but no reports, no backup / restore*. The plan is
-``audits/20261121_plan_dbabrain_key_and_ai_relay.md``.
+The rule: *dbabrain needs the email verified through dbabrain.dev and a key issued for a term; when
+it ends a new key is fetched* - and *without a key dbabrain still does the metrics and the instant
+alerts, but no reports, no backup / restore*.
 
 A key is a token dbabrain.dev signs (``connector/worker/src/key-token.ts`` - the same format; both
 sides are tested against ``tests/fixtures/dbabrain_key_vector.json``)::
@@ -22,9 +21,9 @@ sides are tested against ``tests/fixtures/dbabrain_key_vector.json``)::
 dbabrain ships the public half of the signing key (:data:`SIGNING_PUBLIC_KEYS`), so the signature
 and the term are checked here with no network: a node off the internet still knows its key.
 
-Since 2.3 the payload carries ``srv`` - the https origin of the dbabrain.dev that signed it (the operator,
-2026-12-17: *dbabrain.dev's address is a signed record, not a constant*). Linking goes there and nowhere else
-(:func:`link_server`); a key without it was issued before and links nothing - a new key is asked for.
+Since 2.3 the payload carries ``srv`` - the https origin of the dbabrain.dev that signed it (*dbabrain.dev's
+address is a signed record, not a constant*). Linking goes there and nowhere else (:func:`link_server`); a
+key without it was issued before and links nothing - a new key is asked for.
 
 The rules, pure:
 
@@ -33,10 +32,10 @@ The rules, pure:
   tasks, the scheduler) runs with no key at all;
 * **the term** (14 days; the operator's own account 365): warnings 14, 7, 3 and 1 day(s) before its
   end (:data:`WARN_DAYS`, the last day CRITICAL) - only the steps shorter than the key's own term, so a
-  14-day key is not warned on the day it is issued (the operator, 2026-11-21, after the worker's first
-  hour on 1.0.0: its new key warned at once);
-* **no grace** (the operator, 2026-12-17: *everything must be exact: no exceptions, no fallback*): from the end of
-  its term the link is refused - until 2.3 a key had three more days, and an asked-for run went on after them;
+  14-day key is not warned on the day it is issued (after the worker's first hour on 1.0.0: its new key
+  warned at once);
+* **no grace** (*everything must be exact: no exceptions, no fallback*): from the end of its term the link is
+  refused - until 2.3 a key had three more days, and an asked-for run went on after them;
 * **revoked**, learnt at the daily online check: refused as an ended key. A check that failed (no network,
   dbabrain.dev down) is not a revocation.
 
@@ -65,15 +64,15 @@ PREFIX = "dbbk1"
 #: The secret-store ref the node keeps its key under - a bearer credential for the AI relay, so
 #: never a file in clear, never in an image, never on an argv.
 KEY_REF = "DBABRAIN_KEY"
-#: Days before the end a warning is said - once each; the last one CRITICAL (D1).
+#: Days before the end a warning is said - once each; the last one CRITICAL.
 WARN_DAYS = (14, 7, 3, 1)
 
-#: What a key unlocks (plan §2, D2/D3) - the names are the Worker's (``FREE_FEATURES``).
+#: What a key unlocks - the names are the Worker's (``FREE_FEATURES``).
 FEATURES: dict[str, str] = {
     "reports": "the reports and the console's report pages",
     "backup_restore": "backups and restores",
     "sre": "the SRE commands",
-    # 2.2.0 (ORD 535 B6): said "the MCP server (local and the dbabrain.dev connector)", read as every MCP tool -
+    # Until 2.2.0 this said "the MCP server (local and the dbabrain.dev connector)", read as every MCP tool -
     # yet the read-only tools of `mcp serve` answer with no key (1.1.0); the gate holds only these two.
     # 2.3: the connector's link is the key's own (LINK_FEATURE); this name is the MCP tools that change something,
     # decided by the node's registration certificate like the rest.
@@ -82,7 +81,7 @@ FEATURES: dict[str, str] = {
     "ai_relay": "the AI through dbabrain.dev",
 }
 
-#: The features named in the singular, for the verb beside them (1.5.0, 1.471: "the AI through
+#: The features named in the singular, for the verb beside them (1.5.0: "the AI through
 #: dbabrain.dev need a dbabrain key", a new install's walk).
 SINGULAR_FEATURES = frozenset({"assistant", "ai_relay", "mcp_link"})
 
@@ -106,17 +105,17 @@ def _verb(feature: str, plural: str, singular: str) -> str:
 SIGNING_PUBLIC_KEYS: dict[str, str] = {
     # The first, made 2026-11-21 for the Worker at mcp.dbabrain.dev. Its private half is the Worker's
     # secret KEY_SIGNING_JWK and an offline copy in the master's gitignored .secret/ - never a node's
-    # secret store, which a deploy copies to the worker (the operator: dbabrain.dev's keys stay there).
+    # secret store, which a deploy copies to the worker (dbabrain.dev's keys stay there).
     "787d82afaa9608f3": "FNLvesDgRbOtCxSG57RiNuylcRsYxawsW41DKRCOTCY",
-    # The second, made 2026-12-22 (2.7.0.62, ORD 577) for a service apart from the first, with nodes of its own. A node is
+    # The second, made 2026-12-22 for a service apart from the first, with nodes of its own. A node is
     # bound to the one that signed its link and takes nothing signed by the other (``node_registration.bound_keys``).
     "b4a2be9754195e65": "j_R5mlp8fNbtBzjDJVA7dn2lhUnNZCkPZWgzm49kNog",
 }
 
-#: dbabrain.dev's address is never a constant here (plan 0b.15, the operator 2026-12-17): it is what a record
-#: dbabrain.dev signed says - a key's ``srv`` (:attr:`DbabrainKey.server`, where the node links) and, once linked, the
-#: node's server record (``dbbu1``, ``lib.node_registration.verify_server_record``) for every later call. A key with
-#: no ``srv`` links nothing (:func:`link_server`); ``dbabrain key-request`` is told the address in its request.
+#: dbabrain.dev's address is never a constant here: it is what a record dbabrain.dev signed says - a key's ``srv``
+#: (:attr:`DbabrainKey.server`, where the node links) and, once linked, the node's server record (``dbbu1``,
+#: ``lib.node_registration.verify_server_record``) for every later call. A key with no ``srv`` links nothing
+#: (:func:`link_server`); ``dbabrain key-request`` is told the address in its request.
 
 #: How to get one, said wherever a gated feature is refused.
 HOW_TO_GET = ("run `dbabrain key-request` with dbabrain.dev's https address as its \"server\" (an email sign-in on "
@@ -246,7 +245,7 @@ NO_SERVER = ("this dbabrain key names no dbabrain.dev address (srv) - it was iss
 
 def link_server(key: DbabrainKey) -> str:
     """Where ``key`` links a node: its signed ``srv``. :class:`KeyInvalid` for a key that names none - never a
-    default address in its place (the operator, 2026-12-17: dbabrain.dev's address is a signed record)."""
+    default address in its place (dbabrain.dev's address is a signed record)."""
     if not key.server:
         raise KeyInvalid(NO_SERVER)
     return key.server
@@ -364,11 +363,11 @@ def may_run(standing_: KeyStanding, feature: str) -> Decision:
 
 
 # --------------------------------------------------------------------------- #
-# A node's key: where its pieces are kept, and which scheduled command needs it (K4)
+# A node's key: where its pieces are kept, and which scheduled command needs it
 # --------------------------------------------------------------------------- #
 #: A scheduled command's module -> the feature it needs. The assistant's queue is not here: it
-#: answers a question without a key by saying so, one question at a time (plan A2); the console
-#: (webhost) is free (D2) - the report pages it serves are built by `reports`, which is gated.
+#: answers a question without a key by saying so, one question at a time; the console
+#: (webhost) is free - the report pages it serves are built by `reports`, which is gated.
 #: 2.3: the scheduled ``mcp connect --wait-for-link`` is the link - the key's, not the certificate's.
 COMMAND_FEATURES: dict[str, str] = {
     "dbabrain.reports.cli": "reports",
@@ -389,9 +388,9 @@ def feature_of_command(command_text: str) -> str | None:
 def node_standing(data_dir: str | Path, *, key: str | None, now: datetime,
                   public_keys: Mapping[str, str] | None = None) -> KeyStanding:
     """This node's standing: the key from its encrypted store, read offline (signature, term). No online answer is
-    kept beside it since 2.3 (the operator, 2026-12-17: *no fallback*) - the key only links the node, and linking asks
-    dbabrain.dev itself (``POST /node/link/key`` reads the key's row every time), so an answer kept from before would
-    only ever be an old one standing in for a new one.
+    kept beside it since 2.3 (*no fallback*) - the key only links the node, and linking asks dbabrain.dev itself
+    (``POST /node/link/key`` reads the key's row every time), so an answer kept from before would only ever be an old
+    one standing in for a new one.
 
     A store that does not open is said as the reason (``invalid``) - never raised: the gate's
     caller is a scheduler, and one unreadable store must not stop the metrics that need no key.

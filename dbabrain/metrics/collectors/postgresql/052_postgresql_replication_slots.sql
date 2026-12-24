@@ -1,10 +1,10 @@
 -- POSTGRES_REPLICATION_SLOTS (PostgreSQL 10+, primary): each replication slot - the WAL it holds,
 -- whether it can still be used, and how long it has been idle.
 --
--- It graded the retained WAL and `active` only, with COALESCE(..., 0) on restart_lsn (audit
--- 2026-12-11, D2): a slot invalidated by max_slot_wal_keep_size (wal_status 'lost', 13+) has no
--- restart_lsn, so it read 0 bytes - a WARNING at most while the replica behind it was already
--- broken for good. Now, from pg_replication_slots (the PostgreSQL docs' own reading of it):
+-- It graded the retained WAL and `active` only, with COALESCE(..., 0) on restart_lsn: a slot
+-- invalidated by max_slot_wal_keep_size (wal_status 'lost', 13+) has no restart_lsn, so it read
+-- 0 bytes - a WARNING at most while the replica behind it was already broken for good. Now,
+-- from pg_replication_slots (the PostgreSQL docs' own reading of it):
 --
 --   CRITICAL  wal_status 'lost', or an invalidation_reason (17+), or conflicting (16+, a logical
 --             slot invalidated on a standby's primary): its consumer cannot go on - rebuild it.

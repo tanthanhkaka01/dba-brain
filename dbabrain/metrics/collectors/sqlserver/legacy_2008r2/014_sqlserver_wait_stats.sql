@@ -8,9 +8,9 @@
 --
 -- The benign list gained `SOS_WORK_DISPATCHER` and friends for the same reason as the modern
 -- variant: on an interval, an idle scheduler's counter *is* the whole interval, so anything a
--- Tempdb allocation contention (Item 1.161):
--- Contention on tempdb allocation tracking pages (PFS, GAM, SGAM) throttles every concurrent query
--- that creates or destroys temporary objects (#tables, table variables, spool worktables). The standard
+-- sleeping worker accrues wins every sample unless it is excluded. Tempdb allocation contention:
+-- contention on tempdb allocation tracking pages (PFS, GAM, SGAM) throttles every concurrent query that
+-- creates or destroys temporary objects (#tables, table variables, spool worktables). The standard
 -- remedy is adding more equally sized tempdb data files (up to the logical core count, typically 8).
 -- Note that on SQL Server 2019+, metadata contention on system tables (addressed by Memory-Optimized
 -- TempDB Metadata) presents on different pages and is not this allocation contention row.
@@ -27,11 +27,11 @@ DECLARE @sample_delay char(8) = '00:00:05';
 DECLARE @idle_floor_seconds decimal(19,4) = 1.0;
 DECLARE @busy_share_pct decimal(10,2) = 50.0;
 DECLARE @signal_pct_warn decimal(10,2) = 25.0;
--- Worker starvation (THREADPOOL) has its own row, graded at any rank (1.142): a task queued for a
--- worker is a session that cannot run, and the next symptom is logins refused. Any THREADPOOL wait
--- in the sample, or a task in a scheduler's work queue at either read, is WARNING; it is CRITICAL
--- when it lasts - waiters or a work queue at both reads, or THREADPOOL time adding up to this share
--- of the sample (100 = on average one task waited for a worker the whole time).
+-- Worker starvation (THREADPOOL) has its own row, graded at any rank: a task queued for a worker is
+-- a session that cannot run, and the next symptom is logins refused. Any THREADPOOL wait in the
+-- sample, or a task in a scheduler's work queue at either read, is WARNING; it is CRITICAL when it
+-- lasts - waiters or a work queue at both reads, or THREADPOOL time adding up to this share of the
+-- sample (100 = on average one task waited for a worker the whole time).
 DECLARE @threadpool_sustained_pct decimal(10,2) = 100.0;
 
 DECLARE @tempdb_pagelatch_share_pct decimal(10,2) = 5.0;
@@ -77,12 +77,12 @@ INSERT INTO @pressure (wait_type) VALUES
 
 -- Each sample is materialised before it is aggregated, and that is not tidiness. Aggregating
 -- straight out of `sys.dm_os_wait_stats` returns split groups on some builds: measured on a 2008
--- instance (major version 10) at 2026-08-25, where the DMV holds 490 rows and 490 distinct
--- wait_types under either collation, and `INSERT ... SELECT ... GROUP BY wait_type` still failed
--- with "Violation of PRIMARY KEY constraint ... Cannot insert duplicate key in object '@first'".
--- The DMV reports an order the aggregate trusts and does not actually have. Copying the rows into
--- a table variable first gives the aggregate a well-behaved input, and it works on every build in
--- the estate (major versions 10, 11, 15, 16, 17).
+-- instance (major version 10), where the DMV holds 490 rows and 490 distinct wait_types under
+-- either collation, and `INSERT ... SELECT ... GROUP BY wait_type` still failed with "Violation
+-- of PRIMARY KEY constraint ... Cannot insert duplicate key in object '@first'". The DMV reports
+-- an order the aggregate trusts and does not actually have. Copying the rows into a table
+-- variable first gives the aggregate a well-behaved input, and it works on every build in the
+-- estate (major versions 10, 11, 15, 16, 17).
 DECLARE @raw_before TABLE (wait_type nvarchar(60), wait_time_ms bigint,
                            signal_wait_time_ms bigint, waiting_tasks_count bigint);
 DECLARE @raw_after TABLE (wait_type nvarchar(60), wait_time_ms bigint,

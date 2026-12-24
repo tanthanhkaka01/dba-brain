@@ -1,8 +1,8 @@
 """A restore's Agent jobs follow the databases it lands, and are created as its entry states (ORD 531, 2.7.0.9).
 
 Restore run 23953 (2026-12-19) restored twelve databases of 50.253 onto 100.108 under new names (``Hr`` as
-``Hr_50253PIT``) and replayed the source's Agent jobs after them. The replay handed each job step the source's
-``@database_name`` as it was: 8 jobs naming ``DtradeProduction`` and ``Hr`` failed with *The specified @database_name
+``Hr_R2PIT``) and replayed the source's Agent jobs after them. The replay handed each job step the source's
+``@database_name`` as it was: 8 jobs naming ``OrdersProduction`` and ``Hr`` failed with *The specified @database_name
 does not exist (14262)*, and the 14 it made were enabled on their source schedules, some reaching the source's linked
 servers - they were disabled by hand two minutes later.
 
@@ -46,12 +46,12 @@ def _job(name: str, *databases: str | None, enabled: bool = True, skipped: str |
             "schedules": [f"{name} nightly"]}
 
 
-_JOBS = [_job("Hr_staff_update", "Hr"), _job("Dtrade_insert", "DtradeProduction", "Hr"),
+_JOBS = [_job("Hr_staff_update", "Hr"), _job("Orders_insert", "OrdersProduction", "Hr"),
          _job("Maintenance_purge", "master"), _job("Copy_from_payroll", "Payroll"), _job("CmdExec_only", None),
          _job("Repl_agent", "Hr", skipped="category REPL-Distribution is not portable")]
 
-_LANDED = [{"source_database": "Hr", "target_database": "Hr_50253PIT"},
-           {"source_database": "DtradeProduction", "target_database": "DtradeProduction_50253PIT"}]
+_LANDED = [{"source_database": "Hr", "target_database": "Hr_R2PIT"},
+           {"source_database": "OrdersProduction", "target_database": "OrdersProduction_R2PIT"}]
 
 
 def _bundle(tmp_path: Path, *, record: bool = True) -> Path:
@@ -105,9 +105,9 @@ def _replay(monkeypatch, tmp_path, *, record: bool = True, **request):
 def test_each_job_step_names_the_database_as_the_restore_lands_it(monkeypatch, tmp_path):
     _answer, ran = _replay(monkeypatch, tmp_path, database_mappings=_LANDED, agent_jobs_enabled=False)
 
-    assert "@database_name = 'Hr_50253PIT'" in ran
-    assert "@database_name = 'DtradeProduction_50253PIT'" in ran
-    assert "@database_name = 'Hr'" not in ran and "'DtradeProduction'" not in ran, \
+    assert "@database_name = 'Hr_R2PIT'" in ran
+    assert "@database_name = 'OrdersProduction_R2PIT'" in ran
+    assert "@database_name = 'Hr'" not in ran and "'OrdersProduction'" not in ran, \
         "run 23953: a step handed the source's name failed 14262 on a target that holds it renamed"
 
 
@@ -153,9 +153,9 @@ def test_a_restore_hands_its_replay_what_it_landed_and_what_its_entry_states(mon
 
     monkeypatch.setattr(instance_metadata, "replay_instance", lambda request: seen.update(request) or {"ok": True})
     sm.replay_for_restore(plan, phase="post-database", bundle_dir=tmp_path, target="LAB",
-                          restored=[("Hr", "Hr_50253PIT")])
+                          restored=[("Hr", "Hr_R2PIT")])
 
-    assert seen["database_mappings"] == [{"source_database": "Hr", "target_database": "Hr_50253PIT"}]
+    assert seen["database_mappings"] == [{"source_database": "Hr", "target_database": "Hr_R2PIT"}]
     assert seen["agent_jobs_enabled"] is False
 
 

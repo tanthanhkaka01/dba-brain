@@ -48,8 +48,8 @@ APPS: dict[str, str] = {
 
 #: The two entries of :data:`APPS` that are shared layers, not apps. ``--help`` listed all twelve
 #: under "apps:" while the README and docs/rules.md call ``common`` and ``db`` shared layers - a
-#: reader was told two different things about the same two words (2026-09-29). The other shared
-#: layers (``lib``, ``transport``, ``logging_ops``) have no command to list.
+#: reader was told two different things about the same two words. The other shared layers
+#: (``lib``, ``transport``, ``logging_ops``) have no command to list.
 SHARED_LAYER_COMMANDS: frozenset[str] = frozenset({"common", "db"})
 
 #: A command whose name is not its package's, said beside it: the scheduler is the ``jobs`` app,
@@ -124,7 +124,7 @@ def _usage() -> str:
         "",
         "usage: dbabrain <app> [args...]",
         "",
-        # The first thing an agent new to the tool looks for (the 2026-12-02 bench, S01: three --help calls
+        # The first thing an agent new to the tool looks for (measured with one, 2026-12-02: three --help calls
         # before the first query).
         "run SQL on a registered server (rolled back unless the request says commit):",
         '  dbabrain sql-tasks run-sql-adhoc \'{"server_id": "<id>", "database": "<db>", "sql_text": "SELECT 1"}\'',

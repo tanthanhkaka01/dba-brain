@@ -23,7 +23,6 @@ from dbabrain.lib.secret_text import resolve_key as resolve_store_key
 import json
 import os
 import re
-import shlex
 import socket
 import time
 from dataclasses import dataclass, field
@@ -35,7 +34,7 @@ from dbabrain.transport import common_cli
 from dbabrain.backup_restore.config import DEFAULT_RESTORE_CONFIG_PATH, parse_backup_restore_notify
 from dbabrain.backup_restore.events import emit_backup_restore_event, stdout_excerpt
 from dbabrain.backup_restore import chain_coordinates as chain_reader
-from dbabrain.backup_restore import schedule
+from dbabrain.backup_restore import retry_scope, schedule
 from dbabrain.backup_restore import unrecorded
 from dbabrain.backup_restore.server_metadata import (
     export_for_backup,
@@ -45,7 +44,6 @@ from dbabrain.backup_restore.server_metadata import (
 )
 from dbabrain.lib import coerce, config_check, data_sources, errors
 from dbabrain.lib.json_io import load_json_file
-from dbabrain.lib.data_sources import resolve_ssh_key, resolve_ssh_password
 from dbabrain.lib.ssh_errors import SshError
 from dbabrain.lib.notify import NotifyConfig, levels_read_once
 from dbabrain.lib import cleanup_retention
@@ -65,7 +63,6 @@ from dbabrain.lib.config import DbaBrainConfig
 from dbabrain.db.job_runs import JobRun
 from dbabrain.db.store import DbaBrainStore, RunAlreadyClaimed, utc_now_text
 from dbabrain.lib.paths import TOOL_ROOT  # noqa: F401 - one definition, see that module
-from dbabrain.lib.paths import resolve_tool_path
 from dbabrain.lib.declared import declared
 from dbabrain.lib.verified_cleanup import last_part
 
@@ -122,49 +119,49 @@ class BackupJob:
     # Which databases the job takes, as a list (0.34.0, dbabrain.lib.backup_scope) - handed to the
     # script by the app. ``None`` only for a job upgrade-config has not reached.
     scope: Any = None
-    # Older files of the entry re-hashed after each run (1.218, lib.integrity.scrub_files_per_run).
+    # Older files of the entry re-hashed after each run (lib.integrity.scrub_files_per_run).
     scrub_files_per_run: int = integrity.SCRUB_FILES_PER_RUN
-    # The entry's tuning values (1.518 phase 3) - stated on it, read at no value of the code's. Left out,
-    # the entry loads on what it ran on and its runs are refused by name (entry_unstated).
+    # The entry's tuning values - stated on it, read at no value of the code's. Left out, the entry loads
+    # on what it ran on and its runs are refused by name (entry_unstated).
     size_anomaly_factor: float = integrity.SIZE_ANOMALY_FACTOR
     size_history_min: int = integrity.SIZE_HISTORY_MIN
     backfill_settle_seconds: int = integrity.BACKFILL_SETTLE_SECONDS
     partial_settle_seconds: int = integrity.PARTIAL_SETTLE_SECONDS
-    # How long one listing of the entry's directory may run (1.518 phase 4) - Oracle and PostgreSQL; 0 on
-    # an engine listed through the instance.
+    # How long one listing of the entry's directory may run - Oracle and PostgreSQL; 0 on an engine
+    # listed through the instance.
     listing_timeout_seconds: int = 0
-    # How long one hashing of the entry's files may take (1.518 phase 4) - stated on the entry.
+    # How long one hashing of the entry's files may take - stated on the entry.
     hash_timeout_seconds: int = integrity.HASH_TIMEOUT_SECONDS
-    # How long after its backup ended a file its run could not hash may be hashed by a later pass (2.2.0.1);
-    # past it the file is deleted at its source unproven - stated on the entry, None where it states none (then
-    # whoever needs it refuses by name, :func:`stated_window` - no number of this code's stands in for it).
+    # How long after its backup ended a file its run could not hash may be hashed by a later pass; past it the
+    # file is deleted at its source unproven - stated on the entry, None where it states none (then whoever
+    # needs it refuses by name, :func:`stated_window` - no number of this code's stands in for it).
     late_hash_window_seconds: int | None = None
     # How long after its backup ended a run the catalog could not be written for may be recorded by a later backup,
-    # held to its kept receipt (2.5.0, 2.2.0.5) - stated on the entry, the same.
+    # held to its kept receipt (2.5.0) - stated on the entry, the same.
     unrecorded_recover_window_seconds: int | None = None
-    # How long backup-stop may take on the host (1.518 phase 4) - stated on the entry.
+    # How long backup-stop may take on the host - stated on the entry.
     stop_timeout_seconds: int = integrity.STOP_TIMEOUT_SECONDS
-    # Oracle (0.40.0, 1.380): after each run the source's RMAN is asked for the restore chain and the
-    # answer kept on the run - what a restore from the repository copies by. Stated on the entry.
+    # Oracle (0.40.0): after each run the source's RMAN is asked for the restore chain and the answer
+    # kept on the run - what a restore from the repository copies by. Stated on the entry.
     record_chain: bool = False
-    # The level the job takes - full, diff or log (2.5.0, item 2.2.0.5, Q10): the kind of backup whose list of steps
-    # its run follows, matched with its engine (and an Oracle entry's method). "" for a job that states none: loaded,
-    # and refused inside its run (``unstated``); upgrade-config's backup-level step writes it.
+    # The level the job takes - full, diff or log (2.5.0): the kind of backup whose list of steps its run follows,
+    # matched with its engine (and an Oracle entry's method). "" for a job that states none: loaded, and refused
+    # inside its run (``unstated``); upgrade-config's backup-level step writes it.
     level: str = ""
-    # Oracle (2.88.28): rman | exp | expdp - how the entry backs up, handed to its script as
+    # Oracle: rman | exp | expdp - how the entry backs up, handed to its script as
     # ORACLE_BACKUP_METHOD, which refuses a method it does not carry out. "" for an entry that
     # states none (refused inside its run; upgrade-config writes rman).
     oracle_backup_method: str = ""
-    # The windows per file type (1.227); ``cleanup_retention`` above is their longest, for the
-    # readers that apply one number. ``None`` for a job built without the loader.
+    # The windows per file type; ``cleanup_retention`` above is their longest, for the readers
+    # that apply one number. ``None`` for a job built without the loader.
     retention: Any = None
     # The fields that decide what a run does and that the job - and, apart, its entry - left to a
-    # default (0.39.0, 1.366, lib.restore.stated: BACKUP_JOB_FIELDS, BACKUP_ENTRY_FIELDS). The job
-    # loads on what it had been running on; its run is refused, naming them (require_job_stated).
+    # default (0.39.0, lib.restore.stated: BACKUP_JOB_FIELDS, BACKUP_ENTRY_FIELDS). The job loads
+    # on what it had been running on; its run is refused, naming them (require_job_stated).
     unstated: tuple[str, ...] = ()
     entry_unstated: tuple[str, ...] = ()
-    #: Fields stated on the wrong kind of record (1.518): an entry field on this job, a job field on
-    #: its entry. Refused in the job's own run, like an unstated one.
+    #: Fields stated on the wrong kind of record: an entry field on this job, a job field on its
+    #: entry. Refused in the job's own run, like an unstated one.
     misplaced: tuple[str, ...] = ()
     entry_misplaced: tuple[str, ...] = ()
 
@@ -178,10 +175,10 @@ class BackupJob:
         **A window under a day is one day here**, the smallest a day-speaking reader can state:
         never a 0 it would read as "delete everything", and no longer nothing at all, which left
         each script on its own default of fourteen - a lab job declaring ``cleanup_retention:
-        7200`` kept every backup it took, 77 GB on one host in 31 hours of an hourly cycle (the
-        0.26.0 soak, 2026-10-02). RMAN is such a reader: its recovery window is whole days, so an
-        Oracle job with a two-hour window keeps one day. The scripts that can do better are also
-        handed :attr:`retention_seconds`. ``None`` for 0, which is "no age gate" and not a window.
+        7200`` kept every backup it took, 77 GB on one host in 31 hours of an hourly cycle. RMAN
+        is such a reader: its recovery window is whole days, so an Oracle job with a two-hour
+        window keeps one day. The scripts that can do better are also handed
+        :attr:`retention_seconds`. ``None`` for 0, which is "no age gate" and not a window.
         """
         if self.cleanup_retention <= 0:
             return None
@@ -212,7 +209,7 @@ class BackupJob:
 def _read_backup_entries(path: Path | None) -> tuple[list[tuple[int, Any]], list[tuple[int, Any, str]]] | None:
     """``backup_restore.backups`` from one config file - ``(kept, left out)`` by ``lib.config_check``, each entry with
     its index in the file - or None when it declares none. An entry that breaks ``backup_entry`` is left out with why
-    (2.2, P4), and a job that breaks ``backup_job`` is left out of its entry."""
+    (2.2), and a job that breaks ``backup_job`` is left out of its entry."""
     if path is None or not path.exists():
         return None
     raw = load_json_file(path, raw=True)
@@ -225,8 +222,8 @@ def _read_backup_entries(path: Path | None) -> tuple[list[tuple[int, Any]], list
 
 
 def _tuning(entry: dict[str, Any], *, label: str) -> dict[str, Any]:
-    """The entry's tuning fields (1.518 phase 3), each refused when malformed. Left out, it is the value the
-    entry had run on - and the entry's runs are refused by name (lib.restore.stated), so it is never used."""
+    """The entry's tuning fields, each refused when malformed. Left out, it is the value the entry had run on
+    - and the entry's runs are refused by name (lib.restore.stated), so it is never used."""
     return {
         "size_anomaly_factor": integrity.tuning_value(entry, "size_anomaly_factor", ran_on=integrity.SIZE_ANOMALY_FACTOR,
                                                       low=1.1, high=100, label=label, whole=False),
@@ -262,10 +259,9 @@ def load_backup_jobs(config_path: str | Path | None = None, *, strict: bool = Fa
     would find zero jobs and back up nothing without ever reporting an error.
 
     One entry that cannot be read is kept out, with its reason, in the answer's ``refused`` - the others
-    load and run (2.2, 1.622, the operator 2026-12-15: *the loader refuses that case; the other backups
-    should still run*). Raised for the whole file, one entry (``offload_delete_source`` true on an RMAN
-    entry) failed every backup pass on the worker for 18 minutes. ``strict`` raises at the first one, as
-    before - what registering an entry validates its candidate document with.
+    load and run (2.2). Raised for the whole file, one entry (``offload_delete_source`` true on an RMAN
+    entry) once failed every backup pass of a node for 18 minutes. ``strict`` raises at the first one,
+    as before - what registering an entry validates its candidate document with.
     """
     path = Path(config_path) if config_path else None
     entries = _read_backup_entries(path)
@@ -363,7 +359,7 @@ def _jobs_of_entry(index: int, entry: Any) -> list[BackupJob]:
                          f"oracle_backup_method {method} entry writes none - state record_chain false.")
     compression = entry.get("oracle_rman_compression")
     if compression is not None:
-        # 1.607: whether RMAN writes the pieces compressed, handed to each job as RMAN_COMPRESSION.
+        # Whether RMAN writes the pieces compressed, handed to each job as RMAN_COMPRESSION.
         if db_type != "oracle" or method not in ("", "rman"):
             raise ValueError(f"backup_restore.backups[{index}] ({backup_id}).oracle_rman_compression is an RMAN "
                              f"entry's; a {method or db_type or 'non-Oracle'} entry writes no RMAN piece.")
@@ -374,7 +370,7 @@ def _jobs_of_entry(index: int, entry: Any) -> list[BackupJob]:
         compression = compression.strip().lower()
     oracle_sid = entry.get("oracle_sid")
     if oracle_sid is not None:
-        # 1.387: the instance the entry backs up, handed to each job as ORACLE_SID.
+        # The instance the entry backs up, handed to each job as ORACLE_SID.
         if db_type != "oracle":
             raise ValueError(f"backup_restore.backups[{index}] ({backup_id}).oracle_sid is Oracle's; a "
                              f"{db_type or 'non-Oracle'} entry names no SID.")
@@ -390,8 +386,8 @@ def _jobs_of_entry(index: int, entry: Any) -> list[BackupJob]:
         script = str(raw_job.get("script") or "").strip()
         if not script:
             raise ValueError(f"{backup_id}.{job_name} requires script.")
-        # Each field in one place (1.518): the folder, the retention, the secrets and the server
-        # metadata are the entry's, read from the entry only - a job's copy is refused in its run
+        # Each field in one place: the folder, the retention, the secrets and the server metadata
+        # are the entry's, read from the entry only - a job's copy is refused in its run
         # (``misplaced``), never preferred and never fallen back from.
         if not backup_dir:
             raise ValueError(f"{backup_id} requires backup_dir.")
@@ -400,10 +396,10 @@ def _jobs_of_entry(index: int, entry: Any) -> list[BackupJob]:
         # The same field the restore side reads, in the same unit, handled differently:
         # backup prunes the directory it wrote to, restore prunes what it staged. One idea,
         # one spelling - see dbabrain.lib.cleanup_retention.
-        # The entry states it once for its folder (1.232; one place since 1.518).
+        # The entry states it once for its folder (one place since 2.1).
         if not cleanup_retention.states_it(entry) and cleanup_retention.states_it(raw_job):
             raise ValueError(f"{backup_id}.{job_name} states {cleanup_retention.FIELD} on the job; it is the "
-                             "entry's - once, for the folder all its jobs write (1.518). Move it to the entry, "
+                             "entry's - once, for the folder all its jobs write. Move it to the entry, "
                              "or run upgrade-config (step one-place folds the jobs' values).")
         retention_seconds = cleanup_retention.parse(entry, context=f"{backup_id}.{job_name}")
         per_type = cleanup_retention.parse_per_type(entry, context=f"{backup_id}.{job_name}",
@@ -459,8 +455,8 @@ def _jobs_of_entry(index: int, entry: Any) -> list[BackupJob]:
                 label=f"{backup_id}.{job_name}",
                 db_type=str(entry.get("db_type") or ""),
             ),
-            # Each job states its own rules (1.518) - why a full backup can report every run while
-            # the log/WAL job beside it, running every 15 minutes, stays quiet.
+            # Each job states its own rules - why a full backup can report every run while the
+            # log/WAL job beside it, running every 15 minutes, stays quiet.
             notify=parse_backup_restore_notify(raw_job, context=context),
             offload=entry_offload,
             scope=backup_scope.parse_backup_databases(raw_job, label=f"{backup_id}.{job_name}", db_type=db_type),
@@ -488,8 +484,8 @@ def stated_window(job: BackupJob, name: str) -> int:
 
 def require_job_stated(job: BackupJob) -> None:
     """Refuse a job - or the entry it belongs to - that left a field deciding its run to a default
-    (0.39.0, 1.366), naming each field and what it decides. Inside the job's own run, so the rest of
-    the pass runs; ``upgrade-config`` writes the value the job had been running on."""
+    (0.39.0), naming each field and what it decides. Inside the job's own run, so the rest of the
+    pass runs; ``upgrade-config`` writes the value the job had been running on."""
     record_stated.require_stated(job.entry_unstated, label=f"backup entry {job.backup_id}")
     record_stated.require_stated(job.unstated, label=f"backup job {job.label}")
     record_stated.require_in_place(job.entry_misplaced, label=f"backup entry {job.backup_id}",
@@ -536,14 +532,18 @@ class BackupTarget:
     access: str = "ssh"
     #: WinRM only: 5986 with TLS, 5985 without.
     ssl: bool = False
-    #: ``cmd_access.smb_min_protocol``: the oldest SMB dialect its shares are read with (2.88.28).
+    #: WinRM only, as ``cmd_access`` states them (``lib.cmd_access.winrm_fields``): how the session signs in, whether the
+    #: host's certificate is checked.
+    winrm_auth: str = ""
+    cert_validation: bool = False
+    #: ``cmd_access.smb_min_protocol``: the oldest SMB dialect its shares are read with.
     smb_min_protocol: str = ""
-    #: ``cmd_access.shell`` and ``shell_version`` (2.88.81, ORD 518): what runs the script there, and which
-    #: version of it - a script needing more is refused before it is shipped.
+    #: ``cmd_access.shell`` and ``shell_version``: what runs the script there, and which version of it - a
+    #: script needing more is refused before it is shipped.
     shell: str = ""
     shell_version: str = ""
-    #: The instance's ``oracle_home`` (2.2, 1.604/1.606): for Oracle on the host itself, the home whose ``rman`` and
-    #: ``sqlplus`` a backup runs - exported after the login profile, as the SID is. Empty in a container.
+    #: The instance's ``oracle_home`` (2.2): for Oracle on the host itself, the home whose ``rman`` and ``sqlplus``
+    #: a backup runs - exported after the login profile, as the SID is. Empty in a container.
     oracle_home: str = ""
 
 
@@ -558,14 +558,14 @@ def resolve_ssh_target(server_id: str, *, label: str, data_dir: str | Path | Non
     duplicating them in restore_config.json would mean two places to update when a lab host
     moves, so the backup config only names the ``server_id``.
 
-    **SSH or WinRM.** This refused anything but SSH until 2026-08-10, which read as a statement
-    about what the transport could do and was really a statement about what nobody had needed yet:
+    **SSH or WinRM.** This refused anything but SSH at first, which read as a statement about what
+    the transport could do and was really a statement about what nobody had needed yet:
     ``hostcmd.run_script`` has spoken WinRM the whole time, delegating to the same
     :mod:`dbabrain.common.remote_exec` the metrics collectors use against these hosts every cycle.
     The cost of the restriction was that a Windows SQL Server reachable only over WinRM could not
     be backed up at all - it failed with ``needs cmd_access.method=ssh, got winrm`` at config
-    resolution, before anything was attempted. 192.0.2.248 is such a host, and the alternative
-    was installing an OpenSSH server on it to satisfy a check rather than a limitation.
+    resolution, before anything was attempted. The alternative was installing an OpenSSH server on
+    such a host to satisfy a check rather than a limitation.
     """
     instance = None
     for item in data_sources.load_db_instances(data_dir):
@@ -588,10 +588,10 @@ def resolve_ssh_target(server_id: str, *, label: str, data_dir: str | Path | Non
         )
     container_name = str(instance.get("container_name") or "").strip()
     platform = str(instance.get("platform") or "").strip().lower() or "linux"
-    # No container_name is the engine on the host itself, on Linux as on Windows (2.2, 1.606). Every backup script
-    # has run there since 0.21.0 (DOCKER_CONTAINER unset), but this refused a Linux source without a container until
-    # 2.2 - rac01's Oracle, installed on the host, could not be backed up ("has no container_name"). What the host
-    # needs is the instance's own: its oracle_home (rules R59), which instance-add and check-objects require there.
+    # No container_name is the engine on the host itself, on Linux as on Windows (2.2). Every backup script has run
+    # there since 0.21.0 (DOCKER_CONTAINER unset), but this refused a Linux source without a container until 2.2 -
+    # an Oracle installed on the host could not be backed up ("has no container_name"). What the host needs is the
+    # instance's own: its oracle_home (rules R59), which instance-add and check-objects require there.
 
     host = str(cmd_access.get("host") or instance.get("ip") or "").strip()
     if not host:
@@ -612,6 +612,8 @@ def resolve_ssh_target(server_id: str, *, label: str, data_dir: str | Path | Non
         platform=platform,
         access=method,
         ssl=ssl,
+        winrm_auth=str(cmd_access.get("winrm_auth") or "").strip(),
+        cert_validation=bool(cmd_access.get("cert_validation", False)),
         smb_min_protocol=str(cmd_access.get("smb_min_protocol") or "").strip().upper(),
         shell=str(cmd_access.get("shell") or "").strip().lower(),
         shell_version=str(cmd_access.get("shell_version") or "").strip(),
@@ -620,8 +622,8 @@ def resolve_ssh_target(server_id: str, *, label: str, data_dir: str | Path | Non
 
 
 #: Transports a backup can be run over, each implemented in :func:`dbabrain.common.hostcmd.run_script`;
-#: this set is what the config resolver will accept. ``wmi`` (2026-12-07): a Windows Server 2003 host,
-#: its script run under cmd.exe - the Oracle 8i export (``oracle_exp_windows.cmd``).
+#: this set is what the config resolver will accept. ``wmi``: a Windows Server 2003 host, its script
+#: run under cmd.exe - the Oracle 8i export (``oracle_exp_windows.cmd``).
 SUPPORTED_BACKUP_ACCESS = frozenset({"ssh", "winrm", "wmi"})
 
 
@@ -683,10 +685,10 @@ def record_in_catalog(
     backup_run_id: int | None = None,
 ) -> dict[str, Any]:
     """Write one finished run and its files into the backup catalog; answer what was verified. ``backup_run_id``: the
-    run its step 0 opened (2.5.0, item 2.2.0.5), written whole now.
+    run its step 0 opened (2.5.0), written whole now.
 
-    The operator, 2026-10-29: *every backup run is saved into the db - file name, server, checksum
-    - so every run is verified*. A file the script could not hash, or whose engine check failed,
+    Every backup run is saved into the store - file name, server, checksum
+    - so every run is verified. A file the script could not hash, or whose engine check failed,
     is recorded as such and makes the run an error: a backup nobody can verify is not a success.
     The run's level is its files' (``lib.integrity.LEVEL_OF_FILE_TYPE``) - a PostgreSQL job asked
     for an incremental may have taken a full - and is NULL for a run that wrote nothing.
@@ -695,8 +697,8 @@ def record_in_catalog(
     files = [dict(entry) for entry in result.files or []]
     levels = {integrity.LEVEL_OF_FILE_TYPE.get(str(entry.get("file_type") or "")) for entry in files}
     levels.discard(None)
-    # The job's stated level (2.5.0, Q10) - the run's kind, a failed run's too, which wrote no file to read one from.
-    # A job loaded before it stated one: one level when the files agree; the strongest otherwise (a level 0 run also
+    # The job's stated level (2.5.0) - the run's kind, a failed run's too, which wrote no file to read one from. A
+    # job loaded before it stated one: one level when the files agree; the strongest otherwise (a level 0 run also
     # writes archivelogs).
     level = getattr(item, "level", "") or next((name for name in ("full", "diff", "log") if name in levels), None)
     rows = []
@@ -708,8 +710,8 @@ def record_in_catalog(
             "file_name": entry.get("file_name") or "", "file_type": entry.get("file_type") or "",
             "file_path": entry.get("path") or "", "file_folder": entry.get("file_folder") or "",
             "host_path": entry.get("host_path") or "", "container_name": entry.get("container_name") or "",
-            # When this file's backup began, from its FILE line (1.254). NULL where the script did not
-            # say, not the run's start: a WAL segment the server archived was written before the run.
+            # When this file's backup began, from its FILE line. NULL where the script did not say,
+            # not the run's start: a WAL segment the server archived was written before the run.
             "backup_started_at": entry.get("backup_started_at"),
             "backup_ended_at": finished_at, "size_bytes": entry.get("size_bytes"),
             "checksum_algo": integrity.SHA256, "checksum_after_backup": entry.get("sha256"),
@@ -723,9 +725,9 @@ def record_in_catalog(
             "last_checked_at": finished_at if entry.get("sha256") else None,
             "last_check_result": "match" if entry.get("sha256") else None,
             "checksum_last_check": entry.get("sha256"),
-            # Waiting for its repository copy, when the entry has one (1.240); NULL when it has none.
+            # Waiting for its repository copy, when the entry has one; NULL when it has none.
             "offload_state": "pending" if (item.offload is not None and item.offload.enabled) else None,
-            # Its place in the engine's log sequence, as the receipt gave it (2.1.0, 1.570): absent, NULL.
+            # Its place in the engine's log sequence, as the receipt gave it (2.1.0): absent, NULL.
             **{name: entry[name] for name in chain_coordinates.COLUMNS if entry.get(name)},
         })
     unverified = [row for row in rows if row["verdict"] != "ok"]
@@ -768,10 +770,10 @@ def _open_catalog(app_config: Any) -> Any:
         return _UnavailableCatalog(f"{type(exc).__name__}: {exc}")
 
 
-#: What a backup folder holds that a restore uses, per engine catalog-backfill reads (1.215). SQL
-#: Server's layout `<DB>/FULL|DIFF|LOG/<file>` types every file; a PostgreSQL base backup's every file under
-#: `base/<stamp>_<level>/` (since 0.40.0, 1.386 - its directory before), and under `wal/` a segment (24 hex
-#: digits) or a backup-history file; an RMAN piece is typed by the names the Oracle scripts give it (0.35.0).
+#: What a backup folder holds that a restore uses, per engine catalog-backfill reads. SQL Server's layout
+#: `<DB>/FULL|DIFF|LOG/<file>` types every file; a PostgreSQL base backup's every file under
+#: `base/<stamp>_<level>/` (since 0.40.0 - its directory before), and under `wal/` a segment (24 hex digits)
+#: or a backup-history file; an RMAN piece is typed by the names the Oracle scripts give it (0.35.0).
 BACKFILL_PATTERNS = {"sqlserver": ["*.bak", "*.trn", "*.cer", "*.pvk"],
                      "postgresql": ["*"],
                      "oracle": ["*.bkp", "autobackup_*", "c-*"]}
@@ -785,8 +787,8 @@ _BACKFILL_NOTES = {
 
 def _backfill_item(engine: str, relative: str, name: str) -> tuple[str, str, str] | None:
     """``(file_type, catalogued name, catalogued relative path)`` of one file ``file-checksum`` listed, or
-    None for a file the engine's layout does not catalogue. A PostgreSQL base backup's files are each a row
-    (1.386), named from their backup's directory on (``integrity.catalog_name``)."""
+    None for a file the engine's layout does not catalogue. A PostgreSQL base backup's files are each a
+    row, named from their backup's directory on (``integrity.catalog_name``)."""
     if engine == "postgresql":
         parts = [part for part in relative.split("/") if part]
         if len(parts) >= 3 and parts[0] == "base" and integrity.is_base_directory("FULL_BASE", parts[1]):
@@ -815,7 +817,7 @@ def catalog_backfill(
     key_base64: str | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Catalog the backups an entry wrote before 0.34.0 - hashed as they are found (1.215, plan B.6).
+    """Catalog the backups an entry wrote before 0.34.0 - hashed as they are found.
 
     Every file a restore copies is held to the checksum its backup recorded; a file taken before
     the catalog existed has none, so the gate can only compare the copy with the source
@@ -827,9 +829,9 @@ def catalog_backfill(
     A dry run unless ``apply``: the answer lists what would be written. Files already catalogued are
     left alone, and so is a file written in the last ``backfill_settle_seconds`` - the entry's (a backup running now).
 
-    **Each file is written whole** (2.5.0.3): before a row is recorded its source is asked for its chain coordinates
-    and its start and end (SQL Server's msdb, in UTC by that backup's own ``time_zone``; Oracle's SCNs), so the row
-    is inserted - and hashed - with them. A file the source does not know, or gives no exact UTC for, keeps NULL;
+    **Each file is written whole**: before a row is recorded its source is asked for its chain coordinates and its
+    start and end (SQL Server's msdb, in UTC by that backup's own ``time_zone``; Oracle's SCNs), so the row is
+    inserted - and hashed - with them. A file the source does not know, or gives no exact UTC for, keeps NULL;
     ``chain_coordinates`` (the declared ``output_chain_coordinates_fill``) counts them and its notes say why. The dry
     run asks too (read only) and lists each file's moments.
     """
@@ -841,7 +843,7 @@ def catalog_backfill(
     job = jobs[0]
     engine = str(job.db_type or "").strip().lower()
     if engine == "oracle" and not str(job.env.get("ORACLE_SID") or "").strip():
-        # Its files are catalogued under the SID the entry states - never a placeholder (1.518).
+        # Its files are catalogued under the SID the entry states - never a placeholder.
         raise ValueError(f"{backup_id}: states no oracle_sid - the SID its files are catalogued under. "
                          "State it on the entry (upgrade-config cannot guess it).")
     if engine not in BACKFILL_PATTERNS:
@@ -926,7 +928,7 @@ def found_backup_files(job: "BackupJob", *, engine: str, folder: str, host: dict
     """Every backup file under ``folder`` on the entry's server that the catalog does not hold, hashed where it
     lies (``file-checksum``), as a catalog row with no run - ``{"folder", "found", "truncated",
     "catalogued_already", "not_a_backup", "rows": [(row, relative path)]}``. What ``catalog-backfill`` writes, and
-    what a run that died left behind (2.2, 1.609, :mod:`dbabrain.backup_restore.adopt`): one reading of a folder."""
+    what a run that died left behind (2.2, :mod:`dbabrain.backup_restore.adopt`): one reading of a folder."""
     answer = common_cli.run("file-checksum", {
         "host": host, "folder": folder, "include": BACKFILL_PATTERNS[engine],
         "container": container, "max_files": int(max_files),
@@ -952,11 +954,11 @@ def found_backup_files(job: "BackupJob", *, engine: str, folder: str, host: dict
             found["not_a_backup"] += 1
             continue
         listed.append((item, *typed))
-        # Every backup file there, catalogued or not, by its catalogued name: where a base's parent is (1.609).
+        # Every backup file there, catalogued or not, by its catalogued name: where a base's parent is.
         found["listed"].append((typed[1], str(item["path"])))
     names = sorted({entry[2] for entry in listed})
-    # A base backup catalogued before 1.386 as one row for its directory is catalogued already: its
-    # files are not recorded beside it - one backup, one shape.
+    # A base backup catalogued before 0.40.0 as one row for its directory is catalogued already:
+    # its files are not recorded beside it - one backup, one shape.
     directories = sorted({name.split("/", 1)[0] for name in names if "/" in name})
     known = catalog.stored_files(server_id=job.server_id, file_names=names + directories) if names else {}
     for item, file_type, name, relative in listed:
@@ -975,10 +977,10 @@ def found_backup_files(job: "BackupJob", *, engine: str, folder: str, host: dict
         found["rows"].append(({
             "server_id": job.server_id, "engine": engine, "database_name": database,
             "file_name": name, "file_type": file_type, "file_path": file_path,
-            # The file's own folder: a base backup's file is named from its directory on (1.386), so the
-            # folder is cut at the path's last separator, never by the name's length.
+            # The file's own folder: a base backup's file is named from its directory on, so the folder
+            # is cut at the path's last separator, never by the name's length.
             "file_folder": file_path[: max(file_path.rfind("/"), file_path.rfind("\\"))],
-            # The server's own path of the file catalogued - every row a file since 1.386.
+            # The server's own path of the file catalogued - every row a file since 0.40.0.
             "host_path": str(item["path"]), "container_name": container,
             "size_bytes": item.get("size_bytes"), "mtime_utc": item.get("mtime_utc"),
             "checksum_after_backup": item.get("sha256"),
@@ -986,7 +988,7 @@ def found_backup_files(job: "BackupJob", *, engine: str, folder: str, host: dict
             "engine_verify": "not_run", "baseline": "backfill", "state": "present", "on_disk": 1,
             "checksum_matches": 1,
             "engine_verify_text": _BACKFILL_NOTES.get(engine, _BACKFILL_NOTE),
-            # A WAL segment's place in the log is its name and size (2.1.0, 1.570).
+            # A WAL segment's place in the log is its name and size (2.1.0).
             **(chain_coordinates.postgresql_wal(name, item.get("size_bytes")) if file_type == "WAL" else {}),
         }, relative))
     return found
@@ -1014,13 +1016,13 @@ def verify_backup_files(
     backup that changed after it was written - the ransomware signal - and is named in the answer.
 
     A file its server opened and could not read (``file-checksum``'s ``unreadable``: a bad block, a CRC error) is
-    ``damaged`` (2026-12-18): marked so with the host's words and the moment, nothing deleted, named under
-    ``damaged`` once - with, for a log, WAL segment or archivelog, the point-in-time window its loss breaks
+    ``damaged``: marked so with the host's words and the moment, nothing deleted, named under ``damaged`` once -
+    with, for a log, WAL segment or archivelog, the point-in-time window its loss breaks
     (``lib.integrity.chain_gap``) - and never read again. A server that could not be reached at all is still
     ``unreadable``: not checked, said as such.
 
     ``unhashed_of_run``: only the files that backup run could not hash, finished now within their entry's window -
-    a recover step's part of it (2.5.0, 2.2.0.5 S6).
+    a recover step's part of it (2.5.0).
     """
     from dbabrain.backup_restore.spec_builder import host_block
 
@@ -1068,10 +1070,10 @@ def verify_backup_files(
             continue
         found = {item["path"]: item for item in answer.get("files") or []}
         damaged_now = {item["path"]: item for item in answer.get("unreadable") or []}
-        # Released since they were listed (1.508): the offload deletes a file at source once its copy is
+        # Released since they were listed: the offload deletes a file at source once its copy is
         # verified and marks the row pruned - possibly between the listing above and the hashing. The
-        # row as it is now says so; read from the listing, three such files engaged the lockdown of
-        # 2026-12-03 17:29:53Z.
+        # row as it is now says so; read from the listing, three such files once engaged the
+        # lockdown.
         released = catalog.pruned_now([r["file_id"] for r in checkable
                                        if paths[r["file_id"]] not in found and paths[r["file_id"]] not in damaged_now])
         for row in checkable:
@@ -1084,8 +1086,8 @@ def verify_backup_files(
                 summary["pruned"].append({"server_id": row["server_id"], "file": row["file_name"],
                                           "why": released[row["file_id"]]})
                 continue
-            # Gone past its type's window: the backup script's own retention removed it (1.233), and
-            # the catalog says so - pruned, with the window - instead of an attack's "gone".
+            # Gone past its type's window: the backup script's own retention removed it, and the
+            # catalog says so - pruned, with the window - instead of an attack's "gone".
             why = "" if item else next((reason for reason in (
                 cleanup_retention.removed_by_retention(
                     retention, str(row.get("file_type") or ""), _written_from(row), now_utc=now_utc)
@@ -1098,16 +1100,16 @@ def verify_backup_files(
                 continue
             if item and not row.get("checksum_after_backup"):
                 # Its run's hash step failed (verdict hash_failed): taken now, once, if the file is still the
-                # one its run wrote (2.2, 1.621) - then offloaded and encrypted like any other. Held to a
-                # stored nothing, a dump of Oracle 8i whose SMB1 read was reset (LBR_FULL_20261214_185900Z.dmp)
-                # read as changed, made its entry's runs CRITICAL and never left its server.
+                # one its run wrote (2.2) - then offloaded and encrypted like any other. Held to a stored
+                # nothing, a dump of Oracle 8i whose SMB1 read was reset read as changed, made its entry's
+                # runs CRITICAL and never left its server.
                 late = catalog.take_late_checksum(row["file_id"], sha256=item.get("sha256"),
                                                   size_bytes=item.get("size_bytes"), mtime_utc=item.get("mtime_utc"),
                                                   window_seconds=stated_window(job, "late_hash_window_seconds"),
                                                   now=now_utc)
                 if late.get("past_window"):
-                    # Past its entry's window (2.2.0.1): nothing proved it in between, so it is deleted at its
-                    # source - never offloaded, never restored - and the run that stands in for it named.
+                    # Past its entry's window: nothing proved it in between, so it is deleted at its source -
+                    # never offloaded, never restored - and the run that stands in for it named.
                     summary["discarded"].append(discard_unproven(
                         catalog, job, row, item, late=late, host=host, hashed_at=paths[row["file_id"]],
                         app_config=app_config))
@@ -1135,12 +1137,12 @@ def verify_backup_files(
 
 def _record_damage(catalog: Any, row: dict[str, Any], bad: dict[str, Any], *, now_utc: str,
                    server_rows: dict[tuple[str, str], list[dict[str, Any]]]) -> dict[str, Any]:
-    """A stored file its server opened and could not read (2026-12-18): marked ``damaged`` with the host's words and
-    this moment - nothing deleted - and said as ``output_scrub_damaged``, with the chain its loss breaks.
+    """A stored file its server opened and could not read: marked ``damaged`` with the host's words and this moment
+    - nothing deleted - and said as ``output_scrub_damaged``, with the chain its loss breaks.
 
-    The operator, 2026-12-18, on a LOG backup written onto a bad block of a failing USB disk, after which every LOG run of its entry re-read it, failed the whole batch on its CRC error and
-    sent "13 stored file(s) could not be re-read" 46 times: *a damaged stored file is CRITICAL, once, and it is a
-    broken backup chain*."""
+    A damaged stored file is CRITICAL, once, and a broken backup chain: after a LOG backup was written onto a bad block
+    of a failing USB disk, every LOG run of its entry re-read it, failed the whole batch on its CRC error and sent "13
+    stored file(s) could not be re-read" 46 times."""
     reason = str(bad["reason"])  # always stated: filechecksum._unreadable_item writes the host's words
     catalog.mark_damaged(int(row["file_id"]), why=reason, at=now_utc)
     gap, whole = None, ""
@@ -1168,9 +1170,9 @@ def _server_files(catalog: Any, *, server_id: str, engine: str) -> list[dict[str
 def _chain_broken_by_run(catalog: Any, item: "BackupJob",
                          catalog_summary: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
     """Each log, WAL segment or archivelog a FAILED run wrote and could not prove (its verdict not ``ok``), with the
-    point-in-time window it breaks (``output_chain_gap``) - none when the run wrote no such file, or proved each
-    (2026-12-18). Read from the run's own rows. ``(gaps, why it could not be read)``: never raises - the run's verdict
-    stands, and a catalog that could not be read is said, never taken for a whole chain."""
+    point-in-time window it breaks (``output_chain_gap``) - none when the run wrote no such file, or proved each. Read
+    from the run's own rows. ``(gaps, why it could not be read)``: never raises - the run's verdict stands, and a
+    catalog that could not be read is said, never taken for a whole chain."""
     try:
         rows = [row for row in catalog.backup_run_rows(int(catalog_summary["backup_run_id"]))
                 if str(row.get("file_type") or "").upper() in integrity.CHAIN_LOG_TYPES
@@ -1204,16 +1206,16 @@ def _source_fence(job: BackupJob, row: dict[str, Any]) -> str:
 def discard_unproven(catalog: Any, job: BackupJob, row: dict[str, Any], item: dict[str, Any], *,
                       late: dict[str, Any], host: dict[str, Any], hashed_at: str, app_config: Any,
                       because: str = "") -> dict[str, Any]:
-    """A file its run could not hash, read again only past its entry's ``late_hash_window_seconds`` (2.2.0.1) - or a
-    file of a run never recorded, ``because`` of what its recover step read (2.5.0, ``unrecorded``).
+    """A file its run could not hash, read again only past its entry's ``late_hash_window_seconds`` - or a file of a
+    run never recorded, ``because`` of what its recover step read (2.5.0, ``unrecorded``).
 
-    The operator, 2026-12-17, on LBR_FULL_20261214_185900Z.dmp - hashed 48 hours late, then copied, encrypted and
-    released: *why hash a file of unknown origin? It should be deleted* - and then *keep the late hash within a
-    stated window*. Past the window the plain file is deleted where it lies (``delete-verified-file``, held to the
-    bytes and sha256 this scrub just read: the file looked at is the file removed), its row pruned with why, its
-    verdict left ``hash_failed`` so no copy, encryption or restore takes it - and the run that stands in for it
-    named. Never while a lockdown is on (a delete at the source is what it stops), never a base backup directory,
-    never a file outside its entry's backup folder: each is said, and the file stays for the next scrub."""
+    A file no hash was taken of within its window has no proven origin (one hashed 48 hours late was copied,
+    encrypted and released as if it had). Past the window the plain file is deleted where it lies
+    (``delete-verified-file``, held to the bytes and sha256 this scrub just read: the file looked at is the file
+    removed), its row pruned with why, its verdict left ``hash_failed`` so no copy, encryption or restore takes it
+    - and the run that stands in for it named. Never while a lockdown is on (a delete at the source is what it
+    stops), never a base backup directory, never a file outside its entry's backup folder: each is said, and the
+    file stays for the next scrub."""
     replaced = catalog.replacing_run(int(row["file_id"]))
     said = {"server_id": row["server_id"], "file": row["file_name"], "host_path": row["host_path"],
             "gap_seconds": int(late["gap_seconds"]), "window_seconds": int(late["window_seconds"]), "deleted": False,
@@ -1264,11 +1266,11 @@ def _written_from(row: dict[str, Any]) -> str:
 
     A script's window cuts a file by its write time on the server (`find -mmin`, LastWriteTime), and
     that time lies between the backup's start and its end. Held to the END, a file the script cut on
-    the window's last seconds was still inside it by the catalog's clock and read as gone: the lockdown
-    of 2026-11-13 12:08Z (five LOG files of 2026-10-30 12:07, cut at 14 days by the script at 12:07:39,
-    their run ended 12:07:46) - and its predecessor of 2026-11-03 had the same shape. Held to the
-    start, every file the script may cut is the window's, and one gone well inside it is still the
-    signal. The end and the row's own time only where the catalog holds neither start."""
+    the window's last seconds was still inside it by the catalog's clock and read as gone: twice that
+    engaged the lockdown (five LOG files cut at 14 days by the script at 12:07:39, their run ended
+    12:07:46). Held to the start, every file the script may cut is the window's, and one gone well
+    inside it is still the signal. The end and the row's own time only where the catalog holds neither
+    start."""
     return str(row.get("backup_started_at") or row.get("run_started_at") or row.get("backup_ended_at")
                or row.get("created_at") or "")
 
@@ -1277,8 +1279,8 @@ def _cut_by_archivecleanup(catalog: Any, row: dict[str, Any], bases: dict[str, s
     """Why a gone WAL segment was the archive cleanup's, or ``""``. The PostgreSQL WAL job cuts the
     archive at the START WAL of the oldest base backup kept - by position, not by age - so segments
     well inside their age window go every time a base chain is dropped. Read as gone, twenty of them
-    engaged the lockdown (2026-11-03). One that ended before the oldest kept full base began is the
-    cleanup's; one after it, gone, is still the signal."""
+    engaged the lockdown. One that ended before the oldest kept full base began is the cleanup's;
+    one after it, gone, is still the signal."""
     if str(row.get("file_type") or "").upper() != "WAL":
         return ""
     server = str(row.get("server_id") or "")
@@ -1314,9 +1316,9 @@ def _hash_stored_files(rows: list[dict[str, Any]], *, host: dict[str, Any], time
                        container: str) -> tuple[dict[int, str], dict[str, Any]]:
     """Hash the stored files on their server: by their path on the host, and - when that cannot be
     read and the engine runs in a container - inside the container by its own path. A backup in a
-    docker VOLUME (the runtime store's own, 2026-11-03) lives under /var/lib/docker, which the
-    SSH user may not read: every file was skipped and the scrub said "checked 0". Answers the path
-    each file was hashed under, and the ``file-checksum`` answer."""
+    docker VOLUME (the runtime store's own) lives under /var/lib/docker, which the SSH user may
+    not read: every file was skipped and the scrub said "checked 0". Answers the path each file
+    was hashed under, and the ``file-checksum`` answer."""
     on_host = {r["file_id"]: integrity.hashed_path(r["file_type"], r["host_path"]) for r in rows}
     wait = timeout + _HASH_MARGIN_SECONDS
     try:
@@ -1331,63 +1333,9 @@ def _hash_stored_files(rows: list[dict[str, Any]], *, host: dict[str, Any], time
         "timeout_seconds": timeout}, timeout_seconds=wait)
 
 
-def _script_path(script: str, *, label: str) -> Path:
-    path = Path(script)
-    candidate = resolve_tool_path(path)
-    if not candidate.is_file():
-        raise ValueError(f"{label}: script not found: {candidate}")
-    return candidate
-
-
-def execute_over_ssh(
-    *,
-    script_text: str,
-    env: dict[str, str],
-    target: BackupTarget,
-    timeout: int | None = None,
-    data_dir: str | Path | None = None,
-    key: str | None = None,
-    key_base64: str | None = None,
-) -> tuple[str, str, int]:
-    """Run a shell script on the container host, with ``env`` exported ahead of it.
-
-    Shared by the backup jobs and the script-driven restores so both reach a host the same way.
-    The script is fed to the remote shell on stdin, which is why any ``docker exec`` inside it must
-    close its own stdin - otherwise the container reads the rest of the script as its input and
-    the shell silently runs out of work (exit 0, no output, nothing done).
-
-    Through ``common.cli run-cmd`` since 0.24.0 (rules R03): this app held a paramiko client from
-    ``common.ssh`` until then.
-    """
-    prelude = "".join(f"export {name}={shlex.quote(value)}\n" for name, value in sorted(env.items()))
-    payload = prelude + script_text
-
-    key_filename = resolve_ssh_key(target.key_file, data_dir) if target.key_file else None
-    password = None
-    if not key_filename:
-        password = resolve_ssh_password(
-            password=None, password_ref=target.password_ref,
-            key=key, key_base64=key_base64, data_dir=data_dir,
-        )
-
-    from dbabrain.lib.remote_host import RemoteHost
-    from dbabrain.transport import common_cli
-
-    from dbabrain.lib.data_sources import key_passphrase
-
-    remote = RemoteHost(
-        host=target.host, username=target.username, port=target.port,
-        password=password or "", key_file=str(key_filename or ""),
-        key_passphrase=key_passphrase(key_filename, data_dir=data_dir) if key_filename else "",
-        auth_type="key" if key_filename else "password",
-        call=common_cli.run_allowing_failure)
-    result = remote.run_script(payload, timeout_seconds=timeout or None)
-    return result.stdout, result.stderr, result.exit_code
-
-
 def restore_candidates(*, app_config: Any, backup_id: str) -> dict[str, Any]:
     """Each chain of an entry - a full and the files that need it - newest first, with what a person
-    choosing a restore point after an attack needs (0.35.0, 1.244 / 1.225 - the plan of 2026-10-29, A3.6):
+    choosing a restore point after an attack needs (0.35.0):
 
     * ``verified``: every member on disk, hashed ok when written and unchanged when last checked;
     * ``ended_at``: the newest member's end;
@@ -1397,13 +1345,13 @@ def restore_candidates(*, app_config: Any, backup_id: str) -> dict[str, Any]:
 
     Read-only: it lists, it chooses nothing.
 
-    **The new flow** (0.39.0, 1.358). A server's FULL, DIFF and LOG are three entries there, so the
-    chains are read across every entry of the backup_id's server - one entry held only fulls, never a
-    chain. A file released at its source is sound when its repository copy is proven
-    (``offload_state`` verified): read as it was, every offloaded chain was "not verified". And a chain
-    is read by time - a full, then the files of its database until the next full - because
-    ``chain_parent_file_id`` named an older full, or none, for a file written after its full had left
-    the server (0.38.0's backup page reads it the same way).
+    **The new flow** (0.39.0). A server's FULL, DIFF and LOG are three entries there, so the chains are
+    read across every entry of the backup_id's server - one entry held only fulls, never a chain. A
+    file released at its source is sound when its repository copy is proven (``offload_state``
+    verified): read as it was, every offloaded chain was "not verified". And a chain is read by time -
+    a full, then the files of its database until the next full - because ``chain_parent_file_id`` named
+    an older full, or none, for a file written after its full had left the server (0.38.0's backup page
+    reads it the same way).
     """
     from dbabrain.db.lockdown_store import LockdownStore
 
@@ -1458,8 +1406,8 @@ def restore_candidates(*, app_config: Any, backup_id: str) -> dict[str, Any]:
 
 
 def _retention_of(item: "BackupJob") -> dict[str, Any]:
-    """What a backup run records of its job's retention (1.233): the configured value and how far
-    back point-in-time reaches - the shorter of the base and the log window (T3)."""
+    """What a backup run records of its job's retention: the configured value and how far back
+    point-in-time reaches - the shorter of the base and the log window."""
     retention = getattr(item, "retention", None)
     if retention is None:
         seconds = getattr(item, "cleanup_retention", None)
@@ -1468,13 +1416,13 @@ def _retention_of(item: "BackupJob") -> dict[str, Any]:
         return {"retention_json": json.dumps(cleanup_retention.record_of_seconds(int(seconds)), sort_keys=True),
                 "pitr_reach_seconds": int(seconds)}
     reach = cleanup_retention.point_in_time_reach(retention, engine=str(item.db_type or ""))
-    # One form, typed (2.2, 1.632): output_retention_record - it was the integer or the config object.
+    # One form, typed (2.2): output_retention_record - it was the integer or the config object.
     return {"retention_json": json.dumps(retention.as_record(), sort_keys=True),
             "pitr_reach_seconds": None if reach is None else int(reach)}
 
 
 def repository_takes_it(catalog: Any, item: Any, catalog_summary: dict[str, Any] | None) -> bool:
-    """Whether this run's files go on to the repository - its offload then says steps 4-9 (0.40.0, 1.374).
+    """Whether this run's files go on to the repository - its offload then says steps 4-9 (0.40.0).
 
     Asked of the catalog the offload reads, by the same rule (``files_to_offload``): an entry that
     offloads nothing, a run that wrote no file, or wrote only what never goes there (a certificate), or
@@ -1500,7 +1448,7 @@ def where_without_a_repository(item: Any, catalog_summary: dict[str, Any] | None
 
 
 def _engage_lockdown(app_config: Any, metadata: dict[str, Any], *, reason: str, by: str) -> str:
-    """Turn the lockdown on (1.220) and answer the words the alert carries."""
+    """Turn the lockdown on and answer the words the alert carries."""
     try:
         engaged = lockdown_store.LockdownStore.from_config(app_config).engage(reason=reason, by=by)
         metadata["lockdown"] = {"lockdown_id": engaged.get("lockdown_id"), "already_on": engaged.get("already_on")}
@@ -1512,9 +1460,9 @@ def _engage_lockdown(app_config: Any, metadata: dict[str, Any], *, reason: str, 
 @declared(answers="output_ransom_check")
 def _ransom_markers(item: "BackupJob", *, data_dir: Any, key: str | None,
                     key_base64: str | None) -> dict[str, Any]:
-    """The files in the entry's backup folder named like ransomware's notes or encrypted files (1.219), as
-    ``{"checked": bool, "markers": [names], "error": str | None}`` (2.2, 1.615). A listing that could not be
-    taken answered ``[]`` - no marker - and a folder nobody looked in read as a clean one."""
+    """The files in the entry's backup folder named like ransomware's notes or encrypted files, as
+    ``{"checked": bool, "markers": [names], "error": str | None}`` (2.2). A listing that could not be taken
+    answered ``[]`` - no marker - and a folder nobody looked in read as a clean one."""
     from dbabrain.backup_restore.spec_builder import host_block
 
     if not item.backup_dir:
@@ -1544,7 +1492,7 @@ def _ransom_markers(item: "BackupJob", *, data_dir: Any, key: str | None,
 
 
 def _size_anomalies(catalog: Any, item: "BackupJob", catalog_summary: dict[str, Any] | None) -> list[str]:
-    """Each file this run wrote whose size is far from the same database's and type's history (1.219)."""
+    """Each file this run wrote whose size is far from the same database's and type's history."""
     if not catalog_summary or not catalog_summary.get("backup_run_id"):
         return []
     found = []
@@ -1609,7 +1557,7 @@ def execute_backup_job(
     _ok, result, error = common_cli.run_allowing_failure("backup-database", request)
     # A command that failed outside its own report (a refused request, an exception of its own) answers its error and
     # no data: how long it took is then what this app waited for it. Left None, the run's row broke its declaration
-    # and the whole pass died on it (2.5.0.4): the run was read as a killed process - TIMEOUT - and its error lost.
+    # and the whole pass died on it: the run was read as a killed process - TIMEOUT - and its error lost.
     waited_ms = int((time.monotonic() - asked) * 1000)
     return BackupRunResult(
         job=job, status=result.get("status") or "error", exit_code=result.get("exit_code"),
@@ -1624,7 +1572,7 @@ def _backup_request(job: BackupJob, *, target: BackupTarget, data_dir: str | Pat
                     key_base64: str | None, env_overrides: dict[str, str] | None = None,
                     backup_type: str | None = None) -> dict[str, Any]:
     """The ``backup-database`` request for ``job`` - built once, for the run and for its stop, so a
-    stop reaches the run's host with the run's own login (1.238)."""
+    stop reaches the run's host with the run's own login."""
     from dbabrain.backup_restore.spec_builder import backup_request_from_job
 
     # The store is read when *the spec* will need a secret — which is more than when the job
@@ -1678,7 +1626,7 @@ def _stop_on_host(job: BackupJob, log_id: int, *, data_dir: str | Path | None, k
 
 def _stop_timed_out_run(item: BackupJob, result: BackupRunResult, *, log_id: int, data_dir: str | Path | None,
                         key: str | None, key_base64: str | None) -> dict[str, Any]:
-    """Stop on its host a run the transport cut off at its timeout, and say so on the run (2026-12-10).
+    """Stop on its host a run the transport cut off at its timeout, and say so on the run.
 
     A timeout only stops the *waiting*: a server's first LOG backup was cut at 1800 s, its script went on
     and backed up eight more databases at the same time as the next run, and the files of both were on
@@ -1714,12 +1662,12 @@ def stop_backup_run(
     key_base64: str | None = None,
     logger: Any = None,
 ) -> dict[str, Any]:
-    """Stop every running run of ``backup_id`` on its host, and close its row as stopped (1.238).
+    """Stop every running run of ``backup_id`` on its host, and close its row as stopped.
 
-    The order is ``common.cli backup-stop``'s: the run's process tree first, then its sessions - on
-    192.0.2.245 (2026-10-29) the session alone was killed and the script backed up the next
-    database. The row is closed only while it still says RUNNING, and says *stopped by the
-    operator* with what was ended; the runner, when its call returns, finds that and leaves it.
+    The order is ``common.cli backup-stop``'s: the run's process tree first, then its sessions -
+    where the session alone was killed, the script backed up the next database. The row is closed
+    only while it still says RUNNING, and says *stopped by the operator* with what was ended; the
+    runner, when its call returns, finds that and leaves it.
     """
     jobs = [job for job in load_backup_jobs(config_path) if job.backup_id == backup_id]
     if not jobs:
@@ -1772,8 +1720,10 @@ class BackupPass:
     catalog: Any
     listed_at: str
     summary: dict[str, Any]
+    #: Each job code's newest run row as the pass read it: the run before the one it starts.
+    latest: dict[str, Any]
     #: Every job the pass loaded, before ``backup_id`` / ``job_name`` narrowed it: what another entry of the
-    #: same server states still holds for this one (its instance bundle, 2.2, 1.621).
+    #: same server states still holds for this one (its instance bundle, 2.2).
     loaded: tuple[Any, ...] = ()
 
 
@@ -1788,11 +1738,10 @@ def plan_backup_pass(
     force: bool = False,
     dry_run: bool = False,
 ) -> BackupPass:
-    """The due backup jobs of one pass - selection only, nothing said (0.40.0, 1.374).
+    """The due backup jobs of one pass - selection only, nothing said (0.40.0).
 
-    The operator, 2026-11-16: *the messages are handled in the outermost code, not inside each
-    internal proc* - ``workflow.run_backup`` runs each job and says its steps; this and the functions
-    below only answer what happened.
+    The messages are the outermost code's, never an inner function's: ``workflow.run_backup`` runs
+    each job and says its steps; this and the functions below only answer what happened.
     """
     jobs = load_backup_jobs(config_path)
     refused = list(getattr(jobs, "refused", None) or [])
@@ -1812,12 +1761,11 @@ def plan_backup_pass(
     store = DbaBrainStore.from_config(app_config)
     catalog = _open_catalog(app_config)
     # Close and report runs abandoned at RUNNING past their timeout — a job whose process was
-    # killed never got to report its own failure. See schedule.reap_stale_runs.
-    stale = schedule.reap_stale_runs(
-        store=store, app_config=app_config, logger=logger,
-        timeouts={item.job_code: item.time_window.timeout for item in jobs},
-        notify={item.job_code: item.notify for item in jobs},
-    )
+    # killed never got to report its own failure. See schedule.reap_stale_runs. Every job loaded, not
+    # only the ones asked for; a plan closes nothing and alerts no one.
+    stale = [] if dry_run else schedule.reap_stale_runs(
+        store=store, app_config=app_config, logger=logger, kinds=(schedule.BACKUP_JOB_PREFIX,),
+        **schedule.timeouts_of(loaded))
     listed_at = utc_now_text()
     latest_runs = store.fetch_latest_job_runs_by_job_code()
     if not backup_id and not job_name and not dry_run:
@@ -1838,25 +1786,24 @@ def plan_backup_pass(
         "skipped": len(jobs) - len(due),
         "dry_run": bool(dry_run),
         "jobs": [],
-        # Each entry kept out (output_refused_backup_entry): the others ran (2.2, 1.622).
+        # Each entry kept out (output_refused_backup_entry): the others ran (2.2).
         "refused": refused,
     }
     return BackupPass(jobs=jobs, due=due, store=store, catalog=catalog, listed_at=listed_at, summary=summary,
-                      loaded=loaded)
+                      latest=latest_runs, loaded=loaded)
 
 
 def say_refused_entries(*, app_config: Any, logger: Any, refused: list[dict[str, Any]],
                         latest_runs: dict[str, Any], id_key: str = "backup_id", command: str = "",
                         noun: str = "backup") -> list[dict[str, Any]]:
-    """Say each active entry the loader kept out - once per reason - and each that loads again (2.2, 1.622).
+    """Say each active entry the loader kept out - once per reason - and each that loads again (2.2).
 
     A pass runs every few seconds: an entry said on every one was 267 messages in 18 minutes of the
-    one refusal that stopped every backup (2026-12-15 14:40Z). Its row ``backup_restore.entry_refused.
-    <backup_id>.error`` holds the reason said last; the same reason is not said again, a new one is, and
-    an entry that loads again after one gets ``....end``. Answers what was said, as
-    ``output_refused_entry_said`` items.
+    one refusal that stopped every backup. Its row ``backup_restore.entry_refused. <backup_id>.error``
+    holds the reason said last; the same reason is not said again, a new one is, and an entry that loads
+    again after one gets ``....end``. Answers what was said, as ``output_refused_entry_said`` items.
 
-    The restore pass says its own the same way (1.623): ``id_key`` ``restore_id``, ``command``
+    The restore pass says its own the same way: ``id_key`` ``restore_id``, ``command``
     ``restore_entry_refused``, ``noun`` ``restore`` - its items are ``output_refused_restore_said``."""
     from dbabrain.backup_restore.events import REFUSED_ENTRY_COMMAND
 
@@ -1897,7 +1844,7 @@ def say_refused_entries(*, app_config: Any, logger: Any, refused: list[dict[str,
 def claim_backup_job(item: Any, *, store: Any, listed_at: str,
                      force: bool) -> tuple[int | None, run_clock.RunClock | None, dict[str, Any]]:
     """``(log_id, clock, {})`` once the job's run row is claimed - ``clock.started_at`` its start, and the mark its
-    end is measured from (2.2.0.13) - or ``(None, None, why)`` when it is not this pass's to run."""
+    end is measured from - or ``(None, None, why)`` when it is not this pass's to run."""
     # Due when this run listed it is not the same as still due: an overlapping async run may have
     # taken it since, and finished it (schedule.taken_since). An explicit --force still runs.
     if not force and schedule.taken_since(store, item.job_code, listed_at):
@@ -1958,8 +1905,8 @@ def coordinates_after_run(catalog: Any, item: Any, backup_run_id: int, *, data_d
         secrets = None
     found = chain_reader.after_run(catalog, backup_run_id=backup_run_id, engine=str(item.db_type or ""),
                                    server_id=item.server_id, data_dir=data_dir, secrets=secrets)
-    # And each redo thread's state while the source states it (2.6.0.4): a thread closed now holds back no moment of
-    # a chain up to now. Kept on the run, never able to change its verdict.
+    # And each redo thread's state while the source states it: a thread closed now holds back no moment of a chain
+    # up to now. Kept on the run, never able to change its verdict.
     chain_reader.redo_threads_after_run(catalog, backup_run_id=backup_run_id, engine=str(item.db_type or ""),
                                         server_id=item.server_id, data_dir=data_dir, secrets=secrets)
     return found
@@ -1998,7 +1945,7 @@ def _adopt_dead_runs(item: Any, *, config_path: str | Path, store: Any, catalog:
                                      catalog=catalog, host=host, container=target.container_name or "",
                                      started_at=started_at, data_dir=data_dir, secrets=secrets)
     except Exception as exc:  # noqa: BLE001 - said on the run, the backup runs whatever this answers
-        # One shape (2.2, 1.629): the declared `output_backup_adopt`, nothing adopted, and why.
+        # One shape (2.2): the declared `output_backup_adopt`, nothing adopted, and why.
         return {**adopt.nothing_adopted(), "error": " ".join(f"{type(exc).__name__}: {exc}".split())[:300]}
 
 
@@ -2019,25 +1966,30 @@ def run_claimed_backup_job(
     backup_type: str | None = None,
     dry_run: bool = False,
     backup_run_id: int | None = None,
+    last_run: Any = None,
+    counted_from: str | None = None,
 ) -> BackupOutcome:
     """Run one claimed job: the backup on its server, the catalog, the scrub, the markers, the metadata
     export - and answer what happened. Says nothing, and leaves the run row open: the workflow says
     step 3 before it closes it (:func:`close_backup_job`). ``clock``: the claim's (:func:`claim_backup_job`) - the
-    run's start, and its end measured from it. ``backup_run_id``: the catalog's run its step 0 opened (2.5.0, item
-    2.2.0.5), written whole with its files."""
+    run's start, and its end measured from it. ``backup_run_id``: the catalog's run its step 0 opened (2.5.0), written
+    whole with its files. ``last_run``: the job's run before this one, for a scheduled run - after a failed one the
+    databases it did back up are left out (``retry_scope``). ``counted_from``: the moment the job's next run is counted
+    from, where that is not this run's start."""
     started_at = clock.started_at
-    # What a run of this entry that died had written, catalogued before this run writes its own (2.2, 1.609).
+    left_out: dict[str, Any] = {"databases": [], "counted_from": None}
+    # What a run of this entry that died had written, catalogued before this run writes its own (2.2).
     adopted = None if dry_run else _adopt_dead_runs(item, config_path=config_path, store=store, catalog=catalog,
                                                     started_at=started_at, data_dir=data_dir, key=key,
                                                     key_base64=key_base64)
     try:
         # Before anything reaches the host: a job whose run a default would decide is refused,
-        # recorded as this run's error like any other (0.39.0, 1.366).
+        # recorded as this run's error like any other (0.39.0).
         require_job_stated(item)
         target = resolve_backup_target(item, data_dir=data_dir)
         job_env = dict(env_overrides or {})
         # What a stop finds this run by on its host: the script's pid file and its sessions'
-        # host_name (0.34.0, 1.238).
+        # host_name (0.34.0).
         job_env[RUN_TAG_ENV] = run_tag(item.backup_id, log_id)
         if str(item.db_type).lower() == "postgresql" and not isinstance(catalog, _UnavailableCatalog):
             # The WAL job lists the segments after the newest one the catalog holds: the
@@ -2045,8 +1997,8 @@ def run_claimed_backup_job(
             # the last run left off (0.34.0). Ignored by the base backup script.
             # Absent, not empty, before the catalog holds a segment: the spec refuses an empty
             # env value (it is how a missing secret arrives), and the script reads absent as
-            # "from the first segment". Sent empty, the store's own WAL job failed its first run
-            # on the worker (2.87.51, 2026-10-29).
+            # "from the first segment". Sent empty, the store's own WAL job failed its first
+            # run.
             last_wal = catalog.last_file_name(backup_id=item.backup_id, file_type="WAL")
             if last_wal:
                 job_env.setdefault("CATALOG_AFTER", last_wal)
@@ -2058,6 +2010,9 @@ def run_claimed_backup_job(
         held = held_thumbprints(app_config, item)
         if held:
             job_env.setdefault(HELD_ENV, held)
+        # Read here, once a dead run's files are catalogued above: what it had backed up is left out too.
+        left_out = retry_scope.read(item, last_run=last_run, catalog=catalog, started_at=started_at)
+        job_env.update(retry_scope.script_env(left_out))
         # backup_type travels as a word, not as a translated BACKUP_LEVEL: the same word maps
         # to a different level per engine (and a --backup-id can select jobs of more than one),
         # so the translation belongs where the engine is known — once, in the spec.
@@ -2073,7 +2028,7 @@ def run_claimed_backup_job(
     except Exception as exc:  # noqa: BLE001 - one job's failure must not stop the pass.
         # A `common.cli` child that printed no JSON (crash, OOM, import error) raises
         # CommonCliError - a RuntimeError - which used to leave this function: every job after
-        # it in the pass was skipped and its own row stayed RUNNING (review 0.25.0, F10.1).
+        # it in the pass was skipped and its own row stayed RUNNING.
         text = f"{type(exc).__name__}: {exc}"
         result = BackupRunResult(
             job=item, status="error", exit_code=None, duration_ms=0,
@@ -2099,13 +2054,12 @@ def run_claimed_backup_job(
             data_dir=data_dir,
         )
 
-    # Its start plus its length on the monotonic clock, never a second reading of the wall clock (2.2.0.13): runs
-    # 25517 and 1378 straddled the worker's daily step back at ~12:00Z and were stored ending before they started.
+    # Its start plus its length on the monotonic clock, never a second reading of the wall clock: two runs
+    # straddled a daily step back of their host's clock and were stored ending before they started.
     finished_at = clock.ended_at()
     # Every run into the backup catalog, a failed one too (0.34.0). A file left unverified, or
-    # a catalog that cannot be written, turns the run into an error: the operator's rule is
-    # that every run is verified and recorded, and a green run that is neither is the failure
-    # this exists to end.
+    # a catalog that cannot be written, turns the run into an error: every run is verified and
+    # recorded, and a green run that is neither is the failure this exists to end.
     catalog_summary: dict[str, Any] | None = None
     receipt: dict[str, Any] | None = None
     try:
@@ -2118,7 +2072,7 @@ def run_claimed_backup_job(
     except Exception as exc:  # noqa: BLE001 - recorded on the run, never lost in a traceback
         if result.files and not dry_run:
             # Nothing but this receipt names the files it wrote: kept whole, with the script's own verdict, before the
-            # failure is said (2.5.0, 2.2.0.5 S6) - the backup that records them later reads it.
+            # failure is said (2.5.0) - the backup that records them later reads it.
             receipt = unrecorded.receipt_of(item, result, job_run_id=log_id, backup_run_id=backup_run_id,
                                             started_at=started_at, ended_at=finished_at)
         if result.status == "done":
@@ -2130,18 +2084,18 @@ def run_claimed_backup_job(
                 result.error_text += f" - its receipt is kept in {unrecorded.keep(receipt, runtime_dir=app_config.runtime_dir)}"
             except OSError as kept:
                 result.error_text += f" - and its receipt could not be written on this node: {kept}"
-    # Where each file sits in its engine's log sequence, asked of the source while it knows (2.1.0, 1.570): what
-    # the receipt did not give - SQL Server's msdb LSNs, Oracle's SCNs. Never able to change the run's verdict.
+    # Where each file sits in its engine's log sequence, asked of the source while it knows (2.1.0): what the
+    # receipt did not give - SQL Server's msdb LSNs, Oracle's SCNs. Never able to change the run's verdict.
     if catalog_summary and catalog_summary.get("files") and not dry_run:
         catalog_summary["chain_coordinates"] = coordinates_after_run(
             catalog, item, int(catalog_summary["backup_run_id"]), data_dir=data_dir, key=key, key_base64=key_base64)
-    # A failed run that left a log it wrote unproven breaks its chain (2026-12-18): a LOG
-    # was written onto a bad block, its run ended ERROR, and the message said nothing of the
-    # chain. Never able to change the run's verdict; a chain it cannot read is said on the row.
+    # A failed run that left a log it wrote unproven breaks its chain: a LOG was written onto a
+    # bad block, its run ended ERROR, and the message said nothing of the chain. Never able to
+    # change the run's verdict; a chain it cannot read is said on the row.
     chain_broken, chain_unread = (_chain_broken_by_run(catalog, item, catalog_summary)
                                   if result.status != "done" and catalog_summary and catalog_summary.get("files")
                                   and not dry_run else ([], ""))
-    # The rolling scrub (1.218): the entry's older files, the ones checked longest ago first,
+    # The rolling scrub: the entry's older files, the ones checked longest ago first,
     # re-hashed where they lie. Not on a failed run - its host may be the reason it failed.
     scrub: dict[str, Any] | None = None
     if result.status == "done" and item.scrub_files_per_run and not dry_run:
@@ -2151,7 +2105,7 @@ def run_claimed_backup_job(
                                         data_dir=data_dir, key=key, key_base64=key_base64)
         except Exception as exc:  # noqa: BLE001 - a scrub that could not run is said, the backup stands
             scrub = {"error": f"{type(exc).__name__}: {exc}"[:300]}
-    # What ransomware leaves in a folder (1.219): looked for by name only, so it costs a listing.
+    # What ransomware leaves in a folder: looked for by name only, so it costs a listing.
     ransom_check: dict[str, Any] | None = None
     if result.status == "done" and not dry_run:
         ransom_check = _ransom_markers(item, data_dir=data_dir, key=key, key_base64=key_base64)
@@ -2163,10 +2117,10 @@ def run_claimed_backup_job(
     )
     # The REASON goes in the message, not only in error_text. Both are written to the run row,
     # but only the message reaches backup.log, the Telegram alert and the workflow summary - so
-    # a failure read anywhere but the store said "error (exit 1)" and nothing else. Measured
-    # 2026-09-15: a backup failing every cycle, whose cause - `pg_basebackup failed
-    # (level=INCR); partial target removed` - was sitting in job_runs.error_text and nowhere a
-    # person was looking. A script's own words are the diagnosis; the exit code is not.
+    # a failure read anywhere but the store said "error (exit 1)" and nothing else. Once a
+    # backup failed every cycle, and its cause - `pg_basebackup failed (level=INCR); partial
+    # target removed` - was sitting in job_runs.error_text and nowhere a person was looking. A
+    # script's own words are the diagnosis; the exit code is not.
     _reason = " ".join(str(result.error_text or "").split())
     if result.status != "done" and _reason:
         message += f" - {_reason[:300]}"
@@ -2179,6 +2133,12 @@ def run_claimed_backup_job(
         "duration_ms": result.duration_ms,
         "stdout_tail": stdout_excerpt(result.stdout),
     }
+    if left_out["databases"]:
+        metadata["left_out"] = left_out
+        message += f" - {retry_scope.said(left_out)}"
+    counted_from = counted_from or left_out["counted_from"]
+    if counted_from:
+        metadata["counted_from"] = counted_from
     if timeout_stop is not None:
         metadata["timeout_stop"] = timeout_stop
         if not timeout_stop["stopped"]:
@@ -2204,7 +2164,7 @@ def run_claimed_backup_job(
         metadata["ransom_check"] = ransom_check
         message += f" - backup folder not looked at for ransom markers: {ransom_check['error']}"
     if markers:
-        # Not a backup: an attack. CRITICAL, and the lockdown engaged like a canary hit (D6).
+        # Not a backup: an attack. CRITICAL, and the lockdown engaged like a canary hit.
         level = "critical"
         metadata["ransom_markers"] = markers[:20]
         message += f" - RANSOM MARKERS in {item.backup_dir}: {', '.join(markers[:5])}"
@@ -2220,7 +2180,7 @@ def run_claimed_backup_job(
         changed, gone = scrub.get("mismatch") or [], scrub.get("missing") or []
         unreadable = scrub.get("unreadable") or []
         damaged = scrub.get("damaged") or []
-        # Counted, under names of their own (2.2, 1.630): `mismatch` and the rest are the scrub's LISTS in
+        # Counted, under names of their own (2.2): `mismatch` and the rest are the scrub's LISTS in
         # output_backup_scrub, and one name says one fact.
         metadata["scrub"] = {"checked": scrub.get("checked", 0), "match": scrub.get("match", 0),
                               "mismatch_count": len(changed), "missing_count": len(gone),
@@ -2231,16 +2191,16 @@ def run_claimed_backup_job(
                               "error": scrub.get("error")}
         discarded = scrub.get("discarded") or []
         if discarded:
-            # Never proven within its window (2.2.0.1): a backup that will not be offloaded or restored - a
-            # warning, with the run that stands in for it, never a change (nothing was stored to change from).
+            # Never proven within its window: a backup that will not be offloaded or restored - a warning,
+            # with the run that stands in for it, never a change (nothing was stored to change from).
             if level == "logging":
                 level = "warning"
             first = discarded[0]
             message += (f" - SCRUB: {len(discarded)} file(s) never hashed within late_hash_window_seconds: "
                         f"{first.get('file')} {str(first.get('reason') or '')[:200]}")
         if damaged:
-            # Read by its server and its bytes unreadable (2026-12-18): a backup lost, said once - the file is never
-            # offered again - and CRITICAL, with the chain a lost log breaks.
+            # Read by its server and its bytes unreadable: a backup lost, said once - the file is never offered
+            # again - and CRITICAL, with the chain a lost log breaks.
             level = "critical"
             for bad in damaged[:3]:
                 message += (f" - DAMAGED stored backup {bad['file']['file']} ({bad['database_name']}, "
@@ -2264,7 +2224,7 @@ def run_claimed_backup_job(
             # CRITICAL whatever tonight's backup did - the backup stands, this is another finding.
             level = "critical"
             if len(changed) + len(gone) >= lockdown_store.AUTO_ENGAGE_FILES:
-                # An attack is not waited out (D6): no prune, no delete, no overwrite from now on.
+                # An attack is not waited out: no prune, no delete, no overwrite from now on.
                 message += _engage_lockdown(
                     app_config, metadata, by=f"scrub:{item.label}",
                     reason=f"the scrub of {item.label} found {len(changed)} changed and {len(gone)} "
@@ -2280,8 +2240,8 @@ def run_claimed_backup_job(
         # row to discover the bundle beside tonight's backup is yesterday's.
         if not server_metadata_result.get("ok", False):
             message += " (server metadata export FAILED - see metadata.server_metadata)"
-            # A warning on the run, never its failure (2.2.0.3): the export runs only after a good backup, and
-            # that backup stands. Left at `logging`, step 3 went out green with the failure a line inside it.
+            # A warning on the run, never its failure: the export runs only after a good backup, and that
+            # backup stands. Left at `logging`, step 3 went out green with the failure a line inside it.
             if level == "logging":
                 level = "warning"
     stopped = _stopped_by_operator(store, log_id)
@@ -2312,10 +2272,10 @@ def close_backup_job(outcome: BackupOutcome, *, store: Any) -> None:
 
 
 def refused_outcome(item: Any, *, log_id: int, clock: run_clock.RunClock, error: str, step: int = 0) -> BackupOutcome:
-    """A run refused at its step 0 (2.5.0, item 2.2.0.5): nothing ran on the host, and its row closes ``ERROR`` with
-    why - counted as a failed run, as a job a default would decide always was (0.39.0, 1.366). ``step``: a run an
-    exception stopped later, before its backup answered, closes the same way and names that step (2.5.0.4) - its row
-    left open was read as TIMEOUT by the next pass."""
+    """A run refused at its step 0 (2.5.0): nothing ran on the host, and its row closes ``ERROR`` with why - counted
+    as a failed run, as a job a default would decide always was (0.39.0). ``step``: a run an exception stopped
+    later, before its backup answered, closes the same way and names that step - its row left open was read as
+    TIMEOUT by the next pass."""
     result = BackupRunResult(job=item, status="error", exit_code=None, duration_ms=0, stdout="", stderr=error,
                              error_text=error)
     return BackupOutcome(item=item, log_id=log_id, started_at=clock.started_at, finished_at=clock.ended_at(),

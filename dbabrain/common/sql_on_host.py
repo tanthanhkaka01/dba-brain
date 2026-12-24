@@ -13,7 +13,7 @@ from the instance's ``cmd_access``) and the host's client, with rows.
 
 - **SQL Server** - on a Windows host over WinRM, ``System.Data.SqlClient`` with Windows authentication -
   the WinRM session's account - at ``localhost,<port>``: :func:`dbabrain.common.hostsql.batches_script`,
-  the reading a restore already makes as the host's OS account (1.510), with the batches in one
+  the reading a restore already makes as the host's OS account, with the batches in one
   transaction. Values come back typed, as a driver gives them. ``login: "os"`` only: a SQL login takes
   the direct path.
 - **Oracle** - ``sqlplus -S -L /nolog``, ``CONNECT / AS SYSDBA`` (or ``role``) for ``login: "os"``,
@@ -56,7 +56,7 @@ import xml.etree.ElementTree as ElementTree
 from dataclasses import dataclass, field
 from typing import Any
 
-from dbabrain.lib import errors
+from dbabrain.lib import errors, pg_names
 
 #: How the SQL signs in: as the host's operating-system user, or with the connection's database login.
 LOGINS = ("os", "database")
@@ -77,9 +77,10 @@ ORACLE_PAGESIZE = 50000
 #: bound that keeps a Linux one well under its own.
 PSQL_TEXT_LIMIT = {"winrm": 30000, "ssh": 100000, "local": 100000}
 
-#: The words a statement may open with in sqlplus - SQL and PL/SQL. Anything else is a SQL*Plus command
-#: (HOST, @, START, SPOOL, CONNECT, SET ...) and is refused. Only words sqlplus itself knows: at one it does not know it
-#: says so, drops that line, and reads the next as a command of its own (the review of 2026-12-22, R-05: TABLE, VALUES).
+#: The words a statement may open with in sqlplus - SQL and PL/SQL. Anything else is a SQL*Plus command (HOST, @,
+#: START, SPOOL, CONNECT, SET ...) and is refused. Only words sqlplus itself knows: at one it does not know it
+#: says so, drops that line, and reads the next as a command of its own (TABLE and VALUES were such words until
+#: 2026-12-22).
 ORACLE_SQL_WORDS = frozenset((
     "SELECT", "WITH", "INSERT", "UPDATE", "DELETE", "MERGE", "CREATE", "ALTER", "DROP", "TRUNCATE",
     "GRANT", "REVOKE", "BEGIN", "DECLARE", "CALL", "COMMENT", "ANALYZE", "EXPLAIN", "LOCK", "SAVEPOINT",
@@ -233,7 +234,7 @@ ORACLE_CONTAINER = re.compile(r"[A-Za-z][A-Za-z0-9_$#]{0,127}")
 
 def oracle_container(name: str) -> str:
     """``name`` when it is a container's name and nothing more - it is written into sqlplus's own script, where a line
-    break would start a command of the client's (R-02: ``HOST`` runs the operating system's)."""
+    break would start a command of the client's (``HOST`` runs the operating system's)."""
     if not ORACLE_CONTAINER.fullmatch(name):
         raise HostSqlError(f"database_name {name[:60]!r} is not an Oracle container's name (a letter, then letters, digits, "
                            "_ $ #, 128 at most).")
@@ -244,7 +245,7 @@ def libpq_database(name: str) -> str:
     """psql's ``-d`` for this database, whatever its name: a connection string that states the name and nothing else.
 
     psql reads ``-d`` as a connection string when it looks like one, and what one says goes before the other options: a
-    name ``host=elsewhere`` took the stored password to another machine (R-04)."""
+    name ``host=elsewhere`` took the stored password to another machine."""
     quoted = name.replace("\\", "\\\\").replace("'", "\\'")
     return f"dbname='{quoted}'"
 
@@ -276,7 +277,7 @@ def statements(sql: str, engine: str) -> list[str]:
 # --------------------------------------------------------------------------- #
 def plan(*, sql: str, resolved: dict[str, Any], access: dict[str, Any] | None, database: str = "",
          commit: bool = False, autocommit: bool = False, timeout_seconds: int = 30,
-         max_rows: int = 50000) -> HostRun:
+         max_rows: int = 50000, login_names: bool = False) -> HostRun:
     """The run for one request: refused here, before anything starts, when it cannot be done."""
     engine = str(resolved.get("db_type") or "").strip().lower()
     if engine not in CLIENT:
@@ -316,6 +317,9 @@ def plan(*, sql: str, resolved: dict[str, Any], access: dict[str, Any] | None, d
             end="none" if autocommit else "commit" if commit else "rollback", max_rows=max_rows,
             statement_timeout_seconds=int(timeout_seconds or 0)))
     words, env = _client(engine, resolved, options, database=database)
+    if engine == "postgresql" and not login_names:
+        # SQL of dbabrain's own: its bare names are the server's (db_connect.connect_engine says why).
+        env = {**env, "PGOPTIONS": pg_names.PGOPTIONS}
     if engine == "postgresql":
         commands = _psql_commands(parts, commit=commit, autocommit=autocommit)
         if sum(len(item) for item in commands) > PSQL_TEXT_LIMIT[via]:
@@ -519,12 +523,13 @@ def _exit_code(stdout: str, fallback: Any) -> tuple[Any, str]:
 
 def run(*, sql: str, resolved: dict[str, Any], access: dict[str, Any] | None, database: str = "",
         commit: bool = False, autocommit: bool = False, timeout_seconds: int = 30, max_rows: int = 50000,
-        capture_all: bool = False, max_result_sets: int = 20) -> dict[str, Any]:
+        capture_all: bool = False, max_result_sets: int = 20, login_names: bool = False) -> dict[str, Any]:
     """Run on the host and answer ``result_sets``, ``affected_rows``, ``committed``, ``via``, ``login``,
     ``client`` and (SQL Server) ``login_name``. A failed run raises with the client's own words."""
     started = time.monotonic()
     host_run = plan(sql=sql, resolved=resolved, access=access, database=database, commit=commit,
-                    autocommit=autocommit, timeout_seconds=timeout_seconds, max_rows=max_rows)
+                    autocommit=autocommit, timeout_seconds=timeout_seconds, max_rows=max_rows,
+                    login_names=login_names)
     outcome = execute(host_run, timeout_seconds=timeout_seconds)
     if outcome["timed_out"]:
         raise HostSqlError(

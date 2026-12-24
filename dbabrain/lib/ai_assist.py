@@ -1,11 +1,10 @@
 """The AI assistant's settings and rules: what ``data/ai_assist.json`` must state, what a token
-costs, and whether a question may go and with how much (0.34.0, 1.256 / 1.258).
+costs, and whether a question may go and with how much (0.34.0).
 
-The operator, 2026-10-31: *like petweb - set for the whole system and per (Telegram) user, a JSON
-config, in the shared object reference, every field mandatory; by default a month is $10 for the
-system and $5 for a user; refuse duplicates; refuse questions that come too fast.* petweb's
-``src/modules/ai/policy.ts`` is the model: limits per level checked against what was used, a
-question's place held before it runs, the price of each model a table.
+The rule: *set for the whole system and per (Telegram) user, a JSON config, in the shared object
+reference, every field mandatory; by default a month is $10 for the system and $5 for a user;
+refuse duplicates; refuse questions that come too fast.* Limits per level checked against what
+was used, a question's place held before it runs, the price of each model a table.
 
 Pure - values and rules, no store and no network (``lib``'s contract), so the tests decide a
 question without a database. The store sums what was used (``db.ai_assist_store``); the Telegram
@@ -31,18 +30,18 @@ from dbabrain.lib import web_auth
 FILE_NAME = "ai_assist.json"
 #: The level the guides give the assistant's group: the chat the assistant answers in is a group whose
 #: notify_level is the level telegram_chat names (telegram_groups.json), as every other app names its chat -
-#: never a list of ids here that a supergroup move leaves pointing at a chat nobody writes in (the operator,
-#: 2026-10-31). Not shipped in the file (2.2.0, ORD 535 G01): a node names it once its group exists.
+#: never a list of ids here that a supergroup move leaves pointing at a chat nobody writes in. Not shipped
+#: in the file (2.2.0): a node names it once its group exists.
 AI_ASSIST_LEVEL = "ai_assist"
 #: The field this file had until then; upgrade-config gives its chats the level instead.
 RETIRED_CHAT_IDS = "chat_ids"
 #: The fields of the assistant's own tools (store_schema, store_query, list_files, read_file, grep_files, run_sql,
-#: bot_commands, backup_runbook), dropped in 2.6.0.5 - the operator, 2026-12-19: *drop the separate tools, keep the
-#: common MCP*. upgrade-config takes them out of a node's file; nothing reads them.
+#: bot_commands, backup_runbook), dropped in 2.6 - *drop the separate tools, keep the common MCP*. upgrade-config
+#: takes them out of a node's file; nothing reads them.
 RETIRED_TOOL_FIELDS = ("store_query_enabled", "store_query_max_rows", "store_query_timeout_seconds", "store_query_blocked_tables", "files_enabled", "file_roots", "file_denied", "file_max_chars", "grep_max_matches", "grep_max_file_bytes", "run_sql_enabled", "run_sql_server_ids", "run_sql_credential_name", "run_sql_max_rows", "run_sql_timeout_seconds", "bot_commands_enabled", "backup_runbook_enabled")
 #: Fields this version decides nothing by, each with why - passed over where the file is read (:func:`load_document`) and
-#: taken out by upgrade-config. ``store_admin_level`` (2.6.0.5) made an asker's Telegram or console level an admin's in
-#: ``read-store`` alone, while every other tool asked nobody; since 2.7.0.75 (ORD 572, N-05) each person's tools run as
+#: taken out by upgrade-config. ``store_admin_level`` made an asker's Telegram or console level an admin's in
+#: ``read-store`` alone, while every other tool asked nobody; since 2.7 each person's tools run as
 #: the MCP user they are, and that user's level decides the store as it decides the rest.
 RETIRED_FIELDS: dict[str, str] = {
     "store_admin_level": "the level of the MCP user a person is (mcp_user_id) decides what read-store reads"}
@@ -56,15 +55,15 @@ MCP_APP = "dbabrain assistant"
 #: ``output_config.effort`` of the Messages API.
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
-#: Who answers (1.0.0, plan A2): ``anthropic`` - the node's own Anthropic key (``api_key_ref``);
+#: Who answers (1.0.0): ``anthropic`` - the node's own Anthropic key (``api_key_ref``);
 #: ``dbabrain`` - the AI through dbabrain.dev, paid by the node's dbabrain key: no Anthropic key on the
-#: node at all (D-36.1). The relay enforces its free plan; these are its terms, stated so the file
+#: node at all. The relay enforces its free plan; these are its terms, stated so the file
 #: says what is sent and the relay never has to refuse what the node was told to send.
 PROVIDERS = ("anthropic", "dbabrain")
 #: What a settings file from before 1.0.0 ran on - its own Anthropic key (``upgrade-config`` writes it).
 EARLIER_PROVIDER = "anthropic"
-#: The AI relay's path on dbabrain.dev - put after the address of the node's server record (2.3, the operator
-#: 2026-12-17: dbabrain.dev's address is a signed record, never a constant here; ``telegram.ai_assist``).
+#: The AI relay's path on dbabrain.dev - put after the address of the node's server record (2.3:
+#: dbabrain.dev's address is a signed record, never a constant here; ``telegram.ai_assist``).
 RELAY_PATH = "/ai"
 RELAY_MODEL = "claude-haiku-5-5"
 RELAY_EFFORT = "medium"
@@ -75,10 +74,10 @@ RELAY_MAX_OUTPUT_TOKENS = 8000
 #: window is ten - and stopped with an error instead of its answer.
 RELAY_TURNS_PER_WINDOW = 20
 RELAY_WINDOW_SECONDS = 600
-#: What the assistant may do with dbabrain's tools. ``read_only`` is all 0.34.0 builds: the
-#: operator, 2026-10-31 - *can be switched; read only for now; the AI proposes a Telegram command and
-#: the user runs it (later: the user confirms and it runs)*. A mode that runs a command after a
-#: confirmation is added with the code that does it, never before.
+#: What the assistant may do with dbabrain's tools. ``read_only`` is all 0.34.0 builds: *can be
+#: switched; read only for now; the AI proposes a Telegram command and the user runs it (later: the
+#: user confirms and it runs)*. A mode that runs a command after a confirmation is added with the
+#: code that does it, never before.
 TOOLS_MODES = ("off", "read_only")
 #: The longest name the assistant can be given: it opens its replies and ends their footer, and a
 #: Telegram notification shows only a message's first forty-odd characters.
@@ -109,14 +108,14 @@ def _f(name: str, kind: str, shipped: Any, purpose: str, *, minimum: float | Non
 
 
 SETTINGS_FIELDS: tuple[FieldSpec, ...] = (
-    # 1.0.0, the operator, 2026-11-21: *anyone who wants it signs in and uses it through dbabrain.dev* -
-    # a new install answers through the relay, so it ships on: with no dbabrain key each question is
-    # answered with how to get one (`dbabrain key-request`).
+    # 1.0.0, *anyone who wants it signs in and uses it through dbabrain.dev* - a new install answers
+    # through the relay, so it ships on: with no dbabrain key each question is answered with how to get
+    # one (`dbabrain key-request`).
     _f("enabled", "bool", True, "Whether the assistant answers at all; off, the job says not configured and skips."),
-    # 0.38.0 (1.326), the operator, 2026-11-11: *dbabrain's AI has no name yet; name it, set in the
-    # config json.* The value below is what `upgrade-config` writes into a node's file that states
-    # none - the one place the shipped name is written in code; nothing reads it as a fallback.
-    # Each install may name its own; a node whose file states a name keeps it.
+    # 0.38.0, *dbabrain's AI has no name yet; name it, set in the config json.* The value below is
+    # what `upgrade-config` writes into a node's file that states none - the one place the shipped
+    # name is written in code; nothing reads it as a fallback. Each install may name its own; a
+    # node whose file states a name keeps it.
     _f("assistant_name", "name", "Phanes",
        "The assistant's name: what it calls itself in its system prompt and in every Telegram reply, what "
        "the console titles its page, and the word a message may address it by - at the start of the "
@@ -128,8 +127,8 @@ SETTINGS_FIELDS: tuple[FieldSpec, ...] = (
        "Who answers: anthropic - this node's own Anthropic key (api_key_ref); dbabrain - the AI through dbabrain.dev, "
        "paid by the node's dbabrain key (free: $1 a month, model claude-haiku-5-5 at effort medium, "
        "max_output_tokens_turn 8000 at most - stated here, or the file is refused).", choices=PROVIDERS),
-    # 2.2.0 (ORD 535 G01, the operator 2026-12-14: *no fallback, no example value*): shipped "ai_assist", a
-    # pointer to a level no group had - check-references failed a node whose groups were made for alerts only.
+    # 2.2.0 (*no fallback, no example value*): shipped "ai_assist", a pointer to a level no group had -
+    # check-references failed a node whose groups were made for alerts only.
     _f("telegram_chat", "level_or_levels", [],
        "The notify level - or a list of them - whose chats the assistant answers in: each the active group "
        "in telegram_groups.json with that notify_level (or level_chat_map's entry), as every app's "
@@ -198,16 +197,16 @@ SETTINGS_FIELDS: tuple[FieldSpec, ...] = (
     _f("tool_result_max_chars", "int", 30000, "One tool result sent to the model, at most; a longer one is cut and says so.",
        minimum=1000),
     _f("tool_kept_output_chars", "int", 200000, "One tool result kept in the store, at most.", minimum=1000),
-    # 2.1 (1.569), the operator, 2026-12-11: *give it the full set of tools, read-only*. The MCP server's tools
-    # that only read, run as the MCP server runs them (lib.mcp_calls) - its node file switches one off for both.
-    # 2.6.0.5 (the operator, 2026-12-19: *drop the separate tools, keep the common MCP*): these are the assistant's
-    # only tools - read-store among them, held to mcp_tools.json's lists as it is over MCP.
+    # 2.1, *give it the full set of tools, read-only*. The MCP server's tools that only read, run as the MCP
+    # server runs them (lib.mcp_calls) - its node file switches one off for both. Since 2.6 (*drop the separate
+    # tools, keep the common MCP*) these are the assistant's only tools - read-store among them, held to
+    # mcp_tools.json's lists as it is over MCP.
     _f("mcp_read_tools_enabled", "bool", True,
        "The assistant's tools: the MCP server's that only read (list-targets, list-objects, read-instance, "
        "read-object, read-host, read-store, check-config, check-instance ...) - of those data/mcp_tools.json offers "
        "and marks read-only, the ones the MCP user of the person who asks reaches, each call decided and recorded as "
        "that user's. A tool that changes something is never offered."),
-    # 2.1 (1.569), the operator, 2026-12-11: *attach the AI Q&A and the feedback box to the report pages*.
+    # 2.1, *attach the AI Q&A and the feedback box to the report pages*.
     _f("web_min_level", "int_or_null", 90,
        "The web console level a signed-in reader needs for the corner box on the report pages - ask the "
        "assistant, leave feedback, report a page's bug; the box is not drawn for a lower level and its routes "
@@ -224,7 +223,7 @@ SETTINGS_FIELDS: tuple[FieldSpec, ...] = (
 )
 
 #: The chat and user ids of a question asked in the report pages' corner box: ``web:<console username>``
-#: (2.1, 1.569). Never a Telegram id - those are numbers - so the two never share a conversation or a limit.
+#: (2.1). Never a Telegram id - those are numbers - so the two never share a conversation or a limit.
 WEB_PREFIX = "web:"
 
 
@@ -265,7 +264,7 @@ USER_FIELDS: tuple[FieldSpec, ...] = (
     _f("requests_day", "int_or_null", None, "This user's questions per day; null = none.", minimum=0),
 )
 
-#: Who a reader of the report pages' box is (2.7.0.75). A list here and not a column of the store's ``web_users``: that is
+#: Who a reader of the report pages' box is. A list here and not a column of the store's ``web_users``: that is
 #: a schema change every node's store would take before the code runs, and the two lists of who is who stay in one file.
 WEB_USER_FIELDS: tuple[FieldSpec, ...] = (
     _f("username", "str", "", "The console account's username, as the console's Users page shows it."),
@@ -331,7 +330,7 @@ def stated_name(document: Any) -> str:
 
 
 def called_by_name(text: str, name: str) -> tuple[bool, str]:
-    """Whether ``text`` calls the assistant by its name, and the text without that call (1.326).
+    """Whether ``text`` calls the assistant by its name, and the text without that call.
 
     Called is: the message **starts** with the name as a whole word (``<name>, ...``, the name
     followed by a vocative particle as Vietnamese adds one,
@@ -521,8 +520,8 @@ def _check(spec: FieldSpec, value: Any, where: str) -> Any:
             raise AiAssistConfigError(f"{where}{spec.name} must be a list of strings; got {value!r}.")
         return [item.strip() for item in value if item.strip()]
     if kind == "level_or_levels":
-        # One level, as every app's telegram_chat is, or several - the operator, 2026-11-04: the
-        # assistant answers in more than one group. Kept in the form it was written.
+        # One level, as every app's telegram_chat is, or several - the assistant answers in more
+        # than one group. Kept in the form it was written.
         if isinstance(value, str):
             return value.strip()
         if not isinstance(value, list) or not all(isinstance(item, str) for item in value):

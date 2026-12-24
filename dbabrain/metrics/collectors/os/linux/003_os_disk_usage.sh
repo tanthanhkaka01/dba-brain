@@ -3,8 +3,8 @@
 # Local filesystems are read with one df; each network mount (nfs, cifs, smb3, sshfs, glusterfs,
 # ceph) with its own df under OS_DF_TIMEOUT_SECONDS (5) - a stale NFS or CIFS mount (a backup
 # repository gone away) hangs df for ever, and in one df it cost every row of the metric to its
-# 30 s timeout (audit 20261211, Linux 3 #9). A mount that does not answer is its own UNKNOWN row.
-# OS_PROC_ROOT replaces /proc in the tests; nothing sets it on a host.
+# 30 s timeout. A mount that does not answer is its own UNKNOWN row. OS_PROC_ROOT replaces /proc in
+# the tests; nothing sets it on a host.
 json_escape() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
 proc=${OS_PROC_ROOT:-/proc}
 df_timeout=${OS_DF_TIMEOUT_SECONDS:-5}

@@ -4,18 +4,18 @@
 -- indexes (where fragmentation is irrelevant) are ignored. Status: LOGGING at >= 60% (rebuild
 -- territory) on the SUMMARY row only - WARNING until 2.1.0, which matched Redgate's default but not
 -- Microsoft's current guidance that maintenance "shouldn't be based on fixed fragmentation or page
--- density thresholds alone" ("Maintain indexes optimally"), and LIMITED mode reads no page density
--- (the 2026-12-11 SQL Server audit, (d) 8); the per-index rows are LOGGING detail. A summary row is always emitted so a clean instance
--- reads OK rather than NO_DATA. Scheduled nightly inside the 01-06 window because it walks every
--- database: on the ERP instance (SALESDB ~1.66 TB) one pass measured 749s, seconds everywhere else.
+-- density thresholds alone" ("Maintain indexes optimally"), and LIMITED mode reads no page density; the per-index rows
+-- are LOGGING detail. A summary row is always emitted so a clean instance reads OK rather than NO_DATA. Scheduled
+-- nightly inside the 01-06 window because it walks every database: on the ERP instance (SALESDB ~1.66 TB) one pass
+-- measured 749s, seconds everywhere else.
 --
--- ONE ROW PER PARTITION, and the row says which (2026-09-10). dm_db_index_physical_stats returns
--- a row per partition, and this collector used to key them all on 'db\table.index'. On a
--- date-partitioned timekeeping table that published the same index name fourteen times at
--- fourteen different percentages, which reads as a duplicate and is really the whole finding:
--- twelve partitions were at 99% and the maintenance job had never touched one of them. The
--- partition is now part of the identity, but only for indexes that actually have more than one -
--- an unpartitioned index keeps the name it has always had, so its history does not restart.
+-- ONE ROW PER PARTITION, and the row says which. dm_db_index_physical_stats returns a row per
+-- partition, and this collector used to key them all on 'db\table.index'. On a date-partitioned
+-- table that published the same index name fourteen times at fourteen different
+-- percentages, which reads as a duplicate and is really the whole finding: twelve partitions
+-- were at 99% and the maintenance job had never touched one of them. The partition is now part
+-- of the identity, but only for indexes that actually have more than one - an unpartitioned
+-- index keeps the name it has always had, so its history does not restart.
 --
 -- LIMITED mode is a deliberate ceiling on what this row can carry. record_count and
 -- avg_page_space_used_in_percent (page density) are NULL in LIMITED and need SAMPLED, which on

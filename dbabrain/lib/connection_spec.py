@@ -17,7 +17,7 @@ read**. The password is stated one of two ways:
 
 * ``"password": "..."`` — fully self-contained, nothing is read at all.
 * ``"password_ref": "MSSQL_..."`` — kept as the name it is. The app that holds a secret store resolves
-  it before it calls; a ``common`` command refuses it (rules R09, G3.5): no store and no environment is read.
+  it before it calls; a ``common`` command refuses it (rules R09): no store and no environment is read.
 
 Nothing here opens anything or connects to anything: it validates the block and returns the same
 shape ``sql_run.resolve_sqlserver_target`` returns, so everything downstream — ``connect_target``,
@@ -59,7 +59,7 @@ class ConnectionSpec:
     credential_name: str = ""
     credential_role: str = ""
     sqlserver_driver: str = ""
-    #: Verify the server's certificate and never fall back to plaintext (review 0.25.0, B5.5).
+    #: Verify the server's certificate and never fall back to plaintext.
     sqlserver_tls_verify: bool = False
     oracle_client_mode: str = ""
     sql_access: dict[str, Any] = field(default_factory=lambda: {"method": "direct"})

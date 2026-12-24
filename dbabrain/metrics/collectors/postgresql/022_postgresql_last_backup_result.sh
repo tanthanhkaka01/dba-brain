@@ -63,7 +63,8 @@ in_container() { $DOCKER exec -u "${PG_OS_USER:-postgres}" "$container" bash -lc
 # is possible and log backups are required"; off and SIMPLE both mean "restore to the last base
 # backup only". data/backup_policy.json keys LOG off recovery_model, so this mapping is what makes
 # a stalled archiver an RPO violation instead of silently "not required".
-psql_out="$(in_container "psql -U postgres -Atq -F'|' -c \"select current_setting('archive_mode'), coalesce(to_char(last_archived_time,'YYYY-MM-DD HH24:MI:SS'),'NULL'), coalesce(last_archived_wal,'NONE'), failed_count, coalesce(to_char(last_failed_time,'YYYY-MM-DD HH24:MI:SS'),'NULL') from pg_stat_archiver\"")"
+# The server's own functions and nobody's: a login's path ends in public, where another login may have made one.
+psql_out="$(in_container "env PGOPTIONS=-csearch_path=pg_catalog psql -U postgres -Atq -F'|' -c \"select current_setting('archive_mode'), coalesce(to_char(last_archived_time,'YYYY-MM-DD HH24:MI:SS'),'NULL'), coalesce(last_archived_wal,'NONE'), failed_count, coalesce(to_char(last_failed_time,'YYYY-MM-DD HH24:MI:SS'),'NULL') from pg_stat_archiver\"")"
 [ -n "$psql_out" ] || fail_all "psql returned no pg_stat_archiver row inside '${container}' (is the server up and reachable as postgres?)."
 
 IFS='|' read -r archive_mode last_archived_time last_archived_wal failed_count last_failed_time <<< "$psql_out"

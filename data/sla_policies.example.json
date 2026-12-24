@@ -23,7 +23,7 @@
       "rto_objective_seconds": 7200,
       "restore_drill_max_age_hours": 168,
       "burn_rate_alerts": "page",
-      "note": "A production database a business process stops without. 99.9 % of a calendar month is 43 minutes down (Aurora single-AZ, Azure SQL Hyperscale with no replica); 99.95 % only with an AG / Data Guard / standby and a tested failover. RTO 2 h is the 7,200 s set on 2026-12-11; weekly drills are today's 168 h. A proposal: confirm it for your own estate."
+      "note": "A production database a business process stops without. 99.9 % of a calendar month is 43 minutes down (Aurora single-AZ, Azure SQL Hyperscale with no replica); 99.95 % only with an AG / Data Guard / standby and a tested failover. RTO 2 h is 7,200 s; weekly drills are 168 h. A proposal: confirm it for your own estate."
     },
     "T2": {
       "display_name": "Tier 2 - production standard",

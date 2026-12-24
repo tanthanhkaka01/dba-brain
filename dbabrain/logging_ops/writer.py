@@ -117,8 +117,8 @@ def log_command_failure(logger: logging.Logger, *, function_name: str, exc: Base
     A request refused for what it says - `run-sql-id` without `--force`, a user level below 0, a sql_id
     nobody registered - is answered to the person who typed it (stderr, exit 1). Written as an ERROR it
     also reached `logs/errors.log`, so every guide's check "errors.log holds only its header" failed on a
-    node whose only fault was a mistyped command, and the log that should list what broke listed typing
-    (ORD 535 F13, 2026-12-14). It is kept, at LOGGING; everything else is an ERROR as before.
+    node whose only fault was a mistyped command, and the log that should list what broke listed typing.
+    It is kept, at LOGGING; everything else is an ERROR as before.
     """
     level = "logging" if errors.kind_of(exc) == errors.KIND_REQUEST else "error"
     log_event(logger, level=level, message=format_function_message(function_name, str(exc)))

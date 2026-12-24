@@ -429,7 +429,7 @@ def test_the_workbook_is_queued_as_its_own_document_message(tmp_path):
     caption, so the path has to travel on a queued row — a file written but not referenced is a
     file nobody receives."""
     store = RecordingSqlRunStore()
-    result = {"files": [{"result_sets": [{"columns": ["PackageBarcode", "Quantity"],
+    result = {"files": [{"result_sets": [{"columns": ["BoxCode", "Quantity"],
                                           "rows": [["PB-1", 5], ["PB-2", 7]]}]}]}
 
     path = runner.write_sql_task_xlsx(

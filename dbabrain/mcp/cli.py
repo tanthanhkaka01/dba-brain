@@ -25,10 +25,11 @@
                  | signer-show | signer-serve   [--signer DIR]
                                               on a person's OWN machine, which needs no node: their signing key, their
                                               sign-in, and the stdio server Claude starts there - it lists the node's
-                                              tools and signs each call that changes something (2.7.0.31, mcp/signer.py).
-                                              REQUEST is {"user_id", "node_id", "server", "label", "expires_at",
-                                              "deadline_seconds", "lock_wait_seconds", "timeout_seconds"} - signer-rotate's is
-                                              {"expires_at"}; the folder is --signer or DBABRAIN_SIGNER_HOME
+                                              tools and signs each call that changes something (mcp/signer.py). REQUEST
+                                              is {"user_id", "node_id", "server", "label", "expires_at",
+                                              "deadline_seconds", "lock_wait_seconds", "timeout_seconds"} -
+                                              signer-rotate's is {"expires_at"}; the folder is --signer or
+                                              DBABRAIN_SIGNER_HOME
 
 ``--home`` is the tool root (``DBABRAIN_HOME``): Claude starts the server from a folder of its own,
 so the config names the root - in Claude's config as ``"env": {"DBABRAIN_HOME": "D:/dbabrain"}``.
@@ -74,15 +75,15 @@ def _parser() -> argparse.ArgumentParser:
             command.add_argument("--allowed-host", action="append", default=[],
                                  help="a Host header the tunnel delivers, e.g. mcp-origin.dbabrain.dev (--http)")
         if name == "connect":
-            # No --server (2.3, the operator 2026-12-17): the link goes where the node's dbabrain key says (its signed
-            # srv), and the relay where the server record dbabrain.dev signed for the token says - never a typed address.
+            # No --server (2.3): the link goes where the node's dbabrain key says (its signed srv), and the relay where
+            # the server record dbabrain.dev signed for the token says - never a typed address.
             command.add_argument("--relink", action="store_true", help="link again (a new token)")
             command.add_argument("--wait-for-link", action="store_true",
                                  help="as a service: never start a link; wait until a token is stored "
                                       "(by a `connect` run by hand) and set a refused one aside")
         if name == "call":
             command.add_argument("tool")
-            # 1.5.0 (1.468): the help said only "JSON", and a new install's walk passed the command's own request
+            # 1.5.0: the help said only "JSON", and a new install's walk passed the command's own request
             # ({"server_id": ...}) and met "request.server_id: required". The wrapping is what an MCP client sends.
             command.add_argument("arguments", help="the tool's arguments as an MCP client sends them - for a command "
                                                    "tool {\"request\": {...}}, e.g. '{\"request\": {}}' for "
@@ -113,11 +114,11 @@ def _node(home: str | None) -> Any:
 
 
 def _ready(node: Any, users: Any) -> str:
-    """'' when the relay may start; else why (plan A7, the operator 2026-12-17: *no registration, no relay*): the node
-    knows the account it was linked for, that account is an admin of its users (``check_linked_admin``), and its
-    registration holds whole - asked of dbabrain.dev first (``relay.keep_status``), so a node started by hand needs no
-    scheduler to have reached it; a try that fails is said, and the signed answer kept before is read against the
-    contact window as it is. Asked by ``connect_node`` only after the link: a node is linked before it registers."""
+    """'' when the relay may start; else why (no registration, no relay): the node knows the account it was linked
+    for, that account is an admin of its users (``check_linked_admin``), and its registration holds whole - asked of
+    dbabrain.dev first (``relay.keep_status``), so a node started by hand needs no scheduler to have reached it; a try
+    that fails is said, and the signed answer kept before is read against the contact window as it is. Asked by
+    ``connect_node`` only after the link: a node is linked before it registers."""
     from dbabrain.lib.mcp_users import McpUsersError
     from dbabrain.mcp import relay
 
@@ -144,10 +145,10 @@ def _ready(node: Any, users: Any) -> str:
 def stacks_on_signal() -> bool:
     """``kill -USR1 <pid>`` writes every thread's stack to this process's stderr, and the process goes on (2.3).
 
-    The worker's relay once spun with its loop held for hours (2.89.98, 2026-12-17): alive, at full CPU, answering
-    nothing, saying nothing - and the container has no py-spy or gdb to ask it where. ``faulthandler`` writes from its
-    own C handler, so the dump comes even while Python code spins and never yields. True when it is set; False on a
-    system with no SIGUSR1 (Windows), where there is nothing to register."""
+    The worker's relay once spun with its loop held for hours: alive, at full CPU, answering nothing, saying nothing -
+    and the container has no py-spy or gdb to ask it where. ``faulthandler`` writes from its own C handler, so the
+    dump comes even while Python code spins and never yields. True when it is set; False on a system with no SIGUSR1
+    (Windows), where there is nothing to register."""
     import faulthandler
     import signal
 
@@ -174,9 +175,9 @@ def _arguments(text: str) -> dict[str, Any]:
 def _answer_stream() -> None:
     """``call`` and ``tools`` print answers that hold any character - a job's ✅, a Vietnamese name. On Windows
     stdout is the ANSI code page: redirected to a file, ``mcp call store_query`` died with ``UnicodeEncodeError``
-    on the first ✅ in a job's message (2026-11-26, reading the worker's runs). Piped or redirected, the answer
-    leaves as UTF-8, as common.cli's does; a console keeps its own code page and shows ``?`` for what it cannot
-    draw instead of a traceback. ``serve`` is not touched: its stdout is the SDK's JSON-RPC stream."""
+    on the first ✅ in a job's message. Piped or redirected, the answer leaves as UTF-8, as common.cli's does; a
+    console keeps its own code page and shows ``?`` for what it cannot draw instead of a traceback. ``serve`` is
+    not touched: its stdout is the SDK's JSON-RPC stream."""
     if not hasattr(sys.stdout, "reconfigure"):
         return
     if sys.stdout.isatty():
@@ -218,7 +219,7 @@ def main(argv: list[str] | None = None) -> int:
         _answer_stream()
         return users_cli.run(args, node)
     if args.command == "connect":
-        # 1.0.0 (K4): linking this node to dbabrain.dev's connector needs a dbabrain key (D2).
+        # 1.0.0: linking this node to dbabrain.dev's connector needs a dbabrain key.
         from dbabrain.lib import dbabrain_key
 
         refused = dbabrain_key.said_at_the_door(
@@ -226,9 +227,9 @@ def main(argv: list[str] | None = None) -> int:
         if refused is not None:
             return refused
     elif args.command == "serve":
-        # 1.1.0, 1.425 (the operator, 2026-11-25: *let a few tools be called without signing in*): the server
-        # starts with no key - the tools that only read answer, a tool marked destructive says how to get one
-        # (server.call_tool decides per call). Said once here, on stderr, so a stdio client's stream stays clean.
+        # Since 1.1 the server starts with no key: the tools that only read answer, a tool marked destructive
+        # says how to get one (server.call_tool decides per call). Said once here, on stderr, so a stdio
+        # client's stream stays clean.
         decision = node.key_decision()
         if decision.sentence:
             print(f"dbabrain mcp: {decision.level.upper()}: {decision.sentence}"
@@ -244,8 +245,8 @@ def main(argv: list[str] | None = None) -> int:
         else:
             for tool in tools:
                 mark = "DESTRUCTIVE" if tool["destructive"] else ("read-only" if tool["read_only"] else "changes")
-                # 2.7.0.30: the door is the node's registration certificate since 2.3, not the key - said as such
-                # (the answer's field keeps its name `needs_key`: what an agent reads does not change).
+                # The door is the node's registration certificate since 2.3, not the key - said as such (the
+                # answer's field keeps its name `needs_key`: what an agent reads does not change).
                 door = "needs certificate" if tool["needs_key"] else "no certificate"
                 print(f"{tool['name']:<34} {mark:<11} {door:<17} {tool['description'].splitlines()[0][:90]}")
             print(f"\n{len(tools)} tool(s); switched off: {', '.join(node.settings.disabled_tools) or 'none'}"
@@ -272,8 +273,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"dbabrain mcp connect needs the MCP extra: {install_hint('mcp')} ({exc})", file=sys.stderr)
             return 2
         except RelayError as exc:
-            # A link that expired or a token refused is a sentence, not a traceback (2026-11-16: an
-            # unapproved code ended the worker's link in eleven lines of stack).
+            # A link that expired or a token refused is a sentence, not a traceback (an unapproved
+            # code once ended a link in eleven lines of stack).
             print(f"dbabrain mcp connect: {exc}", file=sys.stderr)
             return 1
         except KeyboardInterrupt:
@@ -284,8 +285,8 @@ def main(argv: list[str] | None = None) -> int:
 
         text = call_tool(node, args.tool, _arguments(args.arguments))
         print(text)
-        # ORD 535 P09: a refused call exited 0, so a script went on as if it had run. The answer is the same text;
-        # the exit says whether it held (1 when the tool answered success false).
+        # A refused call exited 0, so a script went on as if it had run. The answer is the same text; the exit
+        # says whether it held (1 when the tool answered success false).
         try:
             answer = json.loads(text)
         except ValueError:

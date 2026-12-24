@@ -21,6 +21,7 @@ import threading
 import time
 from pathlib import Path
 
+from dbabrain.lib import pg_names
 from dbabrain.lib.shell import powershell_executable
 from dbabrain.sre.config import SreOperationalConfig
 from dbabrain.transport.common_cli import CommonCliError, run_allowing_failure
@@ -50,8 +51,8 @@ def run_ssh_command(
     """Run a command on ``host``. ``script_text`` sends it as a script, on stdin all the way.
 
     Arguments are the process table's: a command that carries a password - the lab AG tool's
-    ``SSHPASS=...`` - sat in the local and the bastion's argv for as long as it ran (review 0.25.0,
-    B8.1). ``sre ssh --stdin`` reads the command from stdin and hands it on here.
+    ``SSHPASS=...`` - sat in the local and the bastion's argv for as long as it ran. ``sre ssh
+    --stdin`` reads the command from stdin and hands it on here.
     """
     if script_text is not None:
         return _remote(sre_config, script_text, host=host, dry_run=dry_run, script=True)
@@ -125,7 +126,7 @@ def run_bastion_script(
         env_prefix + " ".join([shlex.quote(f"./{relative_script}"), *(shlex.quote(a) for a in (args or []))]),
     ])
     # As a script, on stdin: `GUEST_BECOME_PASS=...` in a command line was in `ps` on the bastion
-    # for the whole playbook (review 0.25.0, F5).
+    # for the whole playbook.
     if dry_run:
         return _remote(sre_config, remote_command, dry_run=True, secrets=[guest_pass], script=True)
     # Retry on TCP-level SSH failures (rc=255) — bastion may be briefly unreachable
@@ -238,7 +239,7 @@ def check_mysql_cluster(
         "if(s.defaultReplicaSet.status!=='OK'||members.length!==3||primary!==1||secondary!==2)"
         "{throw new Error('MySQL cluster is not healthy');}"
     )
-    # The password goes to mysqlsh on its stdin; `--password=` was in `ps` on the node (F5).
+    # The password goes to mysqlsh on its stdin; `--password=` was in `ps` on the node.
     remote_command = (
         "set -e; "
         f"printf '%s\\n' {shlex.quote(admin_password)} | "
@@ -281,7 +282,7 @@ def check_postgresql_ha(
     )
     remote_command = (
         "set -e; "
-        f"result=$(sudo -u postgres psql -d postgres -Atc {shlex.quote(sql)}); "
+        f"result=$(sudo -u postgres {pg_names.PSQL} -d postgres -Atc {shlex.quote(sql)}); "
         "echo \"$result\"; "
         "echo \"$result\" | grep -q '^OK '"
     )
@@ -387,16 +388,16 @@ def _remote_request(sre_config: SreOperationalConfig, remote_command: str, *,
     # Route through bastion when the target is a non-bastion node.
     # Wrap the remote_command in a second ssh hop executed ON bastion so that
     # this machine only needs its key on bastion; bastion's key reaches all other nodes.
-    # The hop's host key (1.223, the operator 2026-11-11: *do it*): pinned in the bastion's own
-    # known_hosts on first use and held to it after - a node whose key changes is refused, never
-    # taken. It was StrictHostKeyChecking=no with /dev/null as the known hosts: any key, every time.
-    # A lab node rebuilt on the same address gets a new key: `ssh-keygen -R <ip>` on the bastion.
+    # The hop's host key is pinned in the bastion's own known_hosts on first use and held to it
+    # after - a node whose key changes is refused, never taken. It was StrictHostKeyChecking=no with
+    # /dev/null as the known hosts: any key, every time. A lab node rebuilt on the same address gets
+    # a new key: `ssh-keygen -R <ip>` on the bastion.
     hop = (f"ssh -o BatchMode=yes {HOP_HOST_KEY_OPTIONS} -o ConnectTimeout=10"
            f" {shlex.quote(user)}@{shlex.quote(target_host)}")
     if target_host != bastion:
         if script:
             # A script carries secrets: it reaches the node on the hop's stdin (a quoted heredoc
-            # in the bastion's own stdin script), never as an argument of the hop (F5 / B8.1).
+            # in the bastion's own stdin script), never as an argument of the hop.
             remote_command = f"{hop} bash -s <<'DBABRAIN_SCRIPT_EOF'\n{remote_command}\nDBABRAIN_SCRIPT_EOF\n"
         else:
             remote_command = f"{hop} {shlex.quote(remote_command)}"

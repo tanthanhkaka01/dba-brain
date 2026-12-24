@@ -17,23 +17,23 @@
 -- SQL Server on Linux starts Agent only when mssql-conf sets sqlagent.enabled, and the default is
 -- off. sys.dm_server_services still lists the service there, as 'Stopped' with a startup type of
 -- 'Automatic' that means nothing on Linux, so the Windows rule paged CRITICAL on every Linux or
--- Docker instance that never asked for Agent (the .251 lab, 2026-10-15). What the OS leaves out is
--- not an outage (the operator, 2026-10-15). It is one once a job is waiting for it: an enabled job
--- with an enabled schedule on a Linux instance whose Agent is not running will never run, which is
--- exactly what this row exists to catch - so that case stays CRITICAL, as on Windows. A login that
--- cannot read msdb cannot tell; the row is then OK with the count unreadable, the OS default.
+-- Docker instance that never asked for Agent. What the OS leaves out is not an outage. It is one
+-- once a job is waiting for it: an enabled job with an enabled schedule on a Linux instance whose
+-- Agent is not running will never run, which is exactly what this row exists to catch - so that
+-- case stays CRITICAL, as on Windows. A login that cannot read msdb cannot tell; the row is then
+-- OK with the count unreadable, the OS default.
 --
--- A stopped Agent whose start type is Manual or Disabled (2.7.0.50):
--- Nobody asked Windows to start it, so on some servers stopped is its normal state - and on others somebody switched it
--- off and forgot. This file cannot tell which: 1 grades it CRITICAL like any other stopped Agent, 0 grades it OK. Set for
--- the estate (sql_settings of DATABASE_STATUS) or for one server (its metrics.metric_overrides.DATABASE_STATUS.sql_settings).
+-- A stopped Agent whose start type is Manual or Disabled: Nobody asked Windows to start it, so on some servers stopped
+-- is its normal state - and on others somebody switched it off and forgot. This file cannot tell which: 1 grades it
+-- CRITICAL like any other stopped Agent, 0 grades it OK. Set for the estate (sql_settings of DATABASE_STATUS) or for
+-- one server (its metrics.metric_overrides.DATABASE_STATUS.sql_settings).
 --
--- An AUTO_CLOSE database that is opening is not down (2.7.0.74):
--- AUTO_CLOSE shuts a database after its last connection and recovers it at the next one, so a collection that falls into
--- that second reads RECOVERING, and it was CRITICAL - a database down - on test servers nobody had touched. Such a database
--- is read again after ten seconds, and what it is then is its answer: one that opened is ONLINE, one that still recovers is
--- CRITICAL like any other. It is never excused for the setting: a production ERP database here has AUTO_CLOSE on, and on
--- 2026-12-20 it recovered for more than seven minutes after a restart. The setting itself is DATABASE_SAFETY_SETTINGS' finding.
+-- An AUTO_CLOSE database that is opening is not down: AUTO_CLOSE shuts a database after its last connection and
+-- recovers it at the next one, so a collection that falls into that second reads RECOVERING, and it was CRITICAL - a
+-- database down - on test servers nobody had touched. Such a database is read again after ten seconds, and what it is
+-- then is its answer: one that opened is ONLINE, one that still recovers is CRITICAL like any other. It is never
+-- excused for the setting: a production ERP database with AUTO_CLOSE on once recovered for more than seven minutes
+-- after a restart. The setting itself is DATABASE_SAFETY_SETTINGS' finding.
 DECLARE @agent_not_automatic_is_down int = 1;
 DECLARE @status TABLE (
     metric_item varchar(256),

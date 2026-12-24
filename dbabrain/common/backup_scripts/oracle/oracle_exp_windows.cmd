@@ -6,8 +6,8 @@ rem export is taken with the database open; consistent=y makes it one point in t
 rem
 rem Runs ON the host, reached over WMI (dbabrain.common.hostcmd with access=wmi): cmd.exe, no
 rem PowerShell. Three things on such a host shape this script:
-rem   * exp's exit code says nothing - an export that failed to log in returned 0 (2026-12-07). The
-rem     verdict is the last line of exp's own log, "Export terminated successfully".
+rem   * exp's exit code says nothing - an export that failed to log in returned 0. The verdict is
+rem     the last line of exp's own log, "Export terminated successfully".
 rem   * a process started over WMI has no Windows credentials to hand on, so Oracle's NTS adapter
 rem     fails to start (ORA-12640) - for "/ as sysdba" and for a password login alike, because the
 rem     host's sqlnet.ora asks for NTS. With EXP_SQLNET_AUTHENTICATION_SERVICES stated (e.g. (NONE))
@@ -34,7 +34,7 @@ rem   imp show=y, which writes nothing to the database - or none), IMP_VERIFY_PA
 rem   for that read, e.g. full=y show=y buffer=10485760 - required with imp_show), RETENTION_DAYS (dumps older than
 rem   this many days are deleted here; 0 deletes none).
 rem Exit: 0 on success, non-zero on failure. Prints {"result":{"status":"ok",...}} only on a completed run.
-rem Receipt (JSON lines since 2.2, 1.620 - output_script_line): one {"backup_file": ...} line for the dump -
+rem Receipt (JSON lines since 2.2 - output_script_line): one {"backup_file": ...} line for the dump -
 rem   type EXP_DUMP, its size, an empty sha256, imp's verify, its note - then {"result": ...} as the last line;
 rem   a refusal or failure prints {"result": {"status": "error", "reason": ...}} on stderr.
 
@@ -49,10 +49,11 @@ rem would read & | < > in it), and a file's size above 2 GB.
 > "%HELPER%" echo var a=WScript.Arguments;var fso=new ActiveXObject("Scripting.FileSystemObject");
 >>"%HELPER%" echo function p(n){return ("0"+n).slice(-2)}
 >>"%HELPER%" echo if(a(0)=="stamp"){var d=new Date();var y=d.getUTCFullYear(),m=p(d.getUTCMonth()+1),dd=p(d.getUTCDate()),h=p(d.getUTCHours()),mi=p(d.getUTCMinutes()),s=p(d.getUTCSeconds());WScript.Echo(y+m+dd+"_"+h+mi+s+" "+y+"-"+m+"-"+dd+"T"+h+":"+mi+":"+s+"Z")}
-rem The receipt is JSON, one compact object per line (2.2, 1.620; dbabrain.lib.script_receipt): neither cmd
-rem nor NT 5's JScript 5.6 builds JSON, so the helper prints it - jq the quote, jt a text escaped (a quote, a
-rem backslash, every control character), jn a whole number or null (names the parfile branch's j and q do not touch). Written without a double quote, so cmd's
-rem quoting never toggles on these lines and each of < | ^ is escaped. Written first: a refusal is JSON too.
+rem The receipt is JSON, one compact object per line (2.2; dbabrain.lib.script_receipt): neither cmd nor NT 5's JScript
+rem 5.6 builds JSON, so the helper prints it - jq the quote, jt a text escaped (a quote, a backslash, every control
+rem character), jn a whole number or null (names the parfile branch's j and q do not touch). Written without a double
+rem quote, so cmd's quoting never toggles on these lines and each of < | ^ is escaped. Written first: a refusal is JSON
+rem too.
 >>"%HELPER%" echo var env=new ActiveXObject('WScript.Shell').Environment('PROCESS');function jq(){return String.fromCharCode(34)}
 >>"%HELPER%" echo function jt(s){s=String(s);var o=jq();for(var i=0;i^<s.length;i++){var k=s.charCodeAt(i);if(k==34^|^|k==92){o+=String.fromCharCode(92)+s.charAt(i)}else if(k^<32){o+=String.fromCharCode(92)+'u'+('000'+k.toString(16)).slice(-4)}else{o+=s.charAt(i)}}return o+jq()}
 >>"%HELPER%" echo function jn(s){return /^^[0-9]+$/.test(String(s))?String(parseInt(String(s),10)):'null'}function kv(k,v){return jq()+k+jq()+':'+v}function obj(k,parts){return '{'+kv(k,'{'+parts.join(',')+'}')+'}'}
@@ -138,7 +139,7 @@ if not exist "%PARFILE%" (
     exit /b 1
 )
 rem stdin is nul: a refused login makes exp ask again for a username, and under WMI nobody answers
-rem - it waited for ever (2026-12-07). With nothing to read it ends, and says why.
+rem - it waited for ever. With nothing to read it ends, and says why.
 "%ORACLE_HOME%\bin\exp.exe" parfile="%PARFILE%" <nul >"%~dpn0.exp.out" 2>&1
 del /f /q "%PARFILE%" >nul 2>&1
 
@@ -195,7 +196,7 @@ if /i "%EXP_VERIFY%"=="none" set "NOTE=exp %EXP_NOTE%; no read-back (EXP_VERIFY 
 rem Oracle gives SYS no read-only transaction, so consistent=y holds no point in time for SYS (from
 rem 9i exp refuses it, EXP-00105; 8i says nothing). Said in the catalog rather than refused: until an
 rem export login exists, SYS is the only one some hosts have.
-rem Any login AS SYSDBA is a SYS session, whoever the password file lets in (1.235: a named user).
+rem Any login AS SYSDBA is a SYS session, whoever the password file lets in (a named user).
 set "AS_SYS="
 if /i "%EXP_USER%"=="sys" set "AS_SYS=1"
 if "%EXP_CONNECT_AS%"=="sysdba" set "AS_SYS=1"
@@ -218,7 +219,7 @@ if "%VERIFY%"=="failed" (
     exit /b 1
 )
 rem What server-level state this backup holds, said by the script that took it (step 3's message): a field of
-rem its result (it was an INSTANCE_METADATA= line until 2.2, 1.620).
+rem its result (it was an INSTANCE_METADATA= line until 2.2).
 set "INSTANCE_METADATA=a full export holds the users, roles, grants and tablespace definitions; no controlfile, spfile or password file"
 cscript.exe //nologo //E:jscript "%HELPER%" ok
 del /f /q "%HELPER%" >nul 2>&1

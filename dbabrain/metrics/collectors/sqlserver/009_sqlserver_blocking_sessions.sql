@@ -1,20 +1,20 @@
 -- Blocking, reported by the session at the HEAD of the chain - the one worth killing.
 --
 -- This used to group by database and emit "database=SALESDB, blocked_sessions=89": a correct alarm
--- carrying nothing to act on. On 2026-08-07 09:16 that is exactly what fired, and the operator
--- still had to find by hand that 89 sessions waited on 403, which waited on 677, which was asleep.
--- Naming the database tells you where it hurts; naming the head blocker tells you what to do.
+-- carrying nothing to act on. Once that is exactly what fired, and the operator still had to find
+-- by hand that 89 sessions waited on 403, which waited on 677, which was asleep. Naming the
+-- database tells you where it hurts; naming the head blocker tells you what to do.
 --
 -- The chain is walked recursively because the head is rarely the direct blocker. 677 blocked one
 -- session. Counting direct victims would have scored it 1 and ranked it below every mid-chain
 -- session - the least interesting number in the incident.
 
--- Graded on how long the victims have waited, not on blocking existing (2.1.0, the 2026-12-11 SQL
--- Server audit, (d) 3): any blocking was WARNING and ten victims CRITICAL with no minimum duration, so
--- ten sessions queued for 200 ms behind an ordinary update read CRITICAL. Redgate Monitor raises
--- blocking at 60 s. Now a head blocker whose longest victim has waited @blocking_warning_seconds is
--- WARNING; @blocking_critical_seconds, or @blocking_critical_sessions victims once that wait has also
--- reached @blocking_warning_seconds, is CRITICAL; shorter blocking is LOGGING - recorded, still named.
+-- Graded on how long the victims have waited, not on blocking existing (2.1.0): any blocking was
+-- WARNING and ten victims CRITICAL with no minimum duration, so ten sessions queued for 200 ms behind
+-- an ordinary update read CRITICAL. Redgate Monitor raises blocking at 60 s. Now a head blocker whose
+-- longest victim has waited @blocking_warning_seconds is WARNING; @blocking_critical_seconds, or
+-- @blocking_critical_sessions victims once that wait has also reached @blocking_warning_seconds, is
+-- CRITICAL; shorter blocking is LOGGING - recorded, still named.
 DECLARE @blocking_warning_seconds int = 60;
 DECLARE @blocking_critical_seconds int = 300;
 DECLARE @blocking_critical_sessions int = 10;

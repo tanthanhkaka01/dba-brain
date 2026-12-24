@@ -1,5 +1,5 @@
 -- STORAGE_TEMP_SPACE (PostgreSQL 12+): temporary files in use now, by backend, against the limit
--- PostgreSQL enforces (1.149's port, 2026-10-16).
+-- PostgreSQL enforces.
 --
 -- SQL Server grades tempdb and Oracle its temporary tablespaces by how full they are. PostgreSQL has
 -- neither: a sort or hash that does not fit in work_mem spills to files on the data filesystem,
@@ -15,9 +15,9 @@
 -- shared file sets are directories, which pg_ls_tmpdir does not list: its temp usage is undercounted.
 --
 -- A login without pg_monitor may not run pg_ls_tmpdir(oid): it gets an OK row saying the temporary
--- files were not read, not an error (ORD 535 FIX-01, 2026-12-14). Each call is made inside
--- query_to_xml, from its text, because PostgreSQL checks EXECUTE on every function of a plan when
--- the plan starts - a CASE around a plain call is not enough.
+-- files were not read, not an error. Each call is made inside query_to_xml, from its text, because
+-- PostgreSQL checks EXECUTE on every function of a plan when the plan starts - a CASE around a
+-- plain call is not enough.
 WITH params AS (
     SELECT 95 AS critical_pct, 85 AS warning_pct
 ),

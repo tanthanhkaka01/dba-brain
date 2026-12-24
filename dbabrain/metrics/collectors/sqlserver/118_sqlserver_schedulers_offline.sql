@@ -1,12 +1,12 @@
 -- SQL_SCHEDULERS_OFFLINE (SQL Server, every version): CPU schedulers and memory nodes the engine
 -- does not use.
 --
--- The 2026-12-11 SQL Server audit, gap 3: SYSTEM_CPU_MEMORY counts the online schedulers and prints
--- cpu_count beside them, and compares nothing. A scheduler reads VISIBLE OFFLINE when the engine was
--- told not to use that CPU - most often an edition's core limit on a virtual machine given more cores
--- (Standard edition uses at most 4 sockets or 24 cores, and a VM presented as many single-core
--- sockets loses the rest), or an affinity mask left behind. A memory node OFFLINE takes its memory
--- with it. sp_Blitz checks 101 and 110, priority 10 (Brent Ozar Unlimited, First Responder Kit).
+-- SYSTEM_CPU_MEMORY counts the online schedulers and prints cpu_count beside them, and compares
+-- nothing. A scheduler reads VISIBLE OFFLINE when the engine was told not to use that CPU - most
+-- often an edition's core limit on a virtual machine given more cores (Standard edition uses at most
+-- 4 sockets or 24 cores, and a VM presented as many single-core sockets loses the rest), or an
+-- affinity mask left behind. A memory node OFFLINE takes its memory with it. sp_Blitz checks 101 and
+-- 110, priority 10 (Brent Ozar Unlimited, First Responder Kit).
 --
 -- Read only from sys.dm_os_schedulers and sys.dm_os_nodes (both from SQL Server 2005/2008), so one
 -- file serves every version. The dedicated admin connection's node (ONLINE DAC) is the engine's own

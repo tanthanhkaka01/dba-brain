@@ -34,8 +34,8 @@ answers - the rows, the command output - is never kept.
 everybody: `https://mcp.dbabrain.dev/mcp`.** Register your own node with your own email, and claude.ai or another AI app
 signed in with that email works with your databases through [45 tools](./docs/16_mcp_app.md#the-45-tools) - and reaches your
 node only. Its own assistant, on your Anthropic key, supports the DBA's and the DevOps engineer's
-daily work on databases and servers - it reads what is happening (alerts, backups, jobs, metrics, a
-read-only query on the server), explains it, and says the exact command for the next step, in
+daily work on databases and servers - it reads what is happening (alerts, backups, jobs, metrics, what
+an instance is doing now), explains it, and says the exact command for the next step, in
 Telegram or in a terminal; it also guides a new install. It only reads, through the same commands a
 person runs, each call with the rights of the person who asks. Switch the assistant off (`"enabled": false` in
 `data/ai_assist.json` - it ships on, and answers nothing until the node is registered) and every collection, backup,
@@ -73,7 +73,7 @@ who may call it; [dbabrain.dev](https://dbabrain.dev/en/mcp/docs/) has every inp
 | **Alerts and chat commands** | Telegram delivery, one message at a time. Commands people send back are gated by the person's clearance *and* the chat's. |
 | **Configuration as code** | Every decision is a JSON file you keep in version control. A threshold change is a diff and a review, not an edit to somebody's script. |
 | **Secrets kept encrypted** | PBKDF2-HMAC-SHA256 and Fernet. The passphrase is supplied at run time and never written to disk, a log or the store. A password travels on stdin, never as a command-line word. |
-| **AI assistant (optional)** | Day-to-day support for the DBA and the DevOps engineer, on the databases and servers dbabrain watches. Ask in Telegram or at the terminal - *why is this alert firing*, *did last night's backups run*, *which jobs failed*, *what is slow on this server*, *which query regressed* - and it finds the answer itself: the metrics, runs, backups and restores in dbabrain's store, the configuration and the logs, a read-only query on the server. It analyses queries - the heaviest by CPU, reads and duration, ad-hoc and single-use plans, plan regressions and plan changes (Query Store) - and indexes (usage, unused, fragmented, invalid). It explains what it found and what to do, and gives the exact command for the next step (a CLI line or a `/spbot_` command) - running a backup or a restore by hand included. It also walks a new install through its setup. It only reads and proposes; a person runs anything that changes something. It answers on a registered node, on your own Anthropic key (`dbabrain ai-key`), and reads with the rights of the person who asks; every question, tool call, token and cost is kept, under limits you set. |
+| **AI assistant (optional)** | Day-to-day support for the DBA and the DevOps engineer, on the databases and servers dbabrain watches. Ask in Telegram or at the terminal - *why is this alert firing*, *did last night's backups run*, *which jobs failed*, *what is slow on this server*, *which query regressed* - and it finds the answer itself: the metrics, runs, backups and restores in dbabrain's store, the configuration and the logs, and what an instance is doing now - it runs no SQL of its own on a server. It analyses queries - the heaviest by CPU, reads and duration, ad-hoc and single-use plans, plan regressions and plan changes (Query Store) - and indexes (usage, unused, fragmented, invalid). It explains what it found and what to do, and gives the exact command for the next step (a CLI line or a `/spbot_` command) - running a backup or a restore by hand included. It also walks a new install through its setup. It only reads and proposes; a person runs anything that changes something. It answers on a registered node, on your own Anthropic key (`dbabrain ai-key`), and reads with the rights of the person who asks; every question, tool call, token and cost is kept, under limits you set. |
 
 **Two ways to read what it is, and both are accurate:**
 
@@ -314,9 +314,10 @@ python -m dbabrain.common.cli upgrade-config '{}'                   # the plan: 
 python -m dbabrain.common.cli upgrade-config '{"dry_run": false}'   # apply; each file is copied first
 ```
 
-A release that renames or moves a field keeps reading the old shape, so nothing breaks if you skip
-this - your files just stay in the old shape. `init` and `import-data` say when there is something
-to move. A record whose two spellings disagree is reported and its file left alone.
+Run it with every upgrade, before the new version starts. A field that was only renamed is still read by its old name; one the
+new version requires is not made up: what needs it refuses by the field's name - a backup or a restore entry, or the
+daemon itself - until the files are moved. `init` and `import-data` say when there is something to move. A record whose
+two spellings disagree is reported and its file left alone.
 
 ## What it produces
 

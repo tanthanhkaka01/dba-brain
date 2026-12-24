@@ -1,5 +1,5 @@
 -- ORACLE_DATABASE_LOAD (Oracle 10g+): Average Active Sessions against the CPUs the instance may use.
--- Gap 5 of audits/20261211_audit_metrics_oracle_gap.md (2.1.0).
+-- Since 2.1.
 --
 -- Average Active Sessions is DB time over elapsed time: how many sessions were, on average, working
 -- or waiting in the database at once - the single best measure of how busy, and how slow, the

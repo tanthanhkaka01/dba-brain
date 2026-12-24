@@ -252,11 +252,11 @@ def _guide(request: dict[str, Any], _key: str) -> tuple[str, dict[str, Any], lis
 def _refuse_to_lose_secrets(source: Path, dest: Path, key: str) -> None:
     """``encrypt-secret`` replaces the whole store with the plaintext file: refused when that loses a secret.
 
-    1.5.0 (1.462; the operator's walk of a new install, 2026-11-30): ``instance-add``, ``secret-set`` and
-    ``key-request`` write the encrypted store - ``instance-add`` never the plaintext file - while init's
-    notes and Telegram's "no bot token" answer said to edit ``secrets/secret_text.json`` and run this. Done
-    as told, every server's password went, and the node's dbabrain key with them. A store this passphrase
-    cannot open is refused too: encrypting over it with another key loses all of it.
+    1.5.0: ``instance-add``, ``secret-set`` and ``key-request`` write the encrypted store -
+    ``instance-add`` never the plaintext file - while init's notes and Telegram's "no bot token" answer
+    said to edit ``secrets/secret_text.json`` and run this. Done as told, every server's password went,
+    and the node's dbabrain key with them. A store this passphrase cannot open is refused too: encrypting
+    over it with another key loses all of it.
     """
     import json as _json
 

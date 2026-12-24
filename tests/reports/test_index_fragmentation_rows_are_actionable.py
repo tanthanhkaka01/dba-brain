@@ -1,6 +1,6 @@
 """A fragmented-index row has to say enough to decide what to do about it.
 
-Measured on 2026-09-10 against a real timekeeping instance, from a page an operator was reading and
+Measured on 2026-09-10 against a real instance, from a page an operator was reading and
 could not act on. It listed `Fragmented (227)` and, fourteen times in a row, the same index name at
 99.9%, 99.8%, 99.8%... which reads as a duplicated row.
 

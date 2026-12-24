@@ -1,9 +1,9 @@
-"""Keep the daemon's memory - and with it the passphrase - from reaching a disk (2.0.0, item 1.501).
+"""Keep the daemon's memory - and with it the passphrase - from reaching a disk (2.0.0).
 
-The operator, 2026-12-02: *the key in RAM so the worker can run is fine; once dbabrain is stopped
-nothing shows the key, and while it runs it is in RAM only.* The worker's daemon holds the
-passphrase in its memory (``secret_text.hold_key``) and serves it to no one; three ways that memory
-still reaches a disk, and what is done about each:
+The rule: *the key in RAM so the worker can run is fine; once dbabrain is stopped nothing shows the
+key, and while it runs it is in RAM only.* The worker's daemon holds the passphrase in its memory
+(``secret_text.hold_key``) and serves it to no one; three ways that memory still reaches a disk,
+and what is done about each:
 
 - **A core dump.** A crash writes the process's memory to a file - Ubuntu's ``apport`` catches a
   container's crash too and keeps it under ``/var/crash`` on the host. The daemon sets its core

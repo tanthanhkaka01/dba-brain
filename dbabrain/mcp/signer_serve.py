@@ -1,4 +1,4 @@
-"""``dbabrain mcp signer-serve`` - the stdio MCP server Claude starts on a person's own machine (2.7.0.31).
+"""``dbabrain mcp signer-serve`` - the stdio MCP server Claude starts on a person's own machine.
 
 It stands between Claude and a service it does not believe: whoever holds dbabrain.dev can answer anything. So what a
 person is shown, and what is signed, comes from this machine:

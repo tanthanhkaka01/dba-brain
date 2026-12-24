@@ -1,20 +1,19 @@
-"""A restore run from the store: step 0 reads its kind's list, every step is a row of ``run_steps`` (2.5.0, item
-2.2.0.5, S3).
+"""A restore run from the store: step 0 reads its kind's list, every step is a row of ``run_steps`` (2.5.0).
 
-The operator, 2026-12-17: *each backup and each restore has its list of steps, kept in the DB*. A restore no longer
-holds its steps in code. Step 0 (:func:`plan`) finds the one kind of the store whose match the entry holds
-(``flow_steps.kind_of``), asks each of its steps' plan forms (``steps.plan_kind``), names each step from its plan
-(``steps.step_name`` - a step that applies files is named by the file types it applies, 2.2.0.4) and writes one
-``run_steps`` row per step: ``done`` for step 0, ``planned`` or ``off`` (with the field that switches it off) for the
-rest. A plan that answers ``refused`` refuses the run at step 0, by name, and nothing runs.
+Each kind of restore has its list of steps, kept in the runtime store. A restore no longer holds its steps in code.
+Step 0 (:func:`plan`) finds the one kind of the store whose match the entry holds (``flow_steps.kind_of``), asks
+each of its steps' plan forms (``steps.plan_kind``), names each step from its plan (``steps.step_name`` - a step
+that applies files is named by the file types it applies) and writes one ``run_steps`` row per step: ``done`` for
+step 0, ``planned`` or ``off`` (with the field that switches it off) for the rest. A plan that answers ``refused``
+refuses the run at step 0, by name, and nothing runs.
 
 Then each row runs in its order (:func:`run_restore`): an ``off`` row is said with its field and value; any other is
 ``running``, then ``done`` with what its function answered (the declared ``output_run_step``) or ``failed`` with why.
 The functions are this module's ``run_*`` - each one step's work, done through ``restore_by_id``'s primitives - and
 ``steps.STEP_FUNCTIONS`` names them. Nothing here says a step's number or its title: both are the row's.
 
-A run that fails says which plain files it left on the target (2.2.0.8, :func:`left_behind`): the copies it staged
-and did not delete - the next run of the restore_id that works deletes them (1.653).
+A run that fails says which plain files it left on the target (:func:`left_behind`): the copies it staged and did
+not delete - the next run of the restore_id that works deletes them.
 """
 
 from __future__ import annotations
@@ -49,13 +48,13 @@ CHECK_OPERATION = "verify-restore"
 _NOT_OPERATIONS = ("expect", "continued")
 
 
-#: A row whose step is mended by correcting its record, never by running again (step 11, run 21577).
+#: A row whose step is mended by correcting its record, never by running again (step 11).
 BY_CORRECTION = "by_correction"
-#: A step's ``recovered_by`` where a failure there leaves nothing done - the plan and the start (section 5.1): the
-#: next run plans again from step 0, and a run that failed there is not one a rerun reads.
+#: A step's ``recovered_by`` where a failure there leaves nothing done - the plan and the start: the next run
+#: plans again from step 0, and a run that failed there is not one a rerun reads.
 NOTHING_DONE = "none"
-#: The step that runs again when a run carries an earlier one on (Q11, the operator): a copy only matches the files
-#: already proven on the target, and the steps after it read what it answers - the plain files it staged.
+#: The step that runs again when a run carries an earlier one on: a copy only matches the files already proven on
+#: the target, and the steps after it read what it answers - the plain files it staged.
 RERUN_ON_CARRY = ("restore_copy",)
 #: The runs of a restore entry: a restore and a copy only both stage its files on the target.
 RUN_ACTIONS = (restore_integrity.ACTION_RESTORE, restore_integrity.ACTION_COPY_ONLY)
@@ -105,8 +104,8 @@ class RestoreRun:
 
 @dataclass
 class Recovery:
-    """What step 0 does about the last earlier run of the restore_id that did work (section 5.1, Q11): carry it on
-    from its first open row, start afresh over it, or refuse this run."""
+    """What step 0 does about the last earlier run of the restore_id that did work: carry it on from its first
+    open row, start afresh over it, or refuse this run."""
 
     previous: int | None = None
     #: The row this run carries the earlier one on from; the rows before it that run did are carried, not repeated.
@@ -168,7 +167,7 @@ def chain_ahead(prep: Any, catalog: Any) -> list[dict[str, Any]] | None:
         if planned.get("would_refuse"):
             raise RestoreFlowError(f"restore {prep.restore_id}: the copy would be refused - "
                                    + "; ".join(str(why) for why in planned["would_refuse"]))
-        # In the order the one choice applies them (2.7.0.11), not the order the copy lists them.
+        # In the order the one choice applies them, not the order the copy lists them.
         paths = R.in_line_order(job, catalog, prep.point_in_time, [str(item["path"]) for item in planned["files"]])
         plain = [path[: -len(SUFFIX)] if path.endswith(SUFFIX) else path for path in paths]
         known = catalog.backup_file_facts(server_id=str(job.server_id), file_names=sorted(
@@ -204,9 +203,9 @@ def planned_rows(prep: Any, *, catalog: Any, kind: dict[str, Any], live: dict[st
 
 
 def _chain_of(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """*The same chain* (Q11, the operator): the files each apply row's plan names - read the same way off a row step 0
-    is writing and off an earlier run's ``run_steps.plan_json``. A row switched off applies nothing and names no file:
-    it is held as ``off``, so switching a step on or off is a change of chain."""
+    """*The same chain*: the files each apply row's plan names - read the same way off a row step 0 is writing and off
+    an earlier run's ``run_steps.plan_json``. A row switched off applies nothing and names no file: it is held as
+    ``off``, so switching a step on or off is a change of chain."""
     chain: dict[str, Any] = {}
     for row in rows:
         plan = row["plan"] if "plan" in row else json.loads(row["plan_json"] or "null")
@@ -218,24 +217,24 @@ def _chain_of(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 def _did_work(old: list[dict[str, Any]], live: dict[str, dict[str, Any]]) -> bool:
     """Whether an earlier run got past its plan and its start: a row of a step a failure leaves work behind in, done
-    or begun. A run refused at step 0 or 1 did nothing a rerun reads (section 5.1)."""
+    or begun. A run refused at step 0 or 1 did nothing a rerun reads."""
     return any(row["state"] in ("done", "failed", "running") and row["step_code"] in live
                and live[row["step_code"]]["recovered_by"] != NOTHING_DONE for row in old)
 
 
 def recovery(conn: Any, *, prep: Any, kind: dict[str, Any], live: dict[str, dict[str, Any]],
              rows: list[dict[str, Any]], before: int) -> Recovery:
-    """Section 5.1's rule for a rerun, read from the store (2.5.0, 2.2.0.5 S4; Q11): the last earlier run of this
-    restore_id that did work, and what this run does about it.
+    """The rule for a rerun, read from the store (2.5.0): the last earlier run of this restore_id that did
+    work, and what this run does about it.
 
     - its first open row recoverable, the same chain planned: carried on from that row;
     - the chain changed (a newer backup): this run starts afresh, the earlier run's open rows ``abandoned``;
     - its first open row not recoverable, the same chain: refused - the same files would meet it again;
-    - every row done and its record refused (run 21577), or its last step failed: refused until
+    - every row done and its record refused, or its last step failed: refused until
       ``catalog-correct-run`` records it ``done`` - a newer chain does not mend a record.
 
-    An earlier run of the restore_id still open - going, or ended and not yet closed by the sweep (1.506) - refuses
-    this one: two runs never stage and restore the same entry at once, and the later one gives way.
+    An earlier run of the restore_id still open - going, or ended and not yet closed by the sweep - refuses this
+    one: two runs never stage and restore the same entry at once, and the later one gives way.
     """
     where = f"restore {prep.restore_id}"
     going = FS.open_restore_runs_before(conn, restore_id=prep.restore_id, before=before, actions=RUN_ACTIONS)
@@ -279,7 +278,7 @@ def _correct_first(prep: Any, run_id: int, error: str) -> str:
 def carry(rows: list[dict[str, Any]], old: list[dict[str, Any]], *, recovery: Recovery,
           live: dict[str, dict[str, Any]]) -> None:
     """The rows before the one this run carries on from that the earlier run did: marked carried over, not repeated
-    (Q11) - all but the copy, which runs again, and the plan and the start, which are this run's own."""
+    - all but the copy, which runs again, and the plan and the start, which are this run's own."""
     done = {int(row["number"]): row for row in old if row["state"] == "done"}
     for row in rows:
         number = int(row["number"])
@@ -336,14 +335,14 @@ def plan(prep: Any, *, catalog: Any, job_run_id: int | None, say: Any,
     zero = next(item for item in kind["steps"] if item["number"] == FS.PLAN_NUMBER)
     try:
         # A name the target already holds, a replace under a lockdown, an older target - refused BEFORE a file is
-        # copied (1.362); and where this entry's own unfinished restore left each database (1.372).
+        # copied; and where this entry's own unfinished restore left each database.
         resume = {} if prep.copy_only else R.refuse_before_copy(prep, catalog=catalog)
         rows = planned_rows(prep, catalog=catalog, kind=kind, live=live, chain=chain_ahead(prep, catalog))
         refused = [row for row in rows if row["state"] == "refused"]
         if refused:
             raise RestoreFlowError("; ".join(f"restore {prep.restore_id}, step {row['number']} ({row['name']}): "
                                              f"{row['reason']}" for row in refused))
-        # What an earlier run of this entry left (section 5.1, Q11): carried on, started afresh over, or refused.
+        # What an earlier run of this entry left: carried on, started afresh over, or refused.
         with catalog.connect() as conn:
             recovered = recovery(conn, prep=prep, kind=kind, live=live, rows=rows, before=run_id)
             if recovered.refused:
@@ -380,28 +379,35 @@ def plan(prep: Any, *, catalog: Any, job_run_id: int | None, say: Any,
 # The rows, run in order
 # --------------------------------------------------------------------------- #
 class OneReading:
-    """The backup catalog as one restore run reads it: the positions its chain is chosen from are read once, and
-    every step of the run chooses from that reading.
+    """The backup catalog as one restore run reads it: what its chain is chosen from is read once - the positions,
+    and for an export's dump the runs - and every step of the run chooses from that reading.
 
-    One procedure chooses the chain (2.7.0.11), and one run calls it several times: step 0 to name its steps, the copy
-    for the files it takes, the planner for the line it applies. To the newest, each call read the catalog again - and
-    a log backed up while the files were being copied was in the planner's chain and not in the copy's. Restore run
-    26349 (2026-12-23) copied 174 files in 8 minutes and was refused for the log taken in the fifth: no restore whose
-    copy outlasts the source's log interval could reach the newest. What the newest is, is settled when the run
-    starts; a later backup is the next run's. Everything else is the catalog itself."""
+    One procedure chooses the chain, and one run calls it several times: step 0 to name its steps, the copy for the
+    files it takes, the planner for the line it applies. To the newest, each call read the catalog again - and a log
+    backed up while the files were being copied was in the planner's chain and not in the copy's. A restore once
+    copied 174 files in 8 minutes and was refused for the log taken in the fifth: no restore whose copy outlasts the
+    source's log interval could reach the newest. What the newest is, is settled when the run starts; a later backup
+    is the next run's. Everything else is the catalog itself."""
 
     def __init__(self, catalog: Any) -> None:
         self._catalog = catalog
-        self._positions: dict[tuple[str, str], Any] = {}
+        self._read: dict[tuple[str, ...], Any] = {}
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._catalog, name)
 
     def position_rows(self, *, server_id: str, engine: str) -> Any:
-        key = (server_id, engine)
-        if key not in self._positions:
-            self._positions[key] = self._catalog.position_rows(server_id=server_id, engine=engine)
-        return self._positions[key]
+        return self._once("position_rows", server_id=server_id, engine=engine)
+
+    def oracle_chain_rows(self, *, server_id: str) -> Any:
+        """What an Oracle import's dump is chosen from: an export has no position, and is chosen by its run."""
+        return self._once("oracle_chain_rows", server_id=server_id)
+
+    def _once(self, name: str, **asked: str) -> Any:
+        key = (name, *asked.values())
+        if key not in self._read:
+            self._read[key] = getattr(self._catalog, name)(**asked)
+        return self._read[key]
 
 
 def run_restore(prep: Any, *, catalog: Any, job_run_id: int | None, say: Any,
@@ -451,7 +457,7 @@ def run_restore(prep: Any, *, catalog: Any, job_run_id: int | None, say: Any,
         if say is not None:
             say.done(row)
     if prep.copy_only:
-        # 1.216: copied and proven - nothing restored, no metadata replayed, the staging kept (it is the product).
+        # Copied and proven - nothing restored, no metadata replayed, the staging kept (it is the product).
         return {"restore_id": prep.restore_id, "db_type": prep.engine, "copy_only": True, "dry_run": False,
                 "transferred": run.transferred, "steps": [], "warnings": [], "restore_run_id": run.restore_run_id}
     return {"restore_id": prep.restore_id, "db_type": prep.engine, "steps": run.results,
@@ -482,8 +488,8 @@ def _none(run: RestoreRun, row: dict[str, Any]) -> dict[str, Any]:
 
 
 def left_behind(run: RestoreRun) -> dict[str, Any] | None:
-    """The plain files this run staged on the target and did not delete (2.2.0.8): read from its own run files -
-    on disk, never deleted. ``None`` when it left none."""
+    """The plain files this run staged on the target and did not delete: read from its own run files - on disk,
+    never deleted. ``None`` when it left none."""
     try:
         files = [row for row in run.catalog.run_files(int(run.restore_run_id))
                  if row.get("target_on_disk") and not row.get("target_deleted_at")]
@@ -619,7 +625,7 @@ def _apply(run: RestoreRun, row: dict[str, Any]) -> dict[str, Any]:
         if not log:
             _tell(run, row, "START", M.chain_step(run.prep.restore_id, row, applied, event="start", facts=facts))
         started = time.monotonic()
-        # A log is said once applied, so a failed one is named in the error (2.2.0.7).
+        # A log is said once applied, so a failed one is named in the error.
         outcome = R.apply(step, catalog=run.catalog, run_id=run.restore_run_id,
                           positions=run.chain_of_step.get(index), name_it=log)
         seconds = int(time.monotonic() - started)
@@ -638,7 +644,7 @@ def run_apply(run: RestoreRun, row: dict[str, Any]) -> dict[str, Any]:
 
 @declared(answers=FS.RUN_STEP_ANSWER)
 def run_check(run: RestoreRun, row: dict[str, Any]) -> dict[str, Any]:
-    """Each restored database opened and checked; where each stopped, held to what the plan asked (1.362)."""
+    """Each restored database opened and checked; where each stopped, held to what the plan asked."""
     prep = run.prep
     checks = [(index, step) for index, step in enumerate(_chain(run)) if step.get("op") == CHECK_OPERATION]
     if len(checks) != 1:
@@ -664,7 +670,7 @@ def run_check(run: RestoreRun, row: dict[str, Any]) -> dict[str, Any]:
         raise FactsRefused(f"{prep.restore_id}: restored, but verification failed - {outcome.get('failed')} "
                                  f"of {outcome.get('checked')} database(s) unusable.")
     if off_target:
-        # Open and consistent, and not where it was asked to be (1.363 said done seven hours early).
+        # Open and consistent, and not where it was asked to be (one said done seven hours early).
         raise R.RestoreByIdError(f"{prep.restore_id}: restored and checked, but not to what was asked - "
                                  + "; ".join(off_target))
     return FS.step_answer(row, {"checked": outcome.get("checked"), "failed": outcome.get("failed")})
@@ -672,7 +678,7 @@ def run_check(run: RestoreRun, row: dict[str, Any]) -> dict[str, Any]:
 
 @declared(answers=FS.RUN_STEP_ANSWER)
 def run_plain_files_cleared(run: RestoreRun, row: dict[str, Any]) -> dict[str, Any]:
-    """Every copy this entry staged, deleted now the databases are restored and checked (1.371, 1.653)."""
+    """Every copy this entry staged, deleted now the databases are restored and checked."""
     if row["reason"]:
         return _none(run, row)
     if run.transferred is None or run.target_host is None:

@@ -1,8 +1,7 @@
 """The Telegram support commands: the SQL actions - a result as a spreadsheet, a spreadsheet as a table, a new SQL task.
 
-Split out of ``telegram/command_processor.py`` on 2026-10-03 (Q11,
-``audits/20261002_audit_typed_requests_and_errors.md`` section 5). ``command_processor`` re-exports every
-name, so no import changes.
+Split out of ``telegram/command_processor.py`` on 2026-10-03; ``command_processor``
+re-exports every name, so no import changes.
 """
 
 from __future__ import annotations
@@ -67,10 +66,18 @@ def execute_create_table_from_xlsx_command(*, command: SupportCommand,
     }
     # A command may pin any of these in its own config; the config is the one place that decides
     # whether this deployment lets a Telegram user drop an existing table.
-    for key in ("if_exists", "load_rows", "text_length", "max_rows", "credential_name",
+    for key in ("if_exists", "load_rows", "text_length", "max_rows", "max_unpacked_mb", "credential_name",
                 "delimiter"):
         if key in (command.action_config or {}):
             request[key] = (command.action_config or {})[key]
+
+    if "max_unpacked_mb" not in request:
+        # Who sends the file decides what it unpacks to; what this node can spare for it is stated in its own file.
+        raise TelegramCommandError(
+            f"/{command.command_text} is not run: its action_config in data/telegram_support_commands.json states no "
+            "max_unpacked_mb, the most megabytes a file may come to when it is read. There is no default. "
+            "`python -m dbabrain.common.cli upgrade-config '{\"steps\": [\"table-file-limit\"], \"dry_run\": false}'` "
+            "writes the shipped one.", exit_code=2)
 
     if not request["file_base64"]:
         raise TelegramCommandError(
@@ -123,7 +130,7 @@ def execute_sql_to_xlsx_command(
     The connection is never committed: :mod:`dbabrain.common.sql_run` rolls back and reports
     ``affected_rows``, it does not reject them. A rollback does not undo everything (KILL,
     RECONFIGURE, xp_cmdshell, an explicit COMMIT, DDL on Oracle/MySQL), which is why the shipped
-    catalogue puts this action at level 50 (:data:`ACTION_LEVEL_RECOMMENDED`, review 0.25.0, F8.1). A known failure raises
+    catalogue puts this action at level 50 (:data:`ACTION_LEVEL_RECOMMENDED`). A known failure raises
     :class:`TelegramCommandError` so the reply template echoes it to the user; the document is
     queued only on success.
     """

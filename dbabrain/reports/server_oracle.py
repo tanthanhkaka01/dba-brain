@@ -1,8 +1,7 @@
 """``server-metrics.html``: the Oracle-only sections: tablespaces and datafiles, the instance, objects, redo, top SQL.
 
-Split out of ``reports/server_report.py`` on 2026-10-03 (Q11,
-``audits/20261002_audit_typed_requests_and_errors.md`` section 5). ``server_report`` re-exports
-every name, so no import changes.
+Split out of ``reports/server_report.py``, which re-exports every name, so no import
+changes.
 """
 
 from __future__ import annotations

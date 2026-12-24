@@ -44,7 +44,7 @@ COLLECTOR_ITEM = "__collector__"
 
 #: The action for a metric whose every finding is the collector failing. The metric's own advice
 #: ("Find the top process", "Free space") answers a reading, and there was none: thirteen rows of
-#: it on a host whose SSH login was refused read as a machine short of CPU and disk (0.32.0 sheet).
+#: it on a host whose SSH login was refused read as a machine short of CPU and disk (0.32.0).
 COLLECTOR_FAILURE_ACTION = ("Nothing was read, so this says nothing about the server: fix what the "
                             "error names - the credential or its auth type, the host's access, a "
                             "permission or the network path - and the next run fills it in.")
@@ -95,7 +95,7 @@ def current_severity(*, code: str, status: str, rules: dict, value=None, item: s
     return severity_of(status)
 
 
-#: The note the collector appended to a message when ``metrics.metric_overrides`` remapped a status, until 2.4.0.3 -
+#: The note the collector appended to a message when ``metrics.metric_overrides`` remapped a status, until 2.4 -
 #: the only record of what such a row graded itself before config lowered it. Rows written since hold their grade,
 #: and :func:`silenced_to` says what their alert is lowered to (``lib.severity_map``).
 _REMAP_NOTE = re.compile(r"severity remapped\s+([A-Z_]+)\s*->\s*([A-Z_]+)\s+by metric_overrides",
@@ -123,9 +123,9 @@ def downgraded_from(message: str) -> str:
 
 
 def silenced_to(grade: object, alert: object) -> str:
-    """The severity a row's alert is lowered to, when a ``severity_map`` tells it below its grade (2.4.0.3), or ``""``.
+    """The severity a row's alert is lowered to, when a ``severity_map`` tells it below its grade, or ``""``.
 
-    The mirror of :func:`downgraded_from` for rows written since 2.4.0.3: their status is the grade, and the page marks
+    The mirror of :func:`downgraded_from` for rows written since 2.4: their status is the grade, and the page marks
     them *silenced* with the level the map tells them at - read from today's map, so lifting it shows at the next page
     build. A map that raises a row needs no mark: the alert already says more than the grade."""
     was, told = severity_of(str(grade or "")), severity_of(str(alert or ""))
@@ -193,7 +193,7 @@ def without_sums(findings: list[dict]) -> list[dict]:
     """``findings`` without each row that only sums up others of its metric that are here themselves (``sumsUp``).
 
     ``databases`` WARNING over one database WARNING is one thing to do and counted as two: 17 rows of the estate's pages on
-    2026-12-23 (2.7.0.74), an expired certificate three CRITICALs where there were two. Kept where it is the finding - its
+    2026-12-23, an expired certificate three CRITICALs where there were two. Kept where it is the finding - its
     own items are inventory at LOGGING (login health, the age of statistics), or graded below it, as twenty failed
     logins none of which failed twenty times are: a count that dropped the graver of two rows would hide it."""
     def rank(finding: dict) -> int:
@@ -249,7 +249,7 @@ def group_findings(findings: list[dict], *, now: int) -> list[dict]:
     store's current-snapshot query. ``collectedAt`` rides along because a fleet card that does not
     say when the sample was taken is how a two-day-old incident passed for a present one.
 
-    Two kinds of rows are not one finding each (2.7.0.74). One that sums up others here (``sumsUp``) is left out
+    Two kinds of rows are not one finding each. One that sums up others here (``sumsUp``) is left out
     (:func:`without_sums`). The WARNINGs that only say a check could not be read (``unread``) are one finding of the server,
     ``code`` :data:`UNREAD_CODE`, with every check named in it: a host whose SSH did not answer had twenty amber lines, one a
     metric, and one thing wrong. Never none - what nobody could read is not healthy - and a CRITICAL about not reading, a
@@ -313,6 +313,6 @@ def group_findings(findings: list[dict], *, now: int) -> list[dict]:
     if unread:
         out.append(_unread_group(unread))
     # CRITICAL before WARNING, then by name. The count came second, and put a failing disk - one item - under every
-    # metric that happens to have many (the operator, 2026-12-19: *no hard-coded order but critical first*).
+    # metric that happens to have many (*no hard-coded order but critical first*).
     out.sort(key=lambda group: (-SEVERITY_RANK[group["severity"]], str(group["label"]).lower()))
     return out

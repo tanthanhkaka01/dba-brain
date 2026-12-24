@@ -188,15 +188,6 @@ def test_restore_by_id_refuses_it_before_anything_is_copied(monkeypatch, tmp_pat
         restore_by_id.restore_by_id({"restore_id": "LAB_TO_LAB"})
 
 
-def test_the_old_script_still_gets_its_list_built_from_the_statement(tmp_path):
-    from dbabrain.backup_restore.restore_script import _script_env
-
-    job = _load(tmp_path, _entry(database_mappings=_maps(("APPDB", "APPDB"), ("HR", "HR"))))[0]
-    source = SimpleNamespace(container_name="src")
-
-    assert _script_env(job, source, secrets={"LAB_SA_PASSWORD": "pw"})["MSSQL_DATABASES"] == "APPDB,HR"
-
-
 # --------------------------------------------------------------------------- #
 # The plan: listed by the backup's name, restored under the entry's
 # --------------------------------------------------------------------------- #

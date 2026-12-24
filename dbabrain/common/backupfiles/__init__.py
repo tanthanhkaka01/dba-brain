@@ -40,7 +40,7 @@ class BackupListError(errors.RequestError):
 
 def listing_timeout(request: dict[str, Any], *, what: str) -> int:
     """The request's ``timeout_seconds`` for a listing run through a shell - stated, never this module's
-    (1.518 phase 4: it was 600 s for RMAN, 300 s for a directory walk)."""
+    (it was 600 s for RMAN, 300 s for a directory walk)."""
     value = request.get("timeout_seconds")
     if isinstance(value, bool) or not isinstance(value, int) or value < 10:
         raise BackupListError(
@@ -60,8 +60,8 @@ def age_seconds(finished: Any, now: Any) -> int | None:
     ``finished_at`` carries no zone - it is what the engine or the host printed - so its age cannot
     be worked out against this node's clock without knowing the offset between the two. A node at
     +08 judging a container that keeps UTC read a backup finished a minute ago as eight hours old,
-    and a two-hour retention marked it obsolete at once (the lab, 2026-10-02). So each engine also
-    asks the same machine what time it is *now*, and the age is the difference: no zone enters it.
+    and a two-hour retention marked it obsolete at once (the lab). So each engine also asks the
+    same machine what time it is *now*, and the age is the difference: no zone enters it.
 
     ``None`` when either instant is missing or unreadable - an unknown age is not an old one.
     """
@@ -177,7 +177,7 @@ def _later(stamp: str, reference: str) -> bool:
     construction. The engines report their finish times that way; what a caller passes as a bound
     may carry an offset - the bot's point in time does, `2026-09-25 07:13:40 +08:00` - and that
     offset used to be cut off with the rest of the string, so the window was eight hours off with
-    no error anywhere (the point-in-time drill, 2026-09-25). It is converted instead.
+    no error anywhere (the point-in-time drill). It is converted instead.
     """
     return _normalise(stamp) > _normalise(reference)
 
@@ -216,7 +216,7 @@ def _latest_only(files: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 #: The fields only some engines answer with, beside the shape every one returns - named here, so a
 #: new one is added on purpose and the reference has a module that names it: SQL Server's header LSNs
-#: (a chain checked before a restore, 0.35.0 1.250), PostgreSQL's UTC finish, base backup start
+#: (a chain checked before a restore, 0.35.0), PostgreSQL's UTC finish, base backup start
 #: segment and archived WAL segments.
 ENGINE_FIELDS = ("first_lsn", "last_lsn", "checkpoint_lsn", "differential_base_lsn",
                  "finished_at_utc", "start_wal", "wal_segments")

@@ -36,7 +36,7 @@ SQL_SS_TIMESTAMPOFFSET = -155
 # A sql_variant holding an integer reaches pyodbc under the driver's *C* type code, which pyodbc
 # does not decode either: SERVERPROPERTY('EngineEdition'), DATABASEPROPERTYEX(...,'IsAutoShrink'),
 # sys.extended_properties.value ... failed the whole SELECT with "ODBC SQL type -16 is not yet
-# supported" (Claude bench S11 and S13, 2026-12-03; ODBC Driver 17.11 and 18.6 alike). Each code is
+# supported" (2026-12-03; ODBC Driver 17.11 and 18.6 alike). Each code is
 # its little-endian width and sign; every other base type of a sql_variant already decodes.
 SQL_VARIANT_INTEGERS = {
     -16: ("<i", "int"),       # SQL_C_SLONG
@@ -118,8 +118,8 @@ def open_sqlserver_odbc(
 
     ``tls_verify`` (an instance's ``sqlserver_tls_verify``) narrows the walk to drivers that can
     verify a certificate, at ``Encrypt=yes;TrustServerCertificate=no``, and never steps down to
-    plaintext: a TLS failure there is the answer, not a reason to try without TLS (review 0.25.0,
-    B5.5). Off by default - the walk below is what fourteen live instances connect with.
+    plaintext: a TLS failure there is the answer, not a reason to try without TLS.
+    Off by default - the walk below is what fourteen live instances connect with.
 
     **Why the attempts are kept.** Until 2026-08-19 this walk reported itself as the single word
     ``odbc``: which of five drivers answered, at which encryption setting, and whether it had to
@@ -131,7 +131,7 @@ def open_sqlserver_odbc(
     """
     attempts: list[OdbcAttempt] = []
     errors: list[str] = []
-    # Closed means closed (2.7.0.34). pyodbc asks the driver manager to pool by default, and a pooled
+    # Closed means closed. pyodbc asks the driver manager to pool by default, and a pooled
     # connection stays logged in after `close()` for its next user - on Windows always, on unixODBC
     # when odbcinst.ini says so. A process that ended after one request never showed it; a standing
     # `metric-batch` process would keep a login to every SQL Server it had asked, between batches.

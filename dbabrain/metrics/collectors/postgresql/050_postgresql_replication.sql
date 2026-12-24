@@ -11,13 +11,13 @@
 --     primary is a state, not a failure. Both counts are in every primary row (2.1.0: this rule was
 --     the metrics engine's, rules R58).
 --   * Standby: one row. Paused replay is CRITICAL. The bytes are receive-to-replay - WAL already
---     received and not yet applied - and **that read 0, OK, while the WAL receiver was down** (audit
---     2026-12-11, D3): with nothing received there is nothing to replay. So the WAL receiver is read
+--     received and not yet applied - and **that read 0, OK, while the WAL receiver was down**: with
+--     nothing received there is nothing to replay. So the WAL receiver is read
 --     (pg_stat_wal_receiver): none running while primary_conninfo is set, or not streaming, or
---     silent for receiver_silent_warning_seconds, is WARNING. The time lag
---     (now() - pg_last_xact_replay_timestamp()) is graded only while received WAL waits to be
---     replayed: on a standby whose primary writes nothing the last replayed commit grows old
---     without the standby being behind.
+--     silent for receiver_silent_warning_seconds, is WARNING. The time lag (now() -
+--     pg_last_xact_replay_timestamp()) is graded only while received WAL waits to be replayed: on a
+--     standby whose primary writes nothing the last replayed commit grows old without the standby
+--     being behind.
 --
 -- **One quantity, one set of numbers.** The primary graded lag at 100 MB / 1 GB and the standby at
 -- 10 MB / 100 MB; both now use lag_warning_bytes / lag_critical_bytes (the primary's, so no row

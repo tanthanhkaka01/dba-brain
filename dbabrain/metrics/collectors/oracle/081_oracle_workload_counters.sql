@@ -40,11 +40,11 @@ WITH meta AS (
          (SELECT TO_NUMBER(value) AS cpu_param FROM v$parameter WHERE name = 'cpu_count') p,
          (SELECT MIN(banner) AS banner FROM v$version WHERE banner LIKE 'Oracle%') b
 ),
--- The throughput half (1.149's port, 2026-10-16): v$sysstat's instance totals, under the Workload
--- table's own keys where the meaning is the same - a transaction is a commit or a rollback, a
--- logical read is a block got from the cache, log generated is redo bytes - and under keys of their
--- own where SQL Server has no such row (user calls, executions). Two statistics adding up to one row
--- are summed. A name a version does not have is simply absent from the result.
+-- The throughput half: v$sysstat's instance totals, under the Workload table's own keys where the
+-- meaning is the same - a transaction is a commit or a rollback, a logical read is a block got from
+-- the cache, log generated is redo bytes - and under keys of their own where SQL Server has no such
+-- row (user calls, executions). Two statistics adding up to one row are summed. A name a version
+-- does not have is simply absent from the result.
 sysstat AS (
     SELECT CASE s.name
                WHEN 'user commits' THEN 'transactions'

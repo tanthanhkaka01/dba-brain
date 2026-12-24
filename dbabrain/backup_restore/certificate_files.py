@@ -1,8 +1,8 @@
 """Each proven vault row also as a sealed file on this node's disk (0.37.0).
 
-The operator, 2026-11-10: *keep the certificate as a physical file as well as in the vault* - on the
-worker's disk and a copy on the master; and *if the secret store's passphrase is lost?* The format
-and its rules are :mod:`dbabrain.lib.vault_file`; this module writes and proves the files.
+The certificate is kept as a physical file as well as in the vault - on the worker's disk and a copy
+on the master - so that it outlives a lost passphrase of the secret store. The format and its rules
+are :mod:`dbabrain.lib.vault_file`; this module writes and proves the files.
 
 * ``backup_restore certificate-files [--apply]`` - every verified vault row: a file already there is
   opened and proven (never rewritten); a missing one is written with ``--apply``, read back and

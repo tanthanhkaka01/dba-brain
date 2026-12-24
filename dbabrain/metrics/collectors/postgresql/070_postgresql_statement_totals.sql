@@ -12,11 +12,12 @@
 -- shifting statements remain present across consecutive collections so differential rates can be
 -- calculated without losing baselines.
 --
--- Why guarded through to_regclass and query_to_xml:
+-- Why guarded through pg_extension and query_to_xml:
 -- pg_stat_statements requires shared_preload_libraries and CREATE EXTENSION. A direct SELECT on a
--- missing relation fails at parse time and aborts the entire collection. Guarding access with
--- to_regclass('pg_stat_statements') and dynamic execution via query_to_xml allows PostgreSQL to parse
--- this collector safely even when the extension is not loaded.
+-- missing relation fails at parse time and aborts the entire collection. Asking pg_extension first and
+-- reading through query_to_xml allows PostgreSQL to parse this collector safely even when the extension
+-- is not loaded. pg_extension also says which schema it was created in: a metric's connection looks for
+-- a bare name in pg_catalog alone, so the view is named with its schema.
 --
 -- When pg_stat_statements is absent:
 -- Emits a single NOT_INSTALLED row with status LOGGING explaining how to enable it. Not configured
@@ -33,15 +34,19 @@
 -- embedded equality operators from corrupting the key=value message parser. It is placed strictly last.
 
 WITH ext_check AS (
-    SELECT to_regclass('pg_stat_statements') IS NOT NULL AS has_ext
+    SELECT count(*) > 0 AS has_ext, max(quote_ident(n.nspname)) AS ext_schema
+    FROM pg_extension AS e
+    JOIN pg_namespace AS n ON n.oid = e.extnamespace
+    WHERE e.extname = 'pg_stat_statements'
 ),
 info_check AS (
-    SELECT to_regclass('pg_stat_statements_info') IS NOT NULL AS has_info
+    SELECT to_regclass(ec.ext_schema || '.pg_stat_statements_info') IS NOT NULL AS has_info, ec.ext_schema
+    FROM ext_check AS ec
 ),
 reset_xml AS (
     SELECT
         query_to_xml(
-            'SELECT to_char(stats_reset, ''YYYY-MM-DD HH24:MI:SS'') AS reset_time FROM pg_stat_statements_info',
+            'SELECT to_char(stats_reset, ''YYYY-MM-DD HH24:MI:SS'') AS reset_time FROM ' || ic.ext_schema || '.pg_stat_statements_info',
             false, false, ''
         ) AS x
     FROM info_check ic
@@ -60,7 +65,7 @@ clock AS (
 raw_xml AS (
     SELECT
         query_to_xml(
-            'SELECT queryid, dbid, calls, total_exec_time, mean_exec_time, stddev_exec_time, rows, query FROM pg_stat_statements',
+            'SELECT queryid, dbid, calls, total_exec_time, mean_exec_time, stddev_exec_time, rows, query FROM ' || ec.ext_schema || '.pg_stat_statements',
             false, false, ''
         ) AS x
     FROM ext_check ec

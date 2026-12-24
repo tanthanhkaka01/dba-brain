@@ -6,10 +6,10 @@ the structural blocker: `control.cli` had fifteen subcommands and none of them p
 
 Two decisions shape it, both made on 2026-08-22:
 
-- **`dba-brain` is a new repository receiving a copy.** Not a history rewrite. `HR-2`'s fresh
-  history is satisfied by construction, and `G-02` becomes a property of *one tree* rather than of
-  every commit that ever existed — which is the difference between reviewing 1,006 files and
-  reviewing 1,006 files times every revision they ever had.
+- **`dba-brain` is a new repository receiving a copy.** Not a history rewrite. A fresh
+  history is satisfied by construction, and *nothing private in it* becomes a property of *one tree*
+  rather than of every commit that ever existed — which is the difference between reviewing 1,006
+  files and reviewing 1,006 files times every revision they ever had.
 - **`v0.1.0` is thin**: one SQL Server, metrics, a Telegram alert. Seven of the fourteen components
   do not ship, and `dbabrain/lib/distribution.py` is the single declaration of which.
 
@@ -18,7 +18,7 @@ default, and the file nobody decided about is exactly the one that leaks. So `PU
 plan, an unknown top-level path is an error rather than a guess, and the export refuses rather than
 improvising.
 
-**It refuses binaries by extension** (`03-16`). `scripts/archive/` holds two `.xlsx` files of real
+**It refuses binaries by extension.** `scripts/archive/` holds two `.xlsx` files of real
 exported Oracle data and a public key naming a host and a cloud tenancy — all of which a text
 scanner reads as empty and passes. A rule beats a reading, so anything not known to be text has to
 be allow-listed by hand: `--allow-binary` for one run, `distribution.PUBLIC_BINARIES` for the
@@ -56,8 +56,8 @@ from dbabrain.lib.distribution import (
 #: it came from, so a suffix never lets one through.
 TEXT_SUFFIXES: frozenset[str] = frozenset({
     ".py", ".sql", ".sh", ".ps1", ".bat", ".cmd",
-    # VBScript collectors for a host reached over WMI (2.88.24, Windows Server 2003): plain text, and
-    # refused as binaries at the first real export of 2.1 (2026-12-09) - `--plan-only` never reads them.
+    # VBScript collectors for a host reached over WMI (Windows Server 2003): plain text, and refused as
+    # binaries at the first real export of 2.1 - `--plan-only` never reads them.
     ".vbs",
     ".json", ".yml", ".yaml", ".toml", ".cfg", ".ini", ".conf",
     ".md", ".txt", ".rst", ".example", ".in",
@@ -71,8 +71,8 @@ TEXT_SUFFIXES: frozenset[str] = frozenset({
     # A template's script shared by two pages (0.34.0: the backup catalog's file table, injected
     # into server-metrics.html and backup.html) - text the scanner reads like the .html.
     ".js",
-    # The vendored UI kit the report pages are drawn with (lib.page_kit, 2026-10-30): Tabler's
-    # minified stylesheet - text, read and filtered by the code, never executed.
+    # The vendored UI kit the report pages are drawn with (lib.page_kit): Tabler's minified
+    # stylesheet - text, read and filtered by the code, never executed.
     ".css",
     # The typed overloads of `transport.common_cli.run`, rendered from the reference (0.26.0,
     # `control.cli request-types`). The public CI runs mypy over them - refused here, the tree it
@@ -165,8 +165,8 @@ def publishable_repository_above(target: Path) -> tuple[Path, str] | None:
     """The nearest git repository at or above *target* **that can push somewhere**, or ``None``.
 
     The hazard is not git. It is a **remote**: a public tree inside a checkout that can push is one
-    command away from an early release, and `HR-1` says the public repository does not exist yet.
-    Both halves of an accidental release are irreversible — a public git history and a PyPI version.
+    command away from an early release. Both halves of an accidental release are irreversible — a
+    public git history and a PyPI version.
 
     So a repository with no remote is fine, and that matters: `git init` with no remote is exactly
     the right staging ground for reviewing a public tree before it becomes one. Refusing every git
@@ -481,7 +481,7 @@ def rename_distribution(target: Path) -> None:
     source has a worker running it: the image is tagged from ``__version__``, so moving it to
     ``0.1.0`` here would send the deployed version backwards.
 
-    On the way out there is no worker, which is the same reason D-03 defers the *module* rename to
+    On the way out there is no worker, which is why the *module* was to be renamed at
     this point. Only the distribution name and the version move today; ``import dbabrain`` is
     unchanged, and a distribution may legally be named differently from the module it installs.
     """

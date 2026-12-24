@@ -20,11 +20,11 @@ from dbabrain.logging_ops import log_event
 # keyed by restore_id.
 BACKUP_COMMAND_PREFIX = "backup"
 #: The commands that are steps of a BACKUP flow and are named by its backup_id: the backup itself and
-#: its offload (copy, encrypt, delete at the source, repository check - 2026-11-11: the offload's
-#: messages read "restore_id=<unknown>").
-#: ``entry_refused``: a backup entry the loader kept out of every pass (2.2, 1.622), named by its backup_id.
+#: its offload (copy, encrypt, delete at the source, repository check - the offload's messages used
+#: to read "restore_id=<unknown>"). ``entry_refused``: a backup entry the loader kept out of every
+#: pass (2.2), named by its backup_id.
 REFUSED_ENTRY_COMMAND = "entry_refused"
-#: A restore entry the loader kept out of every pass (2.2, 1.623) - a step of no backup flow, so named by its
+#: A restore entry the loader kept out of every pass (2.2) - a step of no backup flow, so named by its
 #: restore_id.
 RESTORE_REFUSED_COMMAND = "restore_entry_refused"
 BACKUP_FLOW_COMMANDS = (BACKUP_COMMAND_PREFIX, "offload", REFUSED_ENTRY_COMMAND)
@@ -93,8 +93,8 @@ def emit_backup_restore_event(
     """Record one backup/restore event to the log file, ``job_runs`` and Telegram.
 
     ``telegram`` false keeps the event off Telegram (the file log and the run row still record it):
-    a short step's start is not a message of its own (1.306, the operator 2026-11-11: *a short step
-    one line, a long step a start and a done*).
+    a short step's start is not a message of its own (a short step is one line, a long step a start
+    and a done).
 
     ``notify`` is the emitting job's :class:`dbabrain.lib.notify.NotifyConfig` — the shared
     ``notify`` object every app's config carries. Only the Telegram push consults it; the file
@@ -330,9 +330,8 @@ def _format_restore_workflow_telegram_message(*, level: str, message: str, metad
         # What went in and whether it opened, and the warning a "done with a warning" is about.
         # The header above is fixed text, so without these lines a script-driven restore's END
         # said only `status=done` - and the warning that raised it to `warning` level was in the
-        # message this function does not print (1.23's warning, 2026-09-25).
-        # `landed`: where each database stopped, as the target recorded it (0.39.0, 1.362).
-        # `continued`: taken up from an unfinished run (1.372); `plain_deleted`: the decrypted staging gone (1.371).
+        # message this function does not print. `landed`: where each database stopped, as the target recorded it
+        # (0.39.0). `continued`: taken up from an unfinished run; `plain_deleted`: the decrypted staging gone.
         for field in ("restored", "verified", "landed", "continued", "plain_deleted"):
             if metadata.get(field):
                 lines.append(f"{field}={metadata[field]}")
@@ -361,18 +360,19 @@ def _format_restore_workflow_telegram_message(*, level: str, message: str, metad
 
 
 def _format_flow_message(*, level: str, metadata: dict[str, Any]) -> str:
-    """A backup flow's step, as the operator approved it on 2026-11-11 (1.306): the backup_id and the
-    step on the first line, each step's result a line of its own - what it did, of how many, where -
-    and no JSON: the run's whole output is on its job_runs row."""
+    """A backup flow's step: the backup_id and the step on the first line, each step's result a line
+    of its own - what it did, of how many, where - and no JSON: the run's whole output is on its
+    job_runs row."""
     title = str(metadata.get("flow_title") or "")
     lines = [str(line) for line in metadata.get("flow_lines") or [] if str(line).strip()]
     return "\n".join([f"{level.upper()}|{socket.gethostname()}|{title}", *lines])
 
 
 def _format_telegram_message(*, level: str, message: str, metadata: dict[str, Any]) -> str:
-    # A message that states its flow is rendered as one - a backup's since 1.306, a script-driven
-    # restore's since 0.39.0 (1.370, restore_messages). Asked first: a restore's messages carry
-    # command restore-workflow, and went to the older key=value shape below whatever they stated.
+    # A message that states its flow is rendered as one - a backup's since 0.37.0, a
+    # script-driven restore's since 0.39.0 (restore_messages). Asked first: a restore's messages
+    # carry command restore-workflow, and went to the older key=value shape below whatever they
+    # stated.
     if metadata.get("flow_title"):
         return _format_flow_message(level=level, metadata=metadata)
     if metadata.get("command") == "restore-workflow":
@@ -395,9 +395,9 @@ def _format_telegram_message(*, level: str, message: str, metadata: dict[str, An
 MAX_TELEGRAM_PAYLOAD_CHARS = 10_000
 
 #: The keys of a restore's output that are its WORK rather than its result: every database's
-#: statements, the files considered and skipped. On 2026-09-26 a 13-database `restore-latest` put
-#: them all in its END message - each statement three times, the skipped files at three levels -
-#: 181,174 characters, 49 parts, and the Telegram workflow timed out sending them.
+#: statements, the files considered and skipped. Once a 13-database `restore-latest` put them all
+#: in its END message - each statement three times, the skipped files at three levels - 181,174
+#: characters, 49 parts, and the Telegram workflow timed out sending them.
 _BULKY_OUTPUT_KEYS = ("sources", "selected_full_backup", "selected_diff_backup",
                       "selected_log_backups", "skipped_backups")
 
@@ -455,7 +455,7 @@ def announce(on_phase: Any, phase: str, message: str, extra: dict[str, Any] | No
     store that cannot be reached) must not turn a good restore into a failed one: the run row and
     the log still record what happened, so the loud failure would be about the *reporting*.
 
-    One copy, from 2026-08-16. It was four — ``cli._say``, ``restore_by_id._announce``,
+    One copy. It was four — ``cli._say``, ``restore_by_id._announce``,
     ``restore_script._announce`` and ``server_metadata._announce`` — and the fourth had **already
     drifted**: it named its parameters ``announce``/``event`` rather than ``on_phase``/``phase``,
     so the three that looked interchangeable were not quite. That is the whole argument for the

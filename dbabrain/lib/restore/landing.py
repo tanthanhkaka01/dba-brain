@@ -1,13 +1,13 @@
-"""Where a script-driven SQL Server restore lands: which databases, and under which names (0.39.0, 1.362).
+"""Where a script-driven SQL Server restore lands: which databases, and under which names (0.39.0).
 
-The operator, 2026-11-13 (translated): *restore must be guarded very carefully - into an existing DB,
-into a new DB, under another name*; and, the same day: *these fields must be required; in backup
-restore most fields must be required - a mistake can ruin the whole production.*
+The rule: *restore must be guarded very carefully - into an existing DB, into a new DB, under another
+name*; and, the same day: *these fields must be required; in backup restore most fields must be
+required - a mistake can ruin the whole production.*
 
 Until 0.39.0 a script-driven SQL Server entry named its databases as a comma-separated string in its
 ``env`` (``MSSQL_DATABASES``), and with none named it restored **whatever FULL it found** under the
 folder - each under its backup's own name, the only name it could land under. The share-driven entry
-has stated both since 0.27.0 (1.101): ``database_mappings`` or ``restore_all_databases``. This is the
+has stated both since 0.27.0: ``database_mappings`` or ``restore_all_databases``. This is the
 same statement for the script-driven one, read once:
 
 - ``database_mappings``: ``[{"source_database": "APPDB", "target_database": "APPDB"}, ...]`` - each

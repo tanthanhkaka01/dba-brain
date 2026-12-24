@@ -1,11 +1,11 @@
 """Copy named files from the host that holds them to another host - never deleting anything there.
 
-0.34.0, 1.240 - the transport of the repository copy: *each backup run's files go to a repository
+Since 0.34.0 the transport of the repository copy: *each backup run's files go to a repository
 (a shared folder or another VM), proven by checksum + bytes there, then deleted on the database
-server* (the operator, 2026-10-30). ``copy-backup-dir`` already moves backups between two hosts, and
-it is the wrong tool for this: it MIRRORS - whatever the source no longer has is removed from the
-target - which is what a restore's staging wants and the opposite of what a repository is for. A
-repository keeps the copy after the source deleted it; that is its whole point.
+server*. ``copy-backup-dir`` already moves backups between two hosts, and it is the wrong tool for
+this: it MIRRORS - whatever the source no longer has is removed from the target - which is what a
+restore's staging wants and the opposite of what a repository is for. A repository keeps the copy
+after the source deleted it; that is its whole point.
 
 So this command copies exactly the files it is named, one at a time, and removes nothing:
 
@@ -21,33 +21,33 @@ So this command copies exactly the files it is named, one at a time, and removes
   attempt spent for that file and keeps the rest. A source or target that cannot be reached at all is
   the command's error.
 
-**Every file carries its own facts, and is copied only when they hold** (0.37.0 - the operator,
-2026-11-10, translated: *the copy too: the information must be complete - a list of files is fine, but
-like the delete, each file's full facts, and only when they are right is it copied*). Each line of
-``files`` names the file (``file_name``, the last part of both ``source`` and ``target``), its
-``size_bytes`` and its ``sha256``. Before a byte is read, the source's size (where the reader knows
-it) is held to ``size_bytes``; the bytes are hashed as they stream past - no second read - and the
-partial is put in place under the real name only when the count AND the hash equal what the line
-says. Anything else leaves no file at the target name and is that file's failure.
+**Every file carries its own facts, and is copied only when they hold** (0.37.0, translated: *the copy
+too: the information must be complete - a list of files is fine, but like the delete, each file's full
+facts, and only when they are right is it copied*). Each line of ``files`` names the file
+(``file_name``, the last part of both ``source`` and ``target``), its ``size_bytes`` and its
+``sha256``. Before a byte is read, the source's size (where the reader knows it) is held to
+``size_bytes``; the bytes are hashed as they stream past - no second read - and the partial is put in
+place under the real name only when the count AND the hash equal what the line says. Anything else
+leaves no file at the target name and is that file's failure.
 
-**Overwriting is stated, never assumed** (0.37.0 - the operator, 2026-11-10: *an option to
-overwrite or not; the option is required; 0 - do not overwrite - is the default value*). ``overwrite``
-is required on every request. ``false``: a target name that already holds a file is left exactly as it
-is - the source is not even read - and the line fails saying so; the partial is put in place by a
-rename that refuses an existing name (SFTP ``rename``), so a file that appears at the name meanwhile is
-not replaced either. ``true``: the real name is replaced in one step (``posix-rename``).
+**Overwriting is stated, never assumed** (0.37.0: *an option to overwrite or not; the option is
+required; 0 - do not overwrite - is the default value*). ``overwrite`` is required on every request.
+``false``: a target name that already holds a file is left exactly as it is - the source is not even
+read - and the line fails saying so; the partial is put in place by a rename that refuses an existing
+name (SFTP ``rename``), so a file that appears at the name meanwhile is not replaced either. ``true``:
+the real name is replaced in one step (``posix-rename``).
 
-**Encrypted on the way** (0.38.0, 1.330 - the operator, 2026-11-11: *ok, this way is fine*). With an
-``encrypt`` block (``recipients``, ``key_id``, ``key_expires_at``) each file lands as ``<target>.age`` and
-the plain bytes never reach the target: they are hashed as they stream (held to the line's facts as
-always), encrypted by pyrage in the same stream for the public key only, and the ciphertext hashed as it
-is written. A 52.8 GB FULL was read six to seven times before - copied, re-hashed on the repository,
-re-hashed and encrypted there, the ``.age`` hashed, decrypted back - and took three hours from the
-backup's end to its release. The line answers the ``.age``'s path, bytes and sha256; the proof that it
-decrypts back to the backup is still the caller's (``verify-encrypted-file``). A key at or past its end
-never encrypts (``lib.repository_keys.may_encrypt``), on this command's own clock as on
-``encrypt-file``'s. An age stream cannot be resumed in the middle, so a copy cut half way leaves only
-its partial (removed) and starts again from its first byte.
+**Encrypted on the way** (0.38.0: *ok, this way is fine*). With an ``encrypt`` block (``recipients``,
+``key_id``, ``key_expires_at``) each file lands as ``<target>.age`` and the plain bytes never reach the
+target: they are hashed as they stream (held to the line's facts as always), encrypted by pyrage in the
+same stream for the public key only, and the ciphertext hashed as it is written. A 52.8 GB FULL was read
+six to seven times before - copied, re-hashed on the repository, re-hashed and encrypted there, the
+``.age`` hashed, decrypted back - and took three hours from the backup's end to its release. The line
+answers the ``.age``'s path, bytes and sha256; the proof that it decrypts back to the backup is still the
+caller's (``verify-encrypted-file``). A key at or past its end never encrypts
+(``lib.repository_keys.may_encrypt``), on this command's own clock as on ``encrypt-file``'s. An age stream
+cannot be resumed in the middle, so a copy cut half way leaves only its partial (removed) and starts again
+from its first byte.
 
 That is the copier refusing to land a copy that is not the file it was asked for - not the copy's
 proof. The proof is still the caller's (``file-checksum`` on the repository, held to what the backup
@@ -211,13 +211,13 @@ def _ssh(login: Any, *, role: str):
     return session
 
 
-#: How a login reaches its host: SSH (every login until 1.510, and one that says nothing) or WinRM - a
+#: How a login reaches its host: SSH (every login until 2.1, and one that says nothing) or WinRM - a
 #: Windows host with no OpenSSH, where a restore's files are written over the remoting pipeline itself.
 LOGIN_METHODS = ("ssh", "winrm")
 
 
 def login_method(login: Any, *, role: str) -> str:
-    """``ssh`` (also when the login states none) or ``winrm`` (1.510) - stated, as ``platform`` is.
+    """``ssh`` (also when the login states none) or ``winrm`` - stated, as ``platform`` is.
 
     WinRM is PowerShell remoting: only a Windows host answers it, so a WinRM login that does not say
     ``platform: windows`` is refused rather than read as one."""
@@ -230,7 +230,7 @@ def login_method(login: Any, *, role: str) -> str:
 
 
 def _winrm(login: Any, *, role: str):
-    """A WinRM session to a Windows host - :mod:`remote_exec`, the one executor (1.510)."""
+    """A WinRM session to a Windows host - :mod:`remote_exec`, the one executor."""
     from dbabrain.common import remote_exec
 
     if not isinstance(login, dict) or not str(login.get("host") or "").strip():
@@ -276,9 +276,9 @@ _DRIVE_PATH = re.compile(r"^[A-Za-z]:[\\/]")
 
 def sftp_path(path: str) -> str:
     r"""The path an SFTP server takes for ``path``. A Windows drive path (``D:\SQLBK\x.bak``) is
-    ``/D:/SQLBK/x.bak`` to Windows' OpenSSH (2026-11-11: a SQL Server reached over SSH, whose
-    administrative share refuses its local account); a POSIX server never has one, so every other
-    path is left as it is."""
+    ``/D:/SQLBK/x.bak`` to Windows' OpenSSH (a SQL Server reached over SSH, whose administrative
+    share refuses its local account); a POSIX server never has one, so every other path is left
+    as it is."""
     if _DRIVE_PATH.match(path):
         return "/" + path.replace("\\", "/")
     return path
@@ -458,8 +458,8 @@ _ContainerReader = _ExecReader  # the name the container case had first
 
 
 class ProcessReader:
-    """A ``cat`` source read by a CHILD process - its own core (0.37.0, the operator: *make Python
-    use more than one core*).
+    """A ``cat`` source read by a CHILD process - its own core (0.37.0: *make Python use more than
+    one core*).
 
     Two SSH connections in one process take turns on one core: the store's 6 GB copy ran at 16 MB/s
     where each side alone made 69 and 43. The child (:func:`dbabrain.common.filecopy_source.stream`,
@@ -881,13 +881,13 @@ def copy_files(request: dict[str, Any], *, clock: Callable[[], float] = time.mon
     if not isinstance(overwrite, bool):
         raise FileCopyError('"overwrite" is required: false (the default value to state - an existing target is '
                             f'left as it is) or true (it is replaced); got {overwrite!r}.')
-    # Stated by the request (1.518 phase 4) - the offload's copy_timeout_seconds, a restore's staging copy's;
+    # Stated by the request - the offload's copy_timeout_seconds, a restore's staging copy's;
     # six hours was this code's.
     timeout = request.get("timeout_seconds")
     if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout < 1:
         raise FileCopyError('"timeout_seconds" is required: how long the whole copy may take, a whole number of '
                             f'seconds, 1 or more; got {timeout!r}.')
-    # Stated by the request (1.518 phase 4) - the offload's offload_stall_seconds, a restore's
+    # Stated by the request - the offload's offload_stall_seconds, a restore's
     # staging_stall_seconds; STALL_SECONDS stood in for a missing one.
     stall = request.get("stall_seconds")
     if isinstance(stall, bool) or not isinstance(stall, int) or stall < 10:

@@ -18,7 +18,7 @@ envelope with the rows once and without how the connection was opened (``verbose
 line when no terminal reads it (:func:`answer_text`). Nothing is written to the runtime store - this is not a
 task run.
 
-**check, expect, archive** (1.560). On 10-11/12 about 37 runs against production and UAT went through four
+**check, expect, archive**. On 10-11/12 about 37 runs against production and UAT went through four
 runner scripts in dba-runbooks with their own login, for three things this command lacked: ``check`` compiles
 the SQL under ``SET NOEXEC ON`` and runs none of it (SQL Server); ``expect`` reads ``@@SERVERNAME`` and
 ``DB_NAME()`` first and refuses on a mismatch - two instances hold a database called ``SALES_Prod``, so the name
@@ -55,10 +55,10 @@ EXPECT_FIELDS = ("server_name", "database")
 #: ``check`` and ``expect`` speak SQL Server: NOEXEC and @@SERVERNAME are its words.
 CHECK_ENGINES = ("sqlserver",)
 EXPECT_SQL = "SELECT @@SERVERNAME AS server_name, DB_NAME() AS database_name;"
-#: ``login`` (G-19, 2.1): ``database`` - the stored login, through a driver from this node (the default) - or ``os`` -
-#: on the database's own host, signed in as its operating-system user (``run-sql``'s ``sql_access`` ``host``, 1.517).
-#: ORD 504 ran every step that needed rights as ``sqlcmd -E`` inside ``run-cmd-adhoc``, because the stored SQL login
-#: was not sysadmin on the host and the host's login was.
+#: ``login`` (2.1): ``database`` - the stored login, through a driver from this node (the default) - or ``os`` -
+#: on the database's own host, signed in as its operating-system user (``run-sql``'s ``sql_access`` ``host``).
+#: Without the choice, work that needed rights was run as ``sqlcmd -E`` inside ``run-cmd-adhoc``, because the stored SQL
+#: login was not sysadmin on the host and the host's login was.
 LOGINS = ("database", "os")
 ACCEPTED = OWN_FIELDS + RUN_SQL_OPTIONS
 _FLAGS = ("commit", "autocommit", "assume_yes", "verbose", "check")
@@ -120,7 +120,7 @@ def checked(request: dict[str, Any], *, cwd: Path | None = None,
     # `true` is intent and the terminal still asks; the word `yes` is an answer (common.confirm).
     if "confirm" in request and not (isinstance(request["confirm"], str) or request["confirm"] is True):
         raise AdhocRequestError(f'{COMMAND}: confirm must be "yes" or true.')
-    # The second answer, for an operation priced at two (1.403): the target typed back. Refused before,
+    # The second answer, for an operation priced at two: the target typed back. Refused before,
     # so a write priced at two could never be answered off a terminal - every one on the worker failed.
     if "confirm_target" in request and not isinstance(request["confirm_target"], str):
         raise AdhocRequestError(f"{COMMAND}: confirm_target must be a string - the target's id, typed back.")
@@ -153,9 +153,9 @@ def checked(request: dict[str, Any], *, cwd: Path | None = None,
     result = dict(request)
     result["server_id"] = server_id.strip()
     if has_file and str(request["sql_file"]).strip() == "-":
-        # The SQL as it is, no JSON escaping, and no path for two shells to disagree on - Claude bench
-        # S04/S05 (2026-12-02): an agent in Git Bash wrote its SQL to /tmp, which Windows Python cannot
-        # open, and built a wrapper script to turn every path and request around.
+        # The SQL as it is, no JSON escaping, and no path for two shells to disagree on: an agent in Git Bash
+        # wrote its SQL to /tmp, which Windows Python cannot open, and built a wrapper script to turn every
+        # path and request around.
         if read_stdin is None:
             raise AdhocRequestError(f'{COMMAND}: "sql_file": "-" reads the SQL from stdin, which already '
                                     "carries the request; give the request inline or as @file.")
@@ -189,7 +189,7 @@ def answer_text(stdout: str, request: dict[str, Any], *, terminal: bool | None =
 
     A rendering the request asked for (``format`` txt, csv, ...) is printed as it came. The JSON envelope is slimmed
     (:func:`dbabrain.lib.result_format.slim_sql_envelope`) unless ``verbose``, and is indented for a terminal and on
-    one line for a program or an agent, whose every turn after re-reads it (the 2026-12-02 bench, S01)."""
+    one line for a program or an agent, whose every turn after re-reads it (the 2026-12-02 bench)."""
     if str(request.get("format") or "json").strip().lower() not in ("", "json"):
         return stdout
     try:
@@ -411,7 +411,7 @@ def main(source: str, *, data_dir: Path, dry_run: bool = False, logger: Any = No
             return response.emit(response.fail(
                 COMMAND, f"{COMMAND} on {request['server_id']}: {refused}. Nothing ran.", kind=errors.KIND_REFUSED))
     if writes(request):
-        # No SQL that writes while a lockdown is on (1.220).
+        # No SQL that writes while a lockdown is on.
         from dbabrain.db.lockdown_store import lockdown_on
 
         if lockdown_on():

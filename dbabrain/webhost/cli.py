@@ -222,7 +222,7 @@ def _handle_serve(args, config, logger) -> int:
         from dbabrain.db import scheduler_commands
 
         ops_store = DbaBrainStore.from_config(config)
-        # The one reader that keeps its store connection: the proxy asks every few seconds (2.7.0.20).
+        # The one reader that keeps its store connection: the proxy asks every few seconds.
         lease_watch = scheduler_commands.LeaseWatch(ops_store, config)
         console = WebApp(
             auth_store=WebAuthStore.from_config(config),
@@ -230,8 +230,8 @@ def _handle_serve(args, config, logger) -> int:
             ops_store=ops_store,
             # Read at each page view: who schedules changes without this process restarting.
             scheduler=lambda: scheduler_commands.report(ops_store, config),
-            # Read at each ask of the health path (2.7.0.20): the proxy in front of two nodes sends
-            # people to the node this answers true on - one read of the lease row, nothing else.
+            # Read at each ask of the health path: the proxy in front of two nodes sends people to
+            # the node this answers true on - one read of the lease row, nothing else.
             schedules_here=lease_watch.schedules_here,
             request_store=RunRequestStore.from_config(config),
             ai_store=AiAssistStore.from_config(config),
@@ -305,7 +305,7 @@ def _handle_user_password_show(args, config, logger) -> int:
               "recovered from the hash; set a new one with user-password.", file=sys.stderr)
         return 1
     # The real stdout, not the tee: every line printed here is also copied into
-    # logs/webhost_runtime.log, which the console's log viewer serves (review 0.25.0, F2.1).
+    # logs/webhost_runtime.log, which the console's log viewer serves.
     stream = sys.__stdout__ or sys.stdout
     stream.write(password + "\n")
     stream.flush()
@@ -401,9 +401,8 @@ def main(argv: list[str]) -> int:
             # error_text, and a string. The keyword was `error=` and the value an exception, so
             # this line - the catch-all for every webhost command - raised TypeError inside the
             # handler and took the `print` below with it: the operator saw a traceback about
-            # logging and never the reason. Found 2026-09-15 when `user-add` reported
-            # "unexpected keyword argument 'error'" instead of "password must be at least 8
-            # characters."
+            # logging and never the reason. Found when `user-add` reported "unexpected keyword
+            # argument 'error'" instead of "password must be at least 8 characters."
             log_command_failure(logger, function_name="webhost.main", exc=exc)
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

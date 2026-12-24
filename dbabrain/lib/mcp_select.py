@@ -1,16 +1,16 @@
-"""run-select's own request and answer over MCP (2.7.0.25) - pure: no process, no file, no store.
+"""run-select's own request and answer over MCP - pure: no process, no file, no store.
 
 The tool runs ``common.cli run-sql``, and offered run-sql's request whole: 26 fields, none required, among them what
 the node fills (``connection``, ``sql_access``, ``secrets``, ``access``), what run-select never does (``commit``,
 ``autocommit``), what the node's inventory decides (``profile``, ``driver``, ``oracle_client_mode``), and two
 spellings of one thing (``define`` / ``defines``). What was not to be sent was refused by lists in code
-(``NOT_OFFERED_FIELDS``, a commit branch in ``read_only_request``), and the answer had no model at all. The operator,
-2026-12-21: *no hard-coding, and a clear pydantic model in and out* - run-select first, then the other 48.
+(``NOT_OFFERED_FIELDS``, a commit branch in ``read_only_request``), and the answer had no model at all. The rule: *no
+hard-coding, and a clear pydantic model in and out* - run-select first, then the other 48.
 
 So the tool has its own objects in the reference (``mcp_tools: ["run-select"]``), rendered as models in
 ``lib.models`` like every other. The request, ``input_mcp_run_select``, is held to its model before anything runs: a
 field it does not declare is refused by name, and the statement is ``sql_text`` or ``sql_file`` - exactly one. The
-login is the server's own ``default_credential_name``, filled by the node (``request_fill``): until 2.7.0.76 the caller
+login is the server's own ``default_credential_name``, filled by the node (``request_fill``): until 2.7 the caller
 could name another stored for that server, so what a grant gave was the strongest login there, not the one meant. Its answer is one of two, as its ``format`` chooses: the rows as data (``output_mcp_run_select``, json, the
 default) or as text or a written workbook (``output_mcp_run_select_rendered``) - each held to its model before it is
 sent, and both the tool's ``outputSchema`` (``mcp.server.build_server``).
@@ -60,7 +60,7 @@ def checked_request(request: Any) -> dict[str, Any]:
 
 def answer_object(request: dict[str, Any], tool: str = TOOL) -> str:
     """The answer ``request`` chooses by its ``format``: ``tool``'s first answer (the rows as data) for json, its
-    second (rendered) for any other - run-select's, or run-sql-write's (2.7.0.27)."""
+    second (rendered) for any other - run-select's, or run-sql-write's."""
     from dbabrain.lib import models
 
     rows, rendered = models.MCP_ANSWERS[tool]
@@ -68,7 +68,7 @@ def answer_object(request: dict[str, Any], tool: str = TOOL) -> str:
 
 
 def answer(envelope: dict[str, Any], request: dict[str, Any], *, tool: str = TOOL) -> dict[str, Any]:
-    """run-sql's envelope as ``tool`` - run-select, or run-sql-write (2.7.0.27) - answers it: ``operation`` names the
+    """run-sql's envelope as ``tool`` - run-select, or run-sql-write - answers it: ``operation`` names the
     tool the caller called, not the command behind it, and a workbook is answered as the file it is. A succeeded
     answer is held to the model its request chose - one that is not becomes a failure naming what broke, never an
     answer sent unchecked (``lib.mcp_answers``)."""

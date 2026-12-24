@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
 # Entrypoint for the DBA Ops Assistant container.
 #
-#   daemon [args...]  run the app-command scheduler (default CMD). Give the decryption passphrase
-#                     in the environment, never as an argument (it would be in `ps` and
-#                     `docker inspect` for the container's life):
-#                       read -rs DBABRAIN_SECRET_KEY && export DBABRAIN_SECRET_KEY
-#                       docker compose run -d --name dbabrain_daemon -e DBABRAIN_SECRET_KEY dbabrain daemon
+#   daemon [args...]  run the app-command scheduler (default CMD). The decryption passphrase is
+#                     never an argument, nor in the container's environment: `ps` and
+#                     `docker inspect` would show it for the container's life. The compose file
+#                     names an unlock file in memory, the daemon starts locked, and the passphrase
+#                     is written there (docker-compose.yml says how).
 #   shell             drop into an interactive bash shell
 #   <command...>      exec verbatim, e.g.:
-#                       docker run --rm dbabrain \
-#                         python -m dbabrain.metrics.cli --config config.json collect --dry-run --key "<passphrase>"
+#                       docker run --rm dbabrain dbabrain --version
+#                     One that reads a secret runs in the unlocked daemon's container, and asks it:
+#                       docker exec dbabrain_daemon python -m dbabrain.metrics.cli --config config.json collect --dry-run
 #
 # DBABRAIN_CONFIG       config path passed to the daemon (default: config.json)
 # DBABRAIN_DAEMON_DELAY daemon scan delay in seconds (default: 2)
 #
-# The decryption passphrase is supplied at runtime in DBABRAIN_SECRET_KEY and is never stored
-# in the image, compose file, or any env file.
+# The decryption passphrase is never stored in the image, the compose file or any env file.
 set -euo pipefail
 
 CONFIG="${DBABRAIN_CONFIG:-config.json}"

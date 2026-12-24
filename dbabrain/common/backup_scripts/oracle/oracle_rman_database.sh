@@ -4,7 +4,7 @@
 # $BACKUP_LEVEL says which. dbabrain sets it from the job's own configuration, so "the weekly
 # level 0 on Sunday" is `time_window.weekdays: [7]` on a job pinning BACKUP_LEVEL=0 beside one
 # pinning 1 on the other six days. The weekday used to live in this script because TimeWindow had
-# no day-of-week dimension; it has one since 2026-09-21, so the literal is gone from here.
+# no day-of-week dimension; it has one now, so the literal is gone from here.
 #
 # Runs on the machine the database is on, shipped over SSH by dbabrain.backup_restore.backup;
 # with $DOCKER_CONTAINER set it
@@ -33,12 +33,12 @@
 #      user is unrestorable),
 #      RMAN_CONFIGURE (apply|skip, default apply; `skip` leaves the database's own persistent
 #      RMAN configuration untouched - see the block that builds the CONFIGURE lines).
-#      RMAN_COMPRESSION (required: basic|none - the entry's oracle_rman_compression, 2.2 item 1.607;
-#      basic writes AS COMPRESSED BACKUPSET with the BASIC algorithm, the one that needs no Advanced
+#      RMAN_COMPRESSION (required: basic|none - the entry's oracle_rman_compression; basic
+#      writes AS COMPRESSED BACKUPSET with the BASIC algorithm, the one that needs no Advanced
 #      Compression licence; RMAN decompresses on RESTORE and DUPLICATE by itself).
-# Receipt (0.34.0; JSON lines since 2.2, 1.620 - output_script_line): one {"backup_file": ...} line per backup
-# piece - its type from the RMAN tag, its sha256, and RMAN VALIDATE BACKUPSET's verdict on this run's sets -
-# then {"result": {"status": "ok", ...}} as the last line; a failure prints {"result": {"status": "error", ...}}.
+# Receipt (0.34.0; JSON lines since 2.2 - output_script_line): one {"backup_file": ...} line per backup piece -
+# its type from the RMAN tag, its sha256, and RMAN VALIDATE BACKUPSET's verdict on this run's sets - then
+# {"result": {"status": "ok", ...}} as the last line; a failure prints {"result": {"status": "error", ...}}.
 # Exit: 0 on success, non-zero on failure (the runner records status from this).
 set -u
 
@@ -49,8 +49,8 @@ retention_seconds="${RETENTION_SECONDS:-}"
 # When this run began, on this host's clock: the sub-day sweep below counts back from here, so a
 # backup that takes longer than the window cannot have its own first sets removed.
 run_started="$(date +%s)"
-# The same instant as UTC text, for the receipt's start= (1.254): one RMAN command writes every
-# piece of the run, so the run's start is each piece's.
+# The same instant as UTC text, for the receipt's start=: one RMAN command writes every piece
+# of the run, so the run's start is each piece's.
 run_started_utc="$(date -u -d "@${run_started}" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ)"
 level_override="${BACKUP_LEVEL:-}"
 oracle_sid="${ORACLE_SID:-}"
@@ -58,7 +58,7 @@ rman_configure="${RMAN_CONFIGURE:-apply}"
 rman_compression="${RMAN_COMPRESSION:-}"
 oracle_os_user="${ORACLE_OS_USER:-}"
 
-# Empty means "the image's default", which is what both Oracle containers in this estate run as and
+# Empty means "the image's default", which is what the Oracle containers it was proven on run as and
 # therefore the only behaviour that has ever been exercised. It is a variable rather than a hardcoded
 # `-u oracle` for that reason: the PostgreSQL script pins `-u postgres` because getting it wrong there
 # writes the backup root-owned and 0700, and PostgreSQL then refuses to start on the restored
@@ -67,8 +67,8 @@ oracle_os_user="${ORACLE_OS_USER:-}"
 exec_user=""
 [ -n "$oracle_os_user" ] && exec_user="-u ${oracle_os_user}"
 
-# The receipt is JSON, one compact object per line (2.2, 1.620; dbabrain.lib.script_receipt): bash builds no
-# JSON, so these print its pieces - a text quoted and escaped, a whole number or null, true / false / null.
+# The receipt is JSON, one compact object per line (2.2; dbabrain.lib.script_receipt): bash builds no JSON,
+# so these print its pieces - a text quoted and escaped, a whole number or null, true / false / null.
 json_text() {
     local s="$1"
     s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\t'/\\t}"; s="${s//$'\r'/}"; s="${s//$'\n'/\\n}"
@@ -79,18 +79,27 @@ json_bool() { case "$1" in yes|true) printf 'true' ;; no|false) printf 'false' ;
 
 die() { printf '{"result":{"status":"error","reason":%s}}\n' "$(json_text "$1")" >&2; exit 1; }
 
-# The entry's oracle_backup_method (2.88.28), handed by dbabrain: an entry that says exp or expdp is
-# never backed up by RMAN because its job named this script.
+# The entry's oracle_backup_method, handed by dbabrain: an entry that says exp or expdp is never
+# backed up by RMAN because its job named this script.
 [ "${ORACLE_BACKUP_METHOD:-}" = "rman" ] \
     || die "ORACLE_BACKUP_METHOD must be rman for this RMAN script, got '${ORACLE_BACKUP_METHOD:-}' - the entry's oracle_backup_method."
 
-# Where a stop finds this run (0.34.0, 1.238): this shell's pid, under the run's tag, removed on exit.
+# Where a stop finds this run (0.34.0): this shell's pid, under the run's tag, removed on exit.
 # backup-stop ends the tree under it - killing the engine session alone left the script to start the
-# next database a second later (a production SQL Server, 2026-10-29).
+# next database a second later (a production SQL Server).
 if [ -n "${DBABRAIN_RUN_TAG:-}" ]; then
-    run_file="${TMPDIR:-/tmp}/dbabrain_runs/${DBABRAIN_RUN_TAG}.pid"
-    mkdir -p "${run_file%/*}" 2>/dev/null && printf '%s\n' "$$" > "$run_file" 2>/dev/null \
-        && trap 'rm -f "$run_file"' EXIT
+    # In this login's own folder, closed to every other: whoever makes it first in /tmp owns it, and a link of
+    # theirs there would be written through, a pid of theirs ended by the stop.
+    run_dir="${TMPDIR:-/tmp}/dbabrain_runs"
+    run_file="${run_dir}/${DBABRAIN_RUN_TAG}.pid"
+    mkdir -m 700 "$run_dir" 2>/dev/null
+    if [ -d "$run_dir" ] && [ ! -L "$run_dir" ] && [ -O "$run_dir" ] && chmod 700 "$run_dir" 2>/dev/null \
+            && rm -f "$run_file" 2>/dev/null && printf '%s\n' "$$" > "$run_file" 2>/dev/null; then
+        trap 'rm -f "$run_file"' EXIT
+    else
+        printf 'warning: %s is not a folder of this login alone, so this run left no pid there and backup-stop cannot end it\n' \
+            "$run_dir" >&2
+    fi
 fi
 
 [ -n "$backup_dir" ] || die "BACKUP_DIR is not set."
@@ -101,7 +110,7 @@ esac
 case "$retention_seconds" in
     *[!0-9]*) die "RETENTION_SECONDS must be a whole number of seconds: '${retention_seconds}'." ;;
 esac
-# >>> retention per type (0.35.0, 1.230; tests/lib/test_oracle_pieces_keep_their_own_windows.py runs this block)
+# >>> retention per type (0.35.0; tests/lib/test_oracle_pieces_keep_their_own_windows.py runs this block)
 # RMAN_L0 is the recovery window - a level 1 goes with its chain - in place of RETENTION_DAYS, which
 # a job naming types sends as its LONGEST window (a CONTROLFILE: keep would make it a century).
 # Whole days for RMAN, at least one; under a day the sweep below applies it exactly.
@@ -126,9 +135,9 @@ for kind in CONTROLFILE SPFILE; do
 done
 # <<< retention per type
 
-# Required (1.387): the backup entry's oracle_sid. It has to be an identifier: it is exported into a
-# shell inside the container, so a value with a space or a quote in it would run as shell rather than
-# name a database.
+# Required: the backup entry's oracle_sid. It has to be an identifier: it is exported into a shell
+# inside the container, so a value with a space or a quote in it would run as shell rather than name
+# a database.
 [ -n "$oracle_sid" ] || die "ORACLE_SID is not set - the backup entry states its oracle_sid."
 case "$oracle_sid" in
     *[!A-Za-z0-9_]*) die "ORACLE_SID must be letters, digits and underscores: '${oracle_sid}'." ;;
@@ -171,9 +180,9 @@ else
     level=1
 fi
 
-# ORACLE_HOME (2.2, 1.606): Oracle on this host itself - the instance's oracle_home, which dbabrain hands over -
-# exported with its bin first on PATH AFTER the login profile, as the SID is below: an SSH command reads no profile,
-# and a host may hold two homes, so the profile is not the instance's word. Unused in a container (the image's own).
+# ORACLE_HOME (2.2): Oracle on this host itself - the instance's oracle_home, which dbabrain hands over - exported
+# with its bin first on PATH AFTER the login profile, as the SID is below: an SSH command reads no profile, and a
+# host may hold two homes, so the profile is not the instance's word. Unused in a container (the image's own).
 oracle_home="${ORACLE_HOME:-}"
 home_export=""
 if [ -z "${DOCKER_CONTAINER:-}" ] && [ -n "$oracle_home" ]; then
@@ -193,8 +202,8 @@ if [ -n "$container" ]; then
     $DOCKER inspect "$container" >/dev/null 2>&1 \
         || die "container '${container}' not found or docker unavailable on host."
     # Present is not running. A stopped container used to fail further on, as whatever the first
-    # exec could not do - "no sqlcmd found (container X); install mssql-tools" on 2026-09-24 -
-    # which sends the reader to install tools that are there.
+    # exec could not do - "no sqlcmd found (container X); install mssql-tools" - which sends the
+    # reader to install tools that are there.
     [ "$($DOCKER inspect -f '{{.State.Running}}' "$container" 2>/dev/null)" = "true" ] \
         || die "container '${container}' is not running - start it (docker start ${container}) and run the backup again."
     run_db()   { $DOCKER exec ${exec_user} "$container" bash -lc "$1" </dev/null; }
@@ -237,10 +246,10 @@ else
 fi
 
 # Writable by the database user, not only by whoever made the folder above it. A lab's bind mount
-# belongs to the SSH user, and on 2026-09-24 every backup into it failed "mkdir: Permission
-# denied" until the folder was handed over by hand. Made as root where the database runs and
-# given to the user it runs as (numeric ids: the su path cannot carry quotes) - the whole folder,
-# because what is checked is the folder this job writes, which may sit one level below it.
+# belongs to the SSH user, and every backup into it once failed "mkdir: Permission denied" until
+# the folder was handed over by hand. Made as root where the database runs and given to the user
+# it runs as (numeric ids: the su path cannot carry quotes) - the whole folder, because what is
+# checked is the folder this job writes, which may sit one level below it.
 if ! run_db "mkdir -p '${backup_dir}' && test -w '${backup_dir}'" 2>/dev/null; then
     engine_uid="$(run_db 'id -u' 2>/dev/null)"; engine_gid="$(run_db 'id -g' 2>/dev/null)"
     [ -n "$engine_uid" ] && run_root "mkdir -p '${backup_dir}' && chown -R ${engine_uid}:${engine_gid} '${backup_dir}'" >/dev/null 2>&1
@@ -279,8 +288,8 @@ fi
 # So: `SHOW ALL` first, unconditionally, which puts the values as they were into stdout_tail where
 # `DELETE OBSOLETE` can be read against them and where a wrong one can be put back. And
 # RMAN_CONFIGURE=skip for a database whose policy is not dbabrain's to set. The default stays `apply`
-# because that is what every entry in this estate already relies on, and changing a default
-# silently is the same class of fault as setting the policy silently.
+# because that is what every entry written before it relies on, and changing a default silently is
+# the same class of fault as setting the policy silently.
 if [ "$rman_configure" = "apply" ]; then
     configure_lines="CONFIGURE RETENTION POLICY TO RECOVERY WINDOW OF ${retention_days} DAYS;
 CONFIGURE CONTROLFILE AUTOBACKUP ON;
@@ -296,14 +305,6 @@ else
 # and DELETE NOPROMPT OBSOLETE below acts on THAT policy, not on RETENTION_DAYS=${retention_days}."
 fi
 
-# The backup ends with its own archived logs. A level 0 or 1 taken with the database open is fuzzy:
-# to open it, a restore applies the redo written WHILE it was taken, and that redo sat in the online
-# log until the next archivelog job - up to its interval later. Until then the backup could not be
-# used: a DUPLICATE recovers through the newest archived-log backup and stops, so on the 0.26.0 lab
-# (2026-10-04) a level 0 checkpointed at SCN 2899140, the newest log backup ending at 2898894, made
-# the restore fall back to the level 0 before (RMAN-06023 while the copy held only the new one).
-# So the current log is archived and every log not yet backed up goes into this backup's
-# directory, under the archivelog job's own name, before the controlfile that records them.
 # The file's path on this server, not inside the container (0.34.0): through the container's
 # mount that holds it, the longest one first. Empty for a file in no mount - it then lives only in
 # the container's own layer, gone with the container, which is worth the catalog saying.
@@ -327,14 +328,14 @@ HOSTPATHS
     return 0
 }
 
-# --- Each piece's SCNs, read where RMAN ran (2.2, item 1.592) ------------------------------------
+# --- Each piece's SCNs, read where RMAN ran (2.2) ------------------------------------
 # `/ as sysdba` is the root of a CDB, which sees every container's backup sets. Read afterwards over
 # the inventory's service (a PDB, FREEPDB1 on the lab), V$BACKUP_DATAFILE held only that PDB's
 # datafiles: of a level 0's three pieces only the PDB's got a checkpoint, and CDB$ROOT's and
-# PDB$SEED's none (2026-12-14). One row per piece of this run: handle|checkpoint|incremental|
-# datafile resetlogs|first|next|redo threads|redo resetlogs|thread|first sequence|last sequence -
-# lib.chain_coordinates.source_sql's columns, its rule in chain_of. The sequences (2.6.0.4) are what joins
-# one archived log to the next in its thread: an SCN may jump between two logs, which Oracle allows.
+# PDB$SEED's none. One row per piece of this run: handle|checkpoint|incremental| datafile
+# resetlogs|first|next|redo threads|redo resetlogs|thread|first sequence|last sequence -
+# lib.chain_coordinates.source_sql's columns, its rule in chain_of. The sequences are what joins one
+# archived log to the next in its thread: an SCN may jump between two logs, which Oracle allows.
 read_scns() {
     printf '%s\n' 'set heading off feedback off pagesize 0 linesize 32767 trimspool on tab off' \
         "select p.handle||'|'||(select to_char(min(x.checkpoint_change#)) from v\$backup_datafile x where x.set_stamp = p.set_stamp and x.set_count = p.set_count and x.file# > 0 and x.file# not in (select d.file# from v\$datafile d where d.enabled = 'READ ONLY' or d.con_id = 2))||'|'||(select to_char(min(x.incremental_change#)) from v\$backup_datafile x where x.set_stamp = p.set_stamp and x.set_count = p.set_count and x.file# > 0 and x.file# not in (select d.file# from v\$datafile d where d.enabled = 'READ ONLY' or d.con_id = 2) and x.incremental_level = 1 and x.incremental_change# > x.creation_change#)||'|'||(select to_char(max(x.resetlogs_change#)) from v\$backup_datafile x where x.set_stamp = p.set_stamp and x.set_count = p.set_count and x.file# > 0 and x.file# not in (select d.file# from v\$datafile d where d.enabled = 'READ ONLY' or d.con_id = 2))||'|'||(select to_char(min(x.first_change#)) from v\$backup_redolog x where x.set_stamp = p.set_stamp and x.set_count = p.set_count)||'|'||(select to_char(max(x.next_change#)) from v\$backup_redolog x where x.set_stamp = p.set_stamp and x.set_count = p.set_count)||'|'||(select to_char(count(distinct x.thread#)) from v\$backup_redolog x where x.set_stamp = p.set_stamp and x.set_count = p.set_count)||'|'||(select to_char(max(x.resetlogs_change#)) from v\$backup_redolog x where x.set_stamp = p.set_stamp and x.set_count = p.set_count)||'|'||(select to_char(min(x.thread#)) from v\$backup_redolog x where x.set_stamp = p.set_stamp and x.set_count = p.set_count)||'|'||(select to_char(min(x.sequence#)) from v\$backup_redolog x where x.set_stamp = p.set_stamp and x.set_count = p.set_count)||'|'||(select to_char(max(x.sequence#)) from v\$backup_redolog x where x.set_stamp = p.set_stamp and x.set_count = p.set_count) from v\$backup_piece p where p.completion_time >= sysdate - $1/86400;" \
@@ -343,12 +344,11 @@ read_scns() {
 }
 
 # A datafile that is read only - PDB$SEED (con_id 2), a READ ONLY tablespace - is left out of a set's
-# checkpoint (2.2, 1.610): its checkpoint stays where it went read only, recovery applies no redo to it,
-# and rac01's seed (SCN 2084622, beside 4406371) put the level 0's roll-forward point where no log is.
-# The receipt's chain (output_receipt_chain: lib.chain_coordinates.COLUMNS, digits as text) for piece $1
-# from read_scns' rows in $2: a datafile set by its checkpoint, an archivelog set of one redo thread by
-# its range, its thread and its first and last sequence; null for a controlfile or SPFILE piece, or a RAC set
-# of two threads.
+# checkpoint (2.2): its checkpoint stays where it went read only, recovery applies no redo to it, and one
+# seed (SCN 2084622, beside 4406371) put the level 0's roll-forward point where no log is. The receipt's
+# chain (output_receipt_chain: lib.chain_coordinates.COLUMNS, digits as text) for piece $1 from read_scns'
+# rows in $2: a datafile set by its checkpoint, an archivelog set of one redo thread by its range, its thread
+# and its first and last sequence; null for a controlfile or SPFILE piece, or a RAC set of two threads.
 chain_of() {
     printf '%s\n' "$2" | awk -F'|' -v h="$1" '
         function v(x) { return x == "" ? "null" : "\"" x "\"" }
@@ -364,10 +364,10 @@ chain_of() {
 # every piece, the RMAN analogue of SQL Server's RESTORE VERIFYONLY), and each piece is hashed
 # where it lies. A validation that fails fails the run: the pieces are on disk and unusable.
 emit_pieces() {
-    # Only what THIS run wrote (a lab drill, 2026-11-16): CROSSCHECK and DELETE print
-    # `backup piece handle=<file> RECID=...` too, for every piece they look at or remove. Read as
-    # written by this run, a second level 0 in the folder catalogued the first one's pieces again (a
-    # duplicate path: the run's whole receipt refused), and a delete catalogued what it had removed.
+    # Only what THIS run wrote (a lab drill): CROSSCHECK and DELETE print `backup piece
+    # handle=<file> RECID=...` too, for every piece they look at or remove. Read as written by this
+    # run, a second level 0 in the folder catalogued the first one's pieces again (a duplicate path:
+    # the run's whole receipt refused), and a delete catalogued what it had removed.
     pieces="$(printf '%s\n' "$1" | grep -v 'RECID=' | sed -n 's/.*piece handle=\([^ ]*\).*/\1/p' | sort -u)"
     [ -n "$pieces" ] || return 0
     elapsed=$(( $(date +%s) - run_started + 60 ))
@@ -388,9 +388,9 @@ emit_pieces() {
             verify_note="VALIDATE BACKUPSET ${keys}"
         fi
     fi
-    # Its window is measured now, not with `elapsed` above: VALIDATE ran in between, and on rac01's
-    # level 0 of 2026-12-15 it took 3.5 minutes - the window slid past the first piece, done 2 minutes
-    # in, and that PDB's 1.1 GB set was catalogued with no checkpoint (2.2, 1.613).
+    # Its window is measured now, not with `elapsed` above: VALIDATE ran in between, and on one level
+    # 0 it took 3.5 minutes - the window slid past the first piece, done 2 minutes in, and that PDB's
+    # 1.1 GB set was catalogued with no checkpoint (2.2).
     scns="$(read_scns "$(( $(date +%s) - run_started + 60 ))")"
     for piece in $pieces; do
         tag="$(printf '%s\n' "$1" | grep -F "piece handle=${piece}" | sed -n 's/.* tag=\([^ ]*\).*/\1/p' | head -1)"
@@ -416,6 +416,14 @@ emit_pieces() {
     return 0
 }
 
+# The backup ends with its own archived logs. A level 0 or 1 taken with the database open is fuzzy:
+# to open it, a restore applies the redo written WHILE it was taken, and that redo sat in the online
+# log until the next archivelog job - up to its interval later. Until then the backup could not be
+# used: a DUPLICATE recovers through the newest archived-log backup and stops, so on the 0.26.0 lab
+# a level 0 checkpointed at SCN 2899140, the newest log backup ending at 2898894, made the restore
+# fall back to the level 0 before (RMAN-06023 while the copy held only the new one). So the current
+# log is archived and every log not yet backed up goes into this backup's directory, under the
+# archivelog job's own name, before the controlfile that records them.
 RMAN_IN="$(cat <<RMANEOF
 ${enc_line}
 SHOW ALL;
@@ -444,19 +452,24 @@ sid_export="${home_export}"
 [ -n "$oracle_sid" ] && sid_export="${home_export}export ORACLE_SID='${oracle_sid}'; "
 printf 'oracle_sid=%s rman_configure=%s rman_compression=%s\n' "${oracle_sid:-<profile default>}" "$rman_configure" "$rman_compression"
 
-# The SID is the entry's own (0.40.0, 1.387; the operator, 2026-11-16: *Oracle must have its SID, missing
-# is wrong*): stated, and held to the instance that answers - v$instance asked through the login RMAN uses.
-# A run without one used to back up whatever the profile exported and name the database "database".
+# The SID is the entry's own (0.40.0): stated, and held to the instance that answers - v$instance asked
+# through the login RMAN uses. A run without one used to back up whatever the profile exported and name
+# the database "database".
 instance_said="$(printf 'set heading off feedback off pagesize 0\nselect instance_name from v$instance;\nexit;\n' \
     | run_rman "${sid_export}sqlplus -s / as sysdba" 2>&1 | tr -d '\r')"
-# An instance that is down or not open answers no name but an error (2.2, 1.651): its whole output - the
-# echoed SELECT, "ERROR at line 1", ORA-01034 - was squeezed into one word and said as "ORACLE_SID pridb1 is
-# not the instance that answers here", a wrong SID, while RAC01 was rebooting after an eviction (2026-12-16).
+# An instance that is down or not open answers no name but an error (2.2): its whole output - the echoed
+# SELECT, "ERROR at line 1", ORA-01034 - was squeezed into one word and said as "ORACLE_SID ... is not the
+# instance that answers here", a wrong SID, while the server was rebooting.
 oracle_error="$(printf '%s\n' "$instance_said" | grep -Eo '(ORA|SP2)-[0-9]+:.*' | head -n 1)"
 if [ -n "$oracle_error" ]; then
     die "the instance ${oracle_sid} did not answer - it is down or not open: ${oracle_error}"
 fi
 answered="$(printf '%s' "$instance_said" | tr -d '[:space:]')"
+# No name and no error either: a host that is going down, or too busy to start sqlplus. Nothing answered, so no
+# SID is wrong.
+if [ -z "$answered" ]; then
+    die "the instance ${oracle_sid} did not answer: sqlplus gave neither its name nor an error - the host may be down, starting or overloaded"
+fi
 if [ "$(printf '%s' "$answered" | tr '[:lower:]' '[:upper:]')" != "$(printf '%s' "$oracle_sid" | tr '[:lower:]' '[:upper:]')" ]; then
     die "ORACLE_SID ${oracle_sid} is not the instance that answers here: v\$instance says '${answered}'."
 fi
@@ -469,8 +482,14 @@ printf '%s\n' "$rman_out"
 # RMAN exits 0 for some partial failures, so the output is checked too: RMAN-03009 is a
 # failed command inside RUN{}, RMAN-00569 heads the error stack.
 if [ "$rman_rc" -ne 0 ] || printf '%s\n' "$rman_out" | grep -qE 'RMAN-00569|RMAN-03009|ORA-19809|ORA-00257'; then
-    printf '{"result":{"status":"error","reason":"RMAN failed","level":%s,"rman_rc":%s}}\n' \
-        "$(json_text "$level")" "$(json_int "$rman_rc")" >&2
+    # Why, in RMAN's own words: the first errors of its first error stack. "RMAN failed" alone sent its reader to the
+    # server for what was already in the run's output.
+    rman_stack="$(printf '%s\n' "$rman_out" | tr -d '\r' | sed -n '/RMAN-00569/,$p')"
+    rman_error="$(printf '%s\n' "${rman_stack:-$rman_out}" | grep -E '^(RMAN|ORA)-[0-9]+:' | grep -vE '^RMAN-005(69|71):' \
+        | sed 's/[[:space:]]*$//' | head -n 3 | tr '\n' ' ' | sed 's/ $//')"
+    rman_why="RMAN failed: ${rman_error:-it named no error, and ended with ${rman_rc}}"
+    printf '{"result":{"status":"error","reason":%s,"level":%s,"rman_rc":%s}}\n' \
+        "$(json_text "$rman_why")" "$(json_text "$level")" "$(json_int "$rman_rc")" >&2
     exit 1
 fi
 
@@ -503,7 +522,7 @@ RMANEOF
         && printf 'warning: the retention sweep reported an RMAN error\n' >&2
 fi
 
-# --- The controlfile and spfile backups by their own windows (1.230) ---------------------------
+# --- The controlfile and spfile backups by their own windows ---------------------------
 # Only after a backup that succeeded, and never reaching into this run: the cutoff is the window,
 # then the time this run has taken - the controlfile this run just backed up always stays. Each
 # run backs them up again, so a short window keeps the newest; a window longer than the recovery

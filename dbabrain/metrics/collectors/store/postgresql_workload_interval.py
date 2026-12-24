@@ -1,14 +1,14 @@
 """POSTGRES_WORKLOAD_INTERVAL - what the cluster's counters say about the interval between two reads (2.1.0).
 
-A ``store`` collector (plan audits/20261211_plan_metrics_read_from_the_store.md): it runs on the dbabrain
+A ``store`` collector (docs/04): it runs on the dbabrain
 node, reaches no host and no database, and reads only what the catalog hands it - ``DBABRAIN_STORE_READS``,
 the newest reads of ``PERFORMANCE_WORKLOAD_COUNTERS`` on PostgreSQL (075: ``pg_stat_database`` summed over
 the cluster, one item per total, with ``counters_since`` - the later of the postmaster's start and the newest
 ``stats_reset``; stored ungraded every 15 minutes) - and its thresholds in its environment.
 
-The audit of 2026-12-11 (PostgreSQL gap 7, 11 and finding D10): 075 records these totals and nothing grades
+Why: 075 records these totals and nothing grades
 them, because a total read once is an average over the whole uptime. Between two reads they are the
-interval's (pgwatch's lines, S9 of the audit):
+interval's (the lines are pgwatch's):
 
 * ``cache_hit`` - 100 - Δ``page_reads`` / Δ``page_lookups`` %, WARNING below ``CACHE_HIT_WARN_PCT`` (98) once the
   interval asked for ``CACHE_MIN_LOOKUPS`` blocks, sustained. ``blks_hit`` is PostgreSQL's shared buffers only:

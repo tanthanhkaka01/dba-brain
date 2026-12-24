@@ -20,6 +20,7 @@ import sys
 
 import pytest
 
+from conftest import shows
 from dbabrain.common import remote_exec as rx
 from tests.common.test_common_remote_exec import FakeChannel
 
@@ -192,7 +193,8 @@ def test_a_secret_handed_as_stdin_reaches_the_channel_and_never_the_placed_file(
 
     session.run_script("IFS= read -r k\necho done", shell="bash", stdin="czNjcmV0\n")
 
-    assert b"czNjcmV0" not in sftp.written and sftp.written == b"IFS= read -r k\necho done"
+    assert not shows(sftp.written, "s3cret") and sftp.written == b"IFS= read -r k\necho done"
+    assert not shows(ran["command"], "s3cret")
     assert ran["stdin"] == "czNjcmV0\n"
     assert "< /dev/null" not in ran["command"], "the script's stdin is the channel, which carries the secret"
 
@@ -210,7 +212,8 @@ def test_an_ssh_script_names_its_env_and_carries_the_values_on_stdin(monkeypatch
 
     session.run_script("run-backup", shell="bash", env={"MSSQL_PASSWORD": "pa$$ 'w'"}, stdin="tail\n")
 
-    assert b"pa$$" not in sftp.written and b"MSSQL_PASSWORD" not in sftp.written
+    assert not shows(sftp.written, "pa$$ 'w'") and b"MSSQL_PASSWORD" not in sftp.written
+    assert not shows(ran["command"], "pa$$ 'w'")
     assert ran["stdin"] == "MSSQL_PASSWORD=cGEkJCAndyc=\n\ntail\n", "the env block first, then the caller's"
 
 
@@ -237,7 +240,7 @@ def test_a_single_ssh_command_keeps_its_env_values_off_the_remote_argv(monkeypat
     monkeypatch.setattr(session, "_connect", lambda: _Client())
     session.run("sqlcmd -Q 'select 1'", env={"SQLCMDPASSWORD": "s3cret"})
 
-    assert "s3cret" not in sent["command"] and "czNjcmV0" not in sent["command"]
+    assert not shows(sent["command"], "s3cret")
     assert sent["stdin"] == b"SQLCMDPASSWORD=czNjcmV0\n\n"
 
 

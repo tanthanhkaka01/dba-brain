@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 
-from dbabrain.lib import errors, oracle_state, pg_recovery
+from dbabrain.lib import errors, oracle_state, pg_names, pg_recovery
 from dbabrain.lib.declared import declared
 import shlex
 from typing import Any
@@ -27,14 +27,14 @@ class VerifyError(errors.RequestError):
 
 
 #: Seconds the transport waits past the check's own limit: the host stops the check first, so it
-#: never outlives the call (2026-11-10: a check left behind by a timed-out SSH call became an orphan
-#: of the container's PID 1 - postgres - and killing it restarted the instance).
+#: never outlives the call (a check left behind by a timed-out SSH call became an orphan of the
+#: container's PID 1 - postgres - and killing it restarted the instance).
 _GRACE_SECONDS = 60
 
 
 def _consistency_limits(request: dict[str, Any]) -> tuple[int, int]:
     """``(timeout_seconds, jobs)`` the request states for the consistency check, refused when malformed or
-    left out (1.518: the request is complete - an hour and one connection were the code's, not the entry's;
+    left out (the request is complete - an hour and one connection were the code's, not the entry's;
     restore-by-id states the entry's ``checkdb_timeout_seconds`` / ``checkdb_jobs``). ``jobs`` is read on
     PostgreSQL only (pg_amcheck --jobs), so only there is it required."""
     timeout = request.get("consistency_timeout_seconds")
@@ -55,7 +55,7 @@ def _consistency_limits(request: dict[str, Any]) -> tuple[int, int]:
 
 def _state_timeout(request: dict[str, Any]) -> int:
     """How long the state query (open mode, recovery) may take - the request's, the entry's
-    ``verify_timeout_seconds`` (1.518: five minutes were the code's)."""
+    ``verify_timeout_seconds`` (five minutes were the code's)."""
     value = request.get("timeout_seconds")
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise VerifyError(f"timeout_seconds states how long the state query may take, in seconds; got {value!r}.")
@@ -157,14 +157,14 @@ def _sqlserver(request: dict[str, Any]) -> dict[str, Any]:
 
 
 def _sqlserver_restored_to(cursor: Any, name: str) -> dict[str, Any] | None:
-    """Where the target ITSELF says this database's last restore stopped (0.39.0, 1.362).
+    """Where the target ITSELF says this database's last restore stopped (0.39.0).
 
     ``msdb.dbo.restorehistory`` holds a row per RESTORE statement; its newest row for the database is
     the last file that went in: ``stop_at`` is the STOPAT it was given (NULL when none was), and the
     backup set it names says when that backup ended. Both are in the SOURCE instance's clock - a
     backup's header times and STOPAT are - which is the clock a caller compares them in. Open and
     consistent is not the same as *where it was asked to be*: a restore handed its moment in the
-    wrong clock stopped seven hours early and passed every other check (1.363).
+    wrong clock stopped seven hours early and passed every other check.
 
     ``None`` when the database was never restored here, or msdb would not answer - a reading that
     could not be made is not a verdict.
@@ -178,7 +178,7 @@ def _sqlserver_restored_to(cursor: Any, name: str) -> dict[str, Any] | None:
             "SELECT TOP (1) CONVERT(varchar(19), rh.stop_at, 120) AS stop_at, "
             "CONVERT(varchar(19), b.backup_finish_date, 120) AS last_backup_finished, "
             # The same end in UTC, by the source's offset the backup set records (15-minute steps; 127 is
-            # unknown) - what dbabrain's store holds a backup's end in (2.0.0, 1.504).
+            # unknown) - what dbabrain's store holds a backup's end in (2.0.0).
             "CASE WHEN b.time_zone BETWEEN -48 AND 56 THEN CONVERT(varchar(19), "
             "DATEADD(minute, -15 * b.time_zone, b.backup_finish_date), 120) END AS last_backup_finished_utc, "
             "b.type AS last_backup_type, CONVERT(varchar(19), rh.restore_date, 120) AS restored_at "
@@ -200,11 +200,11 @@ def _sqlserver_restored_to(cursor: Any, name: str) -> dict[str, Any] | None:
 
 
 def _sqlserver_checkdb(target: dict[str, Any], name: str, detail: str, *, timeout: int) -> tuple[bool, str]:
-    """``DBCC CHECKDB`` on a restored database (1.251, gap G11): open and answering is not the same as
+    """``DBCC CHECKDB`` on a restored database: open and answering is not the same as
     consistent. The share-driven restore has run it since 0.26.0; a container target had nothing.
 
     On a connection of its own, bounded by ``timeout`` (the entry's ``checkdb_timeout_seconds``): the
-    check of the whole instance runs with no limit, and until 1.4.0 (1.443) so did CHECKDB - the limit
+    check of the whole instance runs with no limit, and until 1.4.0 so did CHECKDB - the limit
     was validated and then read only by the Oracle and PostgreSQL branches. At the limit the driver
     cancels the statement, SQL Server stops the check, and the database is reported not checked."""
     from dbabrain.common import sql_run
@@ -241,7 +241,7 @@ def _oracle(request: dict[str, Any]) -> dict[str, Any]:
     if home:
         # On the host itself (2.2.0): an SSH command's shell reads no profile - the home is stated.
         prefix = (f"ORACLE_HOME={shlex.quote(home)} PATH={shlex.quote(home.rstrip('/') + '/bin')}:$PATH " + prefix)
-    # The instance's own JSON state (2.2, 1.615), declared in the reference: open_mode used to be found by
+    # The instance's own JSON state (2.2), declared in the reference: open_mode used to be found by
     # searching the text for "READ WRITE", and a line of any other output holding those words answered for it.
     result = run(host,
                  "printf %s " + shlex.quote(oracle_state.SCRIPT) + f" | {prefix}sqlplus -s -L / as sysdba",
@@ -266,7 +266,7 @@ _ORACLE_CORRUPT_SQL = ("set heading off feedback off pagesize 0" + chr(10)
 
 def _oracle_validate(host: Any, prefix: str, detail: str, *, timeout: int) -> tuple[bool, str]:
     """RMAN ``VALIDATE CHECK LOGICAL DATABASE`` reads every block, physical and logical, and records
-    what it finds in ``v$database_block_corruption`` (1.251, gap G11). Consistent is: RMAN exited 0
+    what it finds in ``v$database_block_corruption``. Consistent is: RMAN exited 0
     and the view holds no row."""
     validate = run(host, "printf %s " + shlex.quote(_ORACLE_VALIDATE) + f" | {prefix}rman target / 2>&1",
                    timeout=timeout)
@@ -292,9 +292,9 @@ def _postgresql(request: dict[str, Any]) -> dict[str, Any]:
     # day and for the same reason.
     port = str(request.get("port") or "").strip()
     port_option = f"-p {shlex.quote(port)} " if port else ""
-    # The state is the query's own JSON object (lib.pg_recovery, 2.2, 1.614): a WARNING on connecting came
+    # The state is the query's own JSON object (lib.pg_recovery, 2.2): a WARNING on connecting came
     # before a bare `t`, and a cluster still in recovery would have read ACCEPTING.
-    command = f"psql -U {shlex.quote(user)} {port_option}-tAXq -c {shlex.quote(pg_recovery.SQL)}"
+    command = f"{pg_names.PSQL} -U {shlex.quote(user)} {port_option}-tAXq -c {shlex.quote(pg_recovery.SQL)}"
     result = run(host, command, timeout=_state_timeout(request))
     recovery = pg_recovery.answered(result)
     text = " ".join(((result.get("stderr") or "") + " " + (result["stdout"] or "")).split())
@@ -306,8 +306,8 @@ def _postgresql(request: dict[str, Any]) -> dict[str, Any]:
     # never asked": `psql` missing from the container, a role that does not exist, a `sudo` that
     # wanted a terminal — every one of them came back labelled **ACCEPTING**, because the output did
     # not begin with `t`. The verdict was right (`ok: False`) and the word beside it was the
-    # opposite of the truth, and the word is what a reader scans. Measured on 2026-09-19 against the
-    # store on 192.0.2.115, three ways.
+    # opposite of the truth, and the word is what a reader scans. Measured against the store on
+    # 192.0.2.115, three ways.
     if not reached:
         state = "NO ANSWER"
     elif in_recovery:
@@ -328,13 +328,13 @@ def _postgresql(request: dict[str, Any]) -> dict[str, Any]:
 
 def _postgresql_amcheck(host: Any, user: str, port_option: str, detail: str, *, timeout: int,
                         jobs: int = 1) -> tuple[bool, str]:
-    """``pg_amcheck --all`` (PostgreSQL 14+): every table's heap and every B-tree index checked
-    (1.251, gap G11). ``--install-missing`` creates the ``amcheck`` extension where a database lacks
+    """``pg_amcheck --all`` (PostgreSQL 14+): every table's heap and every B-tree index checked.
+    ``--install-missing`` creates the ``amcheck`` extension where a database lacks
     it - this runs on a drill's target, a copy, never on the source. A cluster without the program
     is *not checked*, which fails the check rather than calling it clean."""
     # Found where it is, not only on PATH (0.37.0): the PGDG packages put no /usr/bin wrapper in front
     # of pg_amcheck, and a login shell's PATH does not reach /usr/lib/postgresql/<major>/bin - the
-    # store's restore drill (2026-11-10) read "not installed" for a pg_amcheck that was there.
+    # store's restore drill read "not installed" for a pg_amcheck that was there.
     #
     # The limit is kept ON THE HOST (0.37.0): `timeout` stops pg_amcheck at the deadline and the call
     # waits a minute longer. A check that outlived the call on 2026-11-10 was left running in the

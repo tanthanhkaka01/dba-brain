@@ -1,4 +1,4 @@
-"""An instance's logins, roles and grants as SQL - PostgreSQL, Oracle and MySQL (ORD 516, E6).
+"""An instance's logins, roles and grants as SQL - PostgreSQL, Oracle and MySQL.
 
 ``sqlserver-export-instance`` / ``-replay-instance`` / ``-verify-instance`` carry SQL Server's server level
 (:mod:`dbabrain.common.sqlserver_instance`), because SQL Server's backups are per database and leave it
@@ -23,12 +23,12 @@ same layout (``manifest.json`` + ``server/<artifact>.sql``, statements between `
   after the databases ``grants`` (``SHOW GRANTS`` - a table grant needs its table) and ``default_roles``.
 
 **A login already on the target is left as it is** - not re-created, and none of the bundle's grants,
-memberships or settings for it applied: the lesson of SQL Server's drill of 2026-12-02 (1.497), where the
+memberships or settings for it applied: the lesson of SQL Server's drill of 2026-12-02, where the
 bundle's role memberships landed on the target's own logins. Each statement names the login it is about (a
 ``-- principal:`` line) so the replay can tell. *Which* logins were the target's own is read once, at the first
 replay onto it, and kept in the bundle (``replay_state.json``, per target): the grants of the post-database
 phase come in a later call, when the logins the pre-database phase created are there too - read again then,
-they looked like the target's own and every grant of theirs was left out (the MySQL lab, 2026-12-08).
+they looked like the target's own and every grant of theirs was left out (the MySQL lab).
 """
 
 from __future__ import annotations

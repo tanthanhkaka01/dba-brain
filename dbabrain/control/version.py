@@ -12,8 +12,8 @@ from dbabrain.control._support import INIT_PY, read_version
 
 
 #: The highest MINOR and PATCH. One more carries into the part before it, as a counter does: 2.87.99 -> 2.88.00,
-#: 2.99.99 -> 3.00.00 (the operator, 2026-11-28, after the patch number had run on to 2.87.121: *at most 99, then the
-#: minor goes up, then the major*). A number already past it (2.87.121) carries at its next bump.
+#: 2.99.99 -> 3.00.00 (once the patch number had run on past 120). A number already past it (2.87.121) carries at
+#: its next bump.
 PART_MAX = 99
 
 

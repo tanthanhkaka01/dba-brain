@@ -1,4 +1,4 @@
-"""``sealed-file`` - a tool root's files sealed with ``age`` one by one, and opened (2.0.0, item 1.500, S3).
+"""``sealed-file`` - a tool root's files sealed with ``age`` one by one, and opened (2.0.0).
 
 The format and its rules are ``lib.sealed_tree``; this is the operation, from the request alone
 (rules R09): the request names the tool root by its full path and the file by its path inside it.
@@ -171,7 +171,7 @@ def _seal_tree(root: Path, *, data_dir: Path, store_key: str) -> dict[str, Any]:
 
 
 def _seal_in_place(root: Path, request: dict[str, Any], *, data_dir: Path, store_key: str) -> dict[str, Any]:
-    """Every report page and archived log under the root sealed where it is (plan S7) - the migration of what a
+    """Every report page and archived log under the root sealed where it is - the migration of what a
     worker held before its daemon sealed them, and resumable: a sealed file is skipped. Only the manifest's
     public keys are needed; with the passphrase the first files sealed are opened again and held to the
     SHA-256 they had. ``max_bytes`` stops after that much was sealed, for a run in parts."""

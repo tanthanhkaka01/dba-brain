@@ -1,11 +1,11 @@
 """The worker holds one dbabrain: the image its container runs, and nothing a deploy left behind.
 
-The operator, 2026-11-20 (translated): *clean every old version off the worker; from now on a
-deploy keeps no backup and no old version - the worker holds a single dbabrain*. What was there
-that day, read on the host: 54 superseded ``dbabrain:<version>`` images (~1.6 GB each), 70 image
-tars under ``runtime/images/`` (24 GB), 63 ``runtime/pre_deploy_*`` folders and a
-``runtime/pre_soak_0_28_0`` - each a ``data.tgz`` of ``data/``, so 64 more copies of the encrypted
-secret store and of ``data/ssh_keys/*.key``, readable by any login on the host - and 36 folders of
+The rule: *clean every old version off the worker; from now on a deploy keeps no backup and no old
+version - the worker holds a single dbabrain*. What was there that day, read on the host: 54
+superseded ``dbabrain:<version>`` images (~1.6 GB each), 70 image tars under ``runtime/images/``
+(24 GB), 63 ``runtime/pre_deploy_*`` folders and a ``runtime/pre_soak_0_28_0`` - each a
+``data.tgz`` of ``data/``, so 64 more copies of the encrypted secret store and of
+``data/ssh_keys/*.key``, readable by any login on the host - and 36 folders of
 ``runtime/config_upgrade/`` copies.
 
 Disk was the smaller cost. Every copy of ``data/`` is one more place a secret lives that nobody
@@ -43,7 +43,7 @@ LEFTOVERS = ("runtime/pre_deploy_*", "runtime/pre_soak_*", "runtime/config_upgra
 NOT_RUNNING = 3
 
 
-#: Folders no other login on the host needs to enter (1.0.0 item 1.408). The container runs as
+#: Folders no other login on the host needs to enter (1.0.0). The container runs as
 #: root and the master reads over SFTP as the owner, so neither loses anything. Directories, not
 #: their trees: a folder another login cannot enter closes every file under it, and ``logs/`` is
 #: tens of GB that a recursive chmod would walk for nothing.
@@ -55,8 +55,10 @@ def _closing_modes(apply: bool) -> str:
 
     Read 2026-11-20: ``data/ssh_keys/*.key`` (unencrypted private keys) at 644/664 in a 755 folder,
     ``data/`` 755 with the encrypted store 664 - readable by any login on the host, in the docker
-    group or not (plan 20261120_plan_worker_secret_exposure.md, F4/F5). Nothing set them: ``put``
+    group or not. Nothing set them: ``put``
     writes with the login's umask, and ``reclaim_worker_files`` deliberately only chowns.
+    ``copy_bundle`` closes the three folders before its upload as well; what only this does is the keys' own modes, and a
+    worker whose files came by another way.
     """
     keys = "find data/ssh_keys -type f ! -name '*.pub' ! -name '.gitkeep'"
     if not apply:
@@ -74,7 +76,7 @@ def prune_script(*, remote_dir: str = DEFAULT_REMOTE_DIR, container: str = DEFAU
                  apply: bool = False, keep_running: tuple[str, ...] = ()) -> str:
     """One shell line that lists - and with *apply* removes - every other image and every leftover.
 
-    *keep_running* names the other dbabrain containers of the host (2.7.0.20: two nodes may be two
+    *keep_running* names the other dbabrain containers of the host (two nodes may be two
     containers on one host, and during a rolling upgrade they run two versions): the image each runs
     is kept as this container's is. "One dbabrain" is one per node.
     """

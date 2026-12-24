@@ -1,18 +1,18 @@
-"""One MCP call held to its user, in one order, whichever door it came through (2.7.0.75, ORD 572 N-05).
+"""One MCP call held to its user, in one order, whichever door it came through.
 
-The review of 2026-12-22 found the AI assistant running any tool that reads, on any server and on the node itself, for
-whoever may ask it: the MCP server decided a call by its user's level and grants, and the assistant - which runs the same
-tools through ``lib.mcp_calls`` - asked nobody. The operator, 2026-12-23: *the AI assistant runs by the user of the person
-asking*. The order the server decided a relayed call in was written inside ``dbabrain.mcp.server``, where another app may
-not reach it (rules R01), so it is here, once, and both call it:
+The AI assistant once ran any tool that reads, on any server and on the node itself, for whoever may ask it: the MCP
+server decided a call by its user's level and grants, and the assistant - which runs the same tools through
+``lib.mcp_calls`` - asked nobody. The rule: *the AI assistant runs by the user of the person asking*. The order the
+server decided a relayed call in was written inside ``dbabrain.mcp.server``, where another app may not reach it (rules
+R01), so it is here, once, and both call it:
 
 1. what the call **resolves to** (:func:`resolved`) and the servers and machines it names (:func:`stated_by`);
 2. the decision (``lib.mcp_access.decide_request``): the user is active, calls from an app they may use, their level and
    grants reach the operation on each server named, and nothing of the node's own machine is reached below admin;
-3. a restore named by its entry: the servers of that entry, asked for as any server named (N-10);
-4. a tool that writes or deletes a file never reaches one of the node's own configuration files (T06);
+3. a restore named by its entry: the servers of that entry, asked for as any server named;
+4. a tool that writes or deletes a file never reaches one of the node's own configuration files;
 5. a command that signs in to servers nobody named (``ANSWERED_PER_SERVER``) is asked for the servers the user reaches and
-   no other; the target list is cut to them (A6, T11).
+   no other; the target list is cut to them.
 
 :func:`held_to_its_user` is steps 2 to 5. It runs nothing and writes nothing: the caller stores the request's row before
 it asks, and the verdict after. The users, the inventory and the levels are handed in as they are **at this call**; the
@@ -37,9 +37,9 @@ from dbabrain.lib.mcp_users import McpUser, McpUsers, records_and_node
 REFUSED_REQUEST = "refused_request"
 REFUSED_USERS_FILE = "refused_users_file"
 REFUSED_CONFIG_FILE = "refused_config_file"
-#: The tools that write or delete a file on a host - below admin never a node configuration file (T06).
+#: The tools that write or delete a file on a host - below admin never a node configuration file.
 FILE_WRITING_TOOLS = ("send-file", "delete-files")
-#: The command whose answer lists servers - answered per user below admin (A6, T11).
+#: The command whose answer lists servers - answered per user below admin.
 TARGET_LIST = "list-targets"
 #: The checks of the configuration that name each server's logins, or sign in with them: below admin they are asked for the
 #: servers the user reaches and no other (``server_ids`` of their request, which no MCP request states).
@@ -80,7 +80,7 @@ def resolved(settings: M.McpSettings, reference: list[dict[str, Any]], tool: str
 
 
 def resolved_names(call: Any) -> dict[str, str | None]:
-    """The tool and operation a call runs - its by-object home (T05) - and the command, for the request row."""
+    """The tool and operation a call runs - its by-object home - and the command, for the request row."""
     if not call:
         return {"tool": None, "operation": None, "command": None}
     _spec, operation, _request, _server_id = call
@@ -105,7 +105,7 @@ def sent_names(settings: M.McpSettings, tool: str, arguments: dict[str, Any]) ->
     sent = sent if isinstance(sent, dict) else {}
     value = sent.get(spec.field) if spec.field else ""
     if isinstance(value, str) and value in spec.operations:
-        # Its tool and operation, as a resolved call's row names them (T05).
+        # Its tool and operation, as a resolved call's row names them.
         names.update(resolved_names((spec, spec.operations[value], sent, "")))
         names["tool"] = names["tool"] or tool
     named = sent.get("server_id") or sent.get("target")
@@ -141,8 +141,8 @@ def stated_by(operation: M.Operation, request: Any, *, reference: list[dict[str,
 def entry_servers(request: dict[str, Any], *, data_dir: Path) -> list[str]:
     """The servers of the entry ``request`` names - the one its backups are of and the one it is restored onto, of every
     entry with that id - or :class:`McpToolError` when they cannot be said: no such entry, one that leaves either out, a
-    file that cannot be read. What the caller's rights are read against (the review of 2026-12-22, N-10): the request
-    names an entry, so until 2.7.0.77 it named no server, and whoever could read this node's record read every plan."""
+    file that cannot be read. What the caller's rights are read against: the request names an entry, so until 2.7 it
+    named no server, and whoever could read this node's record read every plan."""
     from dbabrain.lib.data_sources import load_restore_entries
 
     wanted = str(request.get("restore_id") or "").strip()
@@ -159,12 +159,12 @@ def entry_servers(request: dict[str, Any], *, data_dir: Path) -> list[str]:
 
 def node_config_paths(request: Any, *, data_dir: Path) -> list[str]:
     """The values of ``request`` that name one of the node's own configuration files - a file of its data manifest,
-    its ``config.json``, a secret file - or a path inside its tool root (T06), or a short name that may be one. Read on
+    its ``config.json``, a secret file - or a path inside its tool root, or a short name that may be one. Read on
     every string of the request: a field added to a command later is covered without a list here."""
     from dbabrain.lib.data_files import known_names
 
     def spelled(value: Any) -> str:
-        # As Windows opens it: `users.json.` and `users.json::$DATA` are users.json there (N-11).
+        # As Windows opens it: `users.json.` and `users.json::$DATA` are users.json there.
         return M.as_windows_opens(str(value)).rstrip("/").lower()
 
     root = Path(data_dir).parent
@@ -199,7 +199,7 @@ def node_config_paths(request: Any, *, data_dir: Path) -> list[str]:
 @dataclass(frozen=True)
 class Held:
     """What one call may do now. ``detail`` is said to the caller and kept on the row; ``logged`` is for the node's own
-    log alone (it may say what a refusal must not, T13). ``request`` is the one to run - narrowed where the command
+    log alone (it may say what a refusal must not). ``request`` is the one to run - narrowed where the command
     answers per server; ``reach``: the servers the target list is cut to (None - not cut)."""
 
     allowed: bool
@@ -229,8 +229,8 @@ def held_to_its_user(users: McpUsers, user: McpUser | None, *, user_id: str, too
     if user.is_admin:
         return Held(True, verdict.verdict, verdict.detail, request, admin=True)
     if operation.command in M.ENTRY_COMMANDS:
-        # An entry names its servers where the caller does not see it (N-10): they are asked for as any server named, on top
-        # of what the call was held to above - and the refusal says neither them nor whether there is such an entry (T13).
+        # An entry names its servers where the caller does not see it: they are asked for as any server named, on top
+        # of what the call was held to above - and the refusal says neither them nor whether there is such an entry.
         logged = ""
         try:
             verdict = A.decide_request(users, user, server_ids=entry_servers(request, data_dir=data_dir), **asked)
@@ -254,7 +254,7 @@ def held_to_its_user(users: McpUsers, user: McpUser | None, *, user_id: str, too
     reach = None
     if operation.command in ANSWERED_PER_SERVER:
         # Asked of the command itself, which signs in to nothing else: an answer cut afterwards would have been made with
-        # every other server's login (the review of 2026-12-22, R-09). The request held to its model stays as it was sent.
+        # every other server's login. The request held to its model stays as it was sent.
         its = A.reachable_server_ids(user, inventory_document=inventory_document, levels=levels)
         request = {**request, "server_ids": sorted(its)}
     if operation.command == TARGET_LIST:

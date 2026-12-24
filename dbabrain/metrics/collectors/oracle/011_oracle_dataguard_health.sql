@@ -15,13 +15,13 @@
 -- it matches that shape, so an unexpected value degrades to "unparsed"/OK instead of failing the
 -- whole collection with ORA-01867.
 --
--- Staleness (2.1.0, audits/20261211_audit_metrics_oracle_gap.md): a lag figure is only as new as
--- the redo it was computed from. DATUM_TIME (11g+) is when the standby last received data for it;
--- Oracle's reference: a DATUM_TIME that stops moving means the standby receives nothing, and the
--- lag figure is then stale - it can read 0 while the standby falls hours behind. A lag row whose
--- datum is datum_stale_warning_seconds old is WARNING whatever its value (900 s: MAA's advice is
--- to set the lag thresholds to at least 15 minutes). SYSDATE and DATUM_TIME are both the standby's
--- local time. A value in another shape is left unparsed, never an error.
+-- Staleness (2.1.0): a lag figure is only as new as the redo it was computed from. DATUM_TIME
+-- (11g+) is when the standby last received data for it; Oracle's reference: a DATUM_TIME that
+-- stops moving means the standby receives nothing, and the lag figure is then stale - it can read
+-- 0 while the standby falls hours behind. A lag row whose datum is datum_stale_warning_seconds old
+-- is WARNING whatever its value (900 s: MAA's advice is to set the lag thresholds to at least 15
+-- minutes). SYSDATE and DATUM_TIME are both the standby's local time. A value in another shape is
+-- left unparsed, never an error.
 --
 -- All thresholds are declared in the top-level params CTE so every number appears once.
 

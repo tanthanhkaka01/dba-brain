@@ -1,11 +1,11 @@
-"""One regular expression for many literal words, written as a trie (0.35.0, 1.269).
+"""One regular expression for many literal words, written as a trie (0.35.0).
 
 `re` tries an alternation's branches one after another at every position, so `a|b|c|...` over the
 856 spellings of an estate's addresses cost the identifier scan about 90 % of a ten-minute pass over
-the shipped tree - measured 2026-11-02, 50 s for 5.5 MB on that one pattern. Folding the words into
-a trie (`10\\.0\\.(?:2\\.248|1\\.5)`) lets the engine reject a position after one character instead
-of 856. Values and rules only, so it lives in ``lib``: ``common.identifier_scan`` and
-``lib.pseudonym`` (the showcase scrub) both build their alternations here.
+the shipped tree - measured, 50 s for 5.5 MB on that one pattern. Folding the words into a trie
+(`10\\.0\\.(?:2\\.248|1\\.5)`) lets the engine reject a position after one character instead of 856.
+Values and rules only, so it lives in ``lib``: ``common.identifier_scan`` and ``lib.pseudonym`` (the
+showcase scrub) both build their alternations here.
 
 Semantics are the plain alternation's sorted longest first: at a node that ends a word and also
 continues, the continuation is tried first (greedy ``?``), so the longest word still wins.

@@ -2,9 +2,9 @@ $ErrorActionPreference = 'Stop'
 # HOST_RESTART (Windows): every start of the host in the last OS_RESTART_LOOKBACK_HOURS (24), each one an
 # event row - when it went down, when it came back, who or what asked and why - from the System log.
 #
-# The operator, 2026-12-11: a Windows database host installed Windows Update and restarted twice in working hours;
-# Telegram carried only "Connection failed" on metric after metric, and nothing said "the host restarted,
-# from when to when, by whom". Every restart is CRITICAL: whether it was planned cannot be read.
+# A Windows database host once installed Windows Update and restarted twice in working hours; Telegram carried
+# only "Connection failed" on metric after metric, and nothing said "the host restarted, from when to when, by
+# whom". Every restart is CRITICAL: whether it was planned cannot be read.
 #
 # What is read, and only that (nothing guessed):
 # - up:   Microsoft-Windows-Kernel-General 12 ("The operating system started"), else EventLog 6005; the

@@ -1,5 +1,5 @@
 -- SQL_CONFIGURATION (PostgreSQL 10+): the settings changed from their defaults, and those waiting
--- for a restart (audit 2026-12-11, gap 10).
+-- for a restart.
 --
 -- The SQL Server variant lists sp_configure's values, OK, as an inventory. Here the same from
 -- pg_settings: one row per setting whose value does not come from its built-in default (the
@@ -9,7 +9,7 @@
 -- and the restart is planned work): somebody changed it and the server is not running what the
 -- file says. One summary row "settings" always.
 --
--- Change detection (S9: a configuration change is an event) holds this read against the one before:
+-- Change detection (a configuration change is an event) holds this read against the one before:
 -- POSTGRES_SETTINGS_CHANGE (2.1.0, a store metric - store/inventory_change.py) compares the setting
 -- rows of two reads, by name. The summary row's unit is 'summary' (what the read was made with -
 -- lib.store_reads.SUMMARY_UNIT), so it is not itself a setting; its digest of the changed values says

@@ -50,6 +50,6 @@ def parse_jobs(value: Any, *, where: str = "restore entry") -> int:
 
 def verify_fields(entry: Any) -> dict[str, int]:
     """The ``verify-restore`` request fields an entry's limits become."""
-    # The entry's own, always (1.518): verify-restore has no default to fall back on.
+    # The entry's own, always: verify-restore has no default to fall back on.
     return {"consistency_timeout_seconds": int(entry.checkdb_timeout_seconds),
             "consistency_jobs": int(entry.checkdb_jobs)}

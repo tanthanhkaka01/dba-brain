@@ -1,8 +1,8 @@
-# Stop one running backup on this Windows host (0.34.0, 1.238) - common.cli backup-stop runs it.
+# Stop one running backup on this Windows host (0.34.0) - common.cli backup-stop runs it.
 #
-# Order matters. On a production SQL Server (2026-10-29) the engine session doing the backup was killed first;
-# the script driving it reconnected a second later and backed up the next database, 548 GB, for
-# another hour. It was stopped by ending the run's WinRM host (wsmprovhost) and its sqlcmd. So:
+# Order matters. On a production SQL Server the engine session doing the backup was killed first; the script
+# driving it reconnected a second later and backed up the next database, 548 GB, for another hour. It was
+# stopped by ending the run's WinRM host (wsmprovhost) and its sqlcmd. So:
 #   1. the run's own process tree - under the pid the backup script wrote to
 #      %TEMP%\dbabrain_runs\<tag>.pid - so nothing is left to start the next database;
 #   2. then, for SQL Server, every session the run opened: its sqlcmd named each one
@@ -16,9 +16,9 @@
 # Env: DBABRAIN_RUN_TAG (required), DB_TYPE, and for sqlserver MSSQL_SERVER, MSSQL_USER,
 # MSSQL_PASSWORD (Windows authentication when MSSQL_USER is empty) - the run's own login.
 # Prints one {"stop_step": ...} JSON line per step (output_receipt_stop_step), then {"result": {"status": "ok"}}
-# - STOP<TAB>key=value lines and RESULT=ok until 2.2 (1.624). A refusal is a JSON error result on stderr.
+# - STOP<TAB>key=value lines and RESULT=ok until 2.2. A refusal is a JSON error result on stderr.
 
-# Compact JSON, one object per line (2.2, 1.624; dbabrain.lib.script_receipt): PowerShell 2.0 has no
+# Compact JSON, one object per line (2.2; dbabrain.lib.script_receipt): PowerShell 2.0 has no
 # ConvertTo-Json, so a text is quoted and escaped here, a whole number or null.
 function Get-JsonText([string]$text) {
     $sb = New-Object System.Text.StringBuilder

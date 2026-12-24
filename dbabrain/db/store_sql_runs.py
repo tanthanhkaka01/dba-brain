@@ -17,11 +17,12 @@ from dbabrain.db import scheduler_lease as scheduler_lease_store
 from dbabrain.db.store_base import RunAlreadyClaimed, _claim_pid, _claim_started, latest_row_per_key_sql
 
 
-#: What the "newest run per task-and-target" reads answer, from the alias ``r`` of latest_row_per_key_sql.
-_SQL_RUN_COLUMNS = ("r.sql_run_id, r.run_key, r.sql_id, r.sql_code, r.target_no, r.server_id, r.db_type, "
-                    "r.service_name, r.instance_name, r.database_name, r.credential_name, r.status, r.level, "
-                    "r.message, r.started_at, r.finished_at, r.duration_ms, r.row_count, r.error_text, "
-                    "r.metadata_json")
+#: What the "newest run per task-and-target" reads answer, from the alias ``r`` of latest_row_per_key_sql: what a task's
+#: schedule goes by (``lib.time_window.due_from_row``) - when it ran and how it ended - and not what the run left behind.
+#: ``metadata_json`` holds a task's whole result: with it, one scan on the worker read 31 MB for its 62
+#: newest rows, twice, every three seconds.
+_SCHEDULE_COLUMNS = "r.sql_run_id, r.run_key, r.status, r.started_at, r.finished_at"
+
 
 class SqlRunsMixin:
 
@@ -56,7 +57,7 @@ class SqlRunsMixin:
                                                    node=node_identity.current(),
                                                    started=_claim_started(metadata)))
         # A scan its daemon started under the scheduler lease claims a target only while the lease still
-        # names that node and number (2.7.0.20): read in the row's transaction, and read again after the
+        # names that node and number: read in the row's transaction, and read again after the
         # commit - `store_job_runs.insert_job_run` says why. A scan a person started is handed no lease.
         token = scheduler_lease_rule.token_from_env() if running else None
         if token is not None:
@@ -131,12 +132,12 @@ class SqlRunsMixin:
         ``only_if_status`` makes the write a claim: it lands only while the row still has that
         status, so of two processes closing the same run exactly one is told it did. The stale-run
         reaper needs that - ``APP-SQL_TASKS`` runs ten scans at once, each reads the same ``running``
-        row, and each closed it and sent its alert, so one dead run was reported twice (2026-09-26).
+        row, and each closed it and sent its alert, so one dead run was reported twice.
         """
         self.initialize()
         result_json = json.dumps(result if result is not None else {}, ensure_ascii=False, sort_keys=True)
         metadata_json = json.dumps(metadata or {}, ensure_ascii=False, sort_keys=True)
-        # Never below 0: a wall clock set back under the run is not the run's length (2026-12-03).
+        # Never below 0: a wall clock set back under the run is not the run's length.
         duration_ms = None if duration_ms is None else max(0, int(duration_ms))
         values = [status, level, message, finished_at, duration_ms, row_count, result_json,
                   error_text, metadata_json, sql_run_id]
@@ -164,11 +165,11 @@ class SqlRunsMixin:
             return int(cursor.rowcount or 0) > 0
 
     def fetch_latest_done_or_running_sql_runs_by_run_key(self) -> dict[str, sqlite3.Row]:
-        """The newest done-or-running row of every run_key - one index walk per key (ORD 559)."""
+        """The newest done-or-running row of every run_key, as its schedule reads it - one index walk per key."""
         self.initialize()
         with self.connect() as conn:
             rows = conn.execute(latest_row_per_key_sql(
-                table="sql_runs", key="run_key", row_id="sql_run_id", columns=_SQL_RUN_COLUMNS,
+                table="sql_runs", key="run_key", row_id="sql_run_id", columns=_SCHEDULE_COLUMNS,
                 row_filter="m.status IN ('done', 'running')",
             )).fetchall()
         return {str(row["run_key"]): row for row in rows}
@@ -189,11 +190,11 @@ class SqlRunsMixin:
         return row is not None
 
     def fetch_latest_sql_runs_by_run_key(self) -> dict[str, sqlite3.Row]:
-        """The newest row of every run_key, whatever its status - one index walk per key (ORD 559)."""
+        """The newest row of every run_key, whatever its status, as its schedule reads it - one index walk per key."""
         self.initialize()
         with self.connect() as conn:
             rows = conn.execute(latest_row_per_key_sql(
-                table="sql_runs", key="run_key", row_id="sql_run_id", columns=_SQL_RUN_COLUMNS,
+                table="sql_runs", key="run_key", row_id="sql_run_id", columns=_SCHEDULE_COLUMNS,
             )).fetchall()
         return {str(row["run_key"]): row for row in rows}
 

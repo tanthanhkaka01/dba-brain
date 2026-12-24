@@ -242,8 +242,8 @@ class ReportsMixin:
         queued rows is how a stuck queue turns into a burst of identical messages when it drains.
 
         A message too long for one Telegram body is queued as ``<source_id>:part:<n>``, and the
-        exact match never found those - so a long alert was never a duplicate of itself (review
-        0.25.0, F7.2). The parts match too, by an exact prefix rather than ``LIKE``, whose ``_``
+        exact match never found those - so a long alert was never a duplicate of itself.
+        The parts match too, by an exact prefix rather than ``LIKE``, whose ``_``
         would match any character in an id like ``metrics_latest:critical:LAB_01``.
         """
         self.initialize()
@@ -471,8 +471,8 @@ class ReportsMixin:
         """Mark the unreported rows of ``metric_codes`` x ``target_ids`` collected up to ``collected_at_lte``.
 
         ``collected_at_gte`` bounds it below. Unbounded, it read every unmarked row the store holds - 8.9 million
-        over 30 days on the worker (ORD 559, 2026-12-16), most of them of codes no report takes, so never marked
-        and read again - and the warning and critical reports ran it every three minutes, ~50 s each.
+        over 30 days on the worker, most of them of codes no report takes, so never marked and read again - and
+        the warning and critical reports ran it every three minutes, ~50 s each.
         """
         self.initialize()
         clean_metric_codes = sorted({str(metric_code).strip() for metric_code in metric_codes if str(metric_code).strip()})

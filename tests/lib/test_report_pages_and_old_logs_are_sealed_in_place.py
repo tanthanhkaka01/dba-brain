@@ -138,6 +138,59 @@ def test_the_pass_seals_what_is_still_and_leaves_the_live_log_and_a_file_being_w
     assert sealer.run(force=True)["sealed"] == []
 
 
+def test_the_walk_names_every_file_that_is_sealed_in_place_and_no_other(node):
+    """The names are put together as text: each is held here to what the path itself says."""
+    root = node["root"]
+    for name in ("runtime/reports/a.html", "runtime/reports/sqlserver/2026/b.json", "runtime/sla/months/c.json",
+                 "runtime/reports/sqlserver/d.html.tmp", "runtime/reports/.e.html", "runtime/reports/x/f.lock",
+                 "runtime/output/g.xlsx", "logs/jobs_20261201.log", "logs/jobs.log", "logs/archive/jobs_20261201.log"):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_bytes(b"x")
+
+    walked = list(T.in_place_files(root))
+
+    assert sorted(relative for _path, relative in walked) == [
+        "logs/jobs_20261201.log", "runtime/reports/a.html", "runtime/reports/sqlserver/2026/b.json",
+        "runtime/sla/months/c.json"]
+    assert all(path.relative_to(root).as_posix() == relative for path, relative in walked)
+
+
+def test_a_page_known_sealed_costs_a_pass_one_look_at_the_file(node, monkeypatch):
+    """The daemon walks tens of thousands of pages every ten seconds, on the standby node too. A path object made for
+    each, to find nothing changed, was a second of CPU a walk."""
+    root = node["root"]
+    for n in range(20):
+        page = root / "runtime" / "reports" / f"p{n}.json"
+        page.write_bytes(b"x")
+        _old(page)
+    sealer = sealed_node.InPlaceSealer(root, recipients=node["recipients"])
+    assert len(sealer.run(force=True)["sealed"]) == 20
+    looked: list[str] = []
+    real = sealed_node.os.stat
+    monkeypatch.setattr(sealed_node.os, "stat", lambda path, **kwargs: looked.append(str(path)) or real(path, **kwargs))
+    monkeypatch.setattr(sealed_node, "Path", lambda *_a: pytest.fail("a path was made for a file that has not changed"))
+
+    assert sealer.run(force=True) == {"sealed": [], "failed": [], "left": 0}
+
+    pages = [path for path in looked if path.endswith(".json")]
+    assert len(pages) == len(set(pages)) == 20
+
+
+def test_a_page_written_again_where_it_is_is_sealed_again(node):
+    """Rewritten in place, its folder says nothing changed: each file is looked at, every pass."""
+    page = node["root"] / "runtime" / "reports" / "a.html"
+    page.write_bytes(b"first")
+    _old(page)
+    sealer = sealed_node.InPlaceSealer(node["root"], recipients=node["recipients"])
+    sealer.run(force=True)
+
+    page.write_bytes(b"second")
+    _old(page, 30)
+
+    assert sealer.run(force=True)["sealed"] == ["runtime/reports/a.html"]
+    assert T.read_opened(page) == b"second"
+
+
 def test_a_pass_stops_at_its_budget_and_the_next_one_goes_on(node):
     root = node["root"]
     for n in range(3):

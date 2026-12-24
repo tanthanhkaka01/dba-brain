@@ -1,9 +1,9 @@
 -- STORAGE_DAYS_TO_FULL (SQL Server 2012+): days until a volume holding data files is full, at the rate
 -- the databases on it grew over the last @history_days.
 --
--- The 2026-12-11 SQL Server audit, gap 8: STORAGE_DISK_FREE_SPACE grades what is free now (5 / 10 GB or
--- %), which warns in the last hours; DATABASE_DATA_SIZE records sizes and nothing forecasts. Redgate
--- Monitor's default alert is a disk "less than 14 days until full".
+-- STORAGE_DISK_FREE_SPACE grades what is free now (5 / 10 GB or %), which warns in the last hours;
+-- DATABASE_DATA_SIZE records sizes and nothing forecasts. Redgate Monitor's default alert is a disk
+-- "less than 14 days until full".
 --
 -- What is read, all of it from the instance in this one run (nothing from dbabrain's store):
 -- * each database's growth: the used data its FULL backups carried (msdb.dbo.backupset.backup_size,
@@ -19,7 +19,7 @@
 -- have no rate, is OK and its message says which.
 --
 -- On Linux SQL Server names no volume (volume_mount_point is NULL there, always), and a NULL joined nothing below: the metric
--- answered no row at all and read as a check that failed (2.7.0.74). Such a volume is named by the folder of its files, as
+-- answered no row at all and read as a check that failed. Such a volume is named by the folder of its files, as
 -- STORAGE_DISK_FREE_SPACE names it (013, where the rule is written).
 SET NOCOUNT ON;
 DECLARE @history_days int = 30;

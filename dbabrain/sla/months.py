@@ -144,8 +144,8 @@ def get_month_availability(
     loaded_from_cache = False
     if cache_path is not None and cache_path.is_file():
         try:
-            # On a sealed worker the month is sealed where it is by the daemon's pass (plan S9): opened here,
-            # a clear file read as it is.
+            # On a sealed worker the month is sealed where it is by the daemon's pass: opened here, a clear
+            # file read as it is.
             raw_cache = json.loads(_sealed.read_text_opened(cache_path))
             # A month cached before 2.1.0 says nothing of the rule: it was counted with unreachable
             # minutes left out, which is the rule false.

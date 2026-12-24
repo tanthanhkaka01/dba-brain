@@ -1,8 +1,7 @@
 """The ``common.cli`` commands that reach one host: ``run-cmd``, the file transfers, and ``probe-host``.
 
-Split out of ``common/cli.py`` on 2026-10-03 (Q11,
-``audits/20261002_audit_typed_requests_and_errors.md`` section 5). ``cli`` re-exports every
-name, so no import changes.
+Split out of ``common/cli.py`` on 2026-10-03; ``cli`` re-exports every name, so no
+import changes.
 """
 
 from __future__ import annotations
@@ -63,7 +62,7 @@ def _run_cmd_command(argv: list[str]) -> int:
         return response.emit(response.fail(
             "run-cmd", 'give exactly one of "command" (one line) or "script" (text).'))
     # What the command or script reads on its stdin - how a secret reaches it without being
-    # written into the script, which is a file on the host's disk while it runs (2.0.0, 1.501).
+    # written into the script, which is a file on the host's disk while it runs (2.0.0).
     stdin_text = request.get("stdin")
     if stdin_text is not None and not isinstance(stdin_text, str):
         return response.emit(response.fail("run-cmd", '"stdin" is text.'))

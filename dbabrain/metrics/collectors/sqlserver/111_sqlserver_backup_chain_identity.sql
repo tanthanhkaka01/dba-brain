@@ -1,6 +1,6 @@
--- BACKUP_CHAIN_IDENTITY (2.1, G-21; exact since 1.553): will the next DIFF and the next LOG taken here
--- build on this server's own backups? A database swapped for a restored copy, restored over, attached
--- from copied files, or dropped and recreated keeps its name, and nothing said so the day it happened.
+-- BACKUP_CHAIN_IDENTITY (2.1): will the next DIFF and the next LOG taken here build on this server's
+-- own backups? A database swapped for a restored copy, restored over, attached from copied files, or
+-- dropped and recreated keeps its name, and nothing said so the day it happened.
 --
 -- Judged from what SQL Server itself records, never from a name: the base of the next DIFF is the
 -- primary file's differential_base_guid, the backup_set_uuid of the FULL it builds on; the start of the
@@ -8,8 +8,8 @@
 --
 -- "Taken here" is a backupset row no RESTORE wrote. A RESTORE copies the backup's header into msdb as
 -- a backupset row of its own, with the source's server name and database_guid, and points
--- restorehistory at it: until 1.553 those rows were read as FULLs of this server, and a lab loaded by
--- restores only (no backup ever taken on it) was CRITICAL on every database (MSSQL25, 2026-12-10).
+-- restorehistory at it: until 2.1 those rows were read as FULLs of this server, and a lab loaded by
+-- restores only (no backup ever taken on it) was CRITICAL on every database.
 --
 -- A FULL that has just finished has moved the base before its msdb row is written: a base found
 -- nowhere in msdb while a BACKUP runs on that database is not judged this time (without VIEW SERVER

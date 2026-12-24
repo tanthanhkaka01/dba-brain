@@ -90,7 +90,7 @@ INSERT INTO @watched (metric_item, wait_type, reason) VALUES
 
 -- Materialised before it is aggregated, for the reason spelled out in 014: on some builds
 -- sys.dm_os_wait_stats returns split groups for one wait_type, and aggregating straight out of it
--- fails the primary key. Measured on a major-version 10 instance at 2026-08-25.
+-- fails the primary key. Measured on a major-version 10 instance.
 DECLARE @raw TABLE (wait_type nvarchar(60), wait_time_ms bigint,
                     signal_wait_time_ms bigint, waiting_tasks_count bigint);
 INSERT INTO @raw (wait_type, wait_time_ms, signal_wait_time_ms, waiting_tasks_count)

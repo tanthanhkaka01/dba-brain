@@ -103,7 +103,7 @@ def resolve_config_path(app_name: str, cli_path: str | Path | None = None) -> Pa
 
 def _print_config_source(app_name: str, source: str, path: Path) -> None:
     # For the logs: a run the daemon starts, or any output kept, says which config it read. A person at a console
-    # reads it mixed into every answer (ORD 535 P06, a first-install run: ai-ask, ai-show, db timezone), so
+    # reads it mixed into every answer (a first-install run: ai-ask, ai-show, db timezone), so
     # a terminal is not told - `dbabrain db store-info` answers the same question when asked.
     stream = sys.stderr
     if getattr(stream, "isatty", None) and stream.isatty():
@@ -130,6 +130,8 @@ class TelegramConfig:
     # How many chats one send pass sends to at once (0.25.0); a chat's own rows stay in order -
     # see `telegram.send_queue.SEND_THREADS`.
     send_threads: int = 10
+    # How long a question of a command waits for its answer - see `telegram.command_processor`.
+    question_timeout_seconds: int = 3600
     update_offset: int | None = None
     groups_file: Path | None = None
     # level -> chat_id. **The** routing table: a level with a chat sends there, a level with
@@ -274,7 +276,7 @@ class PostgresStoreConfig:
         return template.replace("{password}", quote(self.resolved_password(key), safe=""))
 
 
-#: The store's field naming how old a job_runs row is before it moves (2.3, audit 2026-12-17 F2) - defined beside
+#: The store's field naming how old a job_runs row is before it moves (2.3) - defined beside
 #: the upgrade step that states it: ``earlier_defaults`` importing this module made every ``common`` module
 #: reaching ``json_io`` count as reading the config (tests/tree/test_common_layers.py).
 from dbabrain.lib.earlier_defaults import JOB_RUNS_ARCHIVE_FIELD  # noqa: E402 - one definition
@@ -295,11 +297,11 @@ class StoreConfig:
     # Where the declaration came from; None when no store config file was found and the
     # legacy config.json ``sqlite_path`` supplied the answer.
     config_file: Path | None = None
-    # How old a job_runs row is, in seconds, before the daemon moves it to job_runs_history (2.3,
-    # audit 2026-12-17 F2: it was a constant of 15 days in jobs/daemon.py). None is "not configured":
+    # How old a job_runs row is, in seconds, before the daemon moves it to job_runs_history (2.3:
+    # it was a constant of 15 days in jobs/daemon.py). None is "not configured":
     # nothing moves. `upgrade-config` (step job-runs-archive) writes 1296000, what ran before.
     job_runs_archive_after_seconds: int | None = None
-    # Which node schedules is decided by a lease in this store (2.7.0.20): how long it lasts, how often
+    # Which node schedules is decided by a lease in this store: how long it lasts, how often
     # it is renewed, how long a node that lost it lets its runs finish. None is "not stated": the store
     # still opens - a console, a status, a hand-run command need no lease - and the daemon refuses to
     # schedule, naming the block (lib.scheduler_lease.require). No number of it lives in the code.
@@ -368,7 +370,7 @@ class ClusterNode:
     description: str = ""
     user: str = ""  # default SSH username for master->this-node operations (control app)
     password_ref: str = ""  # secret_text ref for this node's SSH password (control app auto-resolves it)
-    #: The master's SSH key for this node, by name in data/ssh_keys/ (1.0.0, 1.413): set, the control
+    #: The master's SSH key for this node, by name in data/ssh_keys/ (1.0.0): set, the control
     #: app logs in with it - sealed, its passphrase from passphrases.json - and the password above is
     #: still what `sudo -S` is fed. Empty: a password login, as before.
     key_file: str = ""
@@ -376,7 +378,7 @@ class ClusterNode:
     #: listens beside Windows' own OpenSSH on 22, and every control command had to be given
     #: --port by hand. An explicit --port still wins.
     port: int = 22
-    #: Where this node is on its host (2.7.0.20): its container's name and its tool root. Two nodes may
+    #: Where this node is on its host: its container's name and its tool root. Two nodes may
     #: be two containers on one host, and a control command must then be told which it acts on
     #: (``--node``). Empty on a node that states none: the command's own ``--container`` /
     #: ``--remote-dir`` decide, as they did when a host held one node.
@@ -392,7 +394,7 @@ class ClusterNode:
     network: str = ""
     network_external: bool | None = None
     network_subnet: str = ""
-    #: The node's console as the host's reverse proxy reaches it (2.7.0.20, the proxy step): its own
+    #: The node's console as the host's reverse proxy reaches it (the proxy step): its own
     #: address on the Docker network and the console's port, ``172.30.240.11:8080``. Stated, the node's
     #: compose file pins the container to that address - a proxy that found a node by its name would
     #: find both nodes under the one service name their compose files share.
@@ -407,7 +409,7 @@ class ClusterNode:
 
 @dataclass(frozen=True)
 class WorkerProxy:
-    """The reverse proxy in front of the nodes of one host (``worker_proxy[]`` of config.json, 2.7.0.20).
+    """The reverse proxy in front of the nodes of one host (``worker_proxy[]`` of config.json).
 
     Read as stated and no further: a field left out is ``""`` or ``None`` here, never a value, and
     ``control proxy-compose`` refuses by name what it needs and does not find."""
@@ -476,7 +478,7 @@ class DbaBrainConfig:
     # copied config.json).
     master: tuple[ClusterNode, ...] = ()
     worker: tuple[ClusterNode, ...] = ()
-    #: The reverse proxy in front of the worker nodes of a host, where a host has two (2.7.0.20).
+    #: The reverse proxy in front of the worker nodes of a host, where a host has two.
     worker_proxy: tuple[WorkerProxy, ...] = ()
     node_role: str = "master"
     # The clock this install SHOWS. Storage stays UTC; this is the zone every rendered wall-clock
@@ -486,15 +488,15 @@ class DbaBrainConfig:
     # dbabrain.lib.timezone; DBABRAIN_TIMEZONE overrides it per node, like node_role.
     timezone: str = timezone_lib.DEFAULT_TIMEZONE
     # How long a result file under <runtime_dir>/output stays: query results, xlsx exports, config
-    # exports - often business data, and nothing removed them, so they only grew (review 0.25.0,
-    # F4.3). The daemon sweeps by age; 0 keeps them for ever.
+    # exports - often business data, and nothing removed them, so they only grew.
+    # The daemon sweeps by age; 0 keeps them for ever.
     output_retention_days: int = DEFAULT_OUTPUT_RETENTION_DAYS
-    # The NTP servers every instance's clock is judged against (2.1.0, 1.505), nearest first:
+    # The NTP servers every instance's clock is judged against (2.1.0), nearest first:
     # ``clock.reference`` in config.json. No default - a name in code that points outside it would be
     # a host this estate never chose - and none is "not configured", a state: the clock metric then
     # stores each server's time against this node's and grades nothing.
     clock_reference: tuple[str, ...] = ()
-    # Where ``sql_tasks run-sql-adhoc`` keeps each run's SQL and answer (1.560): ``sql_adhoc_archive_dir`` in
+    # Where ``sql_tasks run-sql-adhoc`` keeps each run's SQL and answer: ``sql_adhoc_archive_dir`` in
     # config.json, relative to the file. No default - unset keeps nothing, a state, not a failure.
     sql_adhoc_archive_dir: Path | None = None
 
@@ -696,9 +698,8 @@ def parse_config(raw: dict[str, Any], *, base_dir: Path) -> DbaBrainConfig:
         # bot file naming another produced a node that reported the TEST bot's name while
         # authenticating with whatever the other ref held - the one failure mode where every log
         # line, every `bot-info` and every message says the wrong bot with complete confidence.
-        # Measured 2026-09-14 on a hand-built 0.17.0 node, where `init`'s own
-        # `telegram_config.json` pinned the ref and the operator's `bot_telegram.json` supplied
-        # the name.
+        # Measured on a hand-built 0.17.0 node, where `init`'s own `telegram_config.json` pinned
+        # the ref and the operator's `bot_telegram.json` supplied the name.
         telegram_bot_id=str(telegram_raw.get("telegram_bot_id")
                             or (bot_config.get("telegram_bot_id", "") if _identity_is_the_bot_file
                                 else "")),
@@ -711,6 +712,7 @@ def parse_config(raw: dict[str, Any], *, base_dir: Path) -> DbaBrainConfig:
         timeout_seconds=int(telegram_raw.get("timeout_seconds", 20)),
         send_per_chat=_send_per_chat(telegram_raw.get("send_per_chat")),
         send_threads=_whole_number_or(telegram_raw.get("send_threads"), 10),
+        question_timeout_seconds=_whole_number_or(telegram_raw.get("question_timeout_seconds"), 3600),
         update_offset=_parse_optional_int(telegram_raw.get("update_offset")),
         groups_file=groups_file,
         level_chat_map=level_chat_map,
@@ -1077,8 +1079,8 @@ def _load_telegram_groups_file(path: Path | None) -> dict[str, str]:
 
     # Lazy, like the two secret_text imports above: this parser is imported by every component
     # in the tree, and this branch is dormant unless `telegram.groups_file` is set. The records
-    # come from the one reader of telegram_groups.json (2026-08-15) so this is not a fifth parse
-    # of that file; `level_chat_map` is read here because it is config wiring, not a group record.
+    # come from the one reader of telegram_groups.json so this is not a fifth parse of that file;
+    # `level_chat_map` is read here because it is config wiring, not a group record.
     from dbabrain.lib import data_sources
 
     data = load_json_file(path)

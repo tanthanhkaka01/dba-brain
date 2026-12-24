@@ -1,6 +1,6 @@
 """POSTGRES_IO_READ_LATENCY_INTERVAL - pg_stat_io's read time per operation between two collections (2.1.0).
 
-A ``store`` collector (plan audits/20261211_plan_metrics_read_from_the_store.md): it runs on the dbabrain
+A ``store`` collector (docs/04): it runs on the dbabrain
 node, reaches no host and no database, and reads only what the catalog hands it - ``DBABRAIN_STORE_READS``,
 the newest reads of ``PERFORMANCE_IO_LATENCY`` on PostgreSQL 16+ (087: one row per ``<backend_type> /
 <object> / <context>`` of ``pg_stat_io`` with its cumulative ``reads``, ``io_stall_read_ms`` (``read_time``),
@@ -10,17 +10,17 @@ environment.
 
 Why: 087 divided those totals once - an average since the counters started, which after weeks cannot move:
 a disk that went slow today stays OK behind every good hour, and one bad night keeps a row red until the next
-reset (audit 20261211 PostgreSQL, gap 9 / row 26). The difference of two reads is the interval's own:
+reset. The difference of two reads is the interval's own:
 Δ ``read_time`` / Δ ``reads``.
 
-What is graded: **reads**, per row - a backend that misses shared buffers waits for each. The audit found no
-published PostgreSQL number for it (row 26: *no fixed number; latency over reads*), so the lines are the ones
-dbabrain grades the same disks on elsewhere - ``OS_DISK_LATENCY_INTERVAL``, ``ORACLE_FILE_READ_LATENCY_INTERVAL``
-and SQL Server's data-file reads: WARNING at ``IO_READ_WARN_MS`` 20, CRITICAL at ``IO_READ_CRIT_MS`` 50. A read
-``pg_stat_io`` counts may be served by the kernel's page cache (the audit's S3), so the figure reads lower than
-the disk under it: a line crossed is the disk, never the cache. **Writes are reported, not graded**:
-``write_time`` is the ``write()`` into the kernel's cache, mostly by the checkpointer and the background writer,
-which nobody waits for - ``PERFORMANCE_IO_LATENCY_INTERVAL``'s reasoning for data writes holds here too.
+What is graded: **reads**, per row - a backend that misses shared buffers waits for each. No published
+PostgreSQL number was found for it, so the lines are the ones dbabrain grades the same disks on elsewhere -
+``OS_DISK_LATENCY_INTERVAL``, ``ORACLE_FILE_READ_LATENCY_INTERVAL`` and SQL Server's data-file reads: WARNING
+at ``IO_READ_WARN_MS`` 20, CRITICAL at ``IO_READ_CRIT_MS`` 50. A read ``pg_stat_io`` counts may be served by
+the kernel's page cache, so the figure reads lower than the disk under it: a line crossed is the disk, never
+the cache. **Writes are reported, not graded**: ``write_time`` is the ``write()`` into the kernel's cache,
+mostly by the checkpointer and the background writer, which nobody waits for -
+``PERFORMANCE_IO_LATENCY_INTERVAL``'s reasoning for data writes holds here too.
 
 Times are kept only while ``track_io_timing`` is on: 087 then writes no latency rows, only an ``io_timing``
 row saying so - and this file says the same, never 0 ms.

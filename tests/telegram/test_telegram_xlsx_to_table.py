@@ -47,7 +47,7 @@ def _command(action_config=None):
         is_private=1,
         need_file=1,
         action_type="create_table_from_xlsx",
-        action_config=action_config if action_config is not None else {},
+        action_config={"max_unpacked_mb": 16, **(action_config or {})},
     )
 
 

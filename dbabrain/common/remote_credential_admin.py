@@ -32,7 +32,7 @@ from typing import Any
 
 from dbabrain.lib import data_sources
 from dbabrain.common.instance_admin import InstanceAdminError, _read, _store_secret, _write
-from dbabrain.lib.cmd_access import SUPPORTED_CMD_ACCESS_METHODS, SUPPORTED_PLATFORMS
+from dbabrain.lib.cmd_access import SECRET_FIELDS, SUPPORTED_CMD_ACCESS_METHODS, SUPPORTED_PLATFORMS, WINRM_FIELDS
 
 #: What each access method listens on when the caller does not say. The same numbers
 #: `dbabrain.lib.cmd_access.resolve_cmd_access` fills in, stated here so the file that is written
@@ -44,8 +44,15 @@ DEFAULT_CMD_PORTS: dict[str, int] = {"ssh": 22, "winrm": 5985, "wmi": 135}
 DEFAULT_SHELL: dict[str, str] = {"windows": "powershell", "linux": "bash"}
 
 #: A method whose host has one shell whatever the platform says: a host reached over WMI is one
-#: with no PowerShell (Windows Server 2003, 2026-12-07), and `remote_exec` refuses any other.
+#: with no PowerShell (Windows Server 2003), and `remote_exec` refuses any other.
 METHOD_SHELL: dict[str, str] = {"wmi": "cmd"}
+
+#: What of a block only one method reads. A host moved to another method leaves these behind; every other field of its block
+#: says something about the host, and stays.
+METHOD_FIELDS: dict[str, tuple[str, ...]] = {"winrm": WINRM_FIELDS, "ssh": ("auth_type", "key_file"), "wmi": ("auth_type",)}
+
+#: A login written in the block itself. The registered one the block then names is used in its place, so it goes.
+INLINE_LOGIN_FIELDS: tuple[str, ...] = ("username", "password", "password_ref")
 
 #: `role` on every existing entry in this estate. Kept as the default rather than invented per
 #: call, because `secret_check` and the credential listings group on it.
@@ -68,7 +75,9 @@ The password never reaches the disk in the clear.
                  without this is encrypted, stored, and never read
   credential_name  optional; derived as remote_<last two octets>_<user>
   role           optional; default REMOTE
-  replace        overwrite an existing credential_name instead of refusing
+  replace        change an existing credential_name instead of refusing. What the request
+                 does not name stays as it was, in the login and in the host's
+                 cmd_access; replaced_fields in the answer says each value that went
 
 Give a method to wire the instance up in the same call:
 
@@ -120,6 +129,61 @@ def _default_password_ref(host: str, username: str) -> str:
     return f"REMOTE_{_slug(host, upper=True)}_{_slug(username, upper=True)}"
 
 
+def _shown(field: str, value: Any) -> str | None:
+    """A field's value as the answer says it: its text, ``None`` for one that is not stated, never a secret."""
+    if value is None:
+        return None
+    if field in SECRET_FIELDS:
+        return "***"
+    return str(value).lower() if isinstance(value, bool) else str(value)
+
+
+def _replaced(record: str, was: dict[str, Any], now: dict[str, Any]) -> list[dict[str, Any]]:
+    """Each value ``was`` stated that ``now`` states otherwise, or no more."""
+    return [{"record": record, "field": field, "was": _shown(field, value), "now": _shown(field, now.get(field))}
+            for field, value in was.items() if value not in (None, "") and now.get(field) != value]
+
+
+def _access_block(existing: dict[str, Any], named: dict[str, Any], *, method: str, platform: str, host: str,
+                  credential_name: str) -> dict[str, Any]:
+    """The host's ``cmd_access`` once the request is applied to the one it has (``{}`` for none).
+
+    ``named`` is what the request states of the block. A field it does not name stays: it was written anew from what a first
+    registration needs, and a host whose certificate was to be checked was reached without that after a change of password.
+    """
+    same = str(existing.get("method") or "").strip().lower() == method
+    other = {field for name, fields in METHOD_FIELDS.items() if name != method for field in fields} \
+        - set(METHOD_FIELDS.get(method, ()))
+    kept = {field: value for field, value in existing.items()
+            if field not in INLINE_LOGIN_FIELDS and (same or field not in {*other, "port", "shell", "auth_type"})}
+    block = {
+        "enabled": True,
+        **kept,
+        "method": method,
+        "host": host,
+        "shell": named.get("shell") or kept.get("shell") or METHOD_SHELL.get(method) or DEFAULT_SHELL.get(platform, ""),
+        "port": int(named.get("port") or kept.get("port") or DEFAULT_CMD_PORTS[method]),
+        "credential_name": credential_name,
+    }
+    if method == "ssh":
+        # Written even when it is the default, because the default is the one that silently
+        # means "no password". A block that states it can be read; one that omits it cannot.
+        block["auth_type"] = named.get("auth_type") or kept.get("auth_type") or "key"
+        if named.get("key_file"):
+            block["key_file"] = str(named["key_file"])
+    elif method == "wmi":
+        # NTLM with the stated login: there is no key to fall back to, so it is stated as ssh's is.
+        block["auth_type"] = "password"
+    else:
+        block["ssl"] = bool(named.get("ssl", kept.get("ssl", False)))
+    if "enabled" in named:
+        block["enabled"] = bool(named["enabled"])
+    if block["shell"] != str(existing.get("shell") or "") and "shell_version" in block:
+        # The version of the shell that was there. A script is refused by it, so another shell's is worse than none.
+        del block["shell_version"]
+    return block
+
+
 def _instance_for(instances: dict[str, Any], server_id: str) -> dict[str, Any] | None:
     for item in instances.get("db_instances") or []:
         if isinstance(item, dict) and str(item.get("server_id")) == server_id:
@@ -147,9 +211,20 @@ def add_remote_credential(request: dict[str, Any] | None = None, *,
     instances = _read(instances_path, "db_instances")
     instance = _instance_for(instances, server_id)
 
-    host = str(payload.get("host") or "").strip()
-    if not host:
-        host = str((instance or {}).get("ip") or "").strip()
+    users_path = data_sources.users_path(root)
+    users = _read(users_path, "remote_credentials")
+    users.setdefault("remote_credentials", [])
+    group = next((item for item in users["remote_credentials"]
+                  if isinstance(item, dict) and str(item.get("server_id")) == server_id), None)
+
+    existing_block = (instance or {}).get("cmd_access")
+    existing_block = dict(existing_block) if isinstance(existing_block, dict) else {}
+    # The names of a login and its secret are made from the address the request or the inventory gives; the address the host
+    # is reached at is the one its block has, where the request names none - a certificate may be for that name alone.
+    named_host = str(payload.get("host") or "").strip()
+    known_as = named_host or str((instance or {}).get("ip") or "").strip()
+    block_host = str(existing_block.get("host") or "").strip()
+    host = named_host or block_host or str((group or {}).get("host") or "").strip() or known_as
     if not host:
         raise InstanceAdminError(
             f"no host given and {server_id} is not in {instances_path.name}, so there is nothing "
@@ -168,8 +243,16 @@ def add_remote_credential(request: dict[str, Any] | None = None, *,
 
     method = str(payload.get("method") or "").strip().lower()
     auth_type = str(payload.get("auth_type") or "").strip().lower()
+    signs_in_by = auth_type or (str(existing_block.get("auth_type") or "").strip().lower()
+                                if str(existing_block.get("method") or "").strip().lower() == method else "")
     has_secret = password is not None or bool(password_ref)
 
+    if named_host and block_host not in ("", named_host) and not method:
+        # A login is looked up under the group whose host is the block's: moving one of the two alone loses every login of
+        # the host, and the block is written only with a method.
+        raise InstanceAdminError(
+            f"{server_id} is reached at {block_host} (its cmd_access), and the request names {named_host} without a method, "
+            "so its logins would no longer be found. Give the method too, or leave the host out. Nothing was written.")
     if method:
         if method not in SUPPORTED_CMD_ACCESS_METHODS:
             raise InstanceAdminError(
@@ -179,7 +262,7 @@ def add_remote_credential(request: dict[str, Any] | None = None, *,
                 "method 'local' runs the command inside the dbabrain container, so it would report "
                 f"the container's own CPU, disk and uptime under {host}'s name - a wrong answer "
                 "rather than a failure. Use ssh, winrm or wmi with this credential.")
-        if method == "ssh" and has_secret and auth_type != "password":
+        if method == "ssh" and has_secret and signs_in_by != "password":
             raise InstanceAdminError(
                 "a password was given for an ssh host and auth_type is not 'password'. auth_type "
                 "defaults to 'key', and a key-auth block resolves to NO credential at all - the "
@@ -205,14 +288,8 @@ def add_remote_credential(request: dict[str, Any] | None = None, *,
             "was written.")
 
     credential_name = str(payload.get("credential_name") or "").strip() or \
-        _default_credential_name(host, username)
-    ref = password_ref or (_default_password_ref(host, username) if password is not None else "")
+        _default_credential_name(known_as or host, username)
 
-    users_path = data_sources.users_path(root)
-    users = _read(users_path, "remote_credentials")
-    users.setdefault("remote_credentials", [])
-    group = next((item for item in users["remote_credentials"]
-                  if isinstance(item, dict) and str(item.get("server_id")) == server_id), None)
     existing_credential = next(
         (item for item in ((group or {}).get("credentials") or [])
          if str(item.get("credential_name") or "") == credential_name), None)
@@ -221,6 +298,10 @@ def add_remote_credential(request: dict[str, Any] | None = None, *,
             f"{credential_name} already exists under {server_id} in {users_path.name}. Pass "
             "replace to overwrite it - a silent overwrite of a login somebody else added is not "
             "something to guess at.")
+
+    was_login = dict(existing_credential or {})
+    ref = password_ref or (_default_password_ref(known_as or host, username) if password is not None
+                           else str(was_login.get("password_ref") or ""))
 
     written: list[str] = []
     # The secret first, unlike `instance-add`, which writes users.json before it. A wrong
@@ -231,22 +312,26 @@ def add_remote_credential(request: dict[str, Any] | None = None, *,
         written.append(Path(_store_secret(root, ref, str(password), key)).name)
 
     credential = {
+        **was_login,
         "credential_name": credential_name,
         "username": username,
         "password_ref": ref,
-        "role": str(payload.get("role") or DEFAULT_ROLE),
-        "account_owner": str(payload.get("account_owner") or ""),
-        "note": str(payload.get("note") or payload.get("notes") or ""),
+        "role": str(payload.get("role") or was_login.get("role") or DEFAULT_ROLE),
+        "account_owner": str(payload.get("account_owner") or was_login.get("account_owner") or ""),
+        "note": str(payload.get("note") or payload.get("notes") or was_login.get("note") or ""),
     }
+    replaced_fields = _replaced("credential", was_login, credential)
     if group is None:
         group = {"server_id": server_id, "host": host,
                  "server_description": str(payload.get("server_description") or ""),
                  "credentials": []}
         users["remote_credentials"].append(group)
     else:
+        was_group = {name: group.get(name) for name in ("host", "server_description")}
         group["host"] = host
         if payload.get("server_description"):
             group["server_description"] = str(payload["server_description"])
+        replaced_fields += _replaced("remote_credentials", was_group, group)
     # The credential is replaced inside the group, never the group itself. A machine legitimately
     # carries several OS logins - an admin account and a service account - and replacing the group
     # would delete the others to add one.
@@ -263,37 +348,21 @@ def add_remote_credential(request: dict[str, Any] | None = None, *,
                 f"a method was given but {server_id} is not in {instances_path.name}, so there is "
                 "no record to put a cmd_access block on. The credential was written; register the "
                 "machine with instance-add and run this again with replace.")
-        # A cmd_access block that is already there and already OFF stays off. Turning it on is a
+        # A block that is there and OFF stays off, as every field the request does not name stays. Turning it on is a
         # decision somebody made in the other direction - on this estate two Windows hosts carry
         # `enabled: false` because their WinRM auth fails, and re-registering the credential put
-        # two failing collectors back into every scan. Measured 2026-09-15, rebuilding a node one
-        # command at a time: those two records were the only difference from the node it was
-        # reproducing. A block being written for the FIRST time still defaults to on - you have
-        # just wired it up, and a new block nobody enables reaches nothing.
-        _existing = instance.get("cmd_access")
-        _was_off = isinstance(_existing, dict) and _existing.get("enabled") is False
-        block: dict[str, Any] = {
-            "enabled": bool(payload.get("enabled", not _was_off)),
-            "method": method,
-            "host": host,
-            "shell": str(payload.get("shell") or METHOD_SHELL.get(method) or DEFAULT_SHELL.get(platform, "")),
-            "port": int(payload.get("port") or DEFAULT_CMD_PORTS[method]),
-            "credential_name": credential_name,
-        }
-        if method == "ssh":
-            # Written even when it is the default, because the default is the one that silently
-            # means "no password". A block that states it can be read; one that omits it cannot.
-            block["auth_type"] = auth_type or "key"
-            if payload.get("key_file"):
-                block["key_file"] = str(payload["key_file"])
-        elif method == "wmi":
-            # NTLM with the stated login: there is no key to fall back to, so it is stated as ssh's is.
-            block["auth_type"] = "password"
-        else:
-            block["ssl"] = bool(payload.get("ssl", False))
+        # two failing collectors back into every scan. Measured, rebuilding a node one command at a time: those two
+        # records were the only difference from the node it was reproducing. A block being written for the FIRST time
+        # still defaults to on - you have just wired it up, and a new block nobody enables reaches nothing.
+        named = {name: payload[name] for name in ("enabled", "shell", "port", "ssl", "key_file")
+                 if payload.get(name) not in (None, "")}
+        block = _access_block(existing_block, {**named, "auth_type": auth_type}, method=method, platform=platform,
+                              host=host, credential_name=credential_name)
         instance["cmd_access"] = block
+        replaced_fields += _replaced("cmd_access", existing_block, block)
         # On the record, never inside the block - see the module docstring.
         if platform:
+            replaced_fields += _replaced("db_instance", {"platform": instance.get("platform")}, {"platform": platform})
             instance["platform"] = platform
         _write(instances_path, instances)
         written.append(instances_path.name)
@@ -307,12 +376,13 @@ def add_remote_credential(request: dict[str, Any] | None = None, *,
         "password_ref": ref,
         "password_stored_encrypted": bool(password is not None),
         "replaced": bool(existing_credential),
+        "replaced_fields": replaced_fields,
         "cmd_access_written": wired,
         "method": method,
         "files_written": written,
         "next": [
-            # 1.5.0 (1.475): these said `dbabrain common.cli ...` - no such command (the module is
-            # `python -m dbabrain.common.cli`; the console script is `dbabrain common`), as 1.454 was.
+            # 1.5.0: these said `dbabrain common.cli ...` - no such command (the module is
+            # `python -m dbabrain.common.cli`; the console script is `dbabrain common`).
             f"dbabrain common check-secret '{{\"server_id\": \"{server_id}\"}}'",
             f"dbabrain common host-facts '{{\"server_id\": \"{server_id}\"}}'",
         ] if wired else [

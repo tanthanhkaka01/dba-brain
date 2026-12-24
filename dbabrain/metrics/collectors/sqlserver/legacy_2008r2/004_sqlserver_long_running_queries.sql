@@ -1,10 +1,10 @@
 -- QUERY_LONG_RUNNING: user requests running 300 s and longer, one row per database.
 --
 -- The engine's own maintenance - DBCC, BACKUP, RESTORE - is reported on an item of its own,
--- 'maintenance | <database>', at LOGGING (1.525). Counted with the queries, a nightly DBCC on a
--- production server was the only long-running query of a day and put its SLO at risk, and every
--- FULL backup longer than five minutes did the same; neither is a query that is stuck. The command
--- names are SQL Server's own, which is why they are written here and not in configuration.
+-- 'maintenance | <database>', at LOGGING. Counted with the queries, a nightly DBCC on a production
+-- server was the only long-running query of a day and put its SLO at risk, and every FULL backup
+-- longer than five minutes did the same; neither is a query that is stuck. The command names are
+-- SQL Server's own, which is why they are written here and not in configuration.
 ;WITH long_requests AS
 (
     SELECT
@@ -31,7 +31,7 @@
     -- The request's own connection (one row per request, MARS included), for client_ip: host_name
     -- is whatever the client says it is; client_net_address is where SQL Server saw it come from.
     -- 0.25.0 added it to every collector that already joined this view and missed these, whose
-    -- join was only in a commented-out draft (0.26.0 section 1.75).
+    -- join was only in a commented-out draft (0.26.0).
     LEFT JOIN sys.dm_exec_connections AS c
         ON c.connection_id = r.connection_id
     WHERE r.session_id <> @@SPID

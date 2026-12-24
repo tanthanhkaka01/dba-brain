@@ -23,8 +23,8 @@
 -- query that misses the buffer pool waits for each one (PAGEIOLATCH). Its writes are in the
 -- message and not graded - the checkpoint and the lazy writer issue them in bursts of thousands of
 -- pages, nobody waits for them, and the stall of a write at the back of that queue measures how
--- deep the queue was. Graded at 50 ms, every busy checkpoint would page (review of 1.147,
--- 2026-10-15). Storage that is slow to write shows on the log, which shares it.
+-- deep the queue was. Graded at 50 ms, every busy checkpoint would page. Storage that is slow to
+-- write shows on the log, which shares it.
 --
 -- A gate of @min_ios (default 20) ensures that an idle database with only a handful of I/Os in the
 -- sample is not graded on noisy statistical outliers.

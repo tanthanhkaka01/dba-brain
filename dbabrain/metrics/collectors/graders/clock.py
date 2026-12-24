@@ -1,6 +1,6 @@
-"""INSTANCE_CLOCK and OS_CLOCK graded - how far a server's clock is from the reference time (2.1.0, 1.505).
+"""INSTANCE_CLOCK and OS_CLOCK graded - how far a server's clock is from the reference time (2.1.0).
 
-The operator, 2026-12-04, after Hyper-V set the worker 192.0.2.115 back 58 s every day at 12:00Z:
+A hypervisor once set a node's clock back 58 s every day, so the rule:
 *from 2.1 dbabrain checks the server time of every instance, and there must be one reference time to
 judge which instances run on the wrong time (in dbabrain's time zone).* Decided the same day: once an
 hour, stored and on the report, WARNING at 5 s and CRITICAL at 60 s (``collector_env``
@@ -158,8 +158,8 @@ def _tried(reference: dict[str, Any] | None) -> str:
 
 
 def _zone_row(utc_offset_minutes: Any, time_zone: str, display_offset_minutes: int, display_zone: str) -> dict[str, Any]:
-    """Information only (the operator, 2026-12-04: *a wrong time zone is INFO only*): a server kept on
-    UTC on purpose is normal. LOGGING, the status that is stored and shown and never alerts."""
+    """Information only (*a wrong time zone is INFO only*): a server kept on UTC on purpose is normal.
+    LOGGING, the status that is stored and shown and never alerts."""
     try:
         minutes = int(round(float(utc_offset_minutes)))
     except (TypeError, ValueError):

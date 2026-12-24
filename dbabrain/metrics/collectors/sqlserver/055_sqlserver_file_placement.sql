@@ -2,11 +2,11 @@
 -- colocation and tempdb placement) plus recent backup destination drives (backup_path)
 -- for the inventory disk_health block. Those rows are logging only (status always OK).
 --
--- One graded row per database with a backup in the last @recent_days (0.35.0, 1.239 - the plan of
--- 2026-10-30, ransomware and backups kept beside the data; R-1 answered yes: same drive CRITICAL, same host
--- WARNING). It is judged by the best copy of each kind of backup (2.7.0.74), never by the worst: a FULL written both
--- beside the data and elsewhere survives the drive. Until then one file beside the data was enough for CRITICAL, and
--- eight databases whose backup software takes a copy of its own every night read *same drive*, that copy never named.
+-- One graded row per database with a backup in the last @recent_days (0.35.0: ransomware takes the backups kept
+-- beside the data - same drive CRITICAL, same host WARNING). It is judged by the best copy of each kind of backup,
+-- never by the worst: a FULL written both beside the data and elsewhere survives the drive. Until then one file
+-- beside the data was enough for CRITICAL, and eight databases whose backup software takes a copy of its own every
+-- night read *same drive*, that copy never named.
 --   CRITICAL  every copy of the FULL - or of the DIFF, or of the LOG - on a drive that holds that database's data or
 --             log files: the drive failing, or being encrypted, takes the data and that backup together;
 --   WARNING   *not read* - beside the copy on the data's drive, another went to a virtual device (backup software) or a
@@ -21,9 +21,9 @@
 -- that the mount points were not compared. SQL Server 2008 R2 has no STRING_AGG: one example path.
 --
 -- These grades are of the paths the backups were first written to. dbabrain's catalog knows where the copies went, so
--- graders/file_placement.py has the last word on a PLACEMENT row (2.7.0.39); it reads the same days (store_reads
--- max_age_seconds). The rows travel to it, so a destination is one row per database and drive, not one per file:
--- a log backup every 15 minutes was 2,300 rows a day of one server, 490 KB.
+-- graders/file_placement.py has the last word on a PLACEMENT row; it reads the same days (store_reads
+-- max_age_seconds). The rows travel to it, so a destination is one row per database and drive, not one per file: a
+-- log backup every 15 minutes was 2,300 rows a day of one server, 490 KB.
 DECLARE @recent_days int = 2;
 
 SELECT

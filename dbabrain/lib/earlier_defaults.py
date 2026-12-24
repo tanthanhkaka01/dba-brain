@@ -3,10 +3,10 @@
 A default the code supplies is configuration nobody wrote down. A SQL Server backup job that names
 no certificate has been encrypting with the certificate of the earlier default name since its first
 run, and a restore of that backup imports that one: the name is that node's, as much as if its
-file said so. 0.29.0 gives the default the tool's own name (the operator, 2026-10-12: *what belongs
-to configuration is not changed; what belongs to the code is*) - so before it does, the value each
-such record has been running on is **written into the record**. From then on the code's default
-decides only for a record made after the upgrade, and no record that existed changes what it does.
+file said so. 0.29.0 gives the default the tool's own name (*what belongs to configuration is not
+changed; what belongs to the code is*) - so before it does, the value each such record has been
+running on is **written into the record**. From then on the code's default decides only for a
+record made after the upgrade, and no record that existed changes what it does.
 
 Measured on the estate's own file the day this was written: 9 of 12 SQL Server backup entries and
 all 3 script-driven SQL Server restores named no certificate. Renaming the default alone would
@@ -146,10 +146,10 @@ def state_lab_folders(sre_config: Any) -> list[dict[str, str]]:
     states none. Changed in place; the changes made are returned.
 
     Until 0.29.0 the folders were constants in the code, so every node ran on them whether or not
-    it had built a lab yet. The code holds no folder any more (the operator, 2026-10-12: *a field,
-    so the code hard-codes nothing and falls back to nothing*), and a lab command that finds none
-    stated is refused - so the node is told the two it has been using. A folder it already states
-    is kept, whatever it is.
+    it had built a lab yet. The code holds no folder any more (*a field, so the code hard-codes
+    nothing and falls back to nothing*), and a lab command that finds none stated is refused - so
+    the node is told the two it has been using. A folder it already states is kept, whatever it
+    is.
     """
     if not isinstance(sre_config, dict):
         return []
@@ -172,7 +172,7 @@ def state_lab_folders(sre_config: Any) -> list[dict[str, str]]:
 
 
 #: The fields of an ``app_commands.json`` record, in the order the shipped files write them. Every
-#: one is required since 0.30.0 (the operator, 2026-10-16: *in app_commands every field is required*).
+#: one is required since 0.30.0 (*in app_commands every field is required*).
 APP_COMMAND_FIELDS = (
     "node_role",
     "sort_order",
@@ -186,7 +186,7 @@ APP_COMMAND_FIELDS = (
     "active",
     "run_mode",
     "max_parallel",
-    # Where the command runs on an estate of two nodes (2.7.0.20). Not stated here: no daemon before the
+    # Where the command runs on an estate of two nodes. Not stated here: no daemon before the
     # lease gave them a value - `upgrade-config`'s scheduler-lease step writes them (lib.scheduler_lease).
     "on_standby",
     "beside_another_node",
@@ -247,14 +247,14 @@ def state_app_commands(document: Any) -> list[dict[str, str]]:
     return changes
 
 
-#: 2.2 (1.594): the reports app as it ships now, and the shape every node was given before.
+#: 2.2: the reports app as it ships now, and the shape every node was given before.
 REPORTS_APP = "APP-REPORTS-CREATE"
 REPORTS_RUN_MODE = ("async", 3)
 REPORTS_RUN_MODE_BEFORE = ("sync", 1)
 
 
 def state_reports_async(document: Any, _shipped: Any = None) -> list[dict[str, str]]:
-    """Bring a node's ``APP-REPORTS-CREATE`` from ``sync`` / 1 to ``async`` / 3 (2.2, 1.594).
+    """Bring a node's ``APP-REPORTS-CREATE`` from ``sync`` / 1 to ``async`` / 3 (2.2).
 
     A sync pass evaluated the reports in turn, and while it built the inventory pages (~20 minutes) no alert due
     every 3 minutes was looked at. Since 2.2 a pass claims each report, so the daemon may start passes side by
@@ -275,7 +275,7 @@ def state_reports_async(document: Any, _shipped: Any = None) -> list[dict[str, s
     return changes
 
 
-#: 2.3 (audit 2026-12-17 F2): how old a job_runs row was before the daemon moved it to job_runs_history - the
+#: Before 2.3: how old a job_runs row was before the daemon moved it to job_runs_history - the
 #: constant ``JOB_RUNS_RETENTION_DAYS = 15`` in jobs/daemon.py until it became the store's field.
 JOB_RUNS_ARCHIVE_BEFORE_SECONDS = 15 * 86400
 
@@ -296,13 +296,15 @@ def state_job_runs_archive(document: Any, _shipped: Any = None) -> list[dict[str
              "value": f"{JOB_RUNS_ARCHIVE_BEFORE_SECONDS} (15 days - the move age this node ran on before 2.3)"}]
 
 
-#: The ``metric-batch`` processes a collect pass keeps since 2.7.0.34: the three ``collection`` fields
-#: ``metrics.definitions.load_batch_workers`` reads, none of which has a default in code.
+#: The ``metric-batch`` processes a collect pass keeps since 2.7, and how long the process that keeps them goes on
+#: from pass to pass since 2.8: the four ``collection`` fields ``metrics.definitions.load_batch_workers`` reads, none
+#: of which has a default in code.
 BATCH_WORKERS_FIELD = "batch_workers"
-#: The two the shipped catalog's value is written for: nothing a node ran on says them.
+#: The three the shipped catalog's value is written for: nothing a node ran on says them.
 BATCH_WORKER_SHIPPED_FIELDS = {
     "batch_worker_max_batches": "batches one kept process serves before it is ended",
     "batch_worker_leave_seconds": "seconds a kept process that was asked to leave, or was ended, is waited for",
+    "collect_process_seconds": "seconds one collect process goes on from pass to pass",
 }
 #: How many batches a pass ran at once where its node states no ``collection.max_parallel_servers``: one - a
 #: serial pass (``metrics.definitions.load_max_parallel_servers``). Not a setting: the earlier behaviour, written
@@ -311,7 +313,7 @@ SERIAL_PASS = 1
 
 
 def state_batch_workers(document: Any, shipped: Any) -> list[dict[str, str]]:
-    """Write into a ``metric_definitions.json`` the processes its collect pass keeps (2.7.0.34).
+    """Write into a ``metric_definitions.json`` the processes its collect pass keeps.
 
     Until then a pass started a process for every batch and ran ``collection.max_parallel_servers`` of them at
     once. ``batch_workers`` is written as that same number - the serial pass's one where the file states none -
@@ -353,6 +355,43 @@ def state_batch_workers(document: Any, shipped: Any) -> list[dict[str, str]]:
             changes.append({"where": "collection", "field": name,
                             "value": f"{stated_by_shipped[name]} ({BATCH_WORKER_SHIPPED_FIELDS[name]} - as the "
                                      "shipped catalog states it)"})
+    return changes
+
+
+#: What a file sent to the bot to be made a table may come to when it is read, and the commands that read one.
+TABLE_FILE_LIMIT_FIELD, TABLE_FILE_ACTION = "max_unpacked_mb", "create_table_from_xlsx"
+
+
+def state_table_file_limit(document: Any, shipped: Any) -> list[dict[str, str]]:
+    """Write ``max_unpacked_mb`` into the ``action_config`` of each command of a ``telegram_support_commands.json`` that
+    loads a file into a table and states none (``upgrade-config`` step ``table-file-limit``).
+
+    Until then nothing asked what a file unpacks to, so there is no number the node ran on: the value is the shipped
+    command's, and a shipped file that states none is a broken build and is said, never filled in. A node's own value stays.
+    """
+    def readers(of: Any) -> list[tuple[int, dict[str, Any]]]:
+        records = of.get("telegram_support_commands") if isinstance(of, dict) else None
+        return [(index, record) for index, record in enumerate(records if isinstance(records, list) else [])
+                if isinstance(record, dict) and record.get("action_type") == TABLE_FILE_ACTION
+                and isinstance(record.get("action_config") or {}, dict)]
+
+    unstated = [(index, record) for index, record in readers(document)
+                if TABLE_FILE_LIMIT_FIELD not in (record.get("action_config") or {})]
+    if not unstated:
+        return []
+    limits = [record["action_config"][TABLE_FILE_LIMIT_FIELD] for _index, record in readers(shipped)
+              if (record.get("action_config") or {}).get(TABLE_FILE_LIMIT_FIELD) is not None]
+    if not limits:
+        raise ValueError(
+            f"the shipped telegram_support_commands.json states no {TABLE_FILE_LIMIT_FIELD} on its {TABLE_FILE_ACTION} "
+            "command, so there is no value to write into this node's file and none is made up - this build is broken. "
+            "Nothing was written.")
+    changes: list[dict[str, str]] = []
+    for index, record in unstated:
+        record["action_config"] = {**(record.get("action_config") or {}), TABLE_FILE_LIMIT_FIELD: limits[0]}
+        changes.append({"where": f"telegram_support_commands[{index}].action_config", "field": TABLE_FILE_LIMIT_FIELD,
+                        "value": f"{limits[0]} (/{str(record.get('command_text') or '').lstrip('/')}: the megabytes a file may "
+                                 "come to when it is read - as the shipped command states it)"})
     return changes
 
 

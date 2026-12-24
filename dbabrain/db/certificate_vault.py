@@ -1,6 +1,6 @@
 """The backup certificate vault - a SQL Server backup certificate kept by dbabrain, never beside its backups (0.37.0).
 
-The operator, 2026-11-10 (translated): *certificates and keys must not be stored with the backup files
+The rule: *certificates and keys must not be stored with the backup files
 - keep them apart, encrypted, in the dbabrain that runs (the worker)*; *nor should they stay on the
 server_id being backed up: take them once, copy them to dbabrain, then delete them on the server -
 but keep them carefully, never lose them*; and, asked where: *the runtime store only*.
@@ -42,9 +42,9 @@ from dbabrain.lib.integrity import SHA1_HEX as _SHA1
 from dbabrain.lib.integrity import SHA256_HEX as _SHA256
 
 #: Bumped when this table changes.
-#: 2 (1.0.0, 1.411): the retire columns; UNIQUE (server, name, thumbprint) over the active rows only -
+#: 2 (1.0.0): the retire columns; UNIQUE (server, name, thumbprint) over the active rows only -
 #: a passphrase change seals each pair into a new row and retires the old one, never rewriting it.
-#: 3 (2.1.0, 1.537): ``replaced_by`` holds the row that replaced it by a foreign key (``store_keys``).
+#: 3 (2.1.0): ``replaced_by`` holds the row that replaced it by a foreign key (``store_keys``).
 CERTIFICATE_VAULT_SCHEMA_VERSION = 3
 
 SCHEMA_SQL = """
@@ -239,7 +239,7 @@ class CertificateVault:
 
     def pair(self, certificate_id: int, *, passphrase: str) -> tuple[bytes, bytes, dict[str, Any]]:
         """``(cer, pvk, row)`` decrypted, on a connection of its own. A retired row is followed to the
-        active row of the same certificate - sealed with today's passphrase (1.411)."""
+        active row of the same certificate - sealed with today's passphrase."""
         row = self.get(certificate_id)
         if row is not None and row.get("retired_at"):
             row = self.find(server_id=row["server_id"], certificate_name=row["certificate_name"],

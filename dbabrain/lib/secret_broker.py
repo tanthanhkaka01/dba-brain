@@ -1,10 +1,10 @@
 """The secret broker's protocol and its client: a child asks the daemon to seal or open, and never
-holds the passphrase (2.0.0, item 1.501; plan ``audits/20261202_plan_worker_sealed_at_rest.md``).
+holds the passphrase (2.0.0).
 
 On a worker the daemon used to put the passphrase into its own environment and into every child's
 - the scheduled apps, the web console, the MCP connector, every ``common.cli`` call they start - so
 ``/proc/<pid>/environ`` of any of them, readable by root and by the ``docker`` group through
-``docker exec``, gave it away for as long as the node ran (plan section 1.4, E1-E5, E10).
+``docker exec``, gave it away for as long as the node ran.
 
 Now the daemon keeps the passphrase in its own memory and listens on a Unix socket named by
 ``DBABRAIN_SECRET_SOCKET`` (a path, never a value). A child that needs a secret gets, from

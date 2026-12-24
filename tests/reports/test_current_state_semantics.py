@@ -256,11 +256,11 @@ def test_a_diff_the_policy_does_not_require_is_not_missing():
     """The report used to imply DIFF coverage from any DIFF row on the instance, and to call its
     absence a gap. Under a daily FULL plus frequent LOG plan it is neither."""
     rows = [
-        _row("BACKUP_LAST_RESULT", "OrchestratorData / FULL", "7",
-             message="database=OrchestratorData, recovery_model=FULL, backup_type=D, "
+        _row("BACKUP_LAST_RESULT", "RobotData / FULL", "7",
+             message="database=RobotData, recovery_model=FULL, backup_type=D, "
                      "backup_finish_date=2026-08-01 00:00:01"),
-        _row("BACKUP_LAST_RESULT", "OrchestratorData / LOG", "1",
-             message="database=OrchestratorData, recovery_model=FULL, backup_type=L, "
+        _row("BACKUP_LAST_RESULT", "RobotData / LOG", "1",
+             message="database=RobotData, recovery_model=FULL, backup_type=L, "
                      "backup_finish_date=2026-08-01 06:00:00"),
     ]
 

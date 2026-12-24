@@ -80,7 +80,7 @@ SELECT
         || ', backup_type=' || bt.backup_type
         || ', backup_finish_date='
             || NVL(TO_CHAR(l.backup_finish_date, 'YYYY-MM-DD HH24:MI:SS'), 'NULL')
-        -- The limits are 90 and 120 minutes for an archivelog backup: whole hours are both sides of each (2.7.0.39).
+        -- The limits are 90 and 120 minutes for an archivelog backup: whole hours are both sides of each.
         || ', age_minutes=' || NVL(TO_CHAR(TRUNC((SYSDATE - l.backup_finish_date) * 1440)), 'NULL')
         AS varchar2(4000)
     ) AS message

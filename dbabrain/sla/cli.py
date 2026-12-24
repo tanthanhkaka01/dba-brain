@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from dbabrain.lib import data_sources
 from dbabrain.lib.config import load_config, resolve_config_path
 from dbabrain.db import DbaBrainStore
+from dbabrain.db.backend import one_connection
 from dbabrain.logging_ops import log_command_failure, log_event, log_function_call, setup_app_logger
 from dbabrain.logging_ops.runtime_stdout import patch_stdout
 from dbabrain.sla.compliance import validate_sla_policies
@@ -53,7 +54,7 @@ def main(argv: list[str]) -> int:
     logger = None
     try:
         config = load_config(resolve_config_path("sla", args.config))
-        # The SLA pages lead with a lockdown while one is on, as every report page (1.509).
+        # The SLA pages lead with a lockdown while one is on, as every report page.
         from dbabrain.db.lockdown_store import watch_for_pages
 
         watch_for_pages(config)
@@ -96,13 +97,16 @@ def _run_validate(args: argparse.Namespace, config, logger) -> int:
     # data_dir is where the enabled-target inventory lives: the evaluated population comes from
     # it, not from whichever samples happen to be in the window. Passing it explicitly is what
     # keeps a synthetic store in a test from being measured against the production estate.
-    summary = validate_sla_policies(
-        sqlite_path=config.store,
-        policies=policies,
-        window_end=args.window_end,
-        data_dir=getattr(config, "data_dir", None),
-        tiers=tiers,
-    )
+    # A run asks 80 questions one after another: over a connection each it was a new server process of the store for
+    # every one, 25,000 a day.
+    with one_connection():
+        summary = validate_sla_policies(
+            sqlite_path=config.store,
+            policies=policies,
+            window_end=args.window_end,
+            data_dir=getattr(config, "data_dir", None),
+            tiers=tiers,
+        )
     finished_at = _utc_now()
     sla_run_id = None
     if not args.no_store:
@@ -285,6 +289,7 @@ def _state_fingerprint(diff) -> str:
 WEB_HISTORY_LIMIT = 15
 
 
+@one_connection()
 def _maybe_publish_web(args: argparse.Namespace, config, summary, *, policies=None, sla_run_id: int | None = None,
                        tiers=None):
     out_dir = args.web_dir if args.web_dir else (config.runtime_dir / "reports")
@@ -299,7 +304,7 @@ def _maybe_publish_web(args: argparse.Namespace, config, summary, *, policies=No
                         policies=policies, store=store,
                         runtime_dir=getattr(config, "runtime_dir", None),
                         data_dir=data_dir, tiers=tiers,
-                        # Each instance's system and engine are read from its record (ORD 552).
+                        # Each instance's system and engine are read from its record.
                         inventory=data_sources.load_db_instances(data_dir))
 
 
@@ -322,8 +327,8 @@ def _run_history(args: argparse.Namespace, config) -> int:
 
 def _actual_text(result: dict) -> str:
     """The reading in the model's own terms: a finding inventory printed "actual=0.0%" for a count of
-    objects, a current_state check "actual=100.0%" for a yes (1.525). A stored row of an older run
-    carries no model and keeps the percentage it was written with."""
+    objects, a current_state check "actual=100.0%" for a yes. A stored row of an older run carries no
+    model and keeps the percentage it was written with."""
     model = str(result.get("policy_model") or "")
     if model == "finding_inventory":
         return f"objects={result.get('affected_objects', 0)} objective={result.get('comparison_operator', '<=')} {result.get('objective_value')}"

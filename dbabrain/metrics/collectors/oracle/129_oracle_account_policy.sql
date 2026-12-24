@@ -1,6 +1,5 @@
 -- SECURITY_ORACLE_ACCOUNT_POLICY (Oracle 11g+): open accounts still on a default password, and the
--- lock-out and password limits of the profiles open accounts use. Gap 10 of
--- audits/20261211_audit_metrics_oracle_gap.md (2.1.0).
+-- lock-out and password limits of the profiles open accounts use. Since 2.1.
 --
 -- A default password (SCOTT/TIGER, DBSNMP/DBSNMP, an application's install password) is the first
 -- thing anyone tries: CIS Oracle benchmark 4.1, "ensure all default passwords are changed".

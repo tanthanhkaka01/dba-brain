@@ -1,10 +1,9 @@
-"""A backup's messages, one per step of its run, in the order they happen (0.40.0, 1.374; 2.5.0, item 2.2.0.5).
+"""A backup's messages, one per step of its run, in the order they happen (0.40.0; 2.5.0).
 
-The operator, 2026-11-15, reading a night's DIFF (translated): *these messages are not quite right. It
-should be: 1. backup process start, 2. backup on server_id start, 3. backup on server_id done, 4. copy
-file from server_id to repo start, 5. copy done, 6. encrypt start, 7. encrypt done, 8. clear the plain
-files from server_id and the repo - done, 9. backup process done.* On 2026-11-16 he decided those steps
-for every level alike and added the repository's upkeep as a step of its own.
+A backup says each step of its flow, for every level alike: 1. backup process start, 2. backup on
+server_id start, 3. backup on server_id done, 4. copy file from server_id to repo start, 5. copy done,
+6. encrypt start, 7. encrypt done, 8. clear the plain files from server_id and the repo - done, 9.
+backup process done - and the repository's upkeep as a step of its own.
 
 Since 2.5.0 a step's number and its name are its row's - the list its kind keeps in the store, planned and named
 by step 0 (``backup_flow``) - never this module's. Each message is ``<number>. <name>``, and an outcome the name does
@@ -12,7 +11,7 @@ not say is put after it: ``5. Copy to REPO done: FAILED``, ``7. Encrypt done: wa
 FAILED at step 6``. Step 1 lists every step after it as step 0 planned it, a step the entry's config switches off
 said with the field and the value that do it.
 
-What the chat got before 1.374: no start or end of the process, the repository's *Copy + encrypt started*
+What the chat got before 0.40.0: no start or end of the process, the repository's *Copy + encrypt started*
 before the backup's own *done*, step numbers that were ranges (``2-3``, ``2-5``). Before 2.5.0: a list of the
 steps written here (``plan_line``) that a DIFF or a LOG, whose kind has more steps, could not follow.
 
@@ -28,6 +27,7 @@ from typing import Any
 from dbabrain.backup_restore.restore_messages import flow, row_said, size_said
 from dbabrain.backup_restore.restore_messages import span_said as _span
 from dbabrain.backup_restore.restore_messages import when_said as _when
+from dbabrain.backup_restore.retry_scope import said as left_out_said
 from dbabrain.lib.integrity import chain_gap_said
 
 
@@ -41,8 +41,7 @@ def _head(row: dict[str, Any], outcome: str = "") -> str:
 def process_started(item: Any, row: dict[str, Any], rows: list[dict[str, Any]], *, started_at: str,
                     noted: tuple[str, ...] = ()) -> dict[str, Any]:
     """Step 1: the job, its level and every step after it, as step 0 planned them - one the config switches off with
-    the field and the value that do it (Q3). ``noted``: what was decided about the full it stands on
-    (``lost_full``)."""
+    the field and the value that do it. ``noted``: what was decided about the full it stands on (``lost_full``)."""
     later = [row_said(item_row) for item_row in rows if int(item_row["number"]) > int(row["number"])]
     return flow(item.backup_id, _head(row),
                 [f"{item.server_id} · {item.job} ({item.level}) · started {_when(started_at)}",
@@ -91,14 +90,14 @@ def recover_done(backup_id: str, row: dict[str, Any], carried: list[Any]) -> dic
 
 
 def recover_failed(backup_id: str, row: dict[str, Any], error: str) -> dict[str, Any]:
-    """A recover step that failed: its recovery stops, tonight's backup goes on (Q4)."""
+    """A recover step that failed: its recovery stops, tonight's backup goes on."""
     return flow(backup_id, _head(row, "FAILED"), [f"❌ {' '.join(str(error).split())[:400]}",
                                                    "- tonight's backup goes on"])
 
 
 def earlier_run(run: dict[str, Any]) -> str:
-    """Whose files a step of an offload pass is about when it is not the run that just ended (2.2.0.12): the run's
-    id and when it was taken, from the catalog."""
+    """Whose files a step of an offload pass is about when it is not the run that just ended: the run's id and
+    when it was taken, from the catalog."""
     return (f"- backup run {run['backup_run_id']}, taken {_when(run.get('started_at'))}"
             f"{' (' + str(run['level']) + ')' if run.get('level') else ''}")
 
@@ -108,10 +107,10 @@ _METADATA_INSIDE = {
     "postgresql": "pg_basebackup copies the whole cluster, its roles included",
     "oracle": "RMAN takes the controlfile and the spfile with it",
 }
-#: A script may say what server-level state its backup holds (2.88.28): its result's ``instance_metadata``
-#: (output_script_result; an ``INSTANCE_METADATA=<text>`` line until 2.2, 1.620). It is the script that
-#: knows - an Oracle export holds users and grants and no controlfile - and what it says wins over the
-#: engine's line below.
+#: A script may say what server-level state its backup holds: its result's ``instance_metadata``
+#: (output_script_result; an ``INSTANCE_METADATA=<text>`` line until 2.2). It is the script that knows -
+#: an Oracle export holds users and grants and no controlfile - and what it says wins over the engine's
+#: line below.
 def _script_said_metadata(stdout: Any) -> str:
     from dbabrain.lib import script_receipt
 
@@ -121,12 +120,12 @@ def _script_said_metadata(stdout: Any) -> str:
 
 
 def metadata_line(item: Any, *, done: bool, server_metadata: Any, stdout: Any = "") -> str:
-    """Step 3's line on the instance's metadata - always one (1.5.0, 1.451).
+    """Step 3's line on the instance's metadata - always one (1.5.0).
 
-    The operator, 2026-11-15: metadata and certificate steps are always said, a message even when there
-    is none. Until 1.5.0 step 3 named the export only when it failed, so a FULL that exported a bundle,
-    an entry with it off and a PostgreSQL backup that needs none all read the same - nothing - and on
-    2026-11-30 nobody could tell from the chat which servers had a bundle at all.
+    Metadata and certificate steps are always said, a message even when there is none. Until 1.5.0 step
+    3 named the export only when it failed, so a FULL that exported a bundle, an entry with it off and
+    a PostgreSQL backup that needs none all read the same - nothing - and nobody could tell from the
+    chat which servers had a bundle at all.
     """
     db_type = str(getattr(item, "db_type", "") or "").lower()
     said = _script_said_metadata(stdout)
@@ -161,14 +160,15 @@ def backup_done(item: Any, row: dict[str, Any], *, result: Any, started_at: str,
                 catalog_summary: dict[str, Any] | None, scrub: dict[str, Any] | None,
                 anomalies: list[str], markers: list[str], server_metadata: Any,
                 chain: dict[str, Any] | None = None, lockdown: dict[str, Any] | None = None,
-                chain_broken: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+                chain_broken: list[dict[str, Any]] | None = None,
+                left_out: dict[str, Any] | None = None) -> dict[str, Any]:
     """Step 3: when, how many files, verified - and each finding on a line of its own; an Oracle entry
-    that records its RMAN chain says whether it was kept (1.380); a lockdown this run engaged, or found
-    on, said in the word itself (1.509) - lockdown 3's alert said "gone: 3" and never "lockdown".
+    that records its RMAN chain says whether it was kept; a lockdown this run engaged, or found on,
+    said in the word itself - lockdown 3's alert said "gone: 3" and never "lockdown".
 
-    A damaged stored file (2026-12-18) is a line of its own - the file, its database and level, the host's
-    words - and so is the chain it breaks; a failed run's unproven log says the chain it breaks
-    (``chain_broken``, ``output_chain_gap`` each)."""
+    A damaged stored file is a line of its own - the file, its database and level, the host's words - and
+    so is the chain it breaks; a failed run's unproven log says the chain it breaks (``chain_broken``,
+    ``output_chain_gap`` each)."""
     done = result.status == "done"
     files = (catalog_summary or {}).get("files") or 0
     summary = [_span(started_at, finished_at)] + (
@@ -177,6 +177,8 @@ def backup_done(item: Any, row: dict[str, Any], *, result: Any, started_at: str,
     lines = [" · ".join(part for part in summary if part)]
     if not done:
         lines.append(f"❌ {' '.join(str(result.error_text or 'failed').split())[:300]}")
+    if left_out:
+        lines.append(f"- {left_out_said(left_out)}")
     for gap in (chain_broken or [])[:5]:
         lines.append(f"❌ {chain_gap_said(gap)}")
     if markers:
@@ -195,7 +197,7 @@ def backup_done(item: Any, row: dict[str, Any], *, result: Any, started_at: str,
         elif scrub.get("unreadable"):
             lines.append(f"⚠ {len(scrub['unreadable'])} stored file(s) could not be re-read")
         for bad in (scrub.get("damaged") or [])[:5]:
-            # Its server read it and its bytes were not there to read (2026-12-18): a backup lost, said once.
+            # Its server read it and its bytes were not there to read: a backup lost, said once.
             lines.append(f"❌ DAMAGED: {bad['file']['file']} ({bad['database_name']}, {bad['file_type']}) on "
                          f"{bad['file']['server_id']} - {str(bad.get('reason') or '')[:200]}")
             if bad.get("chain_gap"):
@@ -207,14 +209,14 @@ def backup_done(item: Any, row: dict[str, Any], *, result: Any, started_at: str,
         if len(scrub.get("damaged") or []) > 5:
             lines.append(f"❌ and {len(scrub['damaged']) - 5} more damaged")
         if scrub.get("hashed_late"):
-            # Its run's hash step, finished by this pass (2.2, 1.621) within its window, and how late (2.2.0.1):
-            # the file goes on to the offload.
+            # Its run's hash step, finished by this pass (2.2) within its window, and how late: the file goes on
+            # to the offload.
             names = ", ".join(f"{f.get('file')} ({f.get('gap_seconds')} s after its backup ended)"
                               for f in scrub["hashed_late"][:3])
             lines.append(f"✅ hash step finished late: {len(scrub['hashed_late'])} - {names} (offloaded next)")
         for gone in (scrub.get("discarded") or [])[:3]:
-            # Past its window (2.2.0.1): never proven, so never offloaded - deleted at its source, and the run
-            # that stands in for it named (the operator, 2026-12-17).
+            # Past its window: never proven, so never offloaded - deleted at its source, and the run that
+            # stands in for it named.
             head = "⚠ deleted unproven" if gone.get("deleted") else "⚠ unproven, not deleted yet"
             lines.append(f"{head}: {gone.get('file')} - not hashed within late_hash_window_seconds "
                          f"({gone.get('window_seconds')} s; read {gone.get('gap_seconds')} s after its backup ended) - "
@@ -227,7 +229,7 @@ def backup_done(item: Any, row: dict[str, Any], *, result: Any, started_at: str,
     lines.append(metadata_line(item, done=done, server_metadata=server_metadata,
                                stdout=getattr(result, "stdout", "")))
     if chain and chain.get("error"):
-        # A warning, not a failure (the operator, 2026-11-16: the backup stands): ⚠, as every warning here.
+        # A warning, not a failure (the backup stands): ⚠, as every warning here.
         lines.append(f"⚠ RMAN chain not recorded - {str(chain['error'])[:240]} (a restore to a point in time "
                      "reads the source's clock from it when the source no longer answers)")
     elif chain:
@@ -250,13 +252,13 @@ def copy_done(backup_id: str, row: dict[str, Any], copied: dict[str, Any], *, re
     lines = [f"{'❌' if bad else '✅'} {copied.get('verified', 0)}/{copied.get('files', 0)} file(s) · "
              "bytes + SHA-256 = server" + (f" - {bad[0]}"[:300] if bad else "")]
     if bundle:
-        # The instance's metadata bundle, carried beside the backup (1.376) - sealed, never in the clear.
+        # The instance's metadata bundle, carried beside the backup - sealed, never in the clear.
         lines.append(f"❌ instance metadata bundle not carried to {bundle.get('path')} - {bundle['error']}"[:400]
                      if bundle.get("error") else
                      f"✅ instance metadata bundle -> {bundle.get('path')} · sealed (age key #{bundle.get('key_id')})")
     elif bundle_left_on_node:
-        # Exported but not carried (1.5.0, 1.449/1.451): the bundle is lost with the node, and a restore
-        # elsewhere reading `source: "repository"` finds nothing - said where the copy is said.
+        # Exported but not carried (1.5.0): the bundle is lost with the node, and a restore elsewhere
+        # reading `source: "repository"` finds nothing - said where the copy is said.
         lines.append(f"⚠ instance metadata bundle not carried to {repository} - it is kept on this node only "
                      "(state server_metadata.repository_path to carry it)")
     if left:
@@ -273,7 +275,7 @@ def encrypt_started(backup_id: str, row: dict[str, Any], *, on_the_way: bool) ->
 def encrypt_done(backup_id: str, row: dict[str, Any], encrypted: dict[str, Any], *, key_until: str = "",
                  waiting: int = 0, repository: str = "") -> dict[str, Any]:
     """The encryption's end. ``waiting``: files an earlier pass's ``age`` is still writing on the repository - not a
-    failure; this pass ends, and the pass that finishes them says this step again (the operator, 2026-11-16)."""
+    failure; this pass ends, and the pass that finishes them says this step again."""
     bad = encrypted.get("failed") or []
     if waiting and not bad:
         return flow(backup_id, _head(row, "waiting"),
@@ -321,10 +323,9 @@ def repository_upkeep(backup_id: str, row: dict[str, Any], *, server_id: str, re
                       earlier_released: int = 0, release_refused: list[str] | None = None,
                       expired: dict[str, Any] | None = None, late: dict[str, Any] | None = None,
                       check: dict[str, Any] | None = None, error: str = "") -> dict[str, Any]:
-    """The upkeep (a step of its own, the operator, 2026-11-16): what the pass did besides this backup - earlier backups
-    released at the source, copies past their retention, copies sealed late, the repository check. Each
-    part says its work, ``nothing``, or ``off`` as its config has it; sent alone by a pass that copied no
-    backup."""
+    """The upkeep (a step of its own): what the pass did besides this backup - earlier backups released at the source,
+    copies past their retention, copies sealed late, the repository check. Each part says its work, ``nothing``, or
+    ``off`` as its config has it; sent alone by a pass that copied no backup."""
     lines = []
     refused = release_refused or []
     if not getattr(offload, "delete_source", False):
@@ -368,10 +369,10 @@ def repository_upkeep(backup_id: str, row: dict[str, Any], *, server_id: str, re
 
 def export_warnings(server_metadata: Any) -> list[str]:
     """What the process's last step names of its backup's instance metadata export: nothing when it worked or was not asked for,
-    a line when it failed (2.2.0.3). ``server_metadata`` is the run's ``output_server_metadata_summary``.
+    a line when it failed. ``server_metadata`` is the run's ``output_server_metadata_summary``.
 
-    The two SQL Server FULLs of 2026-12-16/17 lost their export, and step 10 said *Backup process done* with no
-    word of it - a reader of the last message alone could not know the bundle beside the backup was older."""
+    Two SQL Server FULLs once lost their export, and step 10 said *Backup process done* with no word of it - a
+    reader of the last message alone could not know the bundle beside the backup was older."""
     if not isinstance(server_metadata, dict) or server_metadata.get("ok", True):
         return []
     why = " ".join(str(server_metadata.get("error") or "").split())[:200]

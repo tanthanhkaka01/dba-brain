@@ -26,7 +26,7 @@ import types
 import pytest
 
 from dbabrain.lib import common_cli as lib_common_cli
-from dbabrain.lib import errors
+from dbabrain.lib import errors, request_check
 from dbabrain.lib.data_sources import request_fill
 from dbabrain.sre import adhoc_cmd
 from dbabrain.sre import cli as sre_cli
@@ -210,7 +210,7 @@ def test_the_authorize_gate_effects_name_the_command_text_and_sudo_when_true(
 @pytest.mark.parametrize("built, expected", [
     ({"target": SERVER, "access": {"host": "192.0.2.10", "container_name": "PG_LAB"}},
      "inside container PG_LAB on 192.0.2.10"),
-    ({"target": SERVER, "runtime": "host",
+    ({"target": SERVER, "profile": {"runtime": "host"},
       "access": {"host": "192.0.2.10", "container_name": "PG_LAB"}},
      "on the host 192.0.2.10"),
     ({"target": SERVER, "access": {"host": "192.0.2.10"}}, "on the host 192.0.2.10"),
@@ -238,7 +238,18 @@ def test_the_question_and_the_rehearsal_say_where_the_command_runs(calls, capsys
     [gate] = calls["authorize"]
     assert "it runs on the host 192.0.2.10" in gate["effects"]
     [(_command, request)] = calls["spawn"]
-    assert request["runtime"] == "host"
+    assert request["profile"] == {"runtime": "host"}
+
+
+@pytest.mark.parametrize("option", [{}, {"runtime": "host"}, {"runtime": "docker"}, {"runtime": "k8s"}, {"sudo": True},
+                                    {"timeout_seconds": 5}, {"format": "txt"}], ids=str)
+def test_run_cmd_takes_every_request_this_command_builds(option):
+    """`runtime` went beside the command, where run-cmd knows no such field: a command for the machine under a container
+    was refused after it had been authorized."""
+    built = adhoc_cmd.run_cmd_request({"server_id": SERVER, "command": "id", **option})
+    login = {"method": "ssh", "host": "192.0.2.10", "username": "u", "password": PASSWORD, "container_name": "PG_LAB"}
+
+    assert request_check.check("run-cmd", {**built, "access": login}) == []
 
 
 def test_a_script_is_named_by_its_first_line_in_the_question(calls, capsys, tmp_path):

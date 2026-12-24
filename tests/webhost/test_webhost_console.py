@@ -1248,6 +1248,47 @@ def test_a_wrong_password_is_refused_too(console: WebApp) -> None:
     assert response.status == 403
 
 
+@pytest.mark.parametrize("file_name, change, asked", [
+    ("restore_config.json", lambda d: d["backup_restore"]["backups"][0].update(env_secrets={"X": "ANY_REF"}), "env_secrets"),
+    ("restore_config.json", lambda d: d["backup_restore"]["backups"][0].update(cleanup_retention=60), "cleanup_retention"),
+    ("db_instances.json", lambda d: d["dbabrain_node"].update(store_server_id="ELSEWHERE"), "store_server_id"),
+], ids=["a stored secret sent to a host", "backups deleted after a minute", "which server is the node's own"])
+def test_an_edit_account_changes_nothing_that_decides_inside_a_file_kept_as_one_record(console, file_name, change, asked):
+    """These files are one record to the console. The fields that decide stand deep in it, and only the outermost was
+    compared: an account of level 50 saved each of these with nothing asked."""
+    from dbabrain.db.config_store import DOCUMENT_COLLECTION, DOCUMENT_KEY
+
+    path = console.data_dir / file_name
+    whole = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    if file_name == "restore_config.json":
+        catalogue = console.data_dir / "config_catalog.json"
+        listed = json.loads(catalogue.read_text(encoding="utf-8"))
+        listed["config_sources"].append({"file": file_name, "app_code": "backup_restore", "display_name": "Backups",
+                                         "description": "What is backed up and restored.", "collections": []})
+        catalogue.write_text(json.dumps(listed), encoding="utf-8")
+        whole = {"backup_restore": {"backups": [{
+            "backup_id": "B1", "active": False, "server_id": "MADE-UP-192-0-2-10", "db_type": "postgresql",
+            "backup_dir": "/backup", "cleanup_retention": 864000, "env_secrets": {}, "note": "nightly",
+            "jobs": [{"job": "full", "script": "assets/backup/full.sh"}]}], "restores": []}}
+    else:
+        whole["dbabrain_node"] = {"server_id": "0", "store_server_id": "S", "host_server_id": "H", "note": ""}
+    path.write_text(json.dumps(whole), encoding="utf-8")
+    config_sync.sync(console.config, data_dir=console.data_dir, actor="test")
+    record = json.loads(console.config.get_item(source_file=file_name, collection=DOCUMENT_COLLECTION,
+                                                item_key=DOCUMENT_KEY)["item_json"])
+    console.auth.create_user(username="editor", password=PASSWORD, level=50)
+    cookie = sign_in(console, "editor")
+    url = f"/dbabrain/config/{file_name}/{DOCUMENT_COLLECTION}/{DOCUMENT_KEY}"
+    before = path.read_text(encoding="utf-8")
+
+    change(record)
+    refused = console.handle(post_form(url, {"csrf": csrf_of(console, cookie), "confirm_password": PASSWORD,
+                                             "payload": json.dumps(record)}, cookie=cookie))
+
+    assert refused.status == 403 and f"Changing {asked} needs level 90".encode() in refused.body
+    assert path.read_text(encoding="utf-8") == before
+
+
 def test_the_command_a_daemon_runs_needs_the_password_and_its_schedule_does_not(console: WebApp) -> None:
     cookie = sign_in(console)
     url = "/dbabrain/config/app_commands.json/app_commands/APP-METRICS"

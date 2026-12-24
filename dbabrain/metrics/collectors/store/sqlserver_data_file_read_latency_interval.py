@@ -1,6 +1,6 @@
 """SQLSERVER_DATA_FILE_READ_LATENCY_INTERVAL - each data file's read time between two collections (2.1.0).
 
-A ``store`` collector (plan audits/20261211_plan_metrics_read_from_the_store.md): it runs on the dbabrain
+A ``store`` collector (docs/04): it runs on the dbabrain
 node, reaches no host and no database, and reads only what the catalog hands it - ``DBABRAIN_STORE_READS``,
 the newest reads of ``PERFORMANCE_IO_LATENCY`` (019: per file, ``sys.dm_io_virtual_file_stats``' cumulative
 ``reads``, ``io_stall_read_ms``, ``writes``, ``io_stall_write_ms``, its ``file_type`` and ``counters_since``,
@@ -17,7 +17,7 @@ What is graded, and why only that:
 
 - **Data files' reads** (``file_type=ROWS``): a query that misses the buffer pool waits for each one
   (PAGEIOLATCH). Microsoft treats I/O waits consistently above 10 - 15 ms as a bottleneck, Paul Randal calls
-  20 - 100 ms "bad", Redgate's disk read alert is 50 ms (audit 20261211 SQL Server, [S8] [S1] [S3]): WARNING
+  20 - 100 ms "bad", Redgate's disk read alert is 50 ms: WARNING
   at ``IO_READ_WARN_MS`` 20, CRITICAL at ``IO_READ_CRIT_MS`` 50 - the lines ``OS_DISK_LATENCY_INTERVAL`` and
   ``ORACLE_FILE_READ_LATENCY_INTERVAL`` grade the same disks on.
 - **Data files' writes are reported, not graded** - ``PERFORMANCE_IO_LATENCY_INTERVAL`` (080)'s reasoning:

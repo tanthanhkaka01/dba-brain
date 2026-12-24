@@ -1,8 +1,7 @@
 """The Telegram support commands: who may run what - the commands this node offers, their levels, and the reply a refusal sends.
 
-Split out of ``telegram/command_processor.py`` on 2026-10-03 (Q11,
-``audits/20261002_audit_typed_requests_and_errors.md`` section 5). ``command_processor`` re-exports every
-name, so no import changes.
+Split out of ``telegram/command_processor.py`` on 2026-10-03; ``command_processor``
+re-exports every name, so no import changes.
 """
 
 from __future__ import annotations
@@ -12,6 +11,9 @@ import sys
 from pathlib import Path
 from typing import Any
 from dbabrain.lib import data_sources, errors
+from dbabrain.lib.data_sources.target_resolve import TargetResolveError, resolve_target_instance
+from dbabrain.lib.mcp_rights import shipped_admin_level
+from dbabrain.lib.mcp_users import protected_ids, records_and_node
 from dbabrain.lib.file_lock import FileLock
 from dbabrain.lib.json_io import atomic_write_text, indent_of
 from dbabrain.lib.target_flags import is_record_active
@@ -37,13 +39,13 @@ from dbabrain.db.queue_message import queue_message, store_block_from
 from dbabrain.db import DbaBrainStore
 from dbabrain.telegram.commands import can_run_command
 from dbabrain.lib.paths import DEFAULT_DATA_DIR, REPO_ROOT, TOOL_ROOT  # noqa: F401 - one definition, see that module
-from dbabrain.telegram.command_base import DEFAULT_COMMANDS_PATH, SupportCommand
+from dbabrain.telegram.command_base import DEFAULT_COMMANDS_PATH, SupportCommand, TelegramCommandError
 
 
 #: The level an action that runs free SQL should be configured at. `add_sql_task` registers SQL the
 #: scheduler later runs *with commit* on the target's own credential, and `sql_to_xlsx` runs any text
 #: a rollback does not undo (KILL, RECONFIGURE, xp_cmdshell, DDL on Oracle/MySQL) - both sat at level
-#: 10, below the level-50/100 commands they can emulate (review 0.25.0, F8.1). The shipped catalogue
+#: 10, below the level-50/100 commands they can emulate. The shipped catalogue
 #: says so; a node file set lower is **used as written** (the file is the truth) and warned about.
 ACTION_LEVEL_RECOMMENDED = {"add_sql_task": 100, "sql_to_xlsx": 50}
 _WARNED_LEVELS: set[str] = set()
@@ -117,10 +119,10 @@ def _set_command_level_unlocked(*, bot_command: str, level: int | None, shipped:
 
     The third `*-level` command, and missing until 2026-10-03. A node's own
     ``telegram_support_commands.json`` is used as written - the file is the truth - so a node filled
-    from another node's bundle keeps that node's levels: the 0.26 soak node ran ``/spbot_add_sql`` at
-    10 where this version ships 100, and ``upgrade-config`` does not touch the file, because a level
-    is the operator's value and not a file format (the 0.26 sheet, section 6, C1). The log warned
-    once and named a hand-edit; this is the edit as a command.
+    from another node's bundle keeps that node's levels: one node ran ``/spbot_add_sql`` at 10 where
+    this version ships 100, and ``upgrade-config`` does not touch the file, because a level is the
+    operator's value and not a file format. The log warned once and named a hand-edit; this is the
+    edit as a command.
 
     ``bot_command`` matches the command's name exactly, with or without the leading ``/`` - no
     substring, a level is a permission. ``level`` is what the user and the chat must be cleared to;
@@ -239,7 +241,8 @@ def command_permission(*, row: Any, command: SupportCommand, data_dir: Path) -> 
         command_type=command.command_type,
     )
     if allowed:
-        return {"allowed": True, "reason": "allowed"}
+        # What this run is entitled to: in a group the lower of the person's level and the group's.
+        return {"allowed": True, "reason": "allowed", "level": min(user_type, allow_command)}
     chat_label = "private chat" if chat_type == "private" else "this group"
     return {
         "allowed": False,
@@ -248,6 +251,33 @@ def command_permission(*, row: Any, command: SupportCommand, data_dir: Path) -> 
             f"(command_type={command.command_type}, user_type={user_type}, allow_command={allow_command})."
         ),
     }
+
+
+#: The actions that hand a server SQL, or a table, of the sender's own.
+FREE_SQL_ACTIONS = frozenset({"sql_to_xlsx", "create_table_from_xlsx"})
+
+
+def refuse_the_nodes_own_server(*, command: SupportCommand, args: list[str], level: int, data_dir: Path) -> None:
+    """Refuse a free-SQL command below the admin's level on the node's own store, and on the host the node runs on.
+
+    The store holds the console's accounts and everything the daemon runs, and its login owns it: what somebody of level
+    50 wrote there made them an admin of the node. Over the MCP the same servers are the admin's
+    (``lib.mcp_users.protected_ids``). Asked of the record the text resolves to: a server is also named by its address."""
+    if command.action_type not in FREE_SQL_ACTIONS or level >= shipped_admin_level():
+        return
+    path = data_sources.db_instances_path(data_dir)
+    node = records_and_node(load_json_file(path))[1] if path.exists() else None
+    target = str(args[0]).strip() if args else ""
+    if node is None or not target:
+        return
+    try:
+        server_id = str(resolve_target_instance(target, data_dir=data_dir).get("server_id") or "")
+    except TargetResolveError:
+        return  # The command itself says that no server is named so.
+    if server_id in protected_ids(node):
+        raise TelegramCommandError(
+            f"/{command.command_text} is not run on {server_id}: this dbabrain keeps its own data there, and SQL of one's own "
+            f"on it is an admin's (level {shipped_admin_level()}).", exit_code=2)
 
 
 def telegram_group_allow_command(path: Path, *, chat_id: str) -> int:
@@ -271,7 +301,12 @@ def queue_permission_denied_reply(
     row: Any,
     command: SupportCommand,
     permission: dict[str, Any],
+    source_type: str = "telegram_command_messages",
+    source_id: str = "",
+    reply_markup: dict[str, Any] | None = None,
 ) -> int:
+    """The refusal, as a reply to ``row``: the command's own message, or - with ``source_type`` and ``source_id`` - the
+    answer to an open question of it, whose keyboard ``reply_markup`` takes away."""
     chat_type = str(row["chat_type"] or "")
     message_text = permission_denied_reply_text(
         chat_type=chat_type, command=command, reason=str(permission.get("reason") or ""),
@@ -283,9 +318,10 @@ def queue_permission_denied_reply(
         "text": message_text,
         "reply_message_id": int(row["message_id"]) if row["message_id"] is not None else None,
         "note": f"Permission denied for command {command.command_text}",
-        "source_type": "telegram_command_messages",
-        "source_id": str(row["telegram_command_message_id"]),
+        "source_type": source_type,
+        "source_id": source_id or str(row["telegram_command_message_id"]),
         "metadata": {
+            **({"reply_markup": reply_markup} if reply_markup else {}),
             "command_id": command.command_id,
             "command_text": command.command_text,
             "status": "permission_denied",

@@ -1,12 +1,12 @@
 """Reading the runtime store for a model: its tables, and one SELECT that is always rolled back.
 
-0.34.0 (1.260) for the Telegram assistant; moved down in 0.38.0 (1.312) when the MCP server needed
+0.34.0 for the Telegram assistant; moved down in 0.38.0 when the MCP server needed
 the same two reads. A SELECT passes :func:`dbabrain.lib.read_only_sql.read_only_sql` first, then runs
 in a read-only transaction (``SET TRANSACTION READ ONLY`` on PostgreSQL, ``PRAGMA query_only`` on
 SQLite) with a statement timeout, and is rolled back whatever happens. A blocked table is neither
 listed nor readable.
 
-**Below the admin level** (2.6.0.2, ``reading``: :class:`dbabrain.lib.store_reading.StoreReading`) only the tables the
+**Below the admin level** (``reading``: :class:`dbabrain.lib.store_reading.StoreReading`) only the tables the
 configuration opens are listed and read; a statement naming any other table of the store, or a catalog, is refused
 (:func:`dbabrain.lib.store_reading.refusal`). A table with rows held back is answered, for that one transaction, through
 a temporary view of its own name that leaves them out: an unqualified name finds the temporary one first, on PostgreSQL
@@ -72,7 +72,7 @@ def store_query(store_target: Any, sql: str, *, max_rows: int, timeout_seconds: 
                 blocked_tables: list[str] | tuple[str, ...] = (), reading: StoreReading | None = None
                 ) -> dict[str, Any]:
     """``{columns, rows, row_count, truncated}`` of one read-only SELECT; :class:`ReadOnlyRefusal` else."""
-    # Read as the store's own engine reads it (2.7.0.33): after ``E'\\''`` the rest of the statement stood in what the
+    # Read as the store's own engine reads it: after ``E'\\''`` the rest of the statement stood in what the
     # check took for a string, and a closed table named there was read.
     read = statement(str(sql or ""), SQLITE if store_target.is_sqlite else POSTGRESQL)
     text = read.text
@@ -119,7 +119,7 @@ def _names_an_unknown_column(exc: Exception) -> bool:
 
 def _columns_hint(store_target: Any, text: str, blocked_tables: list[str] | tuple[str, ...],
                   reading: StoreReading | None = None) -> str:
-    """The columns of each table the statement names - G-23 (2.1): an agent guessed ``backup_type`` and ``id`` on
+    """The columns of each table the statement names (2.1): an agent guessed ``backup_type`` and ``id`` on
     ``backup_files`` twice (they are ``file_type``, ``file_id``) and had to ask for the schema before a third try."""
     said = []
     for table in dict.fromkeys(_TABLES_NAMED.findall(text)):
@@ -161,7 +161,7 @@ def _run_query(store_target: Any, text: str, *, limit: int, timeout_seconds: int
                     conn.execute(f"DROP VIEW IF EXISTS temp.{entry.table}")
     truncated = len(rows) > limit
     rows = rows[:limit]
-    # As JSON holds them, like every other command's rows (2.7.0.61): PostgreSQL answers an INTERVAL as a timedelta.
+    # As JSON holds them, like every other command's rows: PostgreSQL answers an INTERVAL as a timedelta.
     values = [[json_safe(row[index]) for index in range(len(names))] for row in rows]
     return {"columns": names, "rows": values, "row_count": len(values), "truncated": truncated}
 

@@ -88,9 +88,9 @@ def save_updates(
         users_path=USERS_PATH,
     )
     # Both routing files are read here and written at the end, every second. An operator's
-    # `group-level` or `user-level` landing in between was overwritten by this write (review
-    # 0.25.0, F8.2), so the read-modify-write holds each file's lock - always groups first, then
-    # users, the order every writer takes them in, so two writers never wait on each other.
+    # `group-level` or `user-level` landing in between was overwritten by this write, so the
+    # read-modify-write holds each file's lock - always groups first, then users, the order
+    # every writer takes them in, so two writers never wait on each other.
     with FileLock(target_paths.groups_path), FileLock(target_paths.users_path):
         return _save_updates_unlocked(updates, target_paths=target_paths, store=store)
 
@@ -103,7 +103,7 @@ def _save_updates_unlocked(
 ) -> dict[str, int]:
     # One reader for both files (common.data_sources). The writes below stay here:
     # this app owns the file, and owning it is what makes it the only writer.
-    # Raw (2.2, P4): this is the files' one writer, and a record a reader leaves out is still theirs to keep.
+    # Raw: this is the files' one writer, and a record a reader leaves out is still theirs to keep.
     groups_data = data_sources.load_telegram_groups(target_paths.groups_path, raw=True)
     users_data = data_sources.load_telegram_users(target_paths.users_path, raw=True)
 
@@ -398,7 +398,7 @@ KNOWN_NOTIFY_LEVELS: tuple[str, ...] = (
     "sla", "backup", "restore", "sql", "control", "test",
     # 0.34.0: the chat the AI assistant answers in (data/ai_assist.json telegram_chat).
     "ai_assist",
-    # 2.7.0.84: a chat of its own for the changes of the MCP users (data/mcp_tools.json notice_level).
+    # A chat of its own for the changes of the MCP users (data/mcp_tools.json notice_level).
     "mcp",
 )
 
@@ -414,7 +414,7 @@ def add_group(
     api_url: str = "",
     verify: bool = True,
 ) -> dict[str, Any]:
-    """Edit the groups file under its lock - the workflow writes it every second (review 0.25.0, F8.2)."""
+    """Edit the groups file under its lock - the workflow writes it every second."""
     with FileLock(Path(groups_path) if groups_path else GROUPS_PATH):
         return _add_group_unlocked(group_id=group_id, level=level, title=title, allow_command=allow_command, bot_token=bot_token, groups_path=groups_path, api_url=api_url, verify=verify)
 
@@ -516,7 +516,7 @@ def set_group_level(
     allow_command: int | None = None,
     groups_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Edit the groups file under its lock - the workflow writes it every second (review 0.25.0, F8.2)."""
+    """Edit the groups file under its lock - the workflow writes it every second."""
     with FileLock(Path(groups_path) if groups_path else GROUPS_PATH):
         return _set_group_level_unlocked(group=group, level=level, allow_command=allow_command, groups_path=groups_path)
 
@@ -591,7 +591,7 @@ def set_user_level(
     users_path: Path | None = None,
     pending: bool = False,
 ) -> dict[str, Any]:
-    """Edit the users file under its lock - the workflow writes it every second (review 0.25.0, F8.2)."""
+    """Edit the users file under its lock - the workflow writes it every second."""
     with FileLock(Path(users_path) if users_path else USERS_PATH):
         return _set_user_level_unlocked(user=user, level=level, users_path=users_path, pending=pending)
 

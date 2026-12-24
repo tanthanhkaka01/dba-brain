@@ -1,14 +1,14 @@
-"""The users of a node as one decision reads them: the store's users and roles held whole, now (2.3; here since 2.7.0.75).
+"""The users of a node as one decision reads them: the store's users and roles held whole, now (2.3; here since 2.7).
 
 ``lib.mcp_users`` holds the rules of a set and ``db.mcp_requests`` keeps the rows; :class:`UsersOfNode` puts them
 together with the node's own files - ``data/mcp_tools.json``'s relay settings, the inventory, the tool-level table - and
 answers a :class:`Snapshot`. It was ``dbabrain.mcp.users``' alone until the AI assistant ran as the user of the person who
-asks (ORD 572, N-05): the ``telegram`` app may not import the ``mcp`` one (rules R01), so the half both read is here, beside
+asks: the ``telegram`` app may not import the ``mcp`` one (rules R01), so the half both read is here, beside
 the rows it reads. The relay's half - the tunnel key's term, the invites, what is told to dbabrain.dev - stays there.
 
 **Read at every call, rebuilt only when it moved**: ``users_version`` - one ``COUNT(*)`` of ``mcp_user_changes`` - and the
-three files' (mtime, size). So a user switched off or removed is refused from the very next call (T09), and a server
-added to the inventory is in a selector's reach at once (T22). **Fail closed** (T08): a set the rules refuse, or settings
+three files' (mtime, size). So a user switched off or removed is refused from the very next call, and a server
+added to the inventory is in a selector's reach at once. **Fail closed**: a set the rules refuse, or settings
 that cannot be read, is a snapshot with ``users`` None, and no call runs on it.
 """
 
@@ -25,7 +25,7 @@ from dbabrain.lib.mcp_users import McpUsers, McpUsersError, RelaySettings, parse
 
 #: The fields of a user the store answers that are not the set's model: the tie's id.
 STORE_ONLY_USER_FIELDS = ("binding_id",)
-#: What a refusal names when the set does not hold - never the set's own why, which names other users (T13).
+#: What a refusal names when the set does not hold - never the set's own why, which names other users.
 SET_REFUSED = "this node's MCP users do not hold together - no relayed call runs until its admin puts them right"
 
 
@@ -39,7 +39,7 @@ def _stamp(path: Path) -> tuple[int, int] | None:
 
 def relay_document(data_dir: Path) -> Any:
     """The node's own ``mcp_tools.json`` - where the relay settings live. :class:`McpUsersError` naming the file when
-    the node has none: never the shipped file in its place (the operator, 2026-12-17: no fallback)."""
+    the node has none: never the shipped file in its place (no fallback)."""
     from dbabrain.lib.json_io import load_json_file
 
     path = Path(data_dir) / M.FILE_NAME
@@ -135,7 +135,7 @@ class UsersOfNode:
                 inventory = inventory_document(Path(self.node.data_dir))
                 levels = self.levels()
                 users = self.proposed(set_document(raw), settings=settings, inventory=inventory, levels=levels)
-            except Exception as exc:  # noqa: BLE001 - any way the set fails, no relayed call runs on it (T08)
+            except Exception as exc:  # noqa: BLE001 - any way the set fails, no relayed call runs on it
                 users, error = None, f"{type(exc).__name__}: {exc}" if not isinstance(exc, McpUsersError) else str(exc)
             self._snapshot = Snapshot(key=key, raw=raw, settings=settings, inventory=inventory, levels=levels,
                                       users=users, error=error)
@@ -159,8 +159,8 @@ class UsersOfNode:
 
     def local_user_id(self) -> str:
         """The user a local stdio call runs as (``mcp_tools.json`` ``local_user_id``) - :class:`McpUsersError` naming
-        the field when it is null, and the file's own why when the settings cannot be read (the operator, 2026-12-17:
-        a local call is checked and stored as a relayed one; until 2.3 it ran as the machine's owner, unrecorded)."""
+        the field when it is null, and the file's own why when the settings cannot be read (a local call is checked
+        and stored as a relayed one; until 2.3 it ran as the machine's owner, unrecorded)."""
         stated = self.settings().local_user_id
         if not stated:
             raise McpUsersError(f"{M.FILE_NAME} states local_user_id null - no call from this machine runs until it "

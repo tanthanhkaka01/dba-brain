@@ -88,7 +88,7 @@ DEALLOCATE db_cursor;
 -- behind it.
 --
 -- The detail rows used to be WARNING each. On a real ERP database that is 222 warnings for one
--- fact — "DtradeProduction has 222 untrusted constraints" — which the summary row already states
+-- fact — "OrdersProduction has 222 untrusted constraints" — which the summary row already states
 -- in full. The estate went from 3 warnings to 293 the day that server was onboarded, and 223 of
 -- them were this metric restating one finding. An operator cannot triage that, and the finding is
 -- no more visible for having been repeated.

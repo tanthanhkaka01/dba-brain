@@ -93,7 +93,7 @@ def state_store_reads(document: dict[str, Any], shipped: dict[str, Any] | None) 
 def state_read_sources(metrics: list[Any], shipped_metrics: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     """Each ``store_reads`` in the 2.2.0 shape; the changes made.
 
-    2.2.0 (ORD 559) added ``source`` - ``metric_results`` or ``backup_catalog`` - and states it on every
+    2.2.0 added ``source`` - ``metric_results`` or ``backup_catalog`` - and states it on every
     declaration, no code default. **The record does what it did**: a declaration of a node read a metric's
     results, the only source there was, so it says ``metric_results``. A metric the shipped catalogue grades
     against the backup catalog (POSTGRES_BACKUP_LAST_RESULT) and that states no grader or reads of its own

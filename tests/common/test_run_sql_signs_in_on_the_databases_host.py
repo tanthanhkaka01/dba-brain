@@ -108,7 +108,7 @@ def test_sql_server_through_its_host_is_windows_authentication_only():
 def test_postgresql_sends_each_statement_in_its_own_c_so_psql_reads_no_meta_command():
     run = H.plan(sql="SELECT 1; SELECT 2", resolved=resolved("postgresql", container="pg", run_as="postgres"),
                  access={"method": "local"})
-    assert run.command[:6] == ["docker", "exec", "-i", "-u", "postgres", "pg"]
+    assert run.command[:8] == ["docker", "exec", "-i", "-u", "postgres", "-e", "PGOPTIONS=-csearch_path=pg_catalog", "pg"]
     assert run.command[-12:] == ["-c", "BEGIN", "-c", "\\echo DBABRAIN_SET", "-c", "SELECT 1",
                                  "-c", "\\echo DBABRAIN_SET", "-c", "SELECT 2", "-c", "ROLLBACK"]
     assert "-f" not in run.command and run.stdin is None

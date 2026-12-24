@@ -60,13 +60,7 @@ def test_oracle_until_time_carries_no_offset():
     result = restore_step("full", {"timeout_seconds": 7200, "recovery_timeout_seconds": 1800, "db_type": "oracle", "dry_run": True, "backup_path": "/b/a.bkp",
                                    "backup_location": "/b", "oracle_sid": "FREE", "mode": "duplicate",
                                    "stopat": "2026-09-25 07:13:40 +08:00"})
-    # Scripts travel base64-encoded (never as shell text) - read them back.
-    import base64
-    import re
-
-    text = str(result) + "".join(
-        base64.b64decode(blob + "=" * (-len(blob) % 4)).decode("utf-8", "replace")
-        for blob in re.findall(r"[A-Za-z0-9+/]{40,}={0,2}", str(result)))
+    text = "\n".join(result["scripts"].values())
 
     assert "TO_DATE('2026-09-24 23:13:40', 'YYYY-MM-DD HH24:MI:SS')" in text
     assert "+08:00" not in text
@@ -266,17 +260,11 @@ def test_a_restart_counted_by_docker_ends_the_wait_with_its_state(monkeypatch):
 
 
 def _oracle_scripts(**over):
-    import base64
-    import re
-
     request = {"db_type": "oracle", "dry_run": True, "backup_path": "/b/a.bkp",
                "backup_location": "/opt/db_ops/backup/ora_restore_from_249", "oracle_sid": "FREE",
                "mode": "duplicate"}
     request.update(over)
-    result = restore_step("full", request)
-    return str(result) + "".join(
-        base64.b64decode(blob + "=" * (-len(blob) % 4)).decode("utf-8", "replace")
-        for blob in re.findall(r"[A-Za-z0-9+/]{40,}={0,2}", str(result)))
+    return "\n".join(restore_step("full", request)["scripts"].values())
 
 
 def test_oracle_reads_only_its_own_staging_folder():

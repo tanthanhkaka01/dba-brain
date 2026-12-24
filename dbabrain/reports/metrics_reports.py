@@ -223,7 +223,7 @@ def create_metric_history_report(
         collected_at_gte=window_start_text,
         collected_at_lte=window_end_text,
     )
-    # A metric's history is not an alert: each row at its grade (2.4.0.3).
+    # A metric's history is not an alert: each row at its grade.
     rows = _filter_rows_for_reports(rows, alert=False)
     if not rows:
         raise ValueError(
@@ -395,7 +395,7 @@ def run_scheduled_reports(
         if claim is False:
             # Another pass is evaluating this report now (the inventory build runs ~20 minutes): this pass
             # leaves it to that one and goes on to the next, so an alert due every 3 minutes is not held
-            # behind a page build (2.2, 1.594). report_send_state is that pass's to write.
+            # behind a page build (2.2). report_send_state is that pass's to write.
             if logger is not None:
                 from dbabrain.logging_ops import log_event
 
@@ -417,14 +417,13 @@ def run_scheduled_reports(
                 logger=logger,
                 config=config,
             )
-        except Exception as exc:  # noqa: BLE001 - one broken report never takes the rest (F7.1).
+        except Exception as exc:  # noqa: BLE001 - one broken report never takes the rest.
             from dbabrain.lib import store_outage
 
             if store_outage.is_transient(exc):
                 raise  # the store is down: every report after this one would fail the same way
             # Only the inventory report used to be wrapped; any other report that raised ended the
-            # pass, and the reports after it in reports_config.json were not evaluated
-            # (review 0.25.0, F7.1).
+            # pass, and the reports after it in reports_config.json were not evaluated.
             error = f"{type(exc).__name__}: {exc}"
             if logger is not None:
                 from dbabrain.logging_ops import log_event
@@ -448,7 +447,7 @@ def run_scheduled_reports(
     }
 
 
-#: Why a pass left a report alone: another pass holds its claim (2.2, 1.594).
+#: Why a pass left a report alone: another pass holds its claim (2.2).
 CLAIMED_BY_ANOTHER_PASS = "claimed by another pass"
 
 
@@ -463,11 +462,11 @@ def _claim_report(claims: Path | None, report_code: str) -> FileLock | None | bo
     """Claim one report for this pass: the lock, ``False`` when another pass holds it, ``None`` with no claims
     folder.
 
-    ``APP-REPORTS-CREATE`` is ``async`` since 2.2 (1.594): the daemon starts a pass while one runs, so a pass
-    must refuse its own duplicates (``lib/run_mode.py``). The claim is a lock on a file of this node held by
-    the open handle - a pass that dies releases it with its process, and no claim is left behind. The due check
-    reads ``report_send_state`` after the claim is taken (``_run_one_scheduled_report``), so a report the
-    other pass has just sent is not due again here."""
+    ``APP-REPORTS-CREATE`` is ``async`` since 2.2: the daemon starts a pass while one runs, so a pass must
+    refuse its own duplicates (``lib/run_mode.py``). The claim is a lock on a file of this node held by the
+    open handle - a pass that dies releases it with its process, and no claim is left behind. The due check
+    reads ``report_send_state`` after the claim is taken (``_run_one_scheduled_report``), so a report the other
+    pass has just sent is not due again here."""
     if claims is None:
         return None
     claim = FileLock(claims / re.sub(r"[^A-Za-z0-9._-]", "_", report_code), wait=False)
@@ -561,8 +560,8 @@ def create_metric_report_for_level(
     definitions = _definitions_from_rows(rows)
 
     level_rows = _rows_for_level(rows, level)
-    # 1.557: a restart is its own message, one per server, before the bundle - and out of the bundle,
-    # where it would be one more line among the "Connection failed" rows it explains.
+    # A restart is its own message, one per server, before the bundle - and out of the bundle, where
+    # it would be one more line among the "Connection failed" rows it explains.
     restart_rows = [row for row in level_rows if restart_events.is_restart_row(row)] if level != "logging" else []
     restart_report_ids = _create_restart_reports(
         report_store=report_store, report_code=report_code, report_title=report_title, level=level,
@@ -650,7 +649,7 @@ def create_metric_report_for_level(
         # while only `level_rows` is rendered. So a warning report consumed the critical rows
         # collected before it, and they were never reported by anything.
         #
-        # 2026-08-17 on 192.0.2.115: SPID 831 went CRITICAL as a head blocker at 16:15:57
+        # The case: SPID 831 went CRITICAL as a head blocker at 16:15:57
         # (LOCK_BLOCKING_SESSIONS, 43 sessions blocked) and 16:16:10
         # (LOCK_SLEEPING_OPEN_TRANSACTION). The warning report ran at 16:17:26 and marked both.
         # The critical report 44 seconds later announced "Raw Critical Rows: 5" with neither of
@@ -669,10 +668,10 @@ def create_metric_report_for_level(
         swept_metric_codes = {str(row["metric_code"] or "") for row in rows
                               if str(row["metric_code"] or "")}
         #
-        # One window below the cutoff, not all of history (ORD 559, 2026-12-16): the next pass fetches from
-        # its own cutoff up, so a row older than this one's is never fetched again whether marked or not.
-        # The band is the rows that fell out of the window since the last pass - every three minutes, the
-        # window fifteen - and a pass after a longer pause leaves the older ones unmarked and unreachable.
+        # One window below the cutoff, not all of history: the next pass fetches from its own cutoff up, so
+        # a row older than this one's is never fetched again whether marked or not. The band is the rows
+        # that fell out of the window since the last pass - every three minutes, the window fifteen - and a
+        # pass after a longer pause leaves the older ones unmarked and unreachable.
         if swept_metric_codes and active_target_ids and collected_at_gte:
             marked_daily_report_rows += report_store.mark_metric_daily_report_created_for_scope(
                 metric_codes=swept_metric_codes,
@@ -698,12 +697,12 @@ def _told_key(row: Any) -> tuple[str, str, str]:
 def _standing_left_out(*, report_store: Any, report_code: str, level: str, rows: list[Any], repeat_after_seconds: int
                        ) -> tuple[list[Any], list[Any]]:
     """``(rows, the ones left out)``: a finding this report told less than ``repeat_after_seconds`` ago and that has stood
-    since is not told again - its new collection is one more reading of what the chat already has (2.7.0.50).
+    since is not told again - its new collection is one more reading of what the chat already has.
 
-    On 2026-12-21 a stopped service was in 295 of the day's 475 critical reports, and 1,050 critical messages told 328
-    different things. What was told is what the reports say they told (``metadata.told``). A finding that went and came back
-    is news: a collection in between that did not hold it (``MetricStore.cleared_between``). A finding of another level is
-    another report's, so one that got worse is told at once. The rows left out are marked as dealt with."""
+    One day a stopped service was in 295 of the day's 475 critical reports, and 1,050 critical messages told 328
+    different things. What was told is what the reports say they told (``metadata.told``). A finding that went and came
+    back is news: a collection in between that did not hold it (``MetricStore.cleared_between``). A finding of another
+    level is another report's, so one that got worse is told at once. The rows left out are marked as dealt with."""
     since = _format_utc(datetime.now(timezone.utc) - timedelta(seconds=repeat_after_seconds))
     told = report_store.told_since(report_code=report_code, since=since)
     metric_store = MetricStore(report_store.target)
@@ -736,16 +735,16 @@ def _mark_level_rows(*, report_store: Any, level_rows: list[Any]) -> int:
 
 
 def _events_not_told(*, report_store: Any, rows: list[Any]) -> list[Any]:
-    """``rows`` less each event an earlier report already told - an event is told once, here (1.557).
+    """``rows`` less each event an earlier report already told - an event is told once, here.
 
     An event row (``metric_unit`` ``event``) names something that happened once - a restart, its item when
     it came back up - and its collector reads it on every pass of its look-back window, each read stored
-    like any read. The operator, 2026-12-11: *telling an event once is the report side's job* - not the
-    collector's, not the engine's; until 2.1.0 the engine dropped an event already stored before it was
-    stored. So this report leaves out an event whose item a row marked as told already holds
-    (``MetricStore.reported_event_items``, the marks every level report writes) and marks the repeat told as
-    well; a repeat inside this one fetch is left out and left unmarked, so the first one is told. A store
-    that cannot say what was told keeps every event: told twice is better than never told.
+    like any read. Telling an event once is the report side's job, not the collector's, nor the engine's;
+    until 2.1.0 the engine dropped an event already stored before it was stored. So this report leaves out
+    an event whose item a row marked as told already holds (``MetricStore.reported_event_items``, the marks
+    every level report writes) and marks the repeat told as well; a repeat inside this one fetch is left out
+    and left unmarked, so the first one is told. A store that cannot say what was told keeps every event:
+    told twice is better than never told.
     """
     events = [row for row in rows
               if str(row["metric_unit"] or "") == restart_events.EVENT_UNIT and str(row["metric_item"] or "")]
@@ -793,12 +792,12 @@ def _create_restart_reports(
     restart_rows: list[Any],
     target_id: str | None,
 ) -> list[int]:
-    """One report per server that restarted, queued like any report of this level (1.557).
+    """One report per server that restarted, queued like any report of this level.
 
-    The operator, 2026-12-11: a Windows database host restarted twice for Windows Update, and Telegram said only
-    "Connection failed" metric after metric. The message names each restart - from when to when, how it
-    went down, who asked - the restarts of the window told before, and the server's reads that failed
-    while it was down, as what they were. The window is ``reports_config.json`` ``restart_notice_hours``.
+    A Windows database host once restarted twice for Windows Update, and Telegram said only "Connection failed"
+    metric after metric. The message names each restart - from when to when, how it went down, who asked - the
+    restarts of the window told before, and the server's reads that failed while it was down, as what they were.
+    The window is ``reports_config.json`` ``restart_notice_hours``.
     """
     hours = data_sources.restart_notice_hours()
     metric_store = MetricStore(report_store.target)
@@ -862,10 +861,10 @@ def push_report_alerts(
     """Queue the unpushed reports for Telegram.
 
     ``dedupe_seconds`` skips a report whose ``source_id`` already went out inside that window - one
-    message or several parts (review 0.25.0, F7.2: the parts were never matched). It applies to the
-    reports with a stable id: the latest-metrics report per level and target, a metric's history,
-    the daily backup health. A level report's id carries the moment it was generated and is never a
-    duplicate, and that is right: it renders only rows no earlier report rendered, and marks them.
+    message or several parts (the parts were never matched). It applies to the reports with a
+    stable id: the latest-metrics report per level and target, a metric's history, the daily backup
+    health. A level report's id carries the moment it was generated and is never a duplicate, and
+    that is right: it renders only rows no earlier report rendered, and marks them.
     """
     store = DbaBrainStore(sqlite_path)
     target_id = _resolve_report_target_id(store=store, target_ip=target_ip, target_id=target_id)
@@ -887,7 +886,7 @@ def push_report_alerts(
         report_code = str(report["report_code"] or "")
         alert_target_id = _report_target_id(report)
         # The target's `reports` flag - what its `alerts` flag said unless it was stated, and `alerts` is retired
-        # (2026-12-21, ORD 552: report_policy.disabled_metric_codes is the one switch for a machine's alerts).
+        # (report_policy.disabled_metric_codes is the one switch for a machine's alerts).
         if alert_target_id and not _target_reports_enabled(alert_target_id):
             reason = f"reports disabled for target {alert_target_id}"
             store.mark_report_skipped(report_id=report_id, reason=reason)
@@ -1183,8 +1182,11 @@ def _run_inventory_report(*, store: Any, sqlite_path: str | Path, report_config:
         return {"report_code": report_code, "created": 0, "queued": 0, "error": reason}
     store.upsert_report_send_state(report_code=report_code, channel=channel, last_run_at=started_at,
                                    last_status="built", last_skipped_reason="")
+    aged = built.get("dated_files") or {}
+    if logger is not None and (aged.get("removed") or aged.get("past_it") or aged.get("not_removed")):
+        logger.info(f"report {report_code}: dated files past their retention: {aged}")
     return {"report_code": report_code, "created": 1, "queued": 0, "days": days,
-            "status": built.get("status"), "stamp": built.get("stamp")}
+            "status": built.get("status"), "stamp": built.get("stamp"), "dated_files": aged}
 
 
 def _create_scheduled_report(
@@ -1221,7 +1223,7 @@ def _schedule_anchor(*, last_run_at: str, last_sent_at: str) -> datetime | None:
 
     ``last_run_at`` is that start and ``last_sent_at`` is when the send finished, so the honest
     anchor is the former — a report that takes 40 seconds to build and send must not push its own
-    next cycle 40 seconds out, which is what anchoring on the finish did until 2026-09-19.
+    next cycle 40 seconds out, which is what anchoring on the finish once did.
 
     A store written by an older build holds "when the scheduler last looked" in ``last_run_at``,
     which is *after* the last send and would delay the next report by up to a whole interval. Hence
@@ -1503,15 +1505,15 @@ def _filter_rows_for_reports(rows: list[object], *, alert: bool = True) -> list[
 
 
 def _told_at_alert_level(rows: list[object], targets: list[object]) -> list[object]:
-    """Each row at the level its target's ``severity_map`` tells it at (2.4.0.3; the operator, 2026-12-18: *the map
-    belongs to the report side; a result graded CRITICAL stays CRITICAL, only the alert is lowered*).
+    """Each row at the level its target's ``severity_map`` tells it at (the map belongs to the report side: a
+    result graded CRITICAL stays CRITICAL, only the alert is lowered).
 
-    The store holds the grade since 2.4.0.3; the map is read here, from today's ``db_instances.json``
+    The store holds the grade since 2.4; the map is read here, from today's ``db_instances.json``
     (``lib.severity_map``), so lifting a map tells the next pass's rows at their grade. A row told at another level
     is a copy whose ``status`` is that level and whose message ends with the words the collector used to write -
     every reader after this one (the levels, the counts, the lines) reads it as it read a lowered row before. A row
     no map touches is returned as it came."""
-    # Read by its name, no default: a target without the field is a fault, never a server with no map (2.7.0.37).
+    # Read by its name, no default: a target without the field is a fault, never a server with no map.
     return severity_map.told_rows(rows, {str(target.target_id): target.metrics_config for target in targets})
 
 
@@ -1521,9 +1523,8 @@ def _report_disabled_metric_codes(target: object) -> tuple[bool, frozenset[str]]
 
     The per-target twin of ``collect_only``. Until 0.34.0 the collector read the list too, and a
     code put there for a noisy alert stopped being collected - the store and the server page lost
-    it with the alert (0.31.0 sheet 1.189). Now only the reports read it: collection does not, and since
-    2026-12-21 the SLA does not either (``sla.compliance._policy_is_switched_off_for``) - a machine kept out of
-    the alerts is still graded.
+    it with the alert (0.31.0). Now only the reports read it: collection does not, and the SLA does not either
+    (``sla.compliance._policy_is_switched_off_for``) - a machine kept out of the alerts is still graded.
 
     A list ``check-objects`` refuses (``*`` beside codes) keeps nothing out, and says so in the log: the dangerous
     failure here is the filter removing too much - a machine silenced by a typo - not too little.
@@ -1704,8 +1705,8 @@ def _format_logging_report(
     report_window_seconds: int | None,
     critical_before: list[Any] | None = None,
 ) -> str:
-    """The day in a message: the totals and what made the critical ones first (2.7.0.54, T-5). It said *CRITICAL: 15,376* at
-    the end of two messages of cadences that are the same every day, and nothing of which server or metric that was."""
+    """The day in a message: the totals and what made the critical ones first. It said *CRITICAL: 15,376* at the end
+    of two messages of cadences that are the same every day, and nothing of which server or metric that was."""
     lines = [
         f"[{report_title}]",
         f"Run: {run_time}",
@@ -1794,8 +1795,8 @@ def render_metric_events(
 ) -> list[str]:
     del severity_label, section_title
     # One line per server / metric / item, the newest reading - not one per collection. The window is 900 s and a
-    # metric runs every 150 s, so a state that held printed the same line up to six times (2026-12-03: the critical
-    # report said "deadlocks_24h=53" three times over, then 54 three times). The raw count stays in the header.
+    # metric runs every 150 s, so a state that held printed the same line up to six times (the critical report said
+    # "deadlocks_24h=53" three times over, then 54 three times). The raw count stays in the header.
     newest: dict[tuple[str, str, str], tuple[object, int]] = {}
     for row in events:
         key = (str(row["target_id"] or ""), str(row["metric_code"] or "").upper(), str(row["metric_item"] or "").strip())
@@ -2053,8 +2054,7 @@ def _run_time_text(run_meta: dict[str, Any] | None) -> str:
     A standalone sentence a person reads on a phone, so it names its own clock. It used to go
     through :func:`_local_time_text`, which is the *column* form: that one may omit the offset
     because the table header states it once, and borrowing it here produced `Run: 2026-09-07
-    14:44:14` — a wall clock on no named clock at all, which is the exact thing this release
-    exists to remove.
+    14:44:14` — a wall clock on no named clock at all.
     """
     if not run_meta:
         return ""
@@ -2139,7 +2139,7 @@ def _tracking_metrics_lines(
             if interval_seconds <= 0 and report_window_seconds is not None and report_window_seconds > 0:
                 interval_seconds = int(report_window_seconds)
             cadences[interval_seconds] += 1
-        # A line an engine: every metric with its cadence was two messages of 250 lines, the same every day (T-5).
+        # A line an engine: every metric with its cadence was two messages of 250 lines, the same every day.
         lines.append(f"{_db_type_label(db_type)}: {len(type_definitions)} metrics - "
                      + ", ".join(f"{count} every {seconds}s" for seconds, count in sorted(cadences.items())))
     while lines and lines[-1] == "":

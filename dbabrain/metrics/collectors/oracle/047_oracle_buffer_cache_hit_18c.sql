@@ -13,14 +13,13 @@
 -- the 10g - 17 variant can only say the figure is the root's there.
 --
 -- Thresholds are check_oracle_health's published defaults (ConSol, the Nagios / Icinga Oracle
--- plugin) - the operator asked for what other monitors do (2026-10-15, item 1.150) - one params
--- CTE each, so changing one is one number. Before this file a 9i+ database had no variant at all,
--- and ORACLE_PERFORMANCE_24H measured nothing there.
--- 2.1.0 (audits/20261211_audit_metrics_oracle_gap.md, section 4): never CRITICAL, at most WARNING.
--- A hit ratio is a trend, not an incident: Enterprise Manager ships its hit-ratio metrics with no
--- default threshold, and any ratio can be raised by adding wasted work (Millsap) - a CRITICAL here
--- paged someone for a batch full scan. Below logging_below_pct LOGGING, below warning_below_pct
--- WARNING; both are sql_settings, one a line.
+-- plugin), what other monitors do - one params CTE each, so changing one is one number. Before
+-- this file a 9i+ database had no variant at all, and ORACLE_PERFORMANCE_24H measured nothing
+-- there. Since 2.1 never CRITICAL, at most WARNING. A hit ratio is a trend, not an incident:
+-- Enterprise Manager ships its hit-ratio metrics with no default threshold, and any ratio can be
+-- raised by adding wasted work (Millsap) - a CRITICAL here paged someone for a batch full scan.
+-- Below logging_below_pct LOGGING, below warning_below_pct WARNING; both are sql_settings, one a
+-- line.
 WITH params AS (
     SELECT
         98 AS logging_below_pct,
@@ -28,9 +27,9 @@ WITH params AS (
     FROM dual
 ),
 -- A ratio of a minute with almost no work is not a finding: a PDB that read nothing in the minute
--- answers 0, and the .251 lab's idle 23ai PDB read CRITICAL for it the minute it was switched on
--- (2026-10-19, item 1.179). Under this many logical reads a second the row is OK and says it was
--- not graded; the value is kept as read.
+-- answers 0, and the .251 lab's idle 23ai PDB read CRITICAL for it the minute it was switched on.
+-- Under this many logical reads a second the row is OK and says it was not graded; the value is
+-- kept as read.
 idle AS (
     SELECT 100 AS min_logical_reads_per_sec FROM dual
 ),

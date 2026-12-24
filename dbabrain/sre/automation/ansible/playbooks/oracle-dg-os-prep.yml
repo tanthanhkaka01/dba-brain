@@ -11,6 +11,12 @@
   vars_files:
     - ../group_vars/oracle_dg.yml
 
+  pre_tasks:
+    - name: The passwords are this lab's own
+      ansible.builtin.include_tasks: ../tasks/refuse-shipped-passwords.yml
+      vars:
+        passwords: [oracle_oracle_password]
+
   tasks:
     - name: Install required OS packages
       ansible.builtin.dnf:

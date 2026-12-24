@@ -1,4 +1,4 @@
-"""A command's standing form: what its two ends agree on (2.7.0.34).
+"""A command's standing form: what its two ends agree on.
 
 A ``common.cli`` command that has a standing form (``metric-batch - --standing``) stays and answers
 one request a line, instead of one request a process. Two modules speak it and neither may import

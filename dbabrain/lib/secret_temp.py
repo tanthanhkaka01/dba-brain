@@ -1,15 +1,15 @@
-"""Where a secret that must be a file for a moment is written: memory, never the disk (2.0.0, item 1.501).
+"""Where a secret that must be a file for a moment is written: memory, never the disk (2.0.0).
 
-The operator, 2026-12-02: *the passphrase in RAM so the worker can run is fine - once dbabrain is
-stopped nothing shows the key, and while it runs it is in RAM only.* An opened password, an SSH
-key, a certificate pair or an opened instance bundle written to the default temp folder lands on
-the worker container's writable layer - the host's disk - and a run killed before its ``finally``
+The rule: *the passphrase in RAM so the worker can run is fine - once dbabrain is stopped nothing
+shows the key, and while it runs it is in RAM only.* An opened password, an SSH key, a
+certificate pair or an opened instance bundle written to the default temp folder lands on the
+worker container's writable layer - the host's disk - and a run killed before its ``finally``
 leaves it there after dbabrain has stopped.
 
 So such a file goes to a ``tmpfs``: ``DBABRAIN_SECRET_TMPDIR`` when a node names one, else
 ``/dev/shm`` (every Linux has it, a container included - its own, private to it), else the default
-temp folder. The last is a Windows master, which may run clear (plan
-``audits/20261202_plan_worker_sealed_at_rest.md``, section 0). A ``tmpfs`` is gone with the
+temp folder. The last is a Windows master, which may run clear.
+A ``tmpfs`` is gone with the
 container and with a reboot; what keeps it off a swap device is the host's swap being off or
 encrypted (``jobs.memory_guard`` says so at unlock).
 """

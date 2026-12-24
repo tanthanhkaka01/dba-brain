@@ -1,4 +1,4 @@
-"""Ask an NTP server what time it is - this node's offset from a reference clock (2.1.0, 1.505).
+"""Ask an NTP server what time it is - this node's offset from a reference clock (2.1.0).
 
 The node's own clock cannot be the reference: the clock that went wrong on 2026-12-03 was dbabrain's
 (Hyper-V set the worker back 58 s at 12:00Z, every day). So every instance's clock is judged against
@@ -21,7 +21,7 @@ import struct
 import time
 from typing import Any
 
-#: Seconds between the NTP era (1900-01-01) and the Unix epoch.
+#: Seconds between the NTP era and the Unix epoch.
 _NTP_EPOCH_DELTA = 2208988800
 NTP_PORT = 123
 DEFAULT_TIMEOUT_SECONDS = 2.0

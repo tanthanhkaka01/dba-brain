@@ -13,6 +13,187 @@ This file keeps the last 4 released versions. Older ones, back to 0.1.0, are in
 
 ## [Unreleased]
 
+## [2.8.0] - 2026-12-24
+
+### Upgrading
+
+- **`/spbot_xlsx_to_table` and `create-table-from-xlsx` need `max_unpacked_mb`**, the megabytes a file may come to when it is read, and are
+  refused by its name without it. `upgrade-config` writes the shipped 256 into the bot's command; a script of your own that calls
+  `create-table-from-xlsx` states it in its request.
+- **The shipped `docker-compose.yml` starts the daemon locked**: hand it the passphrase after every start of the container, a
+  reboot included, with the line at the top of the file. It was shown on `daemon --key`, where `ps` and `docker inspect` read it.
+- **`"sslmode": "disable"` of the PostgreSQL store is a plain connection now**, as it says: it took TLS wherever the server had it.
+  A server that lets nobody in without TLS needs `prefer`, the default, or stronger.
+- **`run-sql-script` over MCP needs level 80**, where it needed 50: a script of the engine's own client can start a command of the
+  host, which is `run-cmd`, level 80. A person below it keeps `run-select` and `run-sql-write`; raise their level if they need scripts.
+  A tool above its user's level gives that user nothing now; it refused every user of the node. `mcp user-list` names them.
+- **`upgrade-config` writes one more number into `metric_definitions.json`**, `collection.collect_process_seconds`: until it has run no metric
+  batch runs, naming it. `deploy-code` runs it with the code; after a `pip` upgrade, run it before the scheduler starts.
+- **A Windows host whose `cmd_access` states `ssl` and `cert_validation` has its certificate checked by its backups and restores too**: one
+  this node does not trust stops them. Before the upgrade, run any command on that host (`run-cmd`): it makes the same check.
+- **A PostgreSQL metric of your own that reads a table by its bare name names the schema now** (`public.orders`): the connection of
+  a metric looks for a bare name in `pg_catalog` alone. The shipped metrics need nothing. Three of them now say `public.<table>` in the
+  item of a table there (`DATABASE_CONSTRAINT_HEALTH`, `DATABASE_KEY_EXHAUSTION`, `POSTGRES_AUTOVACUUM_ACTIVITY`), so its history starts anew.
+- **`copy-schema` on MySQL leaves triggers out unless the request says `keep_definer_rights: true`**: a trigger runs with its definer's
+  rights, and on the destination that is the login of the copy. The plan names each one.
+
+### Added
+
+- **How long the dated report pages are kept**: `dated_pages_retention_seconds` in `reports_config.json`, a day at least. Each page build
+  removes what is older; the newest of each page stays, and nothing goes while a lockdown is on. Not stated, all are kept, as before.
+- `backup_restore restore-stop --restore-id <id>` ends a running restore on the host it runs on and closes both its
+  records, as `backup-stop` does a backup. What a step had started on the target is named, not ended.
+
+### Changed
+
+- **The console asks an admin and their password for what decides inside `restore_config.json` and a server's `metrics` block**: a
+  backup's script, server, secrets, folders and retention, a restore's target and mappings, a collector's variables. These files are
+  one record, and only its outermost field was compared, so an account of level 50 changed all of it.
+- **The bot runs no free SQL on the node's own store or host below the admin level** (`/spbot_sql_to_xlsx`, `/spbot_sql_export`,
+  `/spbot_xlsx_to_table`), as over MCP.
+- `run-sql` without `commit` refuses a text that holds a `COMMIT`. It kept the change and answered `committed: false`.
+- A variable handed to a script on a host must have a variable's name.
+- A question of a bot command waits for its answer `question_timeout_seconds` (`telegram_config.json`, 3600 as shipped). A later
+  answer runs nothing and says so; a question had no end, and a word typed months later was its answer.
+- A node's own `data/mcp_tool_levels.json` states only the levels it raises. It had to restate the whole table, so a version that
+  brought a tool refused every MCP call of the node. A whole table is still read.
+- The texts of commands, errors, pages and stored rows no longer carry work-item numbers such as *(1.506)*. Rows already
+  stored keep theirs.
+- A connection to PostgreSQL, the store's or a target's, costs a sixth of the CPU it took (21.5 to 3.4 ms): each one read the
+  machine's list of certificate authorities, to check no certificate. It is encrypted as before.
+- The scheduler keeps the key it derives from the passphrase for as long as it holds the passphrase: it derived it again for each
+  connection of each pass, 66 ms of CPU a time.
+- A command run in the container image costs a half to a third of the CPU it took to start (`metrics collect` 278 to 132 ms): the image
+  carries dbabrain's compiled bytecode, where every process compiled what it imported again.
+- A run of the assistant's job that finds nobody wrote costs less than half the CPU it took: it no longer loads the package that reaches
+  the model. A question is answered in the run that finds it, as before.
+- The scheduler of a sealed node looks for pages and archived logs to seal with a tenth of the CPU: with 28,000 pages, a second every ten
+  seconds, on the standby node too. What it seals has not changed.
+- A collect pass plans with a third less CPU: it reads `metric_definitions.json` once, where it read it four times. What it plans has not changed.
+- A scan of the SQL tasks with nothing due no longer reads each task's last result from the store, which is as large as the tasks make it:
+  two reads of 31 MB a scan on one node, now of a few KB.
+- A collect process goes on to the next pass by itself while metrics are due, with the processes it keeps, for the seconds the node states
+  (60 as shipped): on a busy node each pass started the tool again and six processes with it. `job_runs` shows fewer, longer runs of `APP-METRICS`.
+- An index usage page of tens of thousands of rows answers a click in a second: the largest took 28 seconds and 8 GB of the browser's
+  memory, and takes 0.3 GB. Every row is in it as before, for the browser's search too.
+- `backup.html` answers a click in a third of a second where it took 1.4: what an opened row says is drawn when it is opened, not for each of
+  2,300 files before the page answers. A server's page too: a quarter of a second, from a half.
+- A report page no longer carries the comments of its source: its template's, its script's and the site kit's. The library's licence stays.
+- A build of the report pages costs a third less CPU, and a run of the SLA evaluation a seventh: the kit's stylesheets, a server's catalog rows
+  and a metric's judgement are worked out once a build, and a run's reads go over one connection to PostgreSQL.
+- The index usage pages are built when there is a new reading, once a night, or anything around it changed - not every half hour over the same
+  one. `index-usage-report` run by hand always builds them.
+- The fleet page is a third smaller on disk, where one is kept for every build: its data no longer carries the indentation of a source file.
+- The web host sends a report page compressed, a tenth to a fifth of its size, and answers 304 for one the browser holds: on a sealed
+  node every page and data file was sent whole at each open.
+- A pass of the backup workflow with nothing to do costs a fraction of its CPU: what a repository's retention would delete
+  is decided from the copies that can decide it, not from every copy of the server. What it deletes has not changed.
+- `control rotate-passphrase` changes the passphrase on every worker node in one run (it was refused with more than one),
+  and a run that stopped half way is finished by running the same command again.
+
+### Fixed
+
+- `send-file` to a host reached over WinRM answered that it had failed when the file was there: how the file took its name (`move-item`)
+  was no word its own answer knew.
+- `sre run-cmd-adhoc` with `runtime` was refused after it had been authorized: the field goes in the target's `profile`.
+- A collect pass no longer replaces a `metric-batch` process after each batch that reached a host over SSH: a closed session left a thread for
+  a tenth of a second, which was taken for a script still running. One that really is still ends its process.
+- `copy-schema` works on SQL Server: every call failed at *Incorrect syntax near ','*, a plan too. A column of a type of your own is copied
+  once the type is there. On every engine a copy that had been made answered that it failed, over the form of its own answer.
+- `POSTGRES_STATEMENT_TOTALS` and `db-activity`'s `top_queries` find `pg_stat_statements` in whichever schema it was created.
+- `table-info` answers for a PostgreSQL table that was never analyzed; its unknown number of rows failed the answer.
+- `deploy --merge` and the pull of a worker's SQL files refuse a file name that Windows would write outside `assets/`, and pull nothing.
+- A failed Oracle RMAN backup says RMAN's own error where it said *RMAN failed*, and an instance that answers nothing, on a host going down,
+  is no longer called a wrong `ORACLE_SID`.
+- An inline host login that states `passphrase` is refused and told the name that is read, `key_passphrase`. It was ignored.
+- `/spbot_create_db_docker` no longer offers *SSH key file* for a new host: the command refuses every stored key, after the last question.
+  A node's own `data/telegram_support_commands.json` offers it until the command is taken over from the shipped file.
+- A node's own `data/mcp_tool_levels.json` no longer stops its backups, restores, SRE commands and reports: one that a new version left a
+  tool short made the node's registration certificate read as invalid. It still refuses the MCP calls, naming what it lacks.
+- A SQL Server backup that failed for one database is retried for that one: the retry took every database again, each `retry_interval`,
+  until the one was mended. The others keep their own interval, a full taken for a differential no longer puts the full job's next run off,
+  and a run you start yourself still takes all.
+- A restore with `imp` imports the dump it copied: an export that finished during the copy was asked for in its place, and the restore refused.
+- `run-sqlcmd` (MCP `run-sql-script`) on a Windows host over WinRM takes a batch with double quotes in it: `AS "one"` lost its quotes, and
+  a quoted name with a space failed the batch.
+- A SQL Server differential run backs up every database that has a full behind it: one that had none, such as a database created since the last
+  full, stopped all of them. That one is still refused by name, and the run ends failed.
+- On Windows, a broken connection while one database is backed up no longer ends the run for the databases after it.
+- `host-restart`, `host-updates` and the SQL Server patch commands take their approved window as `start` and `end`; each ended in an internal
+  error (`TypeError`) when one was stated. The two are read in the node's timezone.
+- `sqlserver-verify-build` refuses a `registry_key` that is not an instance's own, as the precheck does.
+- The report address without its closing slash (`/report_dba`) opens the landing page with links that work: on a node with sealed pages, or
+  for a reader with the assistant's box, each of them led to a 404.
+- `db.cli check` no longer gives one installation's sizes and dates as the reason an index is retired.
+- A backup password holding a typographic quote no longer breaks a backup on Windows.
+- `dbabrain common --help` lists every command, where it named two, and a command it does not have is answered with where the
+  list is. The reference declares the three time limits `cmd_access` has always read.
+- The Always On lab tool (`sre/data_folder/deploy_sqlserver_ag.py`) gives Ansible the user its input names, where it gave a
+  fixed one, and never writes its answer over its input.
+- `/spbot_create_db_docker` signs in to a new host with the SSH password typed in the chat; it looked the password up as a
+  stored secret and failed. `sre create-db-docker --remote-password-env` reads the variable it names, as its help says.
+- A restore onto a target whose record lacks what it runs with (`pg_data_dir`, `oracle_home`, the port ...) is refused by
+  name before anything is copied, and a dry run says it. It was found out after the whole copy.
+- On a Linux host a SQL Server database with a space in its name was never backed up; now it is. A list of databases that
+  cannot be read fails the run, where it was *no database to back up*.
+- A backup, restore or offload whose process died is closed in both its records, its entry still configured or not, and a
+  restore started by hand is no longer refused by its own dead run. `backup` and `offload --dry-run` close nothing.
+- `control rotate-passphrase` failed on a sealed worker at the worker's own secret store, with the runtime store and the
+  master already on the new passphrase and the container stopped.
+
+### Security
+
+- **The lab playbooks and the MySQL recovery script show no password on a node**, where `ps` read them, and refuse the ones that
+  ship (`ChangeMe_...`). The key of the SQL Server mirroring certificate no longer stays where Ansible runs: after an earlier run of
+  `sqlserver-ag.yml`, remove `/tmp/db-sre-mssql-cert` on the bastion.
+- **A password typed to the bot is kept nowhere.** It stayed in the state of the run, and `/spbot_list_my_commands` sent it
+  back into the chat; one given in the command's own line was neither masked nor deleted. `telegram mask-stored-secrets` counts
+  what a node's store still holds of them, and masks it with `--apply`. Change a password that was typed.
+- **A lab made with `/spbot_create_db_docker` sees its own backup folder**, `<mount>/<lab>`, and no longer the host's, where other
+  labs keep their backups and restores stage theirs. A lab made before keeps its mount until it is recreated.
+- ***recreate* in a chat takes down only a lab this node has a record of on that host.** Any folder of that name was, with its data.
+- **`copy-schema` no longer runs what the source's owner wrote as its own login.** A SQL Server type with a statement for a name
+  was run on the destination; on PostgreSQL and Oracle a function or a package of the schema, named as one of the server's, was run at the
+  source, by a plan too. Each made its author an administrator.
+- **A function or an operator somebody made in `public` is no longer run by the tool's own SQL on PostgreSQL**: a metric,
+  `object-source`, `table-info`, the question a restore asks the cluster it restored, a backup script. PostgreSQL 14 and before lets every
+  login make one there. SQL of yours - `run-sql`, a SQL task, a query over MCP - reads by its login's path as before.
+- **A copied routine does not run as the login of the copy.** `copy-schema` gives a SQL Server module with `EXECUTE AS`, a
+  `SECURITY DEFINER` function of PostgreSQL and a view or routine of MySQL its caller's rights, names each in the plan, and keeps them with
+  `keep_definer_rights: true`.
+- **The MySQL, PostgreSQL and SQL Server lab playbooks hand their passwords on as text**: one with a quote in it had its rest run as
+  SQL by the engine's administrator. The SQL no longer stands in the node's process list, nor PostgreSQL's passwords in the output.
+- **Registering a host's login again (`remote-credential-add` with `replace`) keeps what the request does not name**: it dropped
+  `cert_validation`, `winrm_auth`, `smb_min_protocol`, the time limits, the port and the address without a word. The answer lists
+  each value it replaced, `replaced_fields`.
+- **A lab's version and folders are held to their own form** (an image tag, an absolute folder): one with a line break in it added
+  lines of its own to the lab's compose file, a privileged container among them.
+- **A small workbook can no longer take the node's memory**: 100 KB sent to `/spbot_xlsx_to_table` unpacked to hundreds of MB, and
+  1 KB with one cell far to the right took as much. What a file comes to is held to `max_unpacked_mb` before it is read.
+- **A first full `deploy` to a host uploads into folders that are already closed** (`data/`, `runtime/`, `logs/`, 750). They were
+  closed as its last step, and any login of the host could copy the SSH keys and the secret store until then.
+- **`/spbot_create_db_docker` sends or replaces no stored password but the lab's own.** It put any login the node holds, or the
+  passphrase of its secret store, on the machine the asker named. The node's own runtime store is refused to *recreate*.
+- **The Always On lab tool and its playbook hand the sudo and SA passwords on as text**: one with a quote in it had its rest run as
+  a command. Its last step signs in with the `mssql_sa_password` the lab was installed with, where it had a fixed one.
+- **The passphrase of a sealed SSH key no longer stands in the evidence file of a host operation**, nor in the dry run of
+  `run-cmd-adhoc` and `run-filled`. Look for `key_passphrase` in the evidence an earlier version wrote for a host reached with a sealed key.
+- **A backup and a restore over WinRM check the host's certificate when its `cmd_access` says `cert_validation`**, and sign in as
+  `winrm_auth` says: they carried `ssl` alone. Both fields are declared now, where a record that stated one was called wrong.
+- **What a deploy carries, a new lab's `.env` and a backup's pid file are closed to the other logins of a Linux host** from the start.
+  `backup-stop` ends no process out of a pid folder that is somebody else's, and says so.
+- **`move-db-docker` keeps its bundle, the database and its password in it, from every other login of both hosts**, and removes it
+  after a move that failed too. A `stage_dir` of your own must now be the SSH login's with mode 700; `/tmp`, the default, needs nothing.
+- **A restore replays an instance's logins and jobs only from a bundle this node signed.** One read from a repository or a server
+  that was carried before this version is refused, the databases restored all the same: run `export-instance-bundle --backup-id <id>` for
+  each entry with `server_metadata.repository_path`, or let its next full backup carry a signed one.
+- **An Oracle restore no longer puts the backup's passphrase, or the keystore's password, on a command line of the target, nor
+  leaves it in `/tmp`.** Remove `/tmp/dbabrain_restore.rman` and `.sql` from targets an earlier version restored an encrypted backup onto.
+- **The bot asks again whether a person may run a command once its last question is answered.** Somebody taken off the bot, or
+  put on a lower level, could still finish a command they had begun before.
+- **A SQL Server backup of all databases no longer runs what a database's name says.** Whoever may create a database
+  could act as the login that takes the backup. A name that cannot be a folder is refused by name, the others are backed up.
+
 ## [2.7.0] - 2026-12-23
 
 ### Upgrading
@@ -885,100 +1066,8 @@ This file keeps the last 4 released versions. Older ones, back to 0.1.0, are in
 - `server-metrics.html`: the clock is a small fact in the verdict's card (offsets by SQL and by the OS, zone, NTP;
   the detail on hover) instead of a full-width block.
 
-## [2.0.0] - 2026-12-04
-
-### Upgrading
-
-- A PostgreSQL store with a big `metric_results_archive`: run `dbabrain db archive-index --apply` before the
-  upgrade - it builds the archive's new index without holding writes; the upgrade's own DDL then finds it.
-- A PostgreSQL store made before 2.0.0 is refused until it is typed and keyed: stop every writer, run
-  `dbabrain db migrate-types` (reads only), then `--apply` - every changed table is rewritten, so try a copy first.
-  A SQLite store needs nothing.
-- Or `dbabrain db migrate-types --into <schema> --apply`: a typed copy beside the old schema, left as the way
-  back; then point `store_config.json`'s `schema` at it.
-
-### Added
-
-- `metric_results_all`: every metric sample, live and archived, as one view for `store-query`; the archive is
-  indexed by server, metric and time. The agent guide and the MCP instructions point a past-day question there,
-  and to `db-activity`'s `errorlog` view before calling a vanished session finished.
-
-- The container image is published with an SPDX SBOM and a SLSA build provenance (`docker buildx imagetools inspect
-  <tag> --format '{{ json .SBOM }}'`); each GitHub Release carries the SBOM as `dbabrain-<version>-image.spdx.json`.
-- A license check on every push, weekly and at each release: every installed library is named in
-  `THIRD_PARTY_NOTICES.md`, and none is under the GPL, AGPL, SSPL or an unreviewed copyleft license.
-- `restore.html`: a calendar of the last year per instance (SQL Server per database), each day coloured by what a
-  restore from that day's backups can do now - full or diff, with or without a valid log chain; hovering a day
-  names it.
-
-### Changed
-
-- The backup & restore report is two pages, `backup.html` and `restore.html`, grouped by instance (press an
-  instance's count for its databases or drills); `backup-restore.html` points to both.
-- The report pages wear dbabrain.dev's site kit 1.12.0 around Tabler, its fonts inlined (latin subset).
-- Every report page is in the configured `timezone` throughout: the Restores table's run times, index usage's
-  *fragmentation read* and the inventory's *sampled* were UTC. README: *Which clock a time is in*.
-
-- Every store column has its type and limit: on PostgreSQL a moment is `timestamptz`, a flag `boolean`, a
-  document `json`, money and durations `numeric(p, s)`, names `varchar(4000)`; SQLite keeps its storage
-  classes, and both read back as before. Rule R55.
-- Every store table has a primary key: `app_command_requests_history` takes `request_id`; an older SQLite
-  store keys its archives when it starts, a PostgreSQL one in `db migrate-types`; an id held twice by the same
-  row is kept once, one held by rows that differ is named and left.
-- A restore's asked moment is UTC, `latest` says when the newest was asked for (it was the word `LATEST`); the
-  chain's backup ends and STOPAT are UTC, moved by the source's offset. Telegram's message date is a moment.
-- `DBABRAIN_NODE_ROLE`: unset still means `master`, now in the Telegram processor too (it assumed `worker`);
-  a word other than `master` / `worker` is refused instead of read as `master`.
-- SQL answers to an agent are smaller: MCP answers are one line of text (no structured wrapper), and `run-sql` /
-  `run-sql-adhoc` give the rows once without the connection details (`"verbose": true` keeps them).
-- `dbabrain --help` shows how to run SQL first; `run-sql-adhoc --help` shows an inline `sql_text` example.
-- `run-sql-adhoc` takes the SQL on stdin with `"sql_file": "-"`: no JSON escaping, no file path.
-- A `run-sql` statement past its time names `timeout_seconds`, says whether anything stayed committed, and how to
-  give it longer, instead of the driver's bare *Query timeout expired*.
-- MCP `run-sql` takes a SQL Server read that declares its variables first (`DECLARE @x ...;`, `SET @x = ...;`,
-  `SET NOCOUNT ON;`), each held to the same check as the SELECT.
-- MCP `query-plan` answers the plan's summary; `"plan_xml": true` adds the plan document itself.
-- MCP `run-sql` reads a `sql_file` and checks its text as it checks `sql_text`, on a node that offers `read-file`.
-- `trace-session` lists a session that blocks another whatever its age; `min_tran_seconds` filters only the rest.
-- `db-activity` has a `deadlocks` view on SQL Server: the last deadlocks system_health kept, a row per process with
-  its statement, the locks it held and the one it waited for.
-- `dbabrain db store-query` and `db store-schema`: the runtime store's read-only SELECT and its tables on the command
-  line, as MCP has them - same limits (`data/mcp_tools.json`), same refusals (a write, a blocked table).
-- `db-activity` has an `errorlog` view on SQL Server: the error log newest line first, `log_number` 0 (current) to
-  99 and an optional `search`; a login without the right is told the grant it needs (`VIEW ANY ERROR LOG`).
-
-### Fixed
-
-- The daemon measures a run by the monotonic clock: a wall clock set back (a VM's time sync) made a negative
-  `duration_ms`, which the typed store refuses - that error stopped the daemon. A length below 0 is written as 0.
-- SQL Server instance metadata replay: a login already on the target is left as it is - the bundle's DISABLE,
-  server role memberships and server permissions no longer land on it; `replay.logins` says created apart from
-  already there, and no longer counts such a login as *created with default database master*.
-- SQL Server: a `sql_variant` column holding an integer (`SERVERPROPERTY('EngineEdition')`, `DATABASEPROPERTYEX`)
-  no longer fails the whole read with *ODBC SQL type -16 is not yet supported*; it reads as the integer.
-- A warning or critical report lists a server's metric once, at its newest reading with how many it had, not once
-  per collection: a state that held printed the same line up to six times in one report.
-- SQL Server `LOCK_DEADLOCK_RECENT` counts the deadlocks in system_health's files, not its ring buffer only: the
-  ring buffer had dropped them, and a busy server read 0 at every collection while its files held dozens a day.
-
-### Security
-
-- Scripts run over SSH or locally no longer hold a secret: the worker's passphrase (`worker-run`, `worker-status`,
-  `unlock-worker`, `deploy-code`) and a script's environment values (a backup's database password) go on the
-  script's stdin, never into the script file on the host. `run-cmd` takes a `"stdin"`.
-- On a worker the daemon holds the passphrase alone: its children, the web console and the MCP connector ask
-  its secret broker (`DBABRAIN_SECRET_SOCKET`, which `deploy-code` writes into the compose file) and hold none.
-- `dbabrain common sealed-file` seals a tool root's files one by one with age (`sealed/<path>.age`) for the
-  node's own identity and an offline recovery key, and opens them; the worker's files at rest move to it next.
-- A worker can keep its files sealed at rest: with `DBABRAIN_SEALED_TREE` set, `data/`, `assets/` and `runtime/`
-  are tmpfs, opened from the sealed tree at unlock, and every write is sealed back at once.
-- `dbabrain control seal-worker` seals a clear worker's files at rest once (a plan unless `--apply`); afterwards
-  every deploy, push, merge and pull seals on the master what it sends and opens there what it reads.
-- On Linux the daemon dumps no core and its memory is unreadable to its own user; it names a swap device in use and
-  sweeps the unlock file at stop. A secret written to a file for a moment goes to `/dev/shm`, never the disk.
-
-[Unreleased]: https://github.com/tanthanhkaka01/dba-brain/compare/v2.7.0...HEAD
+[Unreleased]: https://github.com/tanthanhkaka01/dba-brain/compare/v2.8.0...HEAD
+[2.8.0]: https://github.com/tanthanhkaka01/dba-brain/compare/v2.7.0...v2.8.0
 [2.7.0]: https://github.com/tanthanhkaka01/dba-brain/compare/v2.6.0...v2.7.0
 [2.6.0]: https://github.com/tanthanhkaka01/dba-brain/compare/v2.1.0...v2.6.0
 [2.1.0]: https://github.com/tanthanhkaka01/dba-brain/compare/v2.0.0...v2.1.0
-[2.0.0]: https://github.com/tanthanhkaka01/dba-brain/compare/v1.5.0...v2.0.0

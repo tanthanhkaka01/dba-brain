@@ -18,13 +18,22 @@ Optional environment variables:
 EOF
 }
 
-trim_quotes() {
+# A YAML scalar as its text: between single quotes two of them are one, between double quotes a backslash takes the next.
+yaml_text() {
   local value="$1"
-  value="${value%\"}"
-  value="${value#\"}"
-  value="${value%\'}"
-  value="${value#\'}"
+  if [[ "$value" == \'*\' && ${#value} -ge 2 ]]; then
+    value="${value:1:${#value}-2}"
+    value="${value//\'\'/\'}"
+  elif [[ "$value" == \"*\" && ${#value} -ge 2 ]]; then
+    value="${value:1:${#value}-2}"
+    value="$(sed 's/\\\(.\)/\1/g' <<<"$value")"
+  fi
   printf '%s' "$value"
+}
+
+# One word for the shell at the other end of ssh, whatever is in it.
+shell_word() {
+  printf "'%s'" "${1//\'/\'\\\'\'}"
 }
 
 read_simple_yaml_value() {
@@ -44,7 +53,7 @@ read_simple_yaml_value() {
   ' "$file")"
   raw="${raw#"${raw%%[![:space:]]*}"}"
   raw="${raw%"${raw##*[![:space:]]}"}"
-  trim_quotes "$raw"
+  yaml_text "$raw"
 }
 
 if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
@@ -69,6 +78,11 @@ ansible_user="${MYSQL_SSH_USER:-tuser}"
 
 if [[ -z "$cluster_name" || -z "$admin_user" || -z "$admin_password" ]]; then
   echo "[db-sre] Cluster name, admin user, and admin password must be set." >&2
+  exit 1
+fi
+
+if [[ "$admin_password" == ChangeMe_* ]]; then
+  echo "[db-sre] mysql_cluster_admin_password is still the one that ships in group_vars, which anybody can read. Set the cluster's own." >&2
   exit 1
 fi
 
@@ -178,23 +192,23 @@ run_remote_mysqlsh() {
 
   cat "$tmp_js" | ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=yes "$target_host" "cat > '$remote_js'"
 
+  # The admin's password goes to the node on stdin, by a builtin of this shell: on the ssh line it stood in the process list of
+  # both machines, and a quote in it ended the text there and had the rest run.
+  local remote_command
+  remote_command="IFS= read -r MYSQL_CLUSTER_ADMIN_PASSWORD; export MYSQL_CLUSTER_ADMIN_PASSWORD; \
+MYSQL_CLUSTER_NAME=$(shell_word "$cluster_name") MYSQL_CLUSTER_ADMIN_USER=$(shell_word "$admin_user") \
+MYSQL_TARGET_HOST=$(shell_word "$target_ip") MYSQL_ALL_HOSTS=$(shell_word "$all_hosts_csv") \
+MYSQL_RECOVERY_MODE=$(shell_word "$mode") mysqlsh --js --file $(shell_word "$remote_js")"
+
+  ask_node() {
+    printf '%s\n' "$admin_password" \
+      | ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=yes "$target_host" "$remote_command"
+  }
+  rc=0
   if [[ "${4:-}" == "quiet" ]]; then
-    if ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=yes \
-      "$target_host" \
-      "env MYSQL_CLUSTER_NAME='${cluster_name}' MYSQL_CLUSTER_ADMIN_USER='${admin_user}' MYSQL_CLUSTER_ADMIN_PASSWORD='${admin_password}' MYSQL_TARGET_HOST='${target_ip}' MYSQL_ALL_HOSTS='${all_hosts_csv}' MYSQL_RECOVERY_MODE='${mode}' mysqlsh --js --file '$remote_js'" \
-      >/dev/null; then
-      rc=0
-    else
-      rc=$?
-    fi
+    ask_node >/dev/null || rc=$?
   else
-    if ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=yes \
-      "$target_host" \
-      "env MYSQL_CLUSTER_NAME='${cluster_name}' MYSQL_CLUSTER_ADMIN_USER='${admin_user}' MYSQL_CLUSTER_ADMIN_PASSWORD='${admin_password}' MYSQL_TARGET_HOST='${target_ip}' MYSQL_ALL_HOSTS='${all_hosts_csv}' MYSQL_RECOVERY_MODE='${mode}' mysqlsh --js --file '$remote_js'"; then
-      rc=0
-    else
-      rc=$?
-    fi
+    ask_node || rc=$?
   fi
 
   ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=yes "$target_host" "rm -f '$remote_js'" >/dev/null 2>&1 || true

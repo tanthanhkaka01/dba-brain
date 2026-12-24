@@ -44,6 +44,7 @@ counters that ``PERFORMANCE_WORKLOAD_COUNTERS``, ``PERFORMANCE_QUERY_STATS_TOTAL
 
 from __future__ import annotations
 
+import functools
 import re
 from typing import Any
 
@@ -66,10 +67,13 @@ def message_fields(message: Any) -> dict[str, str]:
 
     Shared with the report so the page and the alert read the same sample the same way.
     """
-    return {
-        key.lower(): value.strip()
-        for key, value in _FIELD_RE.findall(str(message or ""))
-    }
+    return dict(_fields_said(str(message or "")))
+
+
+# Every item of one collection carries the same words, and a build of the pages reads 1.6 million of them.
+@functools.lru_cache(maxsize=4096)
+def _fields_said(message: str) -> tuple[tuple[str, str], ...]:
+    return tuple((key.lower(), value.strip()) for key, value in _FIELD_RE.findall(message))
 
 
 def _usable(samples: list[dict[str, Any]], fields: list[str]) -> list[tuple[float, str, dict]]:

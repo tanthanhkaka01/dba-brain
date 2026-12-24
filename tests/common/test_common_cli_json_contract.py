@@ -167,7 +167,8 @@ def test_the_command_list_matches_the_dispatcher() -> None:
     # `== "x"` and `in {"a", "b"}` alike, and a set spanning several lines, because that is how the
     # dispatcher is actually written.
     for branch in re.finditer(r'if argv\[0\] (?:==|in) (\{[^}]*\}|"[a-z0-9-]+")', source):
-        dispatched |= set(re.findall(r'"([a-z0-9-]+)"', branch.group(1)))
+        # A command begins with a letter or a digit: `--help` is asked of the CLI, not a command of it.
+        dispatched |= set(re.findall(r'"([a-z0-9][a-z0-9-]*)"', branch.group(1)))
     missing = sorted(dispatched - set(ALL_COMMANDS) - set(STDIN_ONLY_COMMANDS))
     assert not missing, f"New common CLI command(s) not covered by the JSON contract test: {missing}"
 

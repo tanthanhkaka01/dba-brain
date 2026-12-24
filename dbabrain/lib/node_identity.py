@@ -6,13 +6,13 @@ file pins no ``hostname`` gets a new one on every recreate. The new container th
 predecessor's open runs as "another host's", which it cannot check, and leaves them for their
 timeout plus an hour of grace - and the open row is the claim, so the task does not run at all in
 that time. On 2026-09-30 the upgrade to 0.25.0 held the production engine task's first target that
-way until the row was closed by hand (0.26.0 §1.69).
+way until the row was closed by hand (0.26.0).
 
 So the tool root carries an identity of its own: a random id written once into ``runtime/``, the
 folder a container keeps on the host across a recreate. Two machines never share a tool root, so
-two nodes never share the id; a fresh root (every soak) gets a new one. What it lets a reaper say
-is the one thing the host name could not: *this row was claimed by this node, under a host name it
-no longer has* - so every process of that host is gone, and the row is free at once.
+two nodes never share the id; a fresh root gets a new one. What it lets a reaper say is the one
+thing the host name could not: *this row was claimed by this node, under a host name it no longer
+has* - so every process of that host is gone, and the row is free at once.
 
 The daemon reads it at start and hands it to every child in :data:`ENV_VAR`, the same way it hands
 down ``DBABRAIN_NODE_ROLE``. A process started by hand has none, and its claims and reaps behave

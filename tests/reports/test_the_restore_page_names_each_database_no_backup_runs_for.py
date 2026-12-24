@@ -59,8 +59,8 @@ def _section(catalog, judged: dict[str, dict], register=("S1", "S2")) -> str:
 
 
 def test_a_database_the_instance_reports_with_no_backup_is_named_in_its_card_header(tmp_path):
-    catalog = _catalog(tmp_path, {"S1": ["APP", "Tpro_Stag"]})
-    section = _section(catalog, _reported("S1", APP="dbabrain", Tpro_Stag="dbabrain", Archive2019="never", HR="own",
+    catalog = _catalog(tmp_path, {"S1": ["APP", "Shop_Stag"]})
+    section = _section(catalog, _reported("S1", APP="dbabrain", Shop_Stag="dbabrain", Archive2019="never", HR="own",
                                           master="never", ReportServerTempDB="never"))
     header = re.search(r"<div class='card-header'>(.*?)</div>", section).group(1)
     # Up by the count it explains, not after a row of calendars (the operator, 2026-12-11).

@@ -1,16 +1,16 @@
 """ORACLE_DBMS_JOB_FAILURES - which DBMS_JOB jobs failed since the last read (2.1.0).
 
-A ``store`` collector (plan audits/20261211_plan_metrics_read_from_the_store.md): it runs on the dbabrain
+A ``store`` collector (docs/04): it runs on the dbabrain
 node, reaches no host and no database, and reads only ``DBABRAIN_STORE_READS`` - the two newest reads of
 ``JOB_FAILED`` on an Oracle instance, whose ``dbms_job:<job>`` rows carry ``dba_jobs.failures`` (the
 consecutive failures since the job's last success) and ``broken`` - and its thresholds in its environment.
 
 Why: ``JOB_FAILED`` grades a failing DBMS_JOB WARNING on every read while its count stays above 0, so a job
-that failed again tonight reads like the one that failed last week (gap 30 of
-audits/20261211_audit_metrics_oracle_gap.md: Enterprise Manager's Failed / Broken Job Count). What this file
-tells is the moment: a job's count rose since the last read - it failed again - WARNING from
-``JOB_FAILURES_WARN_COUNT`` (1) failures; and a job Oracle **broke** after failing (16 in a row, ``broken=Y``)
-since the last read - it will not run again until somebody mends it - at ``JOB_BROKEN_STATUS``.
+that failed again tonight reads like the one that failed last week (Enterprise Manager shows it as its
+Failed / Broken Job Count). What this file tells is the moment: a job's count rose since the last read - it
+failed again - WARNING from ``JOB_FAILURES_WARN_COUNT`` (1) failures; and a job Oracle **broke** after
+failing (16 in a row, ``broken=Y``) since the last read - it will not run again until somebody mends it - at
+``JOB_BROKEN_STATUS``.
 
 How the pair is read: ``JOB_FAILED`` lists only jobs failing or broken, so a job absent from a read had 0
 failures then. ``failures`` counts since the last success, so a count that fell (5 -> 2) is a success and

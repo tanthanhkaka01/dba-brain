@@ -1,9 +1,8 @@
-"""The step functions of every backup and restore: one registry, each with its run and its plan form (2.5.0, item
-2.2.0.5).
+"""The step functions of every backup and restore: one registry, each with its run and its plan form (2.5.0).
 
-The operator, 2026-12-17: *each backup and each restore has its list of steps, kept in the DB*. The store holds which
-steps a kind runs, in which order, under which name (``dbabrain.db.flow_steps``); this module holds only what the code
-must hold - the functions. ``STEP_FUNCTIONS`` maps each name the reference declares (``flow_step.step_function``) to a
+Each kind of backup and of restore has its list of steps, kept in the runtime store. The store holds which steps a kind
+runs, in which order, under which name (``dbabrain.db.flow_steps``); this module holds only what the code must hold -
+the functions. ``STEP_FUNCTIONS`` maps each name the reference declares (``flow_step.step_function``) to a
 :class:`StepFunction`: ``run`` does the step's work, ``plan`` answers, read only and before anything runs, what the step
 will act on. Nothing here says a step's number or its title: those are the store's
 (``tests/tree/test_every_step_function_is_in_a_list_and_every_list_names_known_functions.py`` holds the registry, the
@@ -20,12 +19,12 @@ Every plan answers the declared ``output_step_plan`` (``lib.declared``); its ``f
 ``output_step_plan_facts`` a step's name is filled from (:func:`step_name`).
 
 ``run`` names the function that does the step's work. A restore's are ``restore_flow``'s, each one row's work
-answering ``output_run_step`` (S3). A backup's own steps - its start, the backup on its server and its end - are
-``backup_flow``'s, run the same way (S5); its repository steps name the offload's function that does each one's work,
-and the offload carries them out, reading the run's rows (``backup_flow.steps_of``), in the backup's own process or in
-a later pass. The recover steps carry on the open steps of earlier runs of their level (``backup_recover``, S6).
-A function the registry holds without a run is refused at a run's step 0, by name
-(``backup_flow.planned_rows``, :func:`runnable`), never skipped.
+answering ``output_run_step``. A backup's own steps - its start, the backup on its server and its end - are
+``backup_flow``'s, run the same way; its repository steps name the offload's function that does each one's work, and
+the offload carries them out, reading the run's rows (``backup_flow.steps_of``), in the backup's own process or in a
+later pass. The recover steps carry on the open steps of earlier runs of their level (``backup_recover``). A function
+the registry holds without a run is refused at a run's step 0, by name (``backup_flow.planned_rows``,
+:func:`runnable`), never skipped.
 """
 
 from __future__ import annotations
@@ -251,7 +250,7 @@ def plan_backup_process_done(context: StepContext) -> dict[str, Any]:
 # --------------------------------------------------------------------------- #
 def _typed(engine: str, path: str, known: dict[str, dict[str, Any]] | None) -> str:
     """A file's type: the catalog's, where its backup recorded it (``known``, by its catalogued name), else read by
-    its place in the layout the engine scripts write - the 1.654 rule a run's messages already follow."""
+    its place in the layout the engine scripts write - the rule a run's messages already follow."""
     from dbabrain.lib.repository_keys import SUFFIX
 
     plain = path[: -len(SUFFIX)] if path.endswith(SUFFIX) else path
@@ -331,7 +330,7 @@ def _applies(function: str, context: StepContext, *, required: bool) -> dict[str
         if step["database"] and step["database"] not in databases:
             databases.append(step["database"])
     if not files:
-        # Named by the types its operations apply on this engine, as a run that held them would name it (2.2.0.4).
+        # Named by the types its operations apply on this engine, as a run that held them would name it.
         engine = context.prepared.engine
         types = [kind for kind in cleanup_retention.ENGINE_FILE_TYPES[
                      cleanup_retention.ENGINE_ALIASES.get(engine, engine)]

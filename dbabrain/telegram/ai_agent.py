@@ -1,9 +1,9 @@
 """One question to the assistant: the model answers, asks for tools, reads what they give, and
-answers again, until it is done or a limit stops it (0.34.0, 1.259).
+answers again, until it is done or a limit stops it (0.34.0).
 
-petweb's ``src/modules/ai/agent.ts`` (``runAgent``) in Python. The call to the model comes in as a
-function returning a plain response dict, so the tests run the loop against a stand-in that costs
-nothing; :func:`dbabrain.telegram.ai_assist.sdk_call` is the real one.
+The call to the model comes in as a function returning a plain response dict, so the tests run the
+loop against a stand-in that costs nothing; :func:`dbabrain.telegram.ai_assist.sdk_call` is the
+real one.
 
 **Tools run here.** The model never reaches dbabrain: it returns ``tool_use`` blocks in its answer
 to our request, the tool runs on this node, and the result goes up in our next request. Every
@@ -185,7 +185,7 @@ def run_agent(*, call: ModelCall, model: str, effort: str, system: str, tools: l
         messages.append(answer)
         result.added.append(answer)
         if result.stop_reason == "refusal":
-            # Answered as the model declined it - the operator's word: no fallback to another model.
+            # Answered as the model declined it: no fallback to another model.
             result.stopped = "refusal"
             result.refusal = dict(response.get("stop_details") or {})
         uses = [block for block in answer["content"] if isinstance(block, dict) and block.get("type") == "tool_use"]

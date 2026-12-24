@@ -9,14 +9,14 @@
 #   database's threads for milliseconds to seconds; Oracle (MOS 1557478.1; madvise from UEK7 / 23ai)
 #   and every in-memory store say never (or madvise, Ubuntu's default). defrag = always: the same
 #   stalls on every allocation, WARNING (the kernel's own documentation).
-# - On a host that runs SQL Server (2.1.0, audit 20261211 Linux 4.5) the advice is Microsoft's, which
-#   is the opposite: leave THP enabled - the mssql TuneD profile sets always, madvise for several
-#   instances on one host. There `always` and `madvise` are OK and `never` is reported LOGGING (not
-#   graded: whether to follow the profile is the operator's call). Also there: vm.max_map_count below
+# - On a host that runs SQL Server (2.1.0) the advice is Microsoft's, which is the opposite: leave
+#   THP enabled - the mssql TuneD profile sets always, madvise for several instances on one host.
+#   There `always` and `madvise` are OK and `never` is reported LOGGING (not graded: whether to
+#   follow the profile is the operator's call). Also there: vm.max_map_count below
 #   OS_MAX_MAP_COUNT_MIN (262144, Microsoft's floor; the profile sets 1600000) WARNING, and
-#   kernel.numa_balancing = 1 on a host of more than one NUMA node WARNING (the profile sets 0).
-#   SQL Server is known from OS_THP_ADVICE (sqlserver / default, set on the target to decide it),
-#   else the target (DBABRAIN_DB_TYPE), else a sqlservr process on the host - read, never assumed.
+#   kernel.numa_balancing = 1 on a host of more than one NUMA node WARNING (the profile sets 0). SQL
+#   Server is known from OS_THP_ADVICE (sqlserver / default, set on the target to decide it), else
+#   the target (DBABRAIN_DB_TYPE), else a sqlservr process on the host - read, never assumed.
 # - vm.overcommit_memory = 1: WARNING. The kernel never refuses memory, so it is the OOM killer that
 #   answers a shortage - PostgreSQL's postmaster killed takes every session with it (its docs: 2).
 # - vm.zone_reclaim_mode not 0: WARNING. On a NUMA host the kernel reclaims a node's page cache

@@ -13,9 +13,9 @@ from dbabrain.lib.paths import DEFAULT_DATA_DIR, TOOL_ROOT  # noqa: F401 - one d
 class ConfiguredTarget:
     """One switched-on record of ``db_instances.json``, as the reports, the SLA and the bot read it.
 
-    Declared, every field stated by the loader, none with a default (2.7.0.37). It was a ``SimpleNamespace`` of
+    Declared, every field stated by the loader, none with a default. It was a ``SimpleNamespace`` of
     whatever the loader happened to set: ``metrics_config`` was not among it, its readers asked with
-    ``getattr(..., None) or {}``, and from 2.4.0.3 no ``severity_map`` lowered any alert - with no error and no line
+    ``getattr(..., None) or {}``, and from 2.4 no ``severity_map`` lowered any alert - with no error and no line
     in a log. A reader takes a field by its name; one that is not here is an AttributeError.
     """
 

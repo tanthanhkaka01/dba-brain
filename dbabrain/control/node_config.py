@@ -1,11 +1,11 @@
-"""The node that is replaced takes the configuration of the node that schedules (2.7.0.20).
+"""The node that is replaced takes the configuration of the node that schedules.
 
 Two nodes on one host each keep a ``config.json``, ``data/`` and ``assets/`` of their own, so that the new
 version of one can upgrade its configuration while the old version of the other goes on reading its own.
 But what a person changes on a running estate - an entry registered over MCP, a record edited on the
 console, a login stored - is written by the node that schedules, into *its* copy. A rolling deploy ends
 with the lease on the other node: without this, each of them silently put an older configuration in force,
-and nobody was told (found while the estate's second node was being stood up, 2026-12-22).
+and nobody was told (found while the estate's second node was being stood up).
 
 So the node being switched takes the lease holder's configuration, between its stop and its start:
 

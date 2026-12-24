@@ -15,6 +15,12 @@
         name: postgresql
         state: restarted
 
+  pre_tasks:
+    - name: The passwords are this lab's own
+      ansible.builtin.include_tasks: ../tasks/refuse-shipped-passwords.yml
+      vars:
+        passwords: [postgresql_admin_password, postgresql_replication_password]
+
   tasks:
     - name: Update apt metadata
       ansible.builtin.apt:
@@ -73,30 +79,26 @@
         timeout: 120
 
     - name: Set postgres superuser password
-      ansible.builtin.shell: |
-        sudo -u postgres psql -v ON_ERROR_STOP=1 -d postgres <<'SQL'
-        ALTER USER {{ postgresql_admin_user }} WITH PASSWORD '{{ postgresql_admin_password }}';
-        SQL
+      ansible.builtin.shell:
+        cmd: sudo -u postgres psql -v ON_ERROR_STOP=1 -d postgres
+        # The SQL on stdin, not in the command: there the node's process list shows it, the password in it. A quote in the
+        # password is doubled - else the rest of it is SQL.
+        stdin: |
+          ALTER USER {{ postgresql_admin_user }} WITH PASSWORD '{{ postgresql_admin_password | replace("'", "''") }}';
+      no_log: true
       when: postgresql_is_primary
       changed_when: false
 
     - name: Ensure replication user exists on primary
-      ansible.builtin.shell: |
-        sudo -u postgres psql -v ON_ERROR_STOP=1 -d postgres <<'SQL'
-        DO $$
-        BEGIN
-          IF NOT EXISTS (
-            SELECT 1
-            FROM pg_catalog.pg_roles
-            WHERE rolname = '{{ postgresql_replication_user }}'
-          ) THEN
-            CREATE ROLE {{ postgresql_replication_user }} WITH REPLICATION LOGIN PASSWORD '{{ postgresql_replication_password }}';
-          ELSE
-            ALTER ROLE {{ postgresql_replication_user }} WITH REPLICATION LOGIN PASSWORD '{{ postgresql_replication_password }}';
-          END IF;
-        END
-        $$;
-        SQL
+      ansible.builtin.shell:
+        cmd: sudo -u postgres psql -v ON_ERROR_STOP=1 -d postgres
+        # No DO block: its body stands between two $$, and a password with $$ in it ended it.
+        stdin: |
+          SELECT 'CREATE ROLE {{ postgresql_replication_user }}'
+          WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '{{ postgresql_replication_user }}')
+          \gexec
+          ALTER ROLE {{ postgresql_replication_user }} WITH REPLICATION LOGIN PASSWORD '{{ postgresql_replication_password | replace("'", "''") }}';
+      no_log: true
       when: postgresql_is_primary
       changed_when: false
 
@@ -112,6 +114,8 @@
   vars_files:
     - ../group_vars/postgresql.yml
   vars:
+    # A name for the character: inside {{ }} Ansible doubles the backslashes of a text, so none stands there for one of them.
+    backslash: '\'
     postgresql_primary_inventory_host: "{{ groups['postgresql'][0] }}"
     postgresql_primary_host: "{{ hostvars[postgresql_primary_inventory_host].ansible_host }}"
     postgresql_is_primary: "{{ inventory_hostname == postgresql_primary_inventory_host }}"
@@ -120,10 +124,13 @@
     - name: Ensure replica pgpass exists for streaming replication reconnects
       ansible.builtin.copy:
         dest: /var/lib/postgresql/.pgpass
-        content: "{{ postgresql_primary_host }}:{{ postgresql_port }}:*:{{ postgresql_replication_user }}:{{ postgresql_replication_password }}\n"
+        # In this file a colon parts two fields and a backslash is an escape: in the password both carry one before them.
+        content: |
+          {{ postgresql_primary_host }}:{{ postgresql_port }}:*:{{ postgresql_replication_user }}:{{ postgresql_replication_password | replace(backslash, backslash ~ backslash) | replace(":", backslash ~ ":") }}
         owner: postgres
         group: postgres
         mode: "0600"
+      no_log: true
       when: not postgresql_is_primary
 
     - name: Check replica seed marker
@@ -161,10 +168,13 @@
     - name: Ensure replica pgpass exists before pg_basebackup
       ansible.builtin.copy:
         dest: /var/lib/postgresql/.pgpass
-        content: "{{ postgresql_primary_host }}:{{ postgresql_port }}:*:{{ postgresql_replication_user }}:{{ postgresql_replication_password }}\n"
+        # In this file a colon parts two fields and a backslash is an escape: in the password both carry one before them.
+        content: |
+          {{ postgresql_primary_host }}:{{ postgresql_port }}:*:{{ postgresql_replication_user }}:{{ postgresql_replication_password | replace(backslash, backslash ~ backslash) | replace(":", backslash ~ ":") }}
         owner: postgres
         group: postgres
         mode: "0600"
+      no_log: true
       when:
         - not postgresql_is_primary
         - postgresql_force_reseed or not postgresql_replica_marker.stat.exists

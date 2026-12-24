@@ -23,6 +23,7 @@ shared filesystem for the two sides to agree on a path:
      "table_name": "",                // optional; blank -> temp_<random>
      "if_exists": "error",            // error (default) | drop | append
      "load_rows": true,               // false = create the structure only
+     "max_unpacked_mb": 256,          // required: what the file may come to when it is read
      "text_length": 4000}
 
 ``xlsx_base64`` / ``xlsx_path`` are accepted as the older names for ``file_base64`` /
@@ -227,7 +228,7 @@ _ZIP_MAGIC = b"PK\x03\x04"
 _OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 
 
-def read_source(payload: Any, *, max_rows: Any = None, delimiter: Any = "") -> dict[str, Any]:
+def read_source(payload: Any, *, max_unpacked_mb: int, max_rows: Any = None, delimiter: Any = "") -> dict[str, Any]:
     """Read the file, whatever it is: a workbook's first sheet, or a delimited text file.
 
     Detection is on the bytes. A `.xlsx` is a zip and starts `PK\\x03\\x04`; nothing else does.
@@ -242,7 +243,7 @@ def read_source(payload: Any, *, max_rows: Any = None, delimiter: Any = "") -> d
     except xlsx_import.XlsxImportError as exc:
         raise TableLoadError(str(exc)) from exc
 
-    read_kwargs: dict[str, Any] = {}
+    read_kwargs: dict[str, Any] = {"max_unpacked_mb": max_unpacked_mb}
     if max_rows:
         read_kwargs["max_rows"] = int(max_rows)
 
@@ -294,6 +295,10 @@ def _parse_request(request: Any) -> dict[str, Any]:
         raise TableLoadError('"text_length" must be a whole number.') from None
     if text_length < 1:
         raise TableLoadError('"text_length" must be at least 1.')
+    max_unpacked_mb = request.get("max_unpacked_mb")
+    if isinstance(max_unpacked_mb, bool) or not isinstance(max_unpacked_mb, int) or max_unpacked_mb < 1:
+        raise TableLoadError('request needs "max_unpacked_mb", a whole number of 1 or more: the megabytes the file may come '
+                             f"to when it is read; got {max_unpacked_mb!r}. There is no default.")
 
     return {
         "target": target,
@@ -306,6 +311,7 @@ def _parse_request(request: Any) -> dict[str, Any]:
         "load_rows": bool(request.get("load_rows", True)),
         "text_length": text_length,
         "max_rows": request.get("max_rows"),
+        "max_unpacked_mb": max_unpacked_mb,
         "delimiter": request.get("delimiter") or "",
         "timeout_seconds": request.get("timeout_seconds"),
         "sql_access": request.get("sql_access"),
@@ -335,7 +341,7 @@ def create_table_from_xlsx(request: Any) -> dict[str, Any]:
     started = time.time()
     parsed = _parse_request(request)
 
-    sheet = read_source(parsed["payload"], max_rows=parsed["max_rows"],
+    sheet = read_source(parsed["payload"], max_unpacked_mb=parsed["max_unpacked_mb"], max_rows=parsed["max_rows"],
                         delimiter=parsed["delimiter"])
     columns: list[str] = sheet["columns"]
     rows: list[list[str]] = sheet["rows"]

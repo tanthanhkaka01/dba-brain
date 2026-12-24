@@ -3,14 +3,13 @@
 The reference describes every request field - its kind, its range, whether it is required - and until 0.26.0
 nothing held a request to it: the 0.22.0 rename of ``engine`` broke every scripted restore because the old key
 arrived and nobody read it, and a wrong type surfaced three calls deep as a ``KeyError`` instead of as the
-caller's mistake (``audits/20261002_audit_typed_requests_and_errors.md`` section 1).
+caller's mistake.
 
-**Since 2.2 the check is the command's strict pydantic model** (``lib.models``, rendered from the reference; plan
-``audits/20261216_plan_pydantic_models_in_out.md`` P2; the operator, 2026-12-16: *no fallback of any kind*). Every
-finding refuses: a value of another type (``"60"`` is not a number), out of range or not one of a closed list; a
-required field absent; **a key the request does not declare**, and an older spelling of a field. Until then an
-unknown key and a deprecated spelling were measured and not refused, and a blank optional field was read as not
-given - three second readings of one request.
+**Since 2.2 the check is the command's strict pydantic model** (``lib.models``, rendered from the reference; *no
+fallback of any kind*). Every finding refuses: a value of another type (``"60"`` is not a number), out of range
+or not one of a closed list; a required field absent; **a key the request does not declare**, and an older
+spelling of a field. Until then an unknown key and a deprecated spelling were measured and not refused, and a
+blank optional field was read as not given - three second readings of one request.
 
 The reference read is the **packaged** one, never a node's ``data/`` copy: a ``common.cli`` command works from its
 request alone (rules R09), and the packaged copy is part of the code, identical on every node.
@@ -69,16 +68,16 @@ def check(command: str, request: Any, *,
     return model_rules.problems(name, request, where="request", reference=entries)
 
 
-#: A parenthesis that opens on one of the project's own marks - a work item (``1.518``), an ORD, a rule (``R09``,
-#: ``rules R09``), a plan's decision (``D12``, ``G2.10``) - and whatever follows it inside: the history of a field,
-#: written for the people who keep the reference. A caller reads what the field is.
+#: A parenthesis that opens on one of the project's own marks - a work item, a rule (``R09``, ``rules R09``), a
+#: plan's decision - and whatever follows it inside: the history of a field, written for the people who keep the
+#: reference. A caller reads what the field is.
 INTERNAL_MARK = re.compile(
     r"\s*\((?:rules\s+)?(?:\d\.\d{3}\b|ORD\s*\d+|R\d{2}\b|G\d+(?:\.\d+)+|D\d{1,2}\b)[^()]*\)")
 
 
 def readable(text: str) -> str:
-    """``text`` without the project's own marks in parentheses (ORD 526, 2026-12-12): a refusal over MCP read
-    *"required (1.518; 600 was the code's)"* - a number from a work sheet and a default that no longer exists."""
+    """``text`` without the project's own marks in parentheses: a refusal over MCP read *"required (600
+    was the code's)"* - a default that no longer exists."""
     return INTERNAL_MARK.sub("", str(text or ""))
 
 

@@ -48,6 +48,13 @@ def test_the_levels_are_the_ones_the_operator_set(shipped):
     assert shipped.level("read-instance", "transactions") == 50
 
 
+def test_a_script_of_the_engines_own_client_needs_what_a_command_on_the_host_needs(shipped):
+    """`!!` in sqlcmd, `\\!` in psql and mysql and `HOST` in sqlplus start a command of the host: at level 50 whoever might
+    run a script on a server had a shell there, which is `run-cmd`."""
+    assert shipped.level("run-sql-script", "") == shipped.level("run-cmd", "")
+    assert shipped.level("run-select", "") == shipped.level("run-sql-write", "") == 50
+
+
 def test_a_tool_without_a_level_is_named(shipped_document):
     document = copy.deepcopy(shipped_document)
     del document["levels"]["run-cmd"]
@@ -95,15 +102,35 @@ def test_a_node_may_raise_a_level(shipped, shipped_document):
     assert R.raised_by_node(shipped, node).level("list-targets", "") == 50
 
 
-def test_a_node_cannot_lower_or_drop_a_level(shipped, shipped_document):
+def test_a_node_cannot_lower_a_level(shipped, shipped_document):
     node = copy.deepcopy(shipped_document)
     del node["admin_level"]
     node["levels"]["run-cmd"] = 10
     with pytest.raises(R.ToolLevelsError, match="never lowers one: run-cmd \\(10 < 80\\)"):
         R.raised_by_node(shipped, node)
-    node["levels"].pop("run-cmd")
-    with pytest.raises(R.ToolLevelsError, match="no level for the tool.*run-cmd"):
-        R.raised_by_node(shipped, node)
+
+
+def test_a_node_states_what_it_raises_and_the_shipped_table_is_the_rest(shipped):
+    """The file had to restate every tool: a version that brought one found it a tool short, and refused each MCP call."""
+    node = R.raised_by_node(shipped, {"levels": {"run-sql-write": 80, "read-instance": {"errorlog": 50}}})
+
+    raised = {("run-sql-write", ""): 80, ("read-instance", "errorlog"): 50}
+    assert {key: node.levels[key] for key in raised} == raised
+    assert {key: level for key, level in node.levels.items() if key not in raised} \
+        == {key: level for key, level in shipped.levels.items() if key not in raised}
+
+
+@pytest.mark.parametrize("levels, said", [
+    ({"run-cmnd": 100}, "no tool: run-cmnd"),
+    ({"read-instance": {"errorlogs": 50}}, "no operation of it: errorlogs"),
+    ({"read-instance": 50}, "read-instance holds several operations"),
+    ({"run-sql-write": {"commit": 80}}, "run-sql-write must be a whole number"),
+    ({"read-instance": {"transactions": 10}}, r"never lowers one: read-instance.transactions \(10 < 50\)"),
+    ([], "levels must be an object"),
+])
+def test_what_a_node_misspells_or_lowers_is_refused_by_name(shipped, levels, said):
+    with pytest.raises(R.ToolLevelsError, match=said):
+        R.raised_by_node(shipped, {"levels": levels})
 
 
 def test_a_node_cannot_restate_the_admin_level(shipped, shipped_document):

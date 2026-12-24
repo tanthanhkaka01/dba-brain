@@ -34,7 +34,7 @@ TELEGRAM_SAFE_TEXT_LENGTH = 3900
 
 #: A document's caption has a quarter of a message's room. A longer one is refused with HTTP 400 -
 #: retried three times and failed, and the file that carried it (a SQL task's workbook) was never
-#: delivered (review 0.25.0, B1.1).
+#: delivered.
 TELEGRAM_CAPTION_LIMIT = 1024
 
 #: What a cut caption ends with: the reader is told the rest is coming, not left with half a block.

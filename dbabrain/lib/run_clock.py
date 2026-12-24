@@ -1,4 +1,4 @@
-"""A run's end read on the clock it started on: its start plus its length on ``time.monotonic()`` (2.5.0, 2.2.0.13).
+"""A run's end read on the clock it started on: its start plus its length on ``time.monotonic()`` (2.5.0).
 
 ``backup_runs`` 25517 (``ACME_MSSQL_192_0_2_53_LOG``) started at 2026-12-16T12:00:39Z and ended at 11:59:56Z;
 ``backup_runs`` 1378 did the same at 2026-11-02 12:00Z. Both times were the worker's wall clock, read twice, and the

@@ -1,10 +1,10 @@
 -- POSTGRES_VACUUM_HEALTH (PostgreSQL 10+, per database): tables autovacuum is not keeping up with.
 --
--- It graded absolute dead rows - 100 000 WARNING, 1 000 000 CRITICAL (audit 2026-12-11, D6). A big
--- table carries a million dead rows between two normal autovacuums (the default trigger is 50 rows
--- plus 20 % of the table), and a small one never reaches 100 000 however far behind it is; the
--- dead share is POSTGRES_TABLE_BLOAT's, so one condition had two rules. What is graded now is what
--- autovacuum itself decides by (the PostgreSQL docs' *The Autovacuum Daemon*):
+-- It graded absolute dead rows - 100 000 WARNING, 1 000 000 CRITICAL. A big table carries a
+-- million dead rows between two normal autovacuums (the default trigger is 50 rows plus 20 % of
+-- the table), and a small one never reaches 100 000 however far behind it is; the dead share is
+-- POSTGRES_TABLE_BLOAT's, so one condition had two rules. What is graded now is what autovacuum
+-- itself decides by (the PostgreSQL docs' *The Autovacuum Daemon*):
 --
 --   vacuum   n_dead_tup past the table's own trigger - autovacuum_vacuum_threshold +
 --            autovacuum_vacuum_scale_factor x reltuples, capped from 18 by

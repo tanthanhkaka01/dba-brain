@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from dbabrain.lib import errors, response
+from dbabrain.lib.cmd_access import SECRET_FIELDS
 from dbabrain.lib.json_io import read_json_request_answered
 from dbabrain.transport import common_cli
 
@@ -72,8 +73,8 @@ def checked(request: dict[str, Any]) -> dict[str, Any]:
     # `true` is intent and the terminal still asks; the word `yes` is an answer (common.confirm).
     if "confirm" in request and not (isinstance(request["confirm"], str) or request["confirm"] is True):
         raise errors.InvalidRequest(f'{COMMAND}: confirm must be "yes" or true.')
-    # The second answer, for an operation priced at two (1.403): the target typed back. Refused before,
-    # so a write priced at two could never be answered off a terminal - every one on the worker failed.
+    # The second answer, for an operation priced at two: the target typed back. Refused before, so a
+    # write priced at two could never be answered off a terminal - every one on the worker failed.
     if "confirm_target" in request and not isinstance(request["confirm_target"], str):
         raise errors.InvalidRequest(f"{COMMAND}: confirm_target must be a string - the target's id, typed back.")
     for name in ("assume_yes", "sudo"):
@@ -97,7 +98,10 @@ def run_cmd_request(request: dict[str, Any]) -> dict[str, Any]:
         built["command"] = request["command"]
     if request.get("script"):
         built["script"] = request["script"]
-    built.update({name: request[name] for name in RUN_CMD_OPTIONS if name in request})
+    built.update({name: request[name] for name in RUN_CMD_OPTIONS if name in request and name != "runtime"})
+    if "runtime" in request:
+        # A fact of the target: run-cmd takes it in its profile, and refuses it beside the command.
+        built["profile"] = {"runtime": request["runtime"]}
     # Once authorized, run-cmd is told confirm: true and assume_yes: true so it
     # runs unattended without asking a second time (the question was asked here).
     built["confirm"] = True
@@ -120,7 +124,7 @@ def lands_in(built: dict[str, Any]) -> str:
     it surprised once: an instance with a ``container_name`` runs it INSIDE that container (no
     ``docker`` there, root, the engine's filesystem) unless the request says ``runtime: host``."""
     access = built.get("access") if isinstance(built.get("access"), dict) else {}
-    runtime = str(built.get("runtime") or access.get("runtime") or "").strip().lower()
+    runtime = str((built.get("profile") or {}).get("runtime") or access.get("runtime") or "").strip().lower()
     container = str(access.get("container_name") or access.get("container") or "").strip()
     if not runtime and container:
         runtime = "docker"
@@ -137,7 +141,7 @@ def masked(request: dict[str, Any]) -> dict[str, Any]:
     shown = json.loads(json.dumps(request, default=str))
     access = shown.get("access")
     if isinstance(access, dict):
-        for key in ("password", "passphrase", "key_text", "private_key", "secret"):
+        for key in (*SECRET_FIELDS, "key_text", "private_key", "secret"):
             if access.get(key):
                 access[key] = "***"
     connection = shown.get("connection")

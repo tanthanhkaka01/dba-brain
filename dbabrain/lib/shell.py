@@ -85,8 +85,8 @@ def docker_cli(sudo: bool) -> str:
 
     ``sudo docker`` outright fails on a host whose sudo wants a password - there is no terminal to
     type it into - although the SSH user is usually in the docker group and needs no sudo at all.
-    Every PostgreSQL and Oracle restore onto such a machine failed that way (the lab drill,
-    2026-09-24); the cloud hosts, whose sudo asks for nothing, never showed it. So: plain docker
-    first, sudo only when docker itself refuses. The result is typed into a POSIX shell.
+    Every PostgreSQL and Oracle restore onto such a machine failed that way (the lab drill); the
+    cloud hosts, whose sudo asks for nothing, never showed it. So: plain docker first, sudo only
+    when docker itself refuses. The result is typed into a POSIX shell.
     """
     return _DOCKER_OR_SUDO if sudo else "docker"

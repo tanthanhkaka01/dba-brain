@@ -1,9 +1,9 @@
 """``dbabrain mcp register | user-* | role-* | tie | untie | invite* | requests`` - the admin's commands for who may
-run this node's MCP tools through dbabrain.dev (2.3, item 2.3.0.1).
+run this node's MCP tools through dbabrain.dev (2.3).
 
-The operator, 2026-12-17: users and roles live in the **store**, written only by these commands on the node; *a node
-must register with dbabrain.dev before anyone's MCP account is added to it*; *first the admin registers the node,
-registering the admin email with it; only after that can other emails register to that node*. So:
+Users and roles live in the **store**, written only by these commands on the node. A node registers with
+dbabrain.dev before anyone's MCP account is added to it: first the admin registers the node, and the admin's email
+with it; only after that can other emails register to that node. So:
 
     dbabrain mcp register REQUEST        the node's admin (its linked account) - registers the node with dbabrain.dev
                                          and, only when that succeeds, writes the admin and its tie
@@ -20,16 +20,16 @@ registering the admin email with it; only after that can other emails register t
     dbabrain mcp user-list | role-list | invite-list | client-list --user ID | signing-key-list [--user ID]
                  | requests [--user ID] [--day YYYY-MM-DD]
 
-A tie calls only from the apps it lists (2.90.07, ORD 568): an app's name is the app's own word, so the node holds each
-tie to the client_ids dbabrain.dev signed - the first app a tie's keys come from is listed by the node itself, any other
-(a connector added again, an app nobody allowed) is refused until the admin runs ``client-allow``; ``client-list`` shows
+A tie calls only from the apps it lists: an app's name is the app's own word, so the node holds each tie to the
+client_ids dbabrain.dev signed - the first app a tie's keys come from is listed by the node itself, any other (a
+connector added again, an app nobody allowed) is refused until the admin runs ``client-allow``; ``client-list`` shows
 the client_ids refused lately.
 
-A signing key (2.7.0.31) is added here, on the node, and nowhere else - no MCP tool and no ``common.cli`` command does it:
-the signature is what proves a call to a node that does not trust dbabrain.dev, so a key that came by way of dbabrain.dev
+A signing key is added here, on the node, and nowhere else - no MCP tool and no ``common.cli`` command does it: the
+signature is what proves a call to a node that does not trust dbabrain.dev, so a key that came by way of dbabrain.dev
 would prove nothing. A key is never deleted: one expired, rotated or revoked keeps its row with its status, and never
-runs again. The answer shows the key's fingerprint, which the admin compares with what the person's own machine
-shows (``dbabrain mcp signer-show``).
+runs again. The answer shows the key's fingerprint, which the admin compares with what the person's own machine shows
+(``dbabrain mcp signer-show``).
 
 REQUEST is one JSON object - inline, ``@file`` or ``-`` (stdin): every field stated, nothing defaulted. Every command
 that writes:
@@ -37,13 +37,12 @@ that writes:
 1. refuses unless the node's registration with dbabrain.dev holds **whole** (``relay.registration_of``: offline, then
    dbabrain.dev's signed status about it within the contact window the certificate carries) and its account is an
    **active admin** user of the store - ``register`` is the one that makes it. The contact window is dbabrain.dev's,
-   signed into the certificate: no command here states it (``contact-set`` was removed - plan 0b item 16);
+   signed into the certificate: no command here states it (``contact-set`` was removed);
 2. holds the **whole set** as it would be after the change (``lib.mcp_users.parse_mcp_users`` and ``check_admins``)
    before one store write - a change the rules refuse writes nothing, and says which rule;
 3. writes ``by`` = this machine's OS user and host (refused when it has no name), and says the change in one Telegram
    message to the operator - the chat of ``mcp_tools.json``'s ``notice_level`` - **in the change's own store
-   transaction**: a node with no such chat refuses the change, naming the setting (the operator, 2026-12-17: no
-   fallback).
+   transaction**: a node with no such chat refuses the change, naming the setting (no fallback).
 
 Every answer is one JSON object; the exit code is 0 for done, 1 refused, 2 a request that cannot be read.
 """
@@ -158,7 +157,7 @@ def _linked_account(node: Any) -> str:
 
 def _server_of(node: Any) -> str:
     """dbabrain.dev's address for this node - its stored server record, verified now (``relay.server_of``); refused,
-    naming the relink, when there is none. Never a default address (the operator, 2026-12-17)."""
+    naming the relink, when there is none. Never a default address."""
     from dbabrain.mcp import relay
 
     try:
@@ -341,9 +340,9 @@ class Admin(dict):
 
 def registered_admin(node: Any, users: NodeUsers) -> Admin:
     """The node's registration with dbabrain.dev and its admin - an active admin user of the store tied to the
-    registration's account - or :class:`Refused` (the operator: *a node registers before anyone's MCP account is
-    added to it*). The registration is checked whole - revoked, superseded or not confirmed by dbabrain.dev within
-    the contact window the certificate carries refuses (until 2.3 only the certificate's own term was read here)."""
+    registration's account - or :class:`Refused` (a node registers before anyone's MCP account is added to it).
+    The registration is checked whole - revoked, superseded or not confirmed by dbabrain.dev within the contact
+    window the certificate carries refuses (until 2.3 only the certificate's own term was read here)."""
     from dbabrain.lib.node_registration import RegistrationInvalid
 
     try:
@@ -378,6 +377,15 @@ def _hold(users: NodeUsers, document: dict[str, Any], linked: str) -> Any:
     broken. Nothing is written before this answers."""
     held = users.proposed(document)
     check_admins(held, linked)
+    if held.beyond_level:
+        # What was above its user's level before this change is not this change's to refuse; what it adds is.
+        try:
+            before = set(users.proposed(_after(users)).beyond_level)
+        except McpUsersError:
+            before = set()
+        added = [item for item in held.beyond_level if item not in before]
+        if added:
+            raise McpUsersError(added[0].said)
     return held
 
 
@@ -413,11 +421,12 @@ def register(node: Any, users: NodeUsers, request: dict[str, Any]) -> dict[str, 
     of contact; a status that cannot be kept writes no user. The admin and its tie are one transaction with their
     Telegram notice (``db.mcp_requests.user_upsert_tied``).
 
-    **A node handed to another account** (2.7.0.64, ORD 577): linked again with that account's key, its set still holds
-    the admin of the account before, whom the relay's own rule (``check_admins``) does not let beside the new one - so
-    no command could write anything. The request then names that admin as ``replaces_admin``: it is taken away as
-    ``user-remove`` does (its tie, its keys and its invitations end, its requests stay), and everybody it had added is
-    the new one's - a user is always one an admin of the set gives. Named, never taken for granted: without it the registration is refused as before."""
+    **A node handed to another account**: linked again with that account's key, its set still holds the admin of the
+    account before, whom the relay's own rule (``check_admins``) does not let beside the new one - so no command could
+    write anything. The request then names that admin as ``replaces_admin``: it is taken away as ``user-remove`` does
+    (its tie, its keys and its invitations end, its requests stay), and everybody it had added is the new one's - a user
+    is always one an admin of the set gives. Named, never taken for granted: without it the registration is refused as
+    before."""
     replaced = str(request.get(REPLACES) or "").strip() if isinstance(request, dict) else ""
     stated = _stated({key: value for key, value in request.items() if key != REPLACES}, REGISTER_FIELDS, "register")
     linked_text = _linked_account(node)
@@ -463,9 +472,8 @@ def register(node: Any, users: NodeUsers, request: dict[str, Any]) -> dict[str, 
     else:
         notice = users.notice(lambda changed: f"node registered with dbabrain.dev; admin {record['user_id']} ({account}) "
                                               f"{changed['action']} by {who}.")
-    # Every run asks dbabrain.dev: running `register` again is how the admin rotates the certificate (the operator,
-    # 2026-12-17: 14 days, rotated by the admin, nothing renews it by itself) - so a registered node is never answered
-    # from what it already holds.
+    # Every run asks dbabrain.dev: running `register` again is how the admin rotates the certificate (14 days, rotated
+    # by the admin, nothing renews it by itself) - so a registered node is never answered from what it already holds.
     try:
         certificate = _register_node(node, account)
     except Exception as exc:  # noqa: BLE001 - dbabrain.dev said no, or could not be reached: nothing is written
@@ -479,8 +487,8 @@ def register(node: Any, users: NodeUsers, request: dict[str, Any]) -> dict[str, 
                                          f"not be kept ({type(exc).__name__}: {exc}) - no user is written; run "
                                          "`dbabrain mcp register` again.") from exc
     rotated = bool(registration)
-    # What dbabrain.dev recorded of the build that registered (2.4.0.1: recorded only - a changed build registers as
-    # any other), and the data key the certificate handed the node: said, so the admin sees both at the register.
+    # What dbabrain.dev recorded of the build that registered (recorded only - a changed build registers as any
+    # other), and the data key the certificate handed the node: said, so the admin sees both at the register.
     told = {"data_key": (certificate.get("data_key") or {}).get("dkid"), "build": status.get("build")}
     if unchanged:
         R.said_with(store, notice, certificate)
@@ -539,9 +547,9 @@ def _hand_over(users: NodeUsers, store: Any, replaced: str, inherited: list[dict
 def user_set(users: NodeUsers, admin: Admin, request: dict[str, Any]) -> dict[str, Any]:
     """Add or change one user. A user at the admin level states its ``account`` too, and is written with its tie in
     one store transaction (``db.mcp_requests.user_upsert_tied``): an admin is always tied - nobody becomes admin by
-    answering an invite - and it is added by the registration's admin (T21: ``check_admins`` holds every other admin
-    to be added by the admin of the node's linked account). Any other user states no account: it is tied by ``tie``
-    or an invite. The change and its Telegram notice are one transaction."""
+    answering an invite - and it is added by the registration's admin (``check_admins`` holds every other admin to
+    be added by the admin of the node's linked account). Any other user states no account: it is tied by ``tie`` or
+    an invite. The change and its Telegram notice are one transaction."""
     level = request.get("level")
     is_admin = isinstance(level, int) and not isinstance(level, bool) and level >= users.levels().admin_level
     stated = _stated(request, USER_FIELDS + (("account",) if is_admin else ()),
@@ -653,10 +661,10 @@ def untie(users: NodeUsers, admin: Admin, user_id: str) -> dict[str, Any]:
 def invite(users: NodeUsers, admin: Admin, user_id: str, *, server: str, email: str | None = None) -> dict[str, Any]:
     """A one-time URL for ``user_id``: whoever opens it and signs in at dbabrain.dev has their own email tied to that
     user. The token is random and only its SHA-256 is stored; it lives ``invite_seconds`` (``mcp_tools.json``). An
-    admin's invite ties nobody (T21): it is made only once the admin is tied to its email (``user-set``), and opens only
-    for that email - dbabrain.dev makes an email's route from a redeemed invite alone, so without one a second admin
-    reached no tool (2026-12-19). ``email`` (2.7.0.36, ``--email``; the operator, 2026-12-22): the one email that may open it, held to
-    the whole set as a tie is, so one another user has is refused now and not at the opening."""
+    admin's invite ties nobody: it is made only once the admin is tied to its email (``user-set``), and opens only for
+    that email - dbabrain.dev makes an email's route from a redeemed invite alone, so without one a second admin reached
+    no tool. ``email`` (``--email``): the one email that may open it, held to the whole set as a tie is, so one another
+    user has is refused now and not at the opening."""
     document = _after(users)
     user = next((item for item in document["users"] if item["user_id"] == user_id), None)
     if user is None:
@@ -672,7 +680,7 @@ def invite(users: NodeUsers, admin: Admin, user_id: str, *, server: str, email: 
     if expected is not None:
         user["account"] = expected
     settings = users.settings()
-    # A node with a list of its own answers nobody outside it (ORD 577): said now, not to the person who opens it.
+    # A node with a list of its own answers nobody outside it: said now, not to the person who opens it.
     opens_for = expected or user.get("account")
     if settings.accepted_accounts is not None and not settings.accepts(opens_for):
         raise Refused("not_accepted", f"{opens_for or 'whoever opens it'} is not on this node's accepted_accounts "
@@ -707,7 +715,7 @@ def invite_revoke(users: NodeUsers, admin: Admin, invite_id: str) -> dict[str, A
 
 
 def client_allow(users: NodeUsers, admin: Admin, user_id: str, client: str) -> dict[str, Any]:
-    """An app (OAuth client_id) ``user_id``'s tie may call from (ORD 568) - said on Telegram like every change."""
+    """An app (OAuth client_id) ``user_id``'s tie may call from - said on Telegram like every change."""
     _hold(users, _after(users), admin["account"])
     who = by_whom()
     notice = users.notice(lambda allowed: f"app {allowed['oauth_client_id']} allowed for user {user_id} "
@@ -717,7 +725,7 @@ def client_allow(users: NodeUsers, admin: Admin, user_id: str, client: str) -> d
 
 
 def client_revoke(users: NodeUsers, admin: Admin, user_id: str, client: str) -> dict[str, Any]:
-    """Take an app off ``user_id``'s tie and end its live keys (ORD 568)."""
+    """Take an app off ``user_id``'s tie and end its live keys."""
     _hold(users, _after(users), admin["account"])
     who = by_whom()
     notice = users.notice(lambda revoked: f"app {revoked['oauth_client_id']} taken off user {user_id} "
@@ -728,8 +736,8 @@ def client_revoke(users: NodeUsers, admin: Admin, user_id: str, client: str) -> 
 
 
 def signing_key_add(users: NodeUsers, admin: Admin, request: dict[str, Any]) -> dict[str, Any]:
-    """The public key ``user_id``'s machine signs its changing calls with (2.7.0.31). A tool its permission names must be
-    one of the catalogue: a name misspelt would be a key that runs nothing, found out at the first call."""
+    """The public key ``user_id``'s machine signs its changing calls with. A tool its permission names must be one of
+    the catalogue: a name misspelt would be a key that runs nothing, found out at the first call."""
     stated = _stated(request, SIGNING_KEY_FIELDS, "signing-key-add")
     unknown = sorted(set(mcp_signing.method_names(stated["permission"]) or ()) - set(M.TOOLS))
     if unknown:
@@ -780,7 +788,9 @@ def user_list(users: NodeUsers) -> dict[str, Any]:
     no relayed call: its why is said here, to the admin, never to a caller)."""
     raw = R.users_and_roles(users.store())
     try:
-        held, why = users.proposed(set_document(raw)), ""
+        held = users.proposed(set_document(raw))
+        # The set runs; what gives its user nothing is said to the admin all the same.
+        why = " ".join(item.said for item in held.beyond_level)
     except Exception as exc:  # noqa: BLE001 - said, so the admin can put it right
         held, why = None, str(exc)
     try:

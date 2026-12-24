@@ -19,11 +19,14 @@ from dbabrain.control import capture_reports
 BASE = "http://node.example:8080"
 PAGES = {
     "/report_dba/": ('<a href="sla.html">SLA</a><a href="../console/">Console</a><a href="https://elsewhere.example/x">x</a>'
-                     '<a href="/report_dba/backup.html">B</a>'),
+                     '<a href="/report_dba/backup.html">B</a><a href="index-usage.html">I</a>'),
     "/report_dba/sla.html": "<script>load('sla_data.json')</script><a href=\"../secret/up.html\">up</a>",
     "/report_dba/backup.html": ('<p>backups</p><a href="${esc(s.reportUrl)}">drawn by its script</a>'
                                 '<a href="kit.html">kit</a>'),
     "/report_dba/sla_data.json": '{"ok": true}',
+    # The list of index reports, as 2.7 writes it: its links stand in single quotes.
+    "/report_dba/index-usage.html": "<table><tr><td><a href='index-usage_one.html'>ONE</a></td></tr></table>",
+    "/report_dba/index-usage_one.html": "<p>indexes of one</p>",
     # What kit 1.19's scripts carry, as the 2.1.0 capture met it: links a script builds by joining strings, and a
     # comment showing markup. None is an address; the script's own src is.
     "/report_dba/kit.html": ("<script src=\"kit.js\">const icon = name => '<use href=\"' + SPRITE + '#' + name + '\">';\n"
@@ -73,10 +76,17 @@ def _capture(node, tmp_path, password="right"):
 
 def test_the_report_root_is_copied_with_the_data_its_pages_fetch(tmp_path):
     answer = _capture(_Node("right"), tmp_path)
-    assert answer["written"] == ["backup.html", "index.html", "kit.html", "kit.js", "sla.html", "sla_data.json"]
+    assert answer["written"] == ["backup.html", "index-usage.html", "index-usage_one.html", "index.html", "kit.html",
+                                 "kit.js", "sla.html", "sla_data.json"]
     assert (tmp_path / "capture" / "sla_data.json").read_text(encoding="utf-8") == '{"ok": true}'
     assert answer["failed"] == [], "a link a script builds is not fetched as an address"
     assert "right" not in str(answer), "the password is never in the answer"
+
+
+def test_a_page_linked_in_single_quotes_is_copied_too(tmp_path):
+    """2.7's list of index reports quotes its links that way: 27 pages were left out, and the answer said none failed."""
+    answer = _capture(_Node("right"), tmp_path)
+    assert "index-usage_one.html" in answer["written"]
 
 
 def test_a_link_inside_a_script_or_a_comment_is_not_an_address(tmp_path):

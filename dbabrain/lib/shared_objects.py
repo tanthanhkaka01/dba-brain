@@ -58,7 +58,7 @@ def load(data_dir: str | Path | None = None) -> list[dict[str, Any]]:
 
 
 def narrowed(objects: list[dict[str, Any]], *, where: str = "the reference") -> list[dict[str, Any]]:
-    """``objects`` with each entry that ``narrows`` another given the fields it ``takes`` from it (2.7.0.27).
+    """``objects`` with each entry that ``narrows`` another given the fields it ``takes`` from it.
 
     An MCP tool's request is a part of its command's: run-select takes ten of run-sql's 26 fields. Copied, the two
     descriptions drift (the reference's rule for ``extends``: named, never its fields copied). So such an entry names
@@ -87,7 +87,7 @@ def narrowed(objects: list[dict[str, Any]], *, where: str = "the reference") -> 
             raise SharedObjectError(f"{where}: {item.get('object')} takes {', '.join(missing)}, which "
                                     f"{parent_name} does not declare.")
         # ``requires``: a field taken as it is, but required here - delete-file's dry_run has a default on the
-        # command line and none over MCP, where an agent states what it means (STATED_OVER_MCP until 2.7.0.27).
+        # command line and none over MCP, where an agent states what it means (STATED_OVER_MCP until 2.7).
         required = {str(name) for name in item.get("requires") or []}
         unknown = sorted(required - {str(name) for name in item.get("takes") or []})
         if unknown:
@@ -251,7 +251,7 @@ def check_value(constraint: dict[str, Any], value: Any, *, where: str, field: st
 
     if kind == "integer":
         if isinstance(value, dict) and "object" in (constraint.get("also_accepts") or []):
-            # An integer field with an object form (cleanup_retention per file type, 1.227): the
+            # An integer field with an object form (cleanup_retention per file type): the
             # object's content is the parser's to judge, named here so it is judged one way.
             checker = str(constraint.get("object_checked_by") or "")
             if checker:
@@ -261,7 +261,7 @@ def check_value(constraint: dict[str, Any], value: Any, *, where: str, field: st
                 for problem in getattr(importlib.import_module(module), name)(value):
                     findings.append(_finding("value", where, field, problem))
             return findings
-        # A tool's answer (``typed``: an entry of kind output) is JSON with its own types (2.2, 1.616): "57" is
+        # A tool's answer (``typed``: an entry of kind output) is JSON with its own types (2.2): "57" is
         # text there, not a number. A file or a request a person writes keeps the lenient reading its parser has.
         number = None if typed and (isinstance(value, bool) or not isinstance(value, int)) else _as_int(value)
         if number is None:
@@ -276,7 +276,7 @@ def check_value(constraint: dict[str, Any], value: Any, *, where: str, field: st
         return findings
 
     if kind == "json":
-        # Any JSON value (a cell of a row, 2.7.0.25): what JSON can carry passes; a Python object it cannot is wrong.
+        # Any JSON value (a cell of a row): what JSON can carry passes; a Python object it cannot is wrong.
         if not _is_json(value):
             findings.append(_finding("value", where, field, f"must be a JSON value; got {type(value).__name__}"))
         return findings
@@ -295,7 +295,7 @@ def check_value(constraint: dict[str, Any], value: Any, *, where: str, field: st
             # A field that takes one value or a list of them (ai_assist.json telegram_chat): each
             # item is held to the string's own rules.
             # item_constraint: the list form's items are not the single value's (copy-schema's partition_boundaries:
-            # "all", "none", or the boundary values themselves, 2.7.0.38).
+            # "all", "none", or the boundary values themselves).
             single = constraint.get("item_constraint") or {
                 key: item for key, item in constraint.items() if key != "also_accepts"}
             for index, item in enumerate(value):
@@ -352,12 +352,12 @@ def check_value(constraint: dict[str, Any], value: Any, *, where: str, field: st
         seen: list[Any] = []
         for index, item in enumerate(value):
             if isinstance(item_constraint, dict):
-                # An item with a constraint of its own - a row that is itself a list of cells (2.7.0.25).
+                # An item with a constraint of its own - a row that is itself a list of cells.
                 findings += check_value({"nullable": False, **item_constraint}, item, where=where,
                                         field=f"{field}[{index}]", record=record, in_config=in_config,
                                         reference=reference, typed=typed)
                 continue
-            # Each item is its declared kind (2.2, 1.616): an array was checked for being an array, and a
+            # Each item is its declared kind (2.2): an array was checked for being an array, and a
             # list of objects nobody described - or of strings where objects were meant - passed.
             if item_object:
                 findings.extend(check_record(item_object, item, where=where, data_dir=None, in_config=in_config,
@@ -421,7 +421,7 @@ def check_value(constraint: dict[str, Any], value: Any, *, where: str, field: st
         # `env`, a restore's `target`, `server_metadata` - all maps whose names come from the
         # estate rather than from dbabrain. Without this they fell through to `check_record(None)` and
         # the whole reference stopped validating.
-        # Its values may still be described (``value_constraint``, 2.7.0.38): {NAME: text} is a map of texts.
+        # Its values may still be described (``value_constraint``): {NAME: text} is a map of texts.
         if constraint.get("free_form"):
             of_values = constraint.get("value_constraint")
             for key, item in value.items() if isinstance(of_values, dict) else ():
@@ -454,7 +454,7 @@ def check_record(object_name: str, record: Any, *, where: str,
 
     ``reference``: an already-loaded :func:`load` - see :func:`describe`. ``typed``: hold each value to its
     JSON type ("1" is text, not a number); unset, an ``output`` entry is typed and anything else read as
-    its parser reads it (2.2, 1.628: a JSON request that is held to its real types says so).
+    its parser reads it (2.2: a JSON request that is held to its real types says so).
     """
     entry = describe(object_name, data_dir=data_dir, reference=reference)
     if not isinstance(record, dict):
@@ -508,7 +508,7 @@ def check_record(object_name: str, record: Any, *, where: str,
 
 def declared_lines(object_name: str, output: str, *, where: str,
                    reference: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
-    """Every line of a tool's ``output`` that parses as a JSON object matching ``object_name`` (2.2, 1.615).
+    """Every line of a tool's ``output`` that parses as a JSON object matching ``object_name`` (2.2).
 
     The one reader of an answer a step built as JSON - sqlplus, psql, docker inspect, a script - so a
     step never reads a letter, a word or a column position, and a line that does not match its
@@ -543,8 +543,8 @@ def _loaded_once() -> tuple[dict[str, Any], ...]:
 
 def upgrade_writes(object_name: str, field: str) -> Any:
     """The value ``upgrade-config`` writes into a record that leaves ``field`` out, as the reference shipped with this
-    code states it (``upgrade_writes``, 2.5.0 - the operator, 2026-12-17: *the two numbers follow a concrete config in
-    the JSON, no hard code*). A field that states none is refused: nothing is made up for it."""
+    code states it (``upgrade_writes``, 2.5.0 - *the two numbers follow a concrete config in the JSON, no hard code*).
+    A field that states none is refused: nothing is made up for it."""
     for entry in load(PACKAGED_CATALOGUE):
         if entry["object"] == object_name:
             found = next((item for item in entry["fields"] if item["field"] == field), {})
@@ -555,7 +555,7 @@ def upgrade_writes(object_name: str, field: str) -> Any:
 
 def _required_by(entry: dict[str, Any], specs: dict[str, dict[str, Any]], legacy: dict[str, str],
                  record: dict[str, Any], *, where: str) -> list[dict[str, str]]:
-    """A field required by the value of another (2.2, item 1.604; rules R59): ``db_instance`` names its key
+    """A field required by the value of another (2.2; rules R59): ``db_instance`` names its key
     (``required_by_key``: db_type), what each term means (``required_by_terms``) and, on every field,
     ``required_by`` - a term for each value of the key. Read from the reference alone, so an entry that
     adds the three keys is held to them with no code of its own."""
@@ -651,8 +651,8 @@ def site_file(root: Path, site: dict[str, Any]) -> Path | None:
 
 
 def misplaced_backup_fields(root: Path) -> list[dict[str, str]]:
-    """A backup job stating a field of its entry (1.518, which replaced 1.232's job / entry retention
-    disagreement): read on the entry only, so the job's copy is refused in its run."""
+    """A backup job stating a field of its entry (which replaced the job / entry retention
+    disagreement of 0.35.0): read on the entry only, so the job's copy is refused in its run."""
     from dbabrain.lib.restore import stated as restore_stated
 
     path = root / "restore_config.json"
@@ -669,7 +669,7 @@ def misplaced_backup_fields(root: Path) -> list[dict[str, str]]:
         for job in entry.get("jobs") or []:
             if not isinstance(job, dict):
                 continue
-            # One place per field (1.518): an entry's field on its job is refused in that job's run.
+            # One place per field: an entry's field on its job is refused in that job's run.
             for name in restore_stated.misplaced(job, kind=restore_stated.BACKUP_JOB):
                 found.append(_finding("value", f"restore_config.json:backups[{entry.get('backup_id')}]"
                                                f".jobs[{job.get('job')}]", name,
@@ -679,7 +679,7 @@ def misplaced_backup_fields(root: Path) -> list[dict[str, str]]:
 
 
 def restated_instance_facts(root: Path) -> list[dict[str, str]]:
-    """A restore entry whose env restates its target machine's own facts (2.2, 1.604; rules R59): they are the
+    """A restore entry whose env restates its target machine's own facts (2.2; rules R59): they are the
     target's db_instances.json record's, and the entry is refused in its run - upgrade-config moves them."""
     from dbabrain.lib import instance_fields
 
@@ -735,7 +735,7 @@ def check_data_dir(data_dir: str | Path | None = None) -> dict[str, Any]:
             except Exception as exc:  # noqa: BLE001 - a broken file is a finding, not a crash
                 findings.append(_finding("value", file_name, "", f"cannot be read: {exc}"))
                 continue
-            # A field the parent record may state for all its children (1.232: a backup entry's
+            # A field the parent record may state for all its children (a backup entry's
             # cleanup_retention, read by every job that states none): a child without it is not
             # missing it when its parent has it.
             parents = dict(walk_records(payload, str(site.get("inherited_from") or "")))                 if site.get("inherited_from") else {}

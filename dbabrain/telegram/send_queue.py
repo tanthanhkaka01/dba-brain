@@ -22,25 +22,25 @@ from dbabrain.telegram.api import (
 )
 
 
-#: How many of each chat's oldest unsent rows one pass takes (0.25.0, the operator's number). The
-#: pass runs every second and Telegram takes about 20 messages a minute into one group, so five a
-#: pass is a group's whole minute in four passes - and the next chat never waits for it. Until
-#: 0.25.0 a pass took the oldest 50 rows of the whole queue: on 2026-09-28 one lab chat's ~46,000
-#: alerts held every other chat behind them, the bot's replies to its own commands included.
-#: `send_per_chat` in `telegram_config.json` overrides it.
+#: How many of each chat's oldest unsent rows one pass takes (0.25.0). The pass runs every second
+#: and Telegram takes about 20 messages a minute into one group, so five a pass is a group's
+#: whole minute in four passes - and the next chat never waits for it. Until 0.25.0 a pass took
+#: the oldest 50 rows of the whole queue: on 2026-09-28 one lab chat's ~46,000 alerts held every
+#: other chat behind them, the bot's replies to its own commands included. `send_per_chat` in
+#: `telegram_config.json` overrides it.
 SEND_PER_CHAT = 5
 
-#: How many chats one pass sends to at once (0.25.0, the operator's number). A chat's own rows still
-#: go one after another, in order - only chats run side by side. One at a time, a pass that met a
-#: backlog in six chats sent 30 rows at ~1.3 s each (a fresh HTTPS call to Telegram, three store
-#: round trips) and took ~40 s, and the bot read its commands once per pass: a `/spbot_self_status`
-#: reply took a minute (2026-09-29). `send_threads` in `telegram_config.json` overrides it.
+#: How many chats one pass sends to at once (0.25.0). A chat's own rows still go one after another,
+#: in order - only chats run side by side. One at a time, a pass that met a backlog in six chats
+#: sent 30 rows at ~1.3 s each (a fresh HTTPS call to Telegram, three store round trips) and took
+#: ~40 s, and the bot read its commands once per pass: a `/spbot_self_status` reply took a minute.
+#: `send_threads` in `telegram_config.json` overrides it.
 SEND_THREADS = 10
 
 #: The share of the Telegram workflow's own timeout one pass may spend before it starts no further
-#: row (the operator's number). The daemon kills the workflow at that timeout, and a row it is
-#: killed in the middle of is left in flight: 0.25.0's first candidate dropped the fixed 180 s budget
-#: of 0.24.0 and with it the margin that let a pass stop on its own. Half of the timeout, read from
+#: row. The daemon kills the workflow at that timeout, and a row it is killed in the middle of is
+#: left in flight: 0.25.0's first candidate dropped the fixed 180 s budget of 0.24.0 and with it the
+#: margin that let a pass stop on its own. Half of the timeout, read from
 #: `DBABRAIN_APP_TIMEOUT_SECONDS` (dbabrain.lib.app_timeout), so changing the timeout in
 #: `app_commands.json` moves the budget with it. Run by hand, with no timeout, a pass has no budget.
 SEND_BUDGET_RATIO = 0.5
@@ -90,8 +90,7 @@ def send_pending_messages(
     A 429 pauses **that chat** for the seconds Telegram asked: the row goes back to the queue
     unchanged, the chat's remaining rows wait with it, and a later pass takes them once the pause is
     over. Sleeping on it here is what made a pass take 143 s on average while one chat was flooded
-    (2026-09-28) - every other chat, and the bot reading its commands, waited out another chat's
-    limit.
+    - every other chat, and the bot reading its commands, waited out another chat's limit.
 
     ``budget_seconds`` (see SEND_BUDGET_RATIO): once spent, no chat starts another row; what is left
     stays at ``send_status = 0`` and the next pass takes it first, in the same order. ``None`` is no
@@ -274,7 +273,7 @@ def send_one_message(
     # The way to Telegram failed, not the message (TelegramUnreachable): a deferral too, never a terminal -1.
     unreachable = False
     # Parts of this row an earlier pass delivered before a rate limit stopped it: the send resumes
-    # there instead of showing the chat parts 1..n again (review 0.25.0, B1.2).
+    # there instead of showing the chat parts 1..n again.
     stored = metadata_from_json(str(row["metadata_json"] or "{}"))
     try:
         parts_delivered = int(stored.get("parts_delivered") or 0)
@@ -291,7 +290,7 @@ def send_one_message(
             metadata = stored
             document_path = str(metadata.get("document_path") or "").strip()
             if document_path:
-                # A caption has 1024 characters, not 4096 (review 0.25.0, B1.1): a longer one went
+                # A caption has 1024 characters, not 4096: a longer one went
                 # to the document as-is, Telegram refused it, and the file was never delivered.
                 caption, follow_up = document_caption(str(row["message_text"] or ""))
                 if not document_delivered:
@@ -347,9 +346,9 @@ def send_one_message(
             time.sleep(min(exc.retry_after, float(MAX_RATE_LIMIT_WAIT_SECONDS)))
         except TelegramUnreachable as exc:
             # A gateway's 502, a timeout, a reset: the next attempt a moment later meets the same road, and
-            # spending the attempts on it is what marked 69 rows failed in 30 days (2026-11-26). The row goes
-            # back to the queue at once and the next pass - a second later - tries again. A read that timed
-            # out may have reached the chat: sending it again is the price, a lost alert the alternative.
+            # spending the attempts on it is what marked 69 rows failed in 30 days. The row goes back to the
+            # queue at once and the next pass - a second later - tries again. A read that timed out may have
+            # reached the chat: sending it again is the price, a lost alert the alternative.
             last_error = str(exc)
             unreachable = True
             parts_delivered = max(parts_delivered, int(getattr(exc, "parts_delivered", 0) or 0))

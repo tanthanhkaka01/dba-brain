@@ -1,11 +1,11 @@
 -- PERFORMANCE_LOG_BY_DATABASE: which database is producing the transaction log, and how long its
 -- log writes take.
 --
--- Asked on 2026-09-11 from the Workload section of one instance: WRITELOG was 36.3% of all waits
--- over 15 minutes and 25.5% over the day, and the page could say only that the instance as a whole
--- flushed log. It could not say which database. That is the first question anyone asks about
--- WRITELOG, and the instance-wide counters in PERFORMANCE_WORKLOAD_COUNTERS cannot answer it,
--- because they are read at _Total.
+-- Asked from the Workload section of one instance: WRITELOG was 36.3% of all waits over 15 minutes
+-- and 25.5% over the day, and the page could say only that the instance as a whole flushed log. It
+-- could not say which database. That is the first question anyone asks about WRITELOG, and the
+-- instance-wide counters in PERFORMANCE_WORKLOAD_COUNTERS cannot answer it, because they are read
+-- at _Total.
 --
 -- The same contract as that metric: raw cumulative totals, one row per database, no grading and no
 -- division. The report subtracts two collections per database (dbabrain.lib.interval_rates).

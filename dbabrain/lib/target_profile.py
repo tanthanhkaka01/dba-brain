@@ -379,9 +379,9 @@ def version_matches(variant: Any, major_version: int | None) -> bool:
 def select_variant(candidates: Sequence[Any], profile: TargetProfile) -> Any | None:
     """The variant to run on this target, or ``None`` when none fits.
 
-    Lifted verbatim from ``metrics/collector.py::_resolve_metric_file_path`` (2026-08-19) so that
-    ``run-sql`` can make the same choice the collector just made — reproducing a metric by hand on
-    an 8i or 2008 R2 instance was impossible while this rule lived in one app.
+    Lifted verbatim from ``metrics/collector.py::_resolve_metric_file_path`` so that ``run-sql``
+    can make the same choice the collector just made — reproducing a metric by hand on an 8i or
+    2008 R2 instance was impossible while this rule lived in one app.
 
     Two behaviours worth keeping in sight, both preserved exactly:
 

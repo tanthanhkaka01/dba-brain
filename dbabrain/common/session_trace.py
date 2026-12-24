@@ -27,11 +27,11 @@ Server, and a session whose `context_info` is empty simply reports no applicatio
 
 Read-only by construction: it runs through :func:`dbabrain.common.sql_run.run_sql`, which rolls back.
 
-**PostgreSQL, Oracle and MySQL** (ORD 516, E2 - 2026-12-08): the same question - every open transaction, oldest
-first, with its age, what it holds, whom it blocks and its last statement - from each engine's own views
-(``_OTHER_ENGINES``). What names the application user there: PostgreSQL's ``application_name``, Oracle's
-``CLIENT_IDENTIFIER`` / ``MODULE`` / ``ACTION`` (``DBMS_SESSION`` / ``DBMS_APPLICATION_INFO``); MySQL has no such
-field. The ``context_info`` reading is SQL Server's alone.
+**PostgreSQL, Oracle and MySQL**: the same question - every open transaction, oldest first, with its age, what it
+holds, whom it blocks and its last statement - from each engine's own views (``_OTHER_ENGINES``). What names the
+application user there: PostgreSQL's ``application_name``, Oracle's ``CLIENT_IDENTIFIER`` / ``MODULE`` /
+``ACTION`` (``DBMS_SESSION`` / ``DBMS_APPLICATION_INFO``); MySQL has no such field. The ``context_info`` reading
+is SQL Server's alone.
 """
 
 from __future__ import annotations
@@ -260,7 +260,7 @@ def trace_sessions(request: Any) -> dict[str, Any]:
             min_age = int(request.get("min_tran_seconds", DEFAULT_MIN_TRAN_SECONDS))
         except (TypeError, ValueError):
             raise SessionTraceError("min_tran_seconds must be a number.") from None
-        # A session that blocks another is listed whatever its age: the Claude bench's S09 (2026-12-03) asked who
+        # A session that blocks another is listed whatever its age: a question of 2026-12-03 asked who
         # blocked whom 40 seconds after the head's UPDATE, and this answered "no open transaction older than the
         # threshold" with the head holding two sessions - the agent went on to write the DMV queries by hand.
         filters.append(f"AND ({age} >= {min_age} OR {blocks})")

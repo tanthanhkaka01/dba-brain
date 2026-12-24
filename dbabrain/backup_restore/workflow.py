@@ -47,8 +47,8 @@ def restore_mode_metadata(point_in_time: str) -> dict[str, Any]:
 
     The engine path has always set them. This one did not, and the formatter's default filled in
     ``LATEST``: every message of a point-in-time drill read ``restore_mode=LATEST``, and only the
-    RESTORE_START text named the moment (the .251 -> .252 drill, 2026-09-25). The UTC form is said of a
-    moment that states its offset: one without is in the source's clock, which is not known here.
+    RESTORE_START text named the moment. The UTC form is said of a moment that states its offset: one
+    without is in the source's clock, which is not known here.
     """
     if not str(point_in_time or "").strip():
         return {"restore_mode": "LATEST"}
@@ -90,10 +90,10 @@ def script_restore_metadata(job: Any) -> dict[str, Any]:
 @declared(answers="output_restore_run_metadata")
 def restore_run_row(metadata: dict[str, Any], *, exit_code: int | None, duration_ms: int, status: str,
                     restored: dict[str, str], outcome: dict[str, Any] | None) -> dict[str, Any]:
-    """What a restore run's row is closed with: the declared ``output_restore_run_metadata`` (2.2, 1.631).
+    """What a restore run's row is closed with: the declared ``output_restore_run_metadata`` (2.2).
 
     ``outcome`` is the restore's own answer, ``output_restore_by_id``, as it is - ``None`` when it failed. Until
-    1.631 the row kept it as ``stdout_tail``: its JSON dumped to text and cut at the excerpt's length, a word where
+    2.2 the row kept it as ``stdout_tail``: its JSON dumped to text and cut at the excerpt's length, a word where
     the facts were."""
     return {**metadata, "exit_code": exit_code, "duration_ms": duration_ms, "status": status, **restored,
             "outcome": outcome}
@@ -101,7 +101,7 @@ def restore_run_row(metadata: dict[str, Any], *, exit_code: int | None, duration
 
 def _dry_run_plan(job: Any, *, copy_only: bool, point_in_time: str | None, key: Any, key_base64: Any,
                   app_config: Any, logger: Any) -> dict[str, Any]:
-    """One script restore's dry run: its plan, or the sentence that refuses it (0.39.0, 1.356)."""
+    """One script restore's dry run: its plan, or the sentence that refuses it (0.39.0)."""
     head = {"restore_id": job.restore_id, "db_type": job.db_type, "status": "dry-run"}
     action, action_error = _entry_action(job, copy_only=copy_only)
     if action_error is not None:
@@ -122,7 +122,7 @@ def _dry_run_plan(job: Any, *, copy_only: bool, point_in_time: str | None, key: 
 
 
 def dry_run_said(plan: dict[str, Any]) -> str:
-    """A restore's dry run in one sentence - what the chat that asked for it reads (0.39.0, 1.356)."""
+    """A restore's dry run in one sentence - what the chat that asked for it reads (0.39.0)."""
     refused = list(plan.get("would_refuse") or [])
     copy = plan.get("transfer_plan") or {}
     parts = []
@@ -137,8 +137,8 @@ def dry_run_said(plan: dict[str, Any]) -> str:
             + (f"; staging: {copy.get('staging')}" if copy.get("staging") else ""))
     lands = [item for item in plan.get("lands") or [] if item.get("will")]
     if lands:
-        # Where it lands (0.39.0, 1.362): each database, the name it is restored as, and what the
-        # target holds under that name now.
+        # Where it lands (0.39.0): each database, the name it is restored as, and what the target
+        # holds under that name now.
         parts.append("lands: " + "; ".join(
             (f"{item['source_database']}" + ("" if str(item["source_database"]).lower() == str(item["lands_as"]).lower()
                                              else f" as {item['lands_as']}") + f" - {item['will']}")
@@ -174,17 +174,17 @@ def _entry_action(entry: Any, *, copy_only: bool) -> tuple[str | None, Exception
                 raise OffloadConfigError(f"{label}: restore_from repository copies the repository's files to the "
                                          "target's staging; an in-place entry copies nothing - give it a target "
                                          "server, or state restore_from: server.")
-        # Stated on every entry (0.39.0, 1.362): whether a restore may replace a database that exists.
+        # Stated on every entry (0.39.0): whether a restore may replace a database that exists.
         require_overwrite_stated(getattr(entry, "overwrite_existing", False), label=label)
         # And, on a script-driven SQL Server entry, which databases it restores and the name each lands
-        # under (1.362): with none named it restored whatever FULL it found. A share-driven entry has
-        # stated the same since 0.27.0 (lib.stated_facts); a whole-instance engine has nothing to name.
+        # under: with none named it restored whatever FULL it found. A share-driven entry has stated
+        # the same since 0.27.0 (lib.stated_facts); a whole-instance engine has nothing to name.
         from dbabrain.backup_restore.restore_script import ScriptRestore as _Script
 
         if isinstance(entry, _Script) and str(entry.db_type or "").lower() in restore_landing.BY_DATABASE_ENGINES:
             restore_landing.require_landing(entry.landing, label=label)
-        # And the four that decided a run from a default (1.366): whether production may be the
-        # target, whether the consistency check runs, what the copy takes, whether the room is checked.
+        # And the four that decided a run from a default: whether production may be the target, whether
+        # the consistency check runs, what the copy takes, whether the room is checked.
         restore_stated.require_stated(getattr(entry, "unstated", ()), label=label)
         if copy_only:
             return ACTION_COPY_ONLY, None
@@ -210,17 +210,17 @@ def run_scheduled_restores(
 ) -> dict[str, Any]:
     """Run every restore entry that is due, recording each under its own restore_id.
 
-    Each entry does what its ``action`` states (0.34.0, 1.216): ``restore``, or ``copy_only`` - the
-    copy from ``server_id`` to the target through the checksum gate, and nothing restored. An entry
-    that states none is that entry's error (R50). ``copy_only=True`` makes this one run copy only,
+    Each entry does what its ``action`` states (0.34.0): ``restore``, or ``copy_only`` - the copy
+    from ``server_id`` to the target through the checksum gate, and nothing restored. An entry that
+    states none is that entry's error (R50). ``copy_only=True`` makes this one run copy only,
     whatever the entries state (``restore-workflow --copy-only``).
 
     ``on_demand`` is an operator naming one entry (``restore-workflow --restore-id``, which is
     what ``/spbot_restore`` runs): it runs whether or not the entry is active, as the SQL Server
     path always has. ``point_in_time`` reaches a script-driven restore's plan.
     """
-    # One route since 2.2 (1.596): an SMB entry (source.backup_share) is not run - each is named in the
-    # answer with how to restate it, and an active one is said as a warning; the script entries run.
+    # One route since 2.2: an SMB entry (source.backup_share) is not run - each is named in the answer
+    # with how to restate it, and an active one is said as a warning; the script entries run.
     if point_in_time:
         # Refused before a run is claimed or a message sent: a moment that does not say its clock.
         from dbabrain.backup_restore.restore_by_id import moment_asked
@@ -228,6 +228,7 @@ def run_scheduled_restores(
         moment_asked(point_in_time, restore_id=restore_id or "restore")
     retired = retired_smb_entries(config_path)
     script_jobs = load_script_restores(config_path)
+    every_restore = tuple(script_jobs)
     if restore_id:
         # An inactive entry the loader could not read is not "missing": it says what it lacks.
         why_not = (retired.get(restore_id) or {}).get("why") or unusable_reason(script_jobs, restore_id)
@@ -244,14 +245,12 @@ def run_scheduled_restores(
         # Close and report any run abandoned at RUNNING past its timeout before choosing what to
         # run now: a run that died without raising reports nothing on its own, and the operator
         # should hear about it in the same cycle that notices, not the next time someone reads
-        # the table. Every entry is considered, not just the due ones. Never by a dry run (2.7.0.13): a plan is
-        # read - it closes nothing and alerts no one; the next pass that runs does both.
+        # the table. Every entry is considered, not just the due ones or the one asked for. Never by a dry
+        # run: a plan is read - it closes nothing and alerts no one; the next pass that runs does both.
         stale = [] if dry_run else schedule.reap_stale_runs(
-            store=store, app_config=app_config, logger=logger,
-            timeouts={job.job_code: job.time_window.timeout for job in script_jobs},
-            notify={job.job_code: job.notify for job in script_jobs},
-        )
-        # And the catalog's own row of a run that ended without writing its end (1.506).
+            store=store, app_config=app_config, logger=logger, kinds=(schedule.RESTORE_JOB_PREFIX,),
+            **schedule.timeouts_of(every_restore))
+        # And the catalog's own row of a run that ended without writing its end.
         try:
             from dbabrain.db.backup_catalog import BackupCatalogStore
 
@@ -264,7 +263,7 @@ def run_scheduled_restores(
         latest_runs = store.fetch_latest_job_runs_by_job_code()
     refused = list(getattr(script_jobs, "refused", None) or [])
     if not restore_id and not dry_run:
-        # An entry the loader kept out (1.623) stops only itself: said once per reason, and when it loads.
+        # An entry the loader kept out stops only itself: said once per reason, and when it loads.
         from dbabrain.backup_restore.backup import say_refused_entries
         from dbabrain.backup_restore.events import RESTORE_REFUSED_COMMAND
 
@@ -302,8 +301,8 @@ def run_scheduled_restores(
 
     for job in script_due:
         if dry_run:
-            # 0.39.0 (1.356): the dry run answered "dry-run" and nothing else. It is now the restore's
-            # own plan, read only: what the entry's action is or why it is refused, the chain where the
+            # 0.39.0: the dry run answered "dry-run" and nothing else. It is now the restore's own
+            # plan, read only: what the entry's action is or why it is refused, the chain where the
             # copy would read it, whether it fits on the target, and the steps after it. No run is
             # claimed, nothing is announced.
             summary["restores"].append(_dry_run_plan(job, copy_only=copy_only, point_in_time=point_in_time,
@@ -326,8 +325,8 @@ def run_scheduled_restores(
             )
         except RunAlreadyClaimed as exc:
             # Another run of this same restore is in flight. Skipped, not failed, and not counted
-            # as a run: a restore is not idempotent, and two of them into one database is the
-            # failure of 2026-09-14 rather than a busy scheduler.
+            # as a run: a restore is not idempotent, and two of them into one database is a
+            # failure rather than a busy scheduler.
             summary["skipped"] += 1
             summary["restores"].append({"restore_id": job.restore_id, "db_type": job.db_type,
                                         "status": "already-running", "detail": str(exc)})
@@ -335,8 +334,8 @@ def run_scheduled_restores(
         summary["ran"] += 1
         started = time.monotonic()
         started_at = utc_now_text()
-        # Every step said as its row runs (0.40.0, 1.375; 2.5.0, item 2.2.0.5): step 1 lists what step 0 planned,
-        # the last is said below, with what the run row records.
+        # Every step said as its row runs (0.40.0; 2.5.0): step 1 lists what step 0 planned, the last is said
+        # below, with what the run row records.
         say = _RestoreSay(app_config=app_config, logger=logger, notify=job.notify, metadata=metadata,
                           restore_id=job.restore_id, target=str(job.target_server_id or job.server_id),
                           source=str(job.server_id))
@@ -354,7 +353,7 @@ def run_scheduled_restores(
                  **({"point_in_time": point_in_time} if point_in_time else {}),
                  **({"copy_only": True} if is_copy else {})},
                 key=key, key_base64=key_base64,
-                # Its kind's steps are read from it and every step recorded in it (2.2.0.5): none refuses the run.
+                # Its kind's steps are read from it and every step recorded in it: none refuses the run.
                 catalog=_open_catalog(app_config, logger),
                 job_run_id=log_id, say=say,
             )
@@ -373,8 +372,8 @@ def run_scheduled_restores(
         end_message = f"{noun} {job.label} finished: {status}." + (
             " Nothing restored - the files are staged and proven on the target." if is_copy and status == "done" else "")
         if warnings:
-            # Done, and something the operator must hear about - a piece passed over (1.23). Said
-            # in the message and raised to `warning`, so the alert is not a quiet success.
+            # Done, and something the operator must hear about - a piece passed over. Said in the
+            # message and raised to `warning`, so the alert is not a quiet success.
             end_message = f"Restore {job.label} finished: done with a warning - {'; '.join(warnings)}"
             end_metadata["warnings"] = warnings
         schedule.finish_run(
@@ -418,8 +417,8 @@ def run_workflow(
 ) -> dict[str, Any]:
     """Run the due backup jobs, then the due restore entries, then the repository copies.
 
-    The repository copy (0.34.0, 1.240) is the backup half's last step and runs with it: an entry
-    with ``offload_enabled`` has its written files copied off the server, proven there, and - with
+    The repository copy (0.34.0) is the backup half's last step and runs with it: an entry with
+    ``offload_enabled`` has its written files copied off the server, proven there, and - with
     ``offload_delete_source`` - released. Last, so a long copy never delays a due restore in this
     pass; and it writes nothing at all for an entry with nothing to copy.
     """
@@ -440,7 +439,7 @@ def run_workflow(
         )
 
     if not skip_backup and not skip_offload:
-        # What each backup's own process left (1.374): retries, files past the pass's limit, an
+        # What each backup's own process left: retries, files past the pass's limit, an
         # encryption still running, the upkeep.
         result["offload"] = run_offloads(
             app_config=app_config, config_path=config_path, logger=logger, backup_id=backup_id,
@@ -452,16 +451,15 @@ def run_workflow(
 
 
 # --------------------------------------------------------------------------- #
-# A backup's steps - the rows of its run, run and said here (0.40.0, 1.374; 2.5.0, item 2.2.0.5)
+# A backup's steps - the rows of its run, run and said here (0.40.0; 2.5.0)
 # --------------------------------------------------------------------------- #
-# The operator, 2026-11-16: *the messages are handled in the outermost code, not inside each internal
-# proc* - and, asked which: run_workflow orchestrates the whole process. Per due job it plans the run (step 0),
-# runs the backup's own rows, copies that backup's files right there and says the repository's rows. The procs
-# under it (backup.run_claimed_backup_job, the offload's copy, encryption, deletes) answer what they did and say
-# nothing. What is left over - a copy to try again, files past offload_files_per_pass, an encryption still running,
-# the upkeep - is run_offloads' pass, and its messages are said here too. Since 2.5.0 the steps are the rows step 0
-# wrote from the kind's list in the store (backup_flow): their numbers and their names are the rows', never this
-# module's.
+# The messages are the outermost code's, never an inner function's, and run_workflow is that code: it orchestrates
+# the whole process. Per due job it plans the run (step 0), runs the backup's own rows, copies that backup's files
+# right there and says the repository's rows. The procs under it (backup.run_claimed_backup_job, the offload's
+# copy, encryption, deletes) answer what they did and say nothing. What is left over - a copy to try again, files
+# past offload_files_per_pass, an encryption still running, the upkeep - is run_offloads' pass, and its messages
+# are said here too. Since 2.5.0 the steps are the rows step 0 wrote from the kind's list in the store
+# (backup_flow): their numbers and their names are the rows', never this module's.
 @dataclass
 class _Pass:
     """What every step of a pass needs: where it records, how it reaches its hosts, who it tells."""
@@ -499,9 +497,9 @@ def _say(ctx: _Pass, *, command: str, phase: str, said: dict[str, Any], notify: 
 
 def _record_rman_chain(item: Any, *, run_id: Any, ctx: _Pass) -> dict[str, Any] | None:
     """Ask the Oracle source's RMAN which pieces form the restore chain now, and keep the answer on the
-    backup run (0.40.0, 1.380) - the declared ``output_rman_chain_asked`` (``piece_count``, ``clock_offset_minutes``,
+    backup run (0.40.0) - the declared ``output_rman_chain_asked`` (``piece_count``, ``clock_offset_minutes``,
     ``error``), or ``None`` when the entry does not record its chain. ``pieces`` named the count here and the list on
-    the row until 2.2 (1.633).
+    the row until 2.2.
 
     The same question a restore from the server asks at copy time (``prepare-staging`` with its
     ``chain``, plan only: nothing is read or changed at the source but RMAN's catalog), asked while the
@@ -524,15 +522,15 @@ def _record_rman_chain(item: Any, *, run_id: Any, ctx: _Pass) -> dict[str, Any] 
             "source": _ssh_login(source, data_dir=ctx.data_dir, key=ctx.key, key_base64=ctx.key_base64),
             "source_dir": source_dir, "make_readable": False, "plan_only": True,
             "chain": {"db_type": "oracle", "backup_dir": item.backup_dir, "container": source.container_name,
-                      # On the host itself (2.2, 1.608): RMAN is asked with the instance's home and the entry's SID.
+                      # On the host itself (2.2): RMAN is asked with the instance's home and the entry's SID.
                       "oracle_home": getattr(source, "oracle_home", "") or "",
                       "oracle_sid": str((getattr(item, "env", None) or {}).get("ORACLE_SID") or "")}},
             stream_stderr=True)
         pieces = [str(piece) for piece in answer.get("include") or []]
         if not pieces:
             raise ValueError("RMAN named no piece of the chain")
-        # The source's clock beside it (1.385): a point in time restored from the repository is read
-        # in it, and the source may be gone by then.
+        # The source's clock beside it: a point in time restored from the repository is read in it,
+        # and the source may be gone by then.
         from dbabrain.backup_restore import source_clock
 
         clock, _why = source_clock.ask(item.server_id, db_type="oracle", data_dir=ctx.data_dir)
@@ -564,7 +562,7 @@ def run_backup(
     offload: bool = True,
     sleep: Any = time.sleep,
 ) -> dict[str, Any]:
-    """Run the due backup jobs, each through the rows of its kind's list (2.5.0, item 2.2.0.5), and say every step.
+    """Run the due backup jobs, each through the rows of its kind's list (2.5.0), and say every step.
 
     ``offload`` false (``--skip-offload``) stops each process at its backup: the repository's rows are left to a
     later pass, which says them and the process's end.
@@ -593,7 +591,7 @@ def run_backup(
         if taken_for is not None:
             noted, bases = taken_for
         elif LF.asks(item, backup_type):
-            # The full it stands on, decided from evidence before anything runs (Q5): one really lost is taken again
+            # The full it stands on, decided from evidence before anything runs: one really lost is taken again
             # first, as a run of its own, and then this differential.
             bases, fulls, noted = _lost_fulls(item, ctx=ctx, jobs=plan.loaded)
             if fulls:
@@ -640,7 +638,11 @@ def run_backup(
                 item, log_id=log_id, clock=clock, app_config=app_config, config_path=config_path, store=plan.store,
                 catalog=plan.catalog, data_dir=data_dir, key=key, key_base64=key_base64,
                 env_overrides=None if own else env_overrides, backup_type=None if own else backup_type,
-                dry_run=dry_run, backup_run_id=backup_run_id),
+                dry_run=dry_run, backup_run_id=backup_run_id,
+                # A retry of the schedule's own; what a person asked for is taken whole.
+                last_run=None if force or own or backup_type else plan.latest.get(item.job_code),
+                # A full taken for a differential is of its databases alone: the job's own full stays due when it was.
+                counted_from=B.schedule.counted_from(plan.latest.get(item.job_code)) if own else None),
             after_backup=lambda outcome, *, item=item: _after_backup(item, outcome, ctx=ctx),
             recover=lambda found, *, by_run_id, begins: _recover(
                 found, by_run_id=by_run_id, begins=begins, ctx=ctx, jobs=plan.loaded,
@@ -661,8 +663,8 @@ def run_backup(
         run_id = steps.backup_run_id
         done_row = steps.row("backup_done")
         if stopped_at is not None and stopped_at["row"] is not done_row:
-            # Stopped before its backup's end - nothing written to carry on (section 5.2, step 2): the process
-            # ends at that step, said by its last row.
+            # Stopped before its backup's end - nothing written to carry on: the process ends at that step,
+            # said by its last row.
             _say(ctx, command="backup", phase="PROCESS_DONE",
                  said=BM.process_done(item.backup_id, steps.last, started_at=started_at,
                                       finished_at=outcome.finished_at, failed_step=stopped_at["row"]["number"],
@@ -740,7 +742,7 @@ def _recover(found: list[dict[str, Any]], *, by_run_id: int | None, begins: Any,
     one run's unhashed files, a run never recorded held to its receipt, and the offload of one run - claimed, said and
     recorded as any offload is. ``entries``: the offload entries of ``jobs``, as the pass that asks built them from all
     it loaded - built here from one entry's jobs, the server's instance bundle, which its FULL entry states, read as
-    two stray files (2.7.0.58)."""
+    two stray files."""
     from dbabrain.backup_restore import backup as B
     from dbabrain.backup_restore import backup_recover as BR
     from dbabrain.backup_restore import offload as O
@@ -786,8 +788,8 @@ def _recover(found: list[dict[str, Any]], *, by_run_id: int | None, begins: Any,
 
 
 def _after_backup(item: Any, outcome: Any, *, ctx: _Pass) -> tuple[dict[str, Any] | None, str]:
-    """What the backup's end says beside its files: an Oracle entry's RMAN chain, asked of its source now (0.40.0,
-    1.380), and the level of its message - a chain not recorded is a warning; the backup stands."""
+    """What the backup's end says beside its files: an Oracle entry's RMAN chain, asked of its source now
+    (0.40.0), and the level of its message - a chain not recorded is a warning; the backup stands."""
     run_id = (outcome.catalog_summary or {}).get("backup_run_id")
     chain = _record_rman_chain(item, run_id=run_id, ctx=ctx) if outcome.result.status == "done" else None
     level = outcome.level
@@ -822,8 +824,8 @@ def run_offloads(
 ) -> dict[str, Any]:
     """The pass for what each backup's own process left: a copy to try again, files past
     ``offload_files_per_pass``, an encryption an earlier pass left running, the upkeep - said as the
-    steps they are (1.374). An entry with nothing to do writes nothing: no run row, no message.
-    ``limit`` overrides the entry's ``offload_files_per_pass`` for this pass only."""
+    steps they are. An entry with nothing to do writes nothing: no run row, no message. ``limit``
+    overrides the entry's ``offload_files_per_pass`` for this pass only."""
     from dbabrain.backup_restore import backup_flow as BF
     from dbabrain.backup_restore import backup_recover as BR
     from dbabrain.backup_restore import offload as O
@@ -832,7 +834,8 @@ def run_offloads(
     from dbabrain.db.lockdown_store import lockdown_on
     from dbabrain.db.store import DbaBrainStore
 
-    entries = [e for e in O.entries_to_offload(config_path) if not backup_id or e.backup_id == backup_id]
+    every_entry = O.entries_to_offload(config_path)
+    entries = [e for e in every_entry if not backup_id or e.backup_id == backup_id]
     summary: dict[str, Any] = {"entries": len(entries), "ran": 0, "succeeded": 0, "failed": 0, "jobs": []}
     if not entries:
         summary["said"] = O.said(summary, backup_id=backup_id, dry_run=dry_run)
@@ -840,12 +843,12 @@ def run_offloads(
     store = DbaBrainStore.from_config(app_config)
     catalog = BackupCatalogStore.from_config(app_config)
     with one_connection():
-        schedule.reap_stale_runs(
-            store=store, app_config=app_config, logger=logger,
-            timeouts={schedule.offload_job_code(e.backup_id): e.timeout_seconds for e in entries},
-            notify={schedule.offload_job_code(e.backup_id): e.first.notify for e in entries})
-        # Runs whose process ended without writing their end - a replaced container's (1.506).
-        schedule.close_ended_restore_runs(catalog=catalog, store=store, logger=logger)
+        if not dry_run:      # a plan closes nothing and alerts no one, as a restore's does
+            schedule.reap_stale_runs(
+                store=store, app_config=app_config, logger=logger, kinds=(schedule.OFFLOAD_JOB_PREFIX,),
+                **schedule.offload_timeouts(every_entry))
+            # Runs whose process ended without writing their end - a replaced container's.
+            schedule.close_ended_restore_runs(catalog=catalog, store=store, logger=logger)
         ctx = _Pass(app_config=app_config, store=store, catalog=catalog, logger=logger, data_dir=data_dir, key=key,
                     key_base64=key_base64, sleep=sleep, locked=lockdown_on(app_config))
         running = O.backup_runs_still_running(store)
@@ -897,12 +900,12 @@ def _next_entry_with_work(rest: Any, *, ctx: _Pass, running: set[int], backing_u
     for entry in rest:
         if not dry_run:
             # A step left running by a process that ended without reporting (killed, its container replaced) is
-            # closed `failed` once no process of the entry runs - never left running for ever (UC-239-TC19).
+            # closed `failed` once no process of the entry runs - never left running for ever.
             BF.close_orphans(ctx.catalog, ctx.store, entry.backup_id, prefixes=O.process_codes(entry))
         plan = O.plan_entry(entry, catalog=ctx.catalog, app_config=ctx.app_config, running=running, locked=ctx.locked,
                             limit=limit, backing_up=backing_up)
         # A run with a repository step failed and no file waiting for its copy: nothing above would name it again, so
-        # this pass carries it on (2.5.0, S6) - the whole recovery of an entry whose level no DIFF or LOG follows.
+        # this pass carries it on (2.5.0) - the whole recovery of an entry whose level no DIFF or LOG follows.
         waiting = BR.open_repository_steps(ctx.catalog, entry, taken={row.get("backup_run_id") for row in plan.rows},
                                            busy=bool(set(O.process_codes(entry)) & backing_up))
         if not plan.empty or waiting:
@@ -944,7 +947,7 @@ def _steps_of_offload(entry: Any, run: dict[str, Any] | None, *, ctx: _Pass) -> 
 
 def _bundle_to_carry(item: Any, outcome: Any) -> Any:
     """The backup job whose metadata bundle this run exported and its entry carries to the repository
-    (0.40.0, 1.376) - ``None`` when there is none to carry."""
+    (0.40.0) - ``None`` when there is none to carry."""
     plan = getattr(item, "server_metadata", None)
     exported = (outcome.metadata.get("server_metadata") or {}) if outcome is not None else {}
     if plan is None or not getattr(plan, "enabled", False) or not getattr(plan, "repository_path", ""):
@@ -953,7 +956,7 @@ def _bundle_to_carry(item: Any, outcome: Any) -> Any:
 
 
 def _bundle_left_on_node(item: Any, outcome: Any) -> bool:
-    """This run exported a bundle that no ``repository_path`` carries (1.5.0, 1.451) - step 5 says so."""
+    """This run exported a bundle that no ``repository_path`` carries (1.5.0) - step 5 says so."""
     plan = getattr(item, "server_metadata", None)
     exported = (outcome.metadata.get("server_metadata") or {}) if outcome is not None else {}
     return bool(plan is not None and getattr(plan, "enabled", False) and not getattr(plan, "repository_path", "")
@@ -971,8 +974,8 @@ def _offload(entry: Any, *, ctx: _Pass, run: dict[str, Any] | None, steps: Any, 
     in part and ends in a later pass. A step that fails ends the process at that step; the next pass starts again
     from its copy. An encryption an earlier pass left running is not a failure: this pass says the encryption and the
     plain files waiting, the upkeep, and the end, and the pass that finishes it says that backup's encryption, plain
-    files and end (the operator, 2026-11-16). ``own``: the run that just ended, in its own process - any other run's
-    messages name it, its id and when it was taken (2.2.0.12).
+    files and end. ``own``: the run that just ended, in its own process - any other run's messages name it, its id
+    and when it was taken.
     """
     from dbabrain.backup_restore import backup_flow as BF
     from dbabrain.backup_restore import backup_messages as BM
@@ -997,7 +1000,7 @@ def _offload(entry: Any, *, ctx: _Pass, run: dict[str, Any] | None, steps: Any, 
     unnamed = steps if isinstance(steps, Exception) else None
     steps = None if unnamed is not None else steps
     # The row a failure is charged to - where the process stopped, said by its last row. A run carried on with nothing
-    # left to copy (2.5.0, S6) is charged to its first step still open, never to a copy that was made.
+    # left to copy (2.5.0) is charged to its first step still open, never to a copy that was made.
     step = "copy_started"
     if steps is not None and not rows:
         step = next((row["function"] for row in steps.rows if row["number"] > steps.row("backup_done")["number"]
@@ -1011,7 +1014,7 @@ def _offload(entry: Any, *, ctx: _Pass, run: dict[str, Any] | None, steps: Any, 
     def tell(phase: str, said: dict[str, Any], *, about: dict[str, Any] | None = run,
              level: str | None = None) -> None:
         if about is not None and (not own or about is not run):
-            # Not the run that just ended (2.2.0.12): said with the run it is about.
+            # Not the run that just ended: said with the run it is about.
             said = {**said, "flow_lines": [BM.earlier_run(about), *said.get("flow_lines", [])]}
         _say(ctx, command="offload", phase=phase, said=said, notify=entry.first.notify, started_at=started_at,
              metadata={**metadata, **({"backup_run_id": int(about["backup_run_id"])} if about is not None else {})},
@@ -1135,8 +1138,8 @@ def _offload(entry: Any, *, ctx: _Pass, run: dict[str, Any] | None, steps: Any, 
 
 
 def _carry_bundle(entry: Any, job: Any, *, ctx: _Pass, hosts: Any, secrets: dict[str, str]) -> dict[str, Any]:
-    """The instance's metadata bundle, sealed and carried beside its backups (0.40.0, 1.376). Never the
-    reason a backup's copy fails: what went wrong is said on its own line."""
+    """The instance's metadata bundle, sealed and carried beside its backups (0.40.0). Never the reason
+    a backup's copy fails: what went wrong is said on its own line."""
     from dbabrain.backup_restore import instance_bundle_store
     from dbabrain.backup_restore.server_metadata import instance_bundle_dir
     from dbabrain.lib.secret_text import resolve_cli_key, resolve_key
@@ -1154,7 +1157,7 @@ def _carry_bundle(entry: Any, job: Any, *, ctx: _Pass, hosts: Any, secrets: dict
 def _say_a_finished_wait(entry: Any, run: dict[str, Any], *, ids: list[int], after: dict[str, Any], ctx: _Pass,
                          sealed: set[int], finished_at: Any, tell: Any, key_until: str) -> None:
     """An earlier backup whose encryption this pass finished: its encryption done, its plain files cleared, its end
-    - each said by that run's own row, and named as that run (2.2.0.12)."""
+    - each said by that run's own row, and named as that run."""
     from dbabrain.backup_restore import backup_flow as BF
     from dbabrain.backup_restore import backup_messages as BM
     from dbabrain.backup_restore import offload as O
@@ -1207,9 +1210,9 @@ def _say_the_end_of_a_backup(entry: Any, run: dict[str, Any], steps: Any, *, ctx
                              key_until: str) -> None:
     """The repository rows of one backup after its copy - once its last file is through, or when a step failed.
 
-    The plain files are read, not assumed (the operator listed the step as *clear the plain files from server_id and
-    the repo*): at the source, how many of this backup's files are deleted and how many kept; at the repository,
-    which of its copies are not sealed."""
+    The plain files are read, not assumed (the step clears the plain files from server_id and the repository): at
+    the source, how many of this backup's files are deleted and how many kept; at the repository, which of its
+    copies are not sealed."""
     from dbabrain.backup_restore import backup_messages as BM
     from dbabrain.backup_restore import offload as O
 
@@ -1295,7 +1298,7 @@ def _say_the_end_of_a_backup(entry: Any, run: dict[str, Any], steps: Any, *, ctx
 def _end(steps: Any, say: Any, *, done: bool) -> None:
     """The process's last row: said, then ``done`` where every step before it was. A message refused after the work
     was done fails that row alone - its step's recoverability is ``by_correction``: the record is corrected, nothing
-    is run again (section 5.2, step 10)."""
+    is run again."""
     try:
         say()
     except Exception as exc:  # noqa: BLE001 - the backup and its copies stand; only their record failed
@@ -1307,8 +1310,8 @@ def _end(steps: Any, say: Any, *, done: bool) -> None:
 
 
 def _backup_run_warnings(run: dict[str, Any], *, ctx: _Pass) -> list[str]:
-    """What the backup's own run warned of that its step 10 names (2.2.0.3) - read off that run's row, as a later
-    pass that ends the process reads it too: the backup's outcome is gone by then, its row is not."""
+    """What the backup's own run warned of that its step 10 names - read off that run's row, as a later pass that
+    ends the process reads it too: the backup's outcome is gone by then, its row is not."""
     from dbabrain.backup_restore import backup_messages as BM
 
     job_run_id = run.get("job_run_id")
@@ -1319,11 +1322,11 @@ def _backup_run_warnings(run: dict[str, Any], *, ctx: _Pass) -> list[str]:
 
 
 # --------------------------------------------------------------------------- #
-# A restore's steps - the rows of its run, called and said here (0.40.0, 1.375; 2.5.0, item 2.2.0.5)
+# A restore's steps - the rows of its run, called and said here (0.40.0; 2.5.0)
 # --------------------------------------------------------------------------- #
-# The operator, 2026-11-16: the workflow calls each restore step itself and says it, as it does a backup's;
-# restore_by_id only answers. Since 2.5.0 the steps are the rows step 0 wrote from the kind's list in the store
-# (restore_flow): their numbers and their names are the rows', never this module's.
+# The workflow calls each restore step itself and says it, as it does a backup's; restore_by_id only answers.
+# Since 2.5.0 the steps are the rows step 0 wrote from the kind's list in the store (restore_flow): their
+# numbers and their names are the rows', never this module's.
 
 
 def restored_said(outcome: dict[str, Any]) -> dict[str, str]:
@@ -1335,16 +1338,16 @@ def restored_said(outcome: dict[str, Any]) -> dict[str, str]:
         restored["verified"] = (f"{outcome['verify'].get('checked')} database(s) checked, "
                                 f"{outcome['verify'].get('failed')} unusable")
     if outcome.get("landed"):
-        # Where each database stopped, as the target itself recorded it (0.39.0, 1.362).
+        # Where each database stopped, as the target itself recorded it (0.39.0).
         restored["landed"] = landed_said(outcome["landed"])
     if outcome.get("continued"):
-        # Taken up from this entry's own unfinished restore (1.372).
+        # Taken up from this entry's own unfinished restore.
         restored["continued"] = continued_said(outcome["continued"])
     if outcome.get("plain_deleted"):
-        # The copies this entry staged - decrypted or plain - deleted after it worked (1.371).
+        # The copies this entry staged - decrypted or plain - deleted after it worked.
         gone = outcome["plain_deleted"]
-        # The size in the one form step 10 says it in (a lab drill, 2026-11-16: step 10 said 2.6 GB
-        # and step 11 the same files as 2746138112 bytes).
+        # The size in the one form step 10 says it in (step 10 once said 2.6 GB and step 11 the
+        # same files as 2746138112 bytes).
         restored["plain_deleted"] = (f"{gone.get('deleted', 0)} of {gone.get('plain_files', 0)} staged "
                                      f"copy(ies) ({restore_messages.size_said(gone.get('bytes_deleted', 0))})")
     return restored
@@ -1363,8 +1366,8 @@ class _RestoreSay:
         self.rows: list[dict[str, Any]] = []      # the run's rows, once step 0 wrote them
         self.current: dict[str, Any] | None = None  # the row running now - where a failure stopped
         self.closed = False  # the row running last said itself done: a failure now is AFTER it, not in it
-        self.left_behind: dict[str, Any] | None = None  # what a failed run left on the target (2.2.0.8)
-        # Its end is measured from this, on the monotonic clock (2.2.0.13): the wall clock is set back daily.
+        self.left_behind: dict[str, Any] | None = None  # what a failed run left on the target
+        # Its end is measured from this, on the monotonic clock: the wall clock is set back daily.
         self.clock = run_clock.RunClock.start()
         self.started_at = self.clock.started_at
 
@@ -1395,8 +1398,8 @@ class _RestoreSay:
         self._emit("START", said)
 
     def done(self, row: dict[str, Any]) -> None:
-        """``row`` is over - done, or said off: what fails next fails after it, not in it (run 21577, 2026-12-16).
-        Read off its row, never off a message: a log said done is not its step done."""
+        """``row`` is over - done, or said off: what fails next fails after it, not in it. Read off its row, never
+        off a message: a log said done is not its step done."""
         self.current = row
         self.closed = True
 
@@ -1407,7 +1410,7 @@ class _RestoreSay:
         self._emit(phase, said, level=level)
 
     def left(self, left_behind: dict[str, Any] | None) -> None:
-        """What a failed run left on the target, said in its last message (2.2.0.8)."""
+        """What a failed run left on the target, said in its last message."""
         self.left_behind = left_behind
 
     def finished(self, *, status: str, copy_only: bool = False, restored: dict[str, Any] | None = None,
@@ -1435,8 +1438,8 @@ def run_restore_by_id(request: dict[str, Any], *, data_dir: Any = None, key: str
     from dbabrain.backup_restore import restore_flow
     from dbabrain.backup_restore.copy_gate import close_restore_runs
 
-    # Before anything is read: the kind's list of steps is in the catalog, and every step is recorded there (2.5.0,
-    # item 2.2.0.5).
+    # Before anything is read: the kind's list of steps is in the catalog, and every step is recorded there
+    # (2.5.0).
     catalog = restore_flow.required_catalog(catalog, restore_id=str(request.get("restore_id") or ""))
     runs: list[tuple[int, bool]] = []
     try:
@@ -1464,7 +1467,7 @@ def _restore_by_id_steps(request: dict[str, Any], *, data_dir: Any, key: str | N
 def _restore_prepared(prep: Any, *, catalog: Any, job_run_id: int | None, say: _RestoreSay | None,
                       runs: list[tuple[int, bool]]) -> dict[str, Any]:
     """The restore itself, once prepared - step 0, then each row of its kind's list (``restore_flow``): its answer
-    is the declared ``output_restore_by_id`` (2.2, 1.627)."""
+    is the declared ``output_restore_by_id`` (2.2)."""
     from dbabrain.backup_restore import restore_flow
 
     return restore_flow.run_restore(prep, catalog=catalog, job_run_id=job_run_id, say=say, runs=runs)

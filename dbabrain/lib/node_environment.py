@@ -1,12 +1,11 @@
 """How this node runs - its operating system, whether it is inside a container, how dbabrain is
-installed and which shell a command line is written for (0.35.0, 1.267).
+installed and which shell a command line is written for (0.35.0).
 
 ``self-status`` has always answered the first two for a person. The AI assistant needs all four for
 a different reason: it proposes command lines, and a line written for the wrong shell is a line that
 fails. Single-quoted JSON breaks in Windows PowerShell; ``export`` is bash; inside a container the
 command is ``docker exec`` from the host; a source checkout has no ``dbabrain`` on PATH. The
-operator, 2026-10-31: *say how and where each command runs, and for which environment - Windows,
-Docker, Ubuntu*.
+rule: *say how and where each command runs, and for which environment - Windows, Docker, Ubuntu*.
 
 Values and rules only, so it lives in ``lib``: ``common.self_status`` and the assistant both import
 it, and neither keeps a copy.

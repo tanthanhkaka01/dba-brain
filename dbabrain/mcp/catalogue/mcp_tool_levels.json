@@ -1,5 +1,5 @@
 {
-  "notes": "The level each MCP tool needs, per operation where one tool holds reads and changes (2.3, item 2.3.0.1; the operator, 2026-12-17). A relayed call runs only when its user's level reaches the tool's level and a grant names the tool on each server the call names; a user at admin_level runs every tool ungranted. Keyed by the by-object tools; a grouped tool is read through the by-object tool that holds its operation. A node may raise a level in data/mcp_tool_levels.json, never lower one nor leave one out.",
+  "notes": "The level each MCP tool needs, per operation where one tool holds reads and changes (2.3). A relayed call runs only when its user's level reaches the tool's level and a grant names the tool on each server the call names; a user at admin_level runs every tool ungranted. Keyed by the by-object tools; a grouped tool is read through the by-object tool that holds its operation. A node states the levels it raises in its own data/mcp_tool_levels.json, and never lowers one.",
   "admin_level": 100,
   "levels": {
     "list-targets": 1,
@@ -27,7 +27,7 @@
     "build-showcase": 50,
     "run-select": 50,
     "run-sql-write": 50,
-    "run-sql-script": 50,
+    "run-sql-script": 80,
     "kill-session": 50,
     "shrink-log": 50,
     "manage-job": {"disable": 50, "start": 50},

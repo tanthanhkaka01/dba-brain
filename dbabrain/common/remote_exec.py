@@ -51,6 +51,7 @@ from __future__ import annotations
 
 from dbabrain.lib import errors
 import base64
+import contextlib
 import os
 import re
 import shlex
@@ -127,11 +128,11 @@ DEFAULT_WMI_PORT = 135
 #: How long to wait for a remote session to open. Not the command's own deadline — see
 #: `command_timeout_seconds`; the two are separate on purpose.
 DEFAULT_SESSION_TIMEOUT_SECONDS = 30
-#: How long an SSH command's output is still read once its exit status has come (2.6.0.1). The status
-#: is the end of the command: a process it started may keep the channel open for hours (an Oracle
-#: instance RMAN restarted inherited RMAN's descriptor on the session's stdout, restore runs 23605 and
-#: 23628). sshd may send the status before the last of the output, so what still comes is read for this
-#: long - and not a moment more once the channel says EOF, which is every ordinary command.
+#: How long an SSH command's output is still read once its exit status has come. The status is the end
+#: of the command: a process it started may keep the channel open for hours (an Oracle instance RMAN
+#: restarted inherited RMAN's descriptor on the session's stdout). sshd may send the status before the
+#: last of the output, so what still comes is read for this long - and not a moment more once the
+#: channel says EOF, which is every ordinary command.
 DEFAULT_OUTPUT_AFTER_EXIT_SECONDS = 5
 #: One read off a channel. The old poll took 4 KiB per 50 ms - 80 KiB/s for a long listing.
 _CHANNEL_CHUNK = 32768
@@ -217,7 +218,7 @@ class RemoteResult:
     #: Over WinRM, which of its two backends ran the command: ``pypsrp``, or ``powershell`` - a
     #: local PowerShell driving ``Invoke-Command`` when ``pypsrp`` is not installed. The second is
     #: not the first's equal (a WORKGROUP host refuses it) and only a failure ever said which had
-    #: run; a fallback in *how* is reported always (owner decision G4). Empty for SSH and local.
+    #: run; a fallback in *how* is reported always. Empty for SSH and local.
     backend: str = ""
 
     @property
@@ -317,7 +318,7 @@ class RemoteAccess:
     auth_type: str = "key"
     key_file: str | None = None
     password: str = field(default="", repr=False)
-    #: What opens a sealed key file (1.410) - resolved by the caller, never a ref looked up here.
+    #: What opens a sealed key file - resolved by the caller, never a ref looked up here.
     key_passphrase: str = field(default="", repr=False)
     # Opening the session. Short by design: a reachable host answers in seconds.
     timeout_seconds: int = DEFAULT_SESSION_TIMEOUT_SECONDS
@@ -354,6 +355,8 @@ class RemoteAccess:
             return access
         values: dict[str, Any] = dict(access or {})
         merged: dict[str, Any] = {**(credential or {}), **values}
+        if values.get("passphrase"):
+            raise RemoteExecError("Remote access has no 'passphrase': what opens a sealed key_file is 'key_passphrase'.")
 
         method = str(values.get("method") or default_method or "").strip().lower()
         if not method:
@@ -495,17 +498,27 @@ def shell_prelude(env: dict[str, str] | None, *, shell: str) -> str:
     """Assignments prepended to a script so the remote shell sees ``env`` as variables.
 
     The remote side gets no environment from us (SSH's ``AcceptEnv`` is usually closed and
-    WinRM starts a fresh session), so values travel inside the script text itself.
+    WinRM starts a fresh session), so values travel inside the script text itself, each as text to its shell: a
+    password with a typographic quote ended the PowerShell literal it stood in, and its middle was run.
+
+    A ``cmd`` script is one command line (:func:`_script_to_command`), where nothing makes a ``"`` or a ``%`` plain text:
+    a value that holds one is refused by its name, never handed on changed.
     """
     if not env:
         return ""
     lines: list[str] = []
     for name, value in env.items():
+        if not _ENV_NAME.fullmatch(str(name)):
+            # Written into the script as it is, in front of the value: a name with a `;` in it is a line of its own.
+            raise RemoteExecError(f"{name!r} is not a variable name a shell can set")
         text = str(value)
         if shell == SHELL_POWERSHELL:
-            lines.append(f"$env:{name} = '{text.replace(chr(39), chr(39) * 2)}'")
+            lines.append(f"$env:{name} = {quote_powershell(text)}")
         elif shell == SHELL_CMD:
-            lines.append(f"set {name}={text}")
+            if any(char in text for char in '"%\r\n'):
+                raise RemoteExecError(f"the value of {name} holds a double quote, a percent sign or a line break, which a cmd "
+                                      "command line cannot carry as it is - run this through PowerShell")
+            lines.append(f'set "{name}={text}"')
         else:
             lines.append("export {}='{}'".format(name, text.replace("'", "'\\''")))
     return "\n".join(lines) + "\n"
@@ -532,9 +545,9 @@ def env_on_stdin(env: dict[str, str] | None, *, shell: str,
 
     :func:`shell_prelude` puts each value into the script's text, and over SSH that text is a file
     in the login's home while it runs, or the remote shell's argv for a single command: a database
-    password sat on the database host's disk, or in its process list, for the whole run (2.0.0,
-    item 1.501, E8). Here the text holds the names and a reader; the values, base64, go first on
-    the run's stdin and end at an empty line - whatever the caller hands as stdin follows them.
+    password sat on the database host's disk, or in its process list, for the whole run (2.0.0).
+    Here the text holds the names and a reader; the values, base64, go first on the run's stdin
+    and end at an empty line - whatever the caller hands as stdin follows them.
 
     PowerShell and cmd are not covered: a ``-File`` script's stdin is not dependable over Windows
     OpenSSH, and WinRM has none. They keep :func:`shell_prelude`.
@@ -678,9 +691,9 @@ class RemoteSession:
         """Ship a whole script (text, or a local file whose text is read) and run it.
 
         ``stdin`` is what the script reads on its standard input; without it the input is empty.
-        It is how a secret reaches a script without being written into it (2.0.0, item 1.501, K2):
-        the script is a file on the host's disk for as long as it runs, and a value inside it -
-        even 0600, even removed after - stays in the disk's blocks and in a session that dropped.
+        It is how a secret reaches a script without being written into it (2.0.0): the script is a
+        file on the host's disk for as long as it runs, and a value inside it - even 0600, even
+        removed after - stays in the disk's blocks and in a session that dropped.
         """
         raise NotImplementedError
 
@@ -876,6 +889,34 @@ class LocalSession(RemoteSession):
                 pass
 
 
+#: The longest a closed connection's own thread is waited for. It ends within milliseconds of being woken; one that has not by
+#: then is left, and whoever looks for threads left running finds it.
+_THREAD_END_SECONDS = 2.0
+
+
+def close_ssh_client(client) -> None:
+    """Close a client and wait for the thread paramiko reads its connection with.
+
+    ``SSHClient.close`` returns while that thread still waits on the socket, for up to a tenth of a second. In a process
+    that ends with its command nobody sees it; one that stays (``common.cli_standing``) looks for threads its request left
+    running, found this one, and was ended for it - one in twenty of the metric processes kept for a pass.
+
+    The thread is woken rather than sat out, by a second handle on its socket: shut down before the close, the socket is a
+    failed connection to the thread and it says so on stderr; after it, the thread knows the connection was closed.
+    """
+    transport = client.get_transport() if hasattr(client, "get_transport") else None
+    waker = None
+    with contextlib.suppress(AttributeError, OSError):  # Never connected, or closed by the other end: nothing waits.
+        waker = transport.sock.dup()
+    client.close()
+    if waker is not None:
+        with contextlib.suppress(OSError):
+            waker.shutdown(socket.SHUT_RDWR)
+        waker.close()
+    if isinstance(transport, threading.Thread):
+        transport.join(_THREAD_END_SECONDS)
+
+
 class SshSession(RemoteSession):
     """One paramiko SSH connection, opened lazily and reused for every command.
 
@@ -919,6 +960,7 @@ class SshSession(RemoteSession):
                 # agent / the user's default keys; let paramiko find them.
                 allow_agent_fallback=not access.password and not key_filename,
                 announce=False,
+                close=close_ssh_client,
             )
         except SshError as exc:
             raise _classify_ssh_error(exc, access, round(time.monotonic() - started, 3)) from exc
@@ -933,7 +975,7 @@ class SshSession(RemoteSession):
             self._sftp = None
         if self._client is not None:
             try:
-                self._client.close()
+                close_ssh_client(self._client)
             except Exception:  # noqa: BLE001
                 pass
             self._client = None
@@ -997,7 +1039,7 @@ class SshSession(RemoteSession):
                 duration_seconds=round(time.monotonic() - started, 3),
             ) from exc
         # Never stdout_ch.read(): it ends only when every process holding the channel lets go of it,
-        # and an instance RMAN restarted held it for hours after the command was over (2.6.0.1).
+        # and an instance RMAN restarted held it for hours after the command was over.
         result = self._collect(stdout_ch.channel, text, timeout=timeout, started=started)
         return result.check() if check else result
 
@@ -1013,8 +1055,8 @@ class SshSession(RemoteSession):
             channel = client.get_transport().open_session(timeout=self.access.timeout_seconds or None)
             channel.exec_command(text)
             if stdin is not None:
-                # A secret the command reads first (sqlcmd's password - F11.2) goes here, never into
-                # `text`, which is the remote shell's argv. It used to be dropped on this path.
+                # A secret the command reads first (sqlcmd's password) goes here, never into `text`,
+                # which is the remote shell's argv. It used to be dropped on this path.
                 channel.sendall(stdin if isinstance(stdin, bytes) else str(stdin).encode("utf-8"))
                 channel.shutdown_write()
         except Exception as exc:  # noqa: BLE001 - channel/transport failures mid-command.
@@ -1028,14 +1070,14 @@ class SshSession(RemoteSession):
                  on_output: Any = None) -> RemoteResult:
         """Read a started command's stdout and stderr until its exit status, and its result.
 
-        **The exit status is the end of the command** (2.6.0.1), for ``run`` and the streaming run alike.
-        Reading to the end of the output instead waits for every process the command started: restore
-        run 23605 sat 27 minutes on a database already open, because the instance RMAN restarted had
-        inherited RMAN's own descriptor on the session's stdout, and the step then read an exit code
-        that had been there all along. After the status, what still comes is read for
-        ``output_after_exit_seconds`` - sshd may send the status before the last of the output - and no
-        longer than the channel's EOF, which an ordinary command sends at once. The deadline is the
-        command's whole run, not a gap between two reads.
+        **The exit status is the end of the command**, for ``run`` and the streaming run alike. Reading
+        to the end of the output instead waits for every process the command started: a restore once sat
+        27 minutes on a database already open, because the instance RMAN restarted had inherited RMAN's
+        own descriptor on the session's stdout, and the step then read an exit code that had been there
+        all along. After the status, what still comes is read for ``output_after_exit_seconds`` - sshd
+        may send the status before the last of the output - and no longer than the channel's EOF, which
+        an ordinary command sends at once. The deadline is the command's whole run, not a gap between
+        two reads.
         """
         deadline = started + timeout if timeout else None
         out, err = bytearray(), bytearray()
@@ -1170,7 +1212,7 @@ class SshSession(RemoteSession):
         stays this session's, and closes with it.
 
         Those callers used to open their own paramiko clients - an executor of their own beside
-        this one. This is the one door (0.25.0, the operator: one way to run anything on a host).
+        this one. This is the one door (since 0.25.0: one way to run anything on a host).
         """
         return self._connect().exec_command(command, timeout=timeout_seconds)
 
@@ -1215,9 +1257,10 @@ class SshSession(RemoteSession):
         if parent:
             self.mkdirs(parent)
         with self.sftp().open(posix, "w") as handle:
+            # The mode first: a lab's `.env` holds its password, and was the umask's to read until it was written.
+            if mode is not None:
+                self.sftp().chmod(posix, mode)
             handle.write(str(content).encode("utf-8"))
-        if mode is not None:
-            self.sftp().chmod(posix, mode)
 
     def put(self, local_path: str | Path, remote_path: str) -> None:
         posix = _posix(remote_path)
@@ -1273,10 +1316,10 @@ def _name_the_missing_backend(result: RemoteResult, *, host: str) -> RemoteResul
 
 
 
-#: The PowerShell side of :meth:`WinrmSession.put_stream` (1.510): each pipeline object is base64 bytes,
-#: appended to the file as it arrives and counted (bytes, SHA256) by .NET; the end block answers the count.
-#: The begin block lifts the remoting deserializer's input cap exactly as pypsrp's own copy.ps1 does -
-#: without it a long stream is refused part way - and only warns where a host has no such field.
+#: The PowerShell side of :meth:`WinrmSession.put_stream`: each pipeline object is base64 bytes, appended
+#: to the file as it arrives and counted (bytes, SHA256) by .NET; the end block answers the count. The
+#: begin block lifts the remoting deserializer's input cap exactly as pypsrp's own copy.ps1 does - without
+#: it a long stream is refused part way - and only warns where a host has no such field.
 _STREAM_WRITE_SCRIPT = r"""param([string]$Path)
 begin {
     $ErrorActionPreference = 'Stop'
@@ -1359,8 +1402,8 @@ class WinrmSession(RemoteSession):
         text = self._script_text(script, shell=SHELL_POWERSHELL, env=env)
         # Unbounded when the caller set no deadline, as over SSH and locally. This fell back to the
         # connect timeout, so every WinRM caller that passed none - a patch, a host operation - was
-        # cut at 30 s, and `sqlcmd_run` carried its own "very large number" to get round it (review
-        # 0.25.0, B5.3). The connect timeout still bounds each HTTP round trip (`_run_via_pypsrp`).
+        # cut at 30 s, and `sqlcmd_run` carried its own "very large number" to get round it. The
+        # connect timeout still bounds each HTTP round trip (`_run_via_pypsrp`).
         timeout = self._timeout(timeout_seconds)
         try:
             from pypsrp.client import Client  # type: ignore[import-not-found]
@@ -1441,6 +1484,7 @@ class WinrmSession(RemoteSession):
             port=access.port,
             auth=quote_powershell(_powershell_auth(access.winrm_auth)),
             use_ssl="$true" if access.ssl else "$false",
+            check_certificate="$true" if access.cert_validation else "$false",
         )
         env = os.environ.copy()
         env["DBABRAIN_WINRM_PASSWORD"] = access.password
@@ -1499,10 +1543,10 @@ class WinrmSession(RemoteSession):
 
     # -- files (over WinRM: no SFTP) -------------------------------------- #
     # `send-file` / `fetch-file` to a host reached by WinRM died with "'WinrmSession' object has
-    # no attribute 'sftp'" (2026-11-10, sending an image build to a Windows build host): every file path here
-    # was SFTP. pypsrp copies a file over the remoting channel itself - base64 in chunks, so slow
-    # for a large file, and a host with OpenSSH is still the faster way - and the local-PowerShell
-    # fallback has no such call, so a host without pypsrp here is refused by name.
+    # no attribute 'sftp'" (an image build sent to a Windows build host): every file path here was SFTP.
+    # pypsrp copies a file over the remoting channel itself - base64 in chunks, so slow for a large file, and
+    # a host with OpenSSH is still the faster way - and the local-PowerShell fallback has no such call, so a
+    # host without pypsrp here is refused by name.
     def sftp(self):
         raise RemoteExecError(
             f"{self.access.host} is reached by WinRM, which has no SFTP: this file operation needs an "
@@ -1543,14 +1587,14 @@ class WinrmSession(RemoteSession):
         """Write the bytes ``chunks`` yields into ``remote_path`` on the host; ``(bytes, sha256)`` as the
         host's .NET counted them while writing.
 
-        1.510 (2026-12-05): a restore's plaintext is decrypted in this process from the repository's
-        ``.age`` and must reach a Windows target reached only by WinRM without ever being a file here
-        (R54; the operator: *no plain copy anywhere but the target*). :meth:`put` takes a local file -
-        pypsrp's ``Client.copy`` reads one - so the bytes go over the same remoting pipeline it uses
-        (base64 objects into a PowerShell ``process`` block), fed from the iterator instead. The
-        file is written straight at ``remote_path`` (a caller's partial name), never in the host's
-        %TEMP% as ``copy.ps1`` does. The count is the writer's own; a caller proving what landed reads
-        it back with :meth:`file_facts`.
+        A restore's plaintext is decrypted in this process from the repository's ``.age`` and must
+        reach a Windows target reached only by WinRM without ever being a file here (R54: no plain
+        copy anywhere but on the target). :meth:`put` takes a local file - pypsrp's ``Client.copy``
+        reads one - so the bytes go over the same remoting pipeline it uses (base64 objects into a
+        PowerShell ``process`` block), fed from the iterator instead. The file is written straight at
+        ``remote_path`` (a caller's partial name), never in the host's %TEMP% as ``copy.ps1`` does.
+        The count is the writer's own; a caller proving what landed reads it back with
+        :meth:`file_facts`.
         """
         try:
             from pypsrp.powershell import PowerShell, RunspacePool  # type: ignore[import-not-found]
@@ -1575,7 +1619,7 @@ class WinrmSession(RemoteSession):
                 # The bytes of one object: what fits a WSMan envelope once base64 and PSRP's headers are
                 # added - pypsrp's own sizing for copy(), and like it read once the pool is open: opening
                 # raises the envelope from 150 KB to the 500 KB a host of PowerShell 3+ takes. Read before,
-                # every object went at the small size: 3.3 MB/s where 4.3 was there (2026-12-23, ORD 531).
+                # every object went at the small size: 3.3 MB/s where 4.3 was there.
                 block = max(1024, int((wsman.max_payload_size - 82) / 4 * 3))
                 shell = PowerShell(pool)
                 shell.add_script(_STREAM_WRITE_SCRIPT).add_argument(remote_path)
@@ -1622,7 +1666,7 @@ class WinrmSession(RemoteSession):
         self.run(f"New-Item -ItemType Directory -Force -Path {quote_powershell(path)} | Out-Null", check=True)
 
     def staging_files(self) -> "WinrmFiles":
-        """The SFTP calls a restore's staging makes, over this session (1.510) - see :class:`WinrmFiles`."""
+        """The SFTP calls a restore's staging makes, over this session - see :class:`WinrmFiles`."""
         return WinrmFiles(self)
 
     def move_onto(self, staged: str, destination: str) -> None:
@@ -1642,16 +1686,15 @@ class WinrmSession(RemoteSession):
 
 
 class WinrmFiles:
-    """The few SFTP calls a restore's staging makes, answered over WinRM (1.510).
+    """The few SFTP calls a restore's staging makes, answered over WinRM.
 
-    A restore onto a Windows host reached by WinRM alone (100.197, ORD 504: ports 445 and 5985, no 22)
-    stages its files the way an SSH host's are staged - the folder walked, made, marked and proven
-    writable, each staged file given its backup's time - and ``backup_copy`` asks for all of it in
-    SFTP's words. These are those words, each one PowerShell command on the host: ``listdir_attr``,
-    ``stat``, ``mkdir``, ``open(path, "w")`` for a small file (the marker, the write probe),
-    ``remove``, ``utime`` - and :meth:`utime_many`, which SFTP does not have. Bulk bytes never go this way - a restore's plaintext is streamed by
-    :meth:`WinrmSession.put_stream`. A path is SFTP's form of a drive path (``/C:/x``) or the drive
-    path itself; a missing one raises ``FileNotFoundError`` (ENOENT), as paramiko does.
+    A restore onto a Windows host reached by WinRM alone (ports 445 and 5985, no 22) stages its files the way an SSH
+    host's are staged - the folder walked, made, marked and proven writable, each staged file given its backup's time -
+    and ``backup_copy`` asks for all of it in SFTP's words. These are those words, each one PowerShell command on the
+    host: ``listdir_attr``, ``stat``, ``mkdir``, ``open(path, "w")`` for a small file (the marker, the write probe),
+    ``remove``, ``utime`` - and :meth:`utime_many`, which SFTP does not have. Bulk bytes never go this way - a restore's
+    plaintext is streamed by :meth:`WinrmSession.put_stream`. A path is SFTP's form of a drive path (``/C:/x``) or the
+    drive path itself; a missing one raises ``FileNotFoundError`` (ENOENT), as paramiko does.
     """
 
     def __init__(self, session: "WinrmSession") -> None:
@@ -1733,7 +1776,7 @@ class WinrmFiles:
         """Each ``(path, epoch seconds)`` given its time; ``{path: reason}`` of those that were not.
 
         A command over WinRM opens a session of its own, so one command a file made a chain of 1,104 logs
-        wait minutes after its last byte had landed (2026-12-23, run 26356, ORD 531)."""
+        wait minutes after its last byte had landed."""
         refused: dict[str, str] = {}
         for at in range(0, len(times), self.TIMED_PER_COMMAND):
             some = times[at:at + self.TIMED_PER_COMMAND]
@@ -1798,7 +1841,9 @@ $params = @{{
 }}
 if ({use_ssl}) {{
     $params.UseSSL = $true
-    $params.SessionOption = New-PSSessionOption -SkipCACheck -SkipCNCheck -SkipRevocationCheck
+    if (-not {check_certificate}) {{
+        $params.SessionOption = New-PSSessionOption -SkipCACheck -SkipCNCheck -SkipRevocationCheck
+    }}
 }}
 Invoke-Command @params -ScriptBlock $scriptBlock
 """
@@ -1814,7 +1859,9 @@ $params = @{{
 }}
 if ({use_ssl}) {{
     $params.UseSSL = $true
-    $params.SessionOption = New-PSSessionOption -SkipCACheck -SkipCNCheck -SkipRevocationCheck
+    if (-not {check_certificate}) {{
+        $params.SessionOption = New-PSSessionOption -SkipCACheck -SkipCNCheck -SkipRevocationCheck
+    }}
 }}
 Invoke-Command @params -ScriptBlock $scriptBlock
 """
@@ -1913,9 +1960,9 @@ def open_session(
 # --------------------------------------------------------------------------- #
 # The file copy (`filecopy`, `repoencrypt`) holds a session and streams through its connection:
 # a `cat` on a channel with a large window, a child process with a connection of its own, an SFTP
-# client per reader. Until 0.38.0 (1.338) it called paramiko for that itself - seven calls in two
-# modules, an executor beside this one (R44). These are those calls, here: the connection is still
-# the session's (`session.client`), and how a channel is opened, timed and tuned is said once.
+# client per reader. Until 0.38.0 it called paramiko for that itself - seven calls in two modules,
+# an executor beside this one (R44). These are those calls, here: the connection is still the
+# session's (`session.client`), and how a channel is opened, timed and tuned is said once.
 
 def stream_on(connection: Any, command: str, *, timeout_seconds: float | None = None, bufsize: int = -1):
     """:meth:`SshSession.open_stream` for a caller that holds the session's connection: start

@@ -288,6 +288,26 @@ def test_verify_build_fails_when_the_instance_is_on_another_build(data_dir, monk
     assert "post.registry_build" in result["blockers"]
 
 
+def test_verify_build_reads_the_registry_key_the_precheck_would_take_and_refuses_another(data_dir, monkeypatch):
+    """The precheck held `registry_key` to an instance's own key; the verdict after the patch read whatever was stated."""
+    asked = []
+    monkeypatch.setattr(patch, "_connect", lambda request, *, timeout_seconds=15: (
+        FakeConnection({"SERVERPROPERTY": _SERVER_ROW, "sys.databases": _DATABASES}), {"instance_name": "APPDB"}))
+    monkeypatch.setattr(host_ops, "open_host_session", lambda *a, **k: FakeSession([_facts(), _probe()]))
+    probe = patch._probe
+    monkeypatch.setattr(patch, "_probe", lambda session, **k: asked.append(k["registry_key"]) or probe(session, **k))
+    stated = {"target": "TEST-10-0-0-5", "expected_build": "16.0.4265.3", "evidence": False}
+
+    other = "MSSQL16.OTHER"
+    patch.verify_build(_filled("sqlserver-verify-build", {**stated, "registry_key": other}, data_dir))
+    assert asked == [other]
+
+    monkeypatch.setattr(patch, "_connect", lambda *a, **k: pytest.fail("the server was asked"))
+    for key in ("..\\..\\SYSTEM", "MSSQL16.APPDB\\Setup", "anything"):
+        with pytest.raises(patch.SqlServerPatchError, match="is not an instance's key"):
+            patch.verify_build(_filled("sqlserver-verify-build", {**stated, "registry_key": key}, data_dir))
+
+
 # ---------------------------------------------------------------------------
 # precheck / apply-cu
 # ---------------------------------------------------------------------------

@@ -2,7 +2,7 @@ r"""Registering one backup entry or one restore entry, as a single operation.
 
 Asked for in the same words that produced ``instance-add``:
 
-    *"there has to be a CLI that adds a backup and a restore, like the one that adds an instance"* (translated) — 2026-09-13
+    A command that adds a backup and a restore, like the one that adds an instance.
 
 Registering a backup was a hand-edit of ``data/restore_config.json``: a nested object, an array of
 jobs inside it, a ``time_window`` and a ``cleanup_retention`` per job, and one field —
@@ -24,9 +24,9 @@ refusal here is therefore the exact sentence the scheduled app would have failed
 and ``'prod_backup_share'`` as an entire error message cannot come back.
 
 **``cleanup_retention`` stays mandatory**, in seconds, on every backup job and every restore entry.
-It was made so on 2026-09-11 because six of fourteen restore entries silently carried none and ran
-on whatever that release's default happened to be. An absent field reads exactly like a considered
-one, so nothing here supplies it.
+It was made so because six of fourteen restore entries silently carried none and ran on whatever
+that release's default happened to be. An absent field reads exactly like a considered one, so
+nothing here supplies it.
 """
 
 from __future__ import annotations
@@ -111,7 +111,7 @@ the field the scheduled app would have failed on. Verify with:
 """
 
 
-#: The restore script each script-driven engine ships, used when an entry names none (1.480).
+#: The restore script each script-driven engine ships, used when an entry names none.
 ENGINE_RESTORE_SCRIPTS = {
     "postgresql": "assets/restore/postgresql/pg_restore_basebackup.sh",
     "oracle": "assets/restore/oracle/oracle_rman_restore.sh",
@@ -235,13 +235,13 @@ def _validate(path: Path, document: dict[str, Any], loader) -> None:
 
 
 def _load_every_restore(path: Path, *, registering: str = "") -> None:
-    """Load ``restores[]`` the way the scheduler and ``restore-workflow`` do (one route since 2.2, 1.596).
+    """Load ``restores[]`` the way the scheduler and ``restore-workflow`` do (one route since 2.2).
 
     ``registering`` is the entry being written. The loader keeps an inactive entry it cannot read out
     of its answer rather than refusing the file (``ScriptRestores``), so an old retired entry does not
     block a new one - but the entry being registered is held to the rule whether it is active or not:
-    one that could never run is not written. It reads strictly (1.623): the scheduled pass keeps an
-    active entry it cannot read out and runs the others, but no file holding one is written.
+    one that could never run is not written. It reads strictly: the scheduled pass keeps an active
+    entry it cannot read out and runs the others, but no file holding one is written.
     """
     from dbabrain.backup_restore.restore_script import load_script_restores, unusable_reason
 
@@ -298,11 +298,11 @@ def _put_entry(entries: list[Any], id_field: str, entry_id: str,
                entry: dict[str, Any]) -> list[Any]:
     """The list with *entry* where the entry of that id was, or at the end when it is new.
 
-    Until 2026-10-03 a replaced entry was removed and appended, so ``replace`` moved it to the end
-    of its list. The order means nothing to the scheduler, but the file's diff after one ``replace``
-    showed an entry removed and an entry added and no way to see what had changed in it - while
-    ``sql-command-add`` and ``sql-target-add`` replaced in place (the 0.26 sheet, section 6). A
-    second entry carrying the same id - a hand-edit - is dropped, as it always was.
+    A replaced entry was once removed and appended, so ``replace`` moved it to the end of its list.
+    The order means nothing to the scheduler, but the file's diff after one ``replace`` showed an
+    entry removed and an entry added and no way to see what had changed in it - while
+    ``sql-command-add`` and ``sql-target-add`` replaced in place. A second entry carrying the same
+    id - a hand-edit - is dropped, as it always was.
     """
     result: list[Any] = []
     placed = False
@@ -347,7 +347,7 @@ def add_backup(request: dict[str, Any] | None = None, *,
     # backup jobs and restore entries both go through `schedule.is_due`, where a job carrying no
     # window gets an always-open window and `DEFAULT_REPEAT_SECONDS` - 300. "No time_window" does
     # not mean unscheduled, it means every five minutes, which for a full backup is as wrong as
-    # it was for the restore that ran back to back for half an hour at a time on 2026-09-14.
+    # it was for the restore that ran back to back for half an hour at a time.
     unnotified = [str(job.get("job") or f"#{index}")
                   for index, job in enumerate(jobs)
                   if isinstance(job, dict) and not (job.get("notify") or {})]
@@ -421,24 +421,24 @@ def add_backup(request: dict[str, Any] | None = None, *,
     env_secrets.update(stored)
     if env_secrets:
         entry["env_secrets"] = env_secrets
-    # Each field in one place (1.518): an entry field given alike on every job is moved to the entry,
-    # an entry notify written into each job, and two different values for one field are refused - the
+    # Each field in one place: an entry field given alike on every job is moved to the entry, an
+    # entry notify written into each job, and two different values for one field are refused - the
     # loader reads no field through the other record.
     _placed, conflicts = restore_stated.place_fields({"backup_restore": {"backups": [entry]}})
     if conflicts:
         raise RegistrationError("; ".join(conflicts))
-    # Every field that decides its runs (0.39.0, 1.366), at the value a record that says nothing had
-    # run on: each job's switch, window, notify rules and env, and the entry's switch, secrets, scrub
-    # and server metadata.
+    # Every field that decides its runs (0.39.0), at the value a record that says nothing had run on:
+    # each job's switch, window, notify rules and env, and the entry's switch, secrets, scrub and
+    # server metadata.
     for job in entry.get("jobs") or []:
         if isinstance(job, dict):
             restore_stated.state_record(job, kind=restore_stated.BACKUP_JOB, parent=entry)
     restore_stated.state_record(entry, kind=restore_stated.BACKUP_ENTRY)
 
     section["backups"] = _put_entry(section["backups"], "backup_id", backup_id, entry)
-    # Strict (1.622): a document with any entry the loader would keep out is not written.
+    # Strict: a document with any entry the loader would keep out is not written.
     _validate(path, document, lambda candidate: load_backup_jobs(candidate, strict=True))
-    # A job's level decides its list of steps (2.5.0, Q10) and has no value it ran on unless its BACKUP_LEVEL or its
+    # A job's level decides its list of steps (2.5.0) and has no value it ran on unless its BACKUP_LEVEL or its
     # script tells one: written without it, the file's reader would keep the job out, and the entry would back up
     # nothing while its registration said it was added.
     levelless = [str(job.get("job") or f"#{index}") for index, job in enumerate(entry.get("jobs") or [])
@@ -456,8 +456,8 @@ def add_backup(request: dict[str, Any] | None = None, *,
                 backup_scope.parse_backup_databases(job, label=name, db_type=db_type), label=name)
         except backup_scope.BackupScopeError as exc:
             raise RegistrationError(str(exc)) from None
-        # A dependent type kept past its base is refused when it is written (1.227, decision D-R3):
-        # `LOG: 14 days, FULL: 7 days` reads as 14 days of point-in-time and gives 7.
+        # A dependent type kept past its base is refused when it is written: `LOG: 14 days, FULL:
+        # 7 days` reads as 14 days of point-in-time and gives 7.
         if isinstance(job, dict) and isinstance(job.get("cleanup_retention"), dict):
             why = cleanup_retention.registrar_refusal(job, context=name, engine=db_type)
             if why:
@@ -499,15 +499,15 @@ def add_restore(request: dict[str, Any] | None = None, *,
     """Register one ``backup_restore.restores[]`` entry and the secrets it logs in with."""
     from dbabrain.backup_restore.config import SCRIPT_RESTORE_DB_TYPES, is_script_restore
 
-    # `databases` is accepted and written as `database_mappings` (0.22.0 section 1.4): one name, one
-    # meaning, and a new entry is never written under the old one.
+    # `databases` is accepted and written as `database_mappings` (0.22.0): one name, one meaning,
+    # and a new entry is never written under the old one.
     payload, _renamed, conflicts = field_names.standardize(dict(request or {}), "restore_entry")
     if conflicts:
         raise RegistrationError(
             "databases and database_mappings were both given, with different values - give "
             "database_mappings only.")
-    # The machines are named on the entry, by server_id (0.22.0 section 2.2). An id given the old way,
-    # inside source / target, is moved there - so what reaches the file is one spelling per concept.
+    # The machines are named on the entry, by server_id (0.22.0). An id given the old way, inside
+    # source / target, is moved there - so what reaches the file is one spelling per concept.
     for block_name, standard in (("source", "server_id"), ("target", "target_server_id")):
         block = payload.get(block_name)
         if isinstance(block, dict) and block.get("id") and not payload.get(standard):
@@ -517,12 +517,12 @@ def add_restore(request: dict[str, Any] | None = None, *,
     root = Path(data_dir) if data_dir else data_sources.DEFAULT_DATA_DIR
     path = _config_path(data_dir)
     replace = bool(payload.get("replace"))
-    # 1.5.0 (1.480, a new install's walk, restoring a PostgreSQL backup onto a second VM): the entry
-    # was refused "needs a source object" until db_type was repeated by hand - backup-add takes it
-    # from the record, this did not; registered, it then ran its restore on the target HOST
-    # (`mkdir /var/lib/postgresql: Permission denied`), because target_container was left empty
-    # while the target's record names its container. Both come from the inventory now, and so does
-    # the engine's own script.
+    # 1.5.0 (a new install's walk, restoring a PostgreSQL backup onto a second VM): the entry was
+    # refused "needs a source object" until db_type was repeated by hand - backup-add takes it from
+    # the record, this did not; registered, it then ran its restore on the target HOST (`mkdir
+    # /var/lib/postgresql: Permission denied`), because target_container was left empty while the
+    # target's record names its container. Both come from the inventory now, and so does the
+    # engine's own script.
     filled: dict[str, str] = {}
     source_id = str(payload.get("server_id") or "").strip()
     if not str(payload.get("db_type") or "").strip() and source_id:
@@ -554,8 +554,8 @@ def add_restore(request: dict[str, Any] | None = None, *,
     # Requiring `source` and `target` of every entry therefore refused, by construction, every
     # entry the engine path is written to step over.
     #
-    # Measured 2026-09-17 rebuilding a node one command at a time: **9 of 14 production restores
-    # were refused**, all with "needs a source object" - the Oracle/PostgreSQL drills and the
+    # Measured rebuilding a node one command at a time: **9 of 14 production restores were
+    # refused**, all with "needs a source object" - the Oracle/PostgreSQL drills and the
     # cross-site transfers. Each one runs today and each one had to go back to being a hand-edit
     # of restore_config.json, which is the hand-edit `restore-add` was added in 0.17.0 to replace.
     if is_script_restore(payload):
@@ -568,8 +568,8 @@ def add_restore(request: dict[str, Any] | None = None, *,
                 "directory the script reads the backup from. A script-driven entry takes no "
                 "source/target object; those were the share-driven route's, which went in 2.2.")
     else:
-        # One restore route since 2.2 (1.596): an SMB entry (source.backup_share) is not run, so it is not
-        # written either - a SQL Server entry names its `script` (taken from the engine when db_type is stated).
+        # One restore route since 2.2: an SMB entry (source.backup_share) is not run, so it is not written
+        # either - a SQL Server entry names its `script` (taken from the engine when db_type is stated).
         from dbabrain.lib.restore.kind import SMB_RETIRED
 
         raise RegistrationError(SMB_RETIRED.format(restore_id=restore_id).replace("Nothing was run.",
@@ -587,17 +587,16 @@ def add_restore(request: dict[str, Any] | None = None, *,
             engine=str(payload.get("db_type") or ("sqlserver" if not is_script_restore(payload) else "")))
         if why:
             raise RegistrationError(why)
-    # Required for the same reason, and for one measured on 2026-09-14: an entry registered
-    # without a window restored a 183 GB database back to back for half an hour at a time,
-    # because "no window" means due on every pass of APP-BACKUP-RESTORE and that runs every 300
-    # seconds. The target lost about 5 GB of free disk per cycle and nothing in the logs called
-    # it unusual - each run reported success.
-    # Required for a third reason, measured 2026-09-15: an entry with no notify object still
-    # notifies - the loader defaults it on, deliberately - but to the NEUTRAL levels, `logging` and
-    # `error`. So a restore registered here posted "Restore workflow started" into the Logs group
-    # while the operator watched the Restore group and reported that nothing was sent at all. Every
-    # hand-written entry on this estate routes to its own chat; only the ones this command made did
-    # not, because the field was not offered.
+    # Required for the same reason, and for one measured: an entry registered without a window
+    # restored a 183 GB database back to back for half an hour at a time, because "no window" means
+    # due on every pass of APP-BACKUP-RESTORE and that runs every 300 seconds. The target lost
+    # about 5 GB of free disk per cycle and nothing in the logs called it unusual - each run
+    # reported success. Required for a third reason, measured too: an entry with no notify object
+    # still notifies - the loader defaults it on, deliberately - but to the NEUTRAL levels,
+    # `logging` and `error`. So a restore registered here posted "Restore workflow started" into
+    # the Logs group while the operator watched the Restore group and reported that nothing was
+    # sent at all. Every hand-written entry routed to its own chat; only the ones this command made
+    # did not, because the field was not offered.
     if not (payload.get("notify") or {}):
         raise RegistrationError(
             f"{restore_id} needs a notify object. Without one it still notifies, but to the "
@@ -614,21 +613,21 @@ def add_restore(request: dict[str, Any] | None = None, *,
             'back to back for as long as the daemon is up. A daily drill is {"from_hour": 2, '
             '"to_hour": 5, "repeat_interval": 72000, "retry_interval": 600, "timeout": 7200}.')
 
-    # Mandatory on every entry (the operator, 2026-10-29: copy_max_retry, default 3, declared in
-    # full): the entry is written with the block stated - what was given, the rest from the
-    # defaults - and read back through the one parser, so a misspelled field is refused here.
+    # Mandatory on every entry (copy_max_retry, default 3, declared in full): the entry is
+    # written with the block stated - what was given, the rest from the defaults - and read back
+    # through the one parser, so a misspelled field is refused here.
     given = payload.get("integrity")
     if given is not None and not isinstance(given, dict):
         raise RegistrationError(f"{restore_id}: integrity must be an object, e.g. "
                                 f'{{"copy_max_retry": {restore_integrity.DEFAULT_COPY_MAX_RETRY}}}.')
-    # A new entry refuses a file no backup catalogued unless it says otherwise (1.249).
+    # A new entry refuses a file no backup catalogued unless it says otherwise.
     payload["integrity"] = {**restore_integrity.new_restore_integrity(), **(given or {})}
-    # What the entry does (1.216): as given - `copy_only` copies from server_id to the target and
+    # What the entry does: as given - `copy_only` copies from server_id to the target and
     # restores nothing - else stated as `restore`, what an entry without the field always did.
     payload["action"] = payload.get("action") if payload.get("action") is not None else restore_integrity.STATED_ACTION
     payload.setdefault("restore_from", offload_rules.STATED_RESTORE_FROM)
-    # Whether it may replace what its target holds (0.39.0, 1.362): false unless the registration
-    # says true - an entry registered here used to carry no word at all, and its first run refused it.
+    # Whether it may replace what its target holds (0.39.0): false unless the registration says true -
+    # an entry registered here used to carry no word at all, and its first run refused it.
     payload.setdefault("overwrite_existing", False)
     if not isinstance(payload["overwrite_existing"], bool):
         raise RegistrationError(f"{restore_id}: overwrite_existing must be true or false, got "
@@ -638,8 +637,8 @@ def add_restore(request: dict[str, Any] | None = None, *,
         restore_integrity.parse_restore_action(payload, label=restore_id)
         offload_rules.parse_restore_from(payload, label=restore_id)
         if str(payload.get("script") or "").strip():
-            # A script-driven SQL Server entry names its databases and the name each lands under
-            # (1.362); nothing can be written for it - which databases is the registration's to say.
+            # A script-driven SQL Server entry names its databases and the name each lands under;
+            # nothing can be written for it - which databases is the registration's to say.
             engine = str(payload.get("db_type") or "").strip().lower()
             landing = restore_landing.parse_landing(payload, label=restore_id, db_type=engine)
             if engine in restore_landing.BY_DATABASE_ENGINES:
@@ -662,8 +661,8 @@ def add_restore(request: dict[str, Any] | None = None, *,
     entry.setdefault("active", True)
 
 
-    # Every field that decides its run (0.39.0, 1.366), written into the entry at the value an entry
-    # that says nothing had run on - so the file shows the decision, and the registration may state
+    # Every field that decides its run (0.39.0), written into the entry at the value an entry that
+    # says nothing had run on - so the file shows the decision, and the registration may state
     # another.
     if str(entry.get("target_backup_dir") or "").strip():
         from dbabrain.backup_restore.restore_script import DEFAULT_STAGING_MARKER
@@ -676,7 +675,7 @@ def add_restore(request: dict[str, Any] | None = None, *,
     # Through the loader that runs it, inactive or not. A PostgreSQL restore
     # routed to a notify level no Telegram group defines was written, and from then on
     # `list-restores` and every `restore-workflow` on the node failed on it - for every entry, not
-    # only that one (found writing the lab walkthrough, 2026-09-25).
+    # only that one.
     _validate(path, document, lambda candidate: _load_every_restore(candidate, registering=restore_id))
 
     written: list[str] = []
@@ -691,7 +690,7 @@ def add_restore(request: dict[str, Any] | None = None, *,
     return {
         "restore_id": restore_id,
         "database_mappings": len(payload.get("database_mappings") or []),
-        # What came from the inventory rather than the request (1.480), so the reader sees it was set.
+        # What came from the inventory rather than the request, so the reader sees it was set.
         "taken_from_inventory": filled,
         "secrets_stored": [],  # a script entry names its secrets by ref (env_secrets); it carries no password
         "loaded": bool(loaded),
@@ -739,12 +738,12 @@ def set_entries_active(request: dict[str, Any] | None = None, *,
                        data_dir: str | Path | None = None) -> dict[str, Any]:
     """Switch named ``backups[]`` / ``restores[]`` entries on or off, in one write.
 
-    Asked for on 2026-10-22, when the operator switched off two lab VMs: seven
-    backups ran against the first and four restores into the second - one of them a nightly
-    drill - and each of the eleven would have failed every cycle against a machine that
-    was not there. The only way to stop them was ``backup-add`` / ``restore-add`` with ``replace``,
-    which restates the whole entry, or a hand-edit. The flag is the one field changed; the entry's
-    jobs, windows and notes stay as written, so switching it back on is the same call with true.
+    The case: two lab VMs were switched off, and seven backups ran against the first and four
+    restores into the second - one of them a nightly drill - and each of the eleven would have
+    failed every cycle against a machine that was not there. The only way to stop them was
+    ``backup-add`` / ``restore-add`` with ``replace``, which restates the whole entry, or a
+    hand-edit. The flag is the one field changed; the entry's jobs, windows and notes stay as
+    written, so switching it back on is the same call with true.
     """
     payload = dict(request or {})
     unknown = sorted(set(payload) - ENTRY_ACTIVE_FIELDS)

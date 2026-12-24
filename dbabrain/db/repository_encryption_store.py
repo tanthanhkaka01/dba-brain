@@ -8,7 +8,7 @@ Two append-only tables - nothing here deletes a row or rewrites a key:
   :mod:`dbabrain.lib.repository_keys`). An expired key stays for ever - every file encrypted with it
   needs it. The private half is also sealed as a file for dbabrain and the offline recovery key
   (:mod:`dbabrain.backup_restore.repository_encryption`), so a lost passphrase is not a lost key.
-  When the passphrase changes (1.0.0, 1.411) a key's row is never rewritten: it is copied into a new
+  When the passphrase changes (1.0.0) a key's row is never rewritten: it is copied into a new
   row sealed with the new passphrase and the old one is retired (``retired_at``, ``replaced_by``) -
   :mod:`dbabrain.db.envelope_generations`. One ACTIVE row per recipient; a file's ``key_id`` that names
   a retired row is followed to the active row of the same recipient.
@@ -17,8 +17,8 @@ Two append-only tables - nothing here deletes a row or rewrites a key:
 * ``repository_encrypted_files`` - one row per file encrypted on the repository: the catalog row it
   belongs to (``file_id``), the plain file and the ``.age`` file with each one's bytes and sha256,
   the key, the age version, when it was encrypted, proven (decrypted back to the plain facts) and
-  when the plain file was deleted on the repository. What the operator asked the catalog to say:
-  *encrypted or not, how, with which key, where the key is*.
+  when the plain file was deleted on the repository. So the catalog says whether a file is
+  encrypted, how, with which key, and where the key is.
 """
 
 from __future__ import annotations
@@ -35,8 +35,8 @@ from dbabrain.lib import errors
 from dbabrain.lib import repository_keys as K
 from dbabrain.lib import secret_text
 
-#: 2 (1.0.0, 1.411): the retire columns; UNIQUE (recipient) over the active rows only.
-#: 3 (2.1.0, 1.531): the foreign keys to repository_keys and backup_files - dbabrain.db.store_keys.
+#: 2 (1.0.0): the retire columns; UNIQUE (recipient) over the active rows only.
+#: 3 (2.1.0): the foreign keys to repository_keys and backup_files - dbabrain.db.store_keys.
 REPOSITORY_ENCRYPTION_SCHEMA_VERSION = 3
 
 SCHEMA_SQL = """
@@ -190,7 +190,7 @@ class RepositoryEncryptionStore:
             row = conn.execute("SELECT identity_envelope, recipient, retired_at FROM repository_keys "
                                "WHERE key_id = ?", (int(key_id),)).fetchone()
             if row is not None and row["retired_at"]:
-                # A retired generation: the same key, sealed with an earlier passphrase (1.411).
+                # A retired generation: the same key, sealed with an earlier passphrase.
                 row = conn.execute("SELECT identity_envelope, recipient, retired_at FROM repository_keys "
                                    "WHERE recipient = ? AND retired_at IS NULL", (row["recipient"],)).fetchone()
         if row is None:

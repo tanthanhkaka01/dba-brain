@@ -65,9 +65,9 @@ def sql_login(job: Any, *, secrets: dict[str, str] | None = None,
     ``env_secrets.MSSQL_PASSWORD``; the instance's address is the inventory's. ``None`` when the
     job states no such secret - a Windows job on integrated security - or the inventory does not
     hold the instance: the caller then says the entry cannot be listed, by name. An instance that states
-    no ``port`` raises :class:`dbabrain.lib.stated_facts.FactNotStated` (R50, 1.518 phase 4): it had been
-    listed on 1433, a number of this module's own. A job that hands a password and names no user raises it
-    too (1.518, the operator 2026-12-10: *sa must not be the default*): it had been listed as ``sa``.
+    no ``port`` raises :class:`dbabrain.lib.stated_facts.FactNotStated` (R50): it had been listed on 1433,
+    a number of this module's own. A job that hands a password and names no user raises it too (``sa`` is
+    never a default): it had been listed as ``sa``.
     """
     from dbabrain.lib import stated_facts
     from dbabrain.lib import data_sources
@@ -135,9 +135,8 @@ def prune_job_request(job: Any, *, target: Any, secrets: dict[str, str] | None =
         "db_type": job.db_type,
         "path": job.backup_dir,
         # Seconds, under the one name both halves of the app read - see
-        # dbabrain.lib.cleanup_retention. The planner takes them as seconds (review 0.25.0, B4.4).
-        # A job whose retention names types sends the object (1.231), unless the caller gave a
-        # window of its own for this run.
+        # dbabrain.lib.cleanup_retention. The planner takes them as seconds. A job whose retention
+        # names types sends the object, unless the caller gave a window of its own for this run.
         "cleanup_retention": (int(retention_seconds) if retention_seconds is not None
                               else job.retention.as_config()
                               if getattr(job, "retention", None) is not None and not job.retention.uniform
@@ -145,7 +144,7 @@ def prune_job_request(job: Any, *, target: Any, secrets: dict[str, str] | None =
         "mode": mode,
         "delete": bool(delete),
         "dry_run": bool(dry_run),
-        # How long the listing may run - the entry's (1.518 phase 4); SQL Server's is the instance's own.
+        # How long the listing may run - the entry's; SQL Server's is the instance's own.
         **({"timeout_seconds": int(job.listing_timeout_seconds)}
            if str(job.db_type or "").strip().lower() != "sqlserver" else {}),
         "host": {
@@ -183,8 +182,8 @@ def run_prune(
 ) -> dict[str, Any]:
     """Prune the obsolete files of every selected backup entry.
 
-    A file is deleted only by a verified command (0.38.0, 1.329): the catalog's own record of it -
-    its path, bytes and sha256 - held to the file on the host. An obsolete file the catalog does not
+    A file is deleted only by a verified command (0.38.0): the catalog's own record of it - its
+    path, bytes and sha256 - held to the file on the host. An obsolete file the catalog does not
     know is **kept and named**; ``force`` (an operator, by hand) deletes each of those too, one
     forced command per file, and the answer records the bytes and sha256 of what went.
 
@@ -193,7 +192,7 @@ def run_prune(
     run and reporting a deletion that did not happen is not.
     """
     if apply:
-        # No prune while a lockdown is on (1.220): deleting is exactly what an attacker wants next.
+        # No prune while a lockdown is on: deleting is exactly what an attacker wants next.
         from dbabrain.db.lockdown_store import refuse_if_locked
 
         refuse_if_locked(app_config, "prune-backups --apply")
@@ -279,7 +278,7 @@ def run_prune(
             **({"forced": cleanup["forced"]} if cleanup.get("forced") else {}),
             **({"not_deleted": not_deleted} if not_deleted else {}),
             # Said on the entry it applies to: `--apply` was given and nothing was deleted - a flag and its
-            # reason, each its own field (2.2, 1.618: report_only held the sentence).
+            # reason, each its own field (2.2: report_only held the sentence).
             **({"report_only": True, "reason": REPORT_ONLY_REASON} if apply and report_only else {}),
         })
         message = (f"{item.label}: {obsolete} obsolete of {result['counts']['total']} at "
@@ -307,7 +306,7 @@ def catalog_facts(catalog: Any, *, server_id: str, paths: list[str]) -> dict[str
     """
     if catalog is None or not paths:
         return {}
-    # By the name each file is catalogued under - a base backup's file from its directory on (1.386).
+    # By the name each file is catalogued under - a base backup's file from its directory on.
     names = sorted({integrity.catalog_name(path) for path in paths})
     rows = catalog.stored_files(server_id=server_id, file_names=names)
     facts: dict[str, dict[str, Any]] = {}
@@ -325,7 +324,7 @@ def catalog_facts(catalog: Any, *, server_id: str, paths: list[str]) -> dict[str
 
 def unsigned_paths(catalog: Any, facts: dict[str, dict[str, Any]]) -> dict[str, str]:
     """``{path: "signature: ..."}`` - the catalogued files whose catalog row does not verify against the node's data
-    key (2.4.0.1): never deleted, said as kept, whatever the retention says."""
+    key: never deleted, said as kept, whatever the retention says."""
     ids = {int(fact["file_id"]): path for path, fact in facts.items() if fact.get("file_id") is not None}
     if catalog is None or not ids:
         return {}
@@ -340,8 +339,8 @@ def _prune_one(request: dict[str, Any], *, secrets: dict[str, str], delete_timeo
     """List, judge, and (when the request says so) delete.
 
     The two halves are deliberately not the same kind of thing. Listing what is on the share and
-    deleting from it are **operations on another machine**, so since 2026-08-15 they go through the
-    ``common`` CLI like every other one; a failure there still raises, because
+    deleting from it are **operations on another machine**, so they go through the ``common`` CLI
+    like every other one; a failure there still raises, because
     :mod:`dbabrain.transport.common_cli` turns ``success: false`` into an exception rather than
     letting it look like "nothing to delete".
 
@@ -357,8 +356,8 @@ def _prune_one(request: dict[str, Any], *, secrets: dict[str, str], delete_timeo
     per_type = cleanup_retention.parse_per_type(request, context="prune", engine=request.get("db_type"))
     plan = plan_retention(
         listed["files"],
-        # The configured seconds as they are (review 0.25.0, B4.4): converting to whole days made
-        # anything under a day 0, and 0 became DEFAULT_RETENTION_DAYS - 14 days, silently.
+        # The configured seconds as they are: converting to whole days made anything under a day
+        # 0, and 0 became DEFAULT_RETENTION_DAYS - 14 days, silently.
         retention_days=DEFAULT_RETENTION_DAYS,
         retention_seconds=int(cleanup_retention.parse(request, context="prune") or 0),
         mode=request["mode"],
@@ -371,19 +370,19 @@ def _prune_one(request: dict[str, Any], *, secrets: dict[str, str], delete_timeo
         plan["counts"]["obsolete"], plan["counts"]["total"])
     if refusal:
         # Nothing at all, not "half of it": a cap that deleted the first half of a mass delete would
-        # have done half the damage before anyone looked (1.221).
+        # have done half the damage before anyone looked.
         return {**plan, "deleted": None, "refused": refusal}
-    # Each file by its own verified delete (0.38.0, 1.329), held to what the catalog recorded for it;
-    # the entry's own directory is the only place anything may be removed from. An obsolete file the
+    # Each file by its own verified delete (0.38.0), held to what the catalog recorded for it; the
+    # entry's own directory is the only place anything may be removed from. An obsolete file the
     # catalog does not know is kept and named - or, forced by hand, deleted one command per file.
     paths = list(plan["obsolete_paths"])
     facts = catalog_facts(catalog, server_id=server_id, paths=paths)
     cleanup = verified_cleanup.delete_files(
         host=request["host"], paths=paths, facts=facts,
-        # A file whose catalog row does not verify is never deleted, not even forced (2.4.0.1).
+        # A file whose catalog row does not verify is never deleted, not even forced.
         withheld=unsigned_paths(catalog, facts),
         must_be_under=str(request["path"]), force=bool(force),
-        # Each file's delete hashes it first: the entry's hash_timeout_seconds (1.518 phase 4).
+        # Each file's delete hashes it first: the entry's hash_timeout_seconds.
         timeout_seconds=int(delete_timeout))
     return {**plan, "deleted": cleanup}
 

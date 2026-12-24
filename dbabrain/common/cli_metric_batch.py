@@ -42,7 +42,7 @@ read at all fails the command.
 
        python -m dbabrain.common.cli metric-batch - --standing
 
-The same command, staying (2.7.0.34): one request a line on stdin, each answered with the same
+The same command, staying: one request a line on stdin, each answered with the same
 response on one line of stdout, followed by a line about the process itself
 ({"standing": {"pid", "served", "retire", "detail"}} - its first line is one too, when it is
 ready). It ends when stdin ends. A collect pass keeps a few of these and hands them its batches

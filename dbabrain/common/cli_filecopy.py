@@ -16,7 +16,7 @@ USAGE = """\
 Usage: python -m dbabrain.common.cli copy-files '<json>'|@file|-
 
 Copy each named file from the host that holds it to another host, through this machine as a
-stream, and remove nothing anywhere - the repository copy of a backup (0.34.0, 1.240). Unlike
+stream, and remove nothing anywhere - the repository copy of a backup. Unlike
 the copy-backup-dir of before 0.38.0 it never mirrored: a file the source has deleted stays on the target. Each file is
 written as <name>.dbabrain_partial and renamed over its name only once every byte has arrived.
 

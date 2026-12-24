@@ -66,16 +66,16 @@ def duplicate(monkeypatch):
     instance = OracleInstance("FREE")
 
     def fake_run(host, command, **kw):
-        # Each command as the host reads it: a script delivered as base64 is decoded into it.
-        calls.append(f"{command}\n{instance._script(command)}")
+        script = kw.get("stdin") or ""  # what the command reads there: the step's own SQL or RMAN text
+        calls.append(f"{command}\n{script}")
         if f"tail -n {ora._READ_LINES} " in command:
             return answers.get("alert" if "alert_FREE.log" in command else "trace",
                                {"exit_code": 1, "stdout": "", "stderr": "tail: cannot open"})
         if "rman auxiliary" in command:
             return {"exit_code": 1, "stdout": answers["rman"], "stderr": ""}
-        if "v$diag_info" in instance._script(command):
+        if "v$diag_info" in script:
             return answers.get("diag", {"exit_code": 0, "stdout": f"{DIAG}\n", "stderr": ""})
-        return instance.reply(command) or {"exit_code": 0, "stdout": "", "stderr": ""}
+        return instance.reply(command, script) or {"exit_code": 0, "stdout": "", "stderr": ""}
 
     monkeypatch.setattr(ora, "run", fake_run)
     monkeypatch.setattr(ora, "_target_holds", lambda *a, **k: {"read": True, "empty": True, "what": "empty",

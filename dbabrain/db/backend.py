@@ -24,15 +24,15 @@ Three findings kept the translation layer small:
 
 What is left to translate is listed in :func:`translate_statement`.
 
-**Typed columns (2.0.0, 1.504).** The DDL declares each column's real type and limits -
+**Typed columns (2.0.0).** The DDL declares each column's real type and limits -
 ``TIMESTAMPTZ``, ``DATE``, ``BOOLEAN``, ``NUMERIC(p, s)``, ``VARCHAR(n)``, ``JSON`` - beside
 ``TEXT``/``INTEGER``. PostgreSQL takes them as written. SQLite has no such types (a column's type there
 only picks an *affinity*), so :class:`SqliteConnection` writes each as the storage class it always had:
 a moment, a day and a JSON document ``TEXT``, a flag ``INTEGER`` 0/1, a measured number ``REAL``. Read
 back, both backends answer in the same shapes: a moment as UTC ``YYYY-MM-DDTHH:MM:SS[.ffffff]Z`` text, a
 day as ``YYYY-MM-DD``, a flag as 0/1, a number as ``float``, a JSON document as its text - so the store
-code reads a typed PostgreSQL store exactly as it reads SQLite (the operator, 2026-12-03: *SQLite has no
-types, so text there; PostgreSQL must store a proper type, with a clear limit, for every column*).
+code reads a typed PostgreSQL store exactly as it reads SQLite (*SQLite has no types, so text there;
+PostgreSQL must store a proper type, with a clear limit, for every column*).
 """
 
 from __future__ import annotations
@@ -49,13 +49,13 @@ from typing import Any, Iterator, Sequence
 from dbabrain.lib.config import POSTGRESQL_BACKEND, SQLITE_BACKEND, StoreConfig
 
 # SQLite's UTC-now expression and PostgreSQL's. SQLite writes the moment as UTC text, the form
-# ``utc_now_text()`` writes; PostgreSQL's moment columns are ``timestamptz`` (1.504), so it is now().
+# ``utc_now_text()`` writes; PostgreSQL's moment columns are ``timestamptz``, so it is now().
 SQLITE_UTC_NOW_PATTERN = re.compile(
     r"strftime\(\s*'%Y-%m-%dT%H:%M:%SZ'\s*,\s*'now'\s*\)", re.IGNORECASE
 )
 POSTGRES_UTC_NOW = "now()"
 
-# The typed DDL as SQLite stores it (1.504). Upper case only: the DDL writes types in capitals and
+# The typed DDL as SQLite stores it. Upper case only: the DDL writes types in capitals and
 # identifiers in lower case, so a column named ``date`` is never taken for the type.
 _SQLITE_TYPES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bTIMESTAMPTZ\b"), "TEXT"),
@@ -71,8 +71,8 @@ _TYPED_DDL = re.compile(r"\b(CREATE\s+TABLE|ALTER\s+TABLE)\b", re.IGNORECASE)
 
 def render_sqlite_ddl(sql: str, existing_tables: Sequence[str] = ()) -> str:
     """A typed DDL statement or script as SQLite stores it - its type words, and a child table's foreign
-    keys whose parent the script makes or ``existing_tables`` holds (``store_keys.with_sqlite_keys``,
-    1.536); anything that is not DDL unchanged."""
+    keys whose parent the script makes or ``existing_tables`` holds (``store_keys.with_sqlite_keys``);
+    anything that is not DDL unchanged."""
     if not sql or not _TYPED_DDL.search(sql):
         return sql
     for pattern, replacement in _SQLITE_TYPES:
@@ -83,7 +83,7 @@ def render_sqlite_ddl(sql: str, existing_tables: Sequence[str] = ()) -> str:
 
 
 class SqliteConnection(sqlite3.Connection):
-    """The store's SQLite connection: ``sqlite3`` itself, writing typed DDL as SQLite stores it (1.504).
+    """The store's SQLite connection: ``sqlite3`` itself, writing typed DDL as SQLite stores it.
 
     Only ``CREATE TABLE`` / ``ALTER TABLE`` text changes, and only its type words; every other
     statement reaches SQLite as it was written."""
@@ -91,7 +91,7 @@ class SqliteConnection(sqlite3.Connection):
     def _render(self, sql: str) -> str:
         if not sql or not _TYPED_DDL.search(sql):
             return sql
-        # The tables already in the file: a key's parent made by another store's script (1.536).
+        # The tables already in the file: a key's parent made by another store's script.
         tables = [row[0] for row in super().execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
         return render_sqlite_ddl(sql, tables)
 
@@ -102,7 +102,7 @@ class SqliteConnection(sqlite3.Connection):
         return super().executescript(self._render(sql_script))
 
 
-#: Every column the store declares ``BOOLEAN`` (1.504) - no other column of the store has one of these
+#: Every column the store declares ``BOOLEAN`` - no other column of the store has one of these
 #: names (``tests/db/test_every_store_column_has_its_type.py`` holds both to the DDL).
 BOOLEAN_COLUMNS = frozenset({
     "active", "checksum_matches", "daily_report_created", "encrypted", "is_active", "is_error", "is_secret",
@@ -150,7 +150,7 @@ def _placeholder_columns(sql: str) -> list[str]:
 
 
 def flags_as_booleans(sql: str, parameters: tuple[Any, ...]) -> tuple[Any, ...]:
-    """A flag written or compared as ``0`` / ``1`` sent as ``False`` / ``True`` (1.504).
+    """A flag written or compared as ``0`` / ``1`` sent as ``False`` / ``True``.
 
     pg8000 sends a Python int as an ``integer``, and PostgreSQL will not take an integer for a
     ``boolean`` column - so every writer that passes ``on_disk=0`` would fail there, and a SQLite store
@@ -175,7 +175,7 @@ def _moment_text(data: str) -> str:
     return f"{stamp[:10]}T{stamp[11:]}" + (f".{fraction.ljust(6, '0')}" if fraction else "") + "Z"
 
 
-#: What a typed PostgreSQL column is read back as (1.504): the shapes SQLite gives the same columns.
+#: What a typed PostgreSQL column is read back as: the shapes SQLite gives the same columns.
 _POSTGRES_READS: dict[int, Any] = {
     1184: _moment_text,                    # timestamptz -> UTC ...Z text
     1082: str,                             # date -> YYYY-MM-DD
@@ -241,7 +241,7 @@ POSTGRES_COMPAT_DDL = (
     END
     $json_extract$
     """,
-    # A JSON document column is ``json`` since 1.504: its type is the validation, and its text is kept as
+    # A JSON document column is ``json`` since 2.0.0: its type is the validation, and its text is kept as
     # written (``jsonb`` would reorder the keys of what a caller wrote). The same calls take it.
     """
     CREATE OR REPLACE FUNCTION json_valid(candidate json) RETURNS boolean
@@ -251,7 +251,7 @@ POSTGRES_COMPAT_DDL = (
     CREATE OR REPLACE FUNCTION json_extract(candidate json, path text) RETURNS text
     LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$ SELECT json_extract(candidate::text, path) $$
     """,
-    # A moment is ``timestamptz`` since 1.504, and the store's SQL cuts one to its day or minute with
+    # A moment is ``timestamptz`` since 2.0.0, and the store's SQL cuts one to its day or minute with
     # ``substr(collected_at, 1, 16)`` - on SQLite's text. Cut here from the same UTC text the backend
     # reads a moment back as, so the call and its answer are one on both engines.
     """
@@ -265,6 +265,11 @@ POSTGRES_COMPAT_DDL = (
 # --------------------------------------------------------------------------- #
 # Rows
 # --------------------------------------------------------------------------- #
+def _positions(columns: Sequence[str]) -> dict[str, int]:
+    """Where each column stands in a row - of one answer, the same for every row of it."""
+    return {name: position for position, name in enumerate(columns)}
+
+
 class Row(Mapping):
     """Dict-and-tuple hybrid matching the parts of :class:`sqlite3.Row` the store code uses.
 
@@ -279,10 +284,10 @@ class Row(Mapping):
 
     __slots__ = ("_columns", "_values", "_lookup")
 
-    def __init__(self, columns: Sequence[str], values: Sequence[Any]) -> None:
+    def __init__(self, columns: Sequence[str], values: Sequence[Any], lookup: dict[str, int] | None = None) -> None:
         self._columns = tuple(columns)
         self._values = tuple(values)
-        self._lookup = {name: position for position, name in enumerate(self._columns)}
+        self._lookup = _positions(self._columns) if lookup is None else lookup
 
     def __getitem__(self, key: str | int) -> Any:
         if isinstance(key, int):
@@ -336,9 +341,9 @@ _PRAGMA_TABLE_INFO = re.compile(
 )
 # PRAGMA foreign_key_list is how two start-up checks (store_schema: telegram_command_messages, reports) ask "has this
 # table its foreign key?" - skipped like a tuning pragma it answered "no" on PostgreSQL every time, and the table was
-# rebuilt (copy, DROP TABLE, rename) at each schema bump, until 2.89.91's drop was refused and the daemon could not
-# start (the worker, 2026-12-17 09:23Z). Projected as SQLite names them: `table` (the table referred to) and `from`
-# (the column holding the reference) - all the two checks read.
+# rebuilt (copy, DROP TABLE, rename) at each schema bump, until a drop was refused and the daemon could not start.
+# Projected as SQLite names them: `table` (the table referred to) and `from` (the column holding the reference) - all
+# the two checks read.
 _PRAGMA_FOREIGN_KEY_LIST = re.compile(
     r"^\s*PRAGMA\s+foreign_key_list\s*\(\s*[\"']?(?P<table>[A-Za-z_][A-Za-z0-9_]*)[\"']?\s*\)\s*;?\s*$",
     re.IGNORECASE,
@@ -470,18 +475,23 @@ class PostgresCursor:
         return None if row is None else Row(self._columns, row)
 
     def fetchall(self) -> list[Row]:
+        # One lookup for the answer: made again for each row it was a tenth of what a page build spent on its 2.3
+        # million of them.
         columns = self._columns
-        return [Row(columns, row) for row in self._cursor.fetchall()]
+        lookup = _positions(columns)
+        return [Row(columns, row, lookup) for row in self._cursor.fetchall()]
 
     def fetchmany(self, size: int | None = None) -> list[Row]:
         columns = self._columns
+        lookup = _positions(columns)
         rows = self._cursor.fetchmany(size) if size is not None else self._cursor.fetchmany()
-        return [Row(columns, row) for row in rows]
+        return [Row(columns, row, lookup) for row in rows]
 
     def __iter__(self) -> Iterator[Row]:
         columns = self._columns
+        lookup = _positions(columns)
         for row in self._cursor:
-            yield Row(columns, row)
+            yield Row(columns, row, lookup)
 
     # -- metadata --------------------------------------------------------- #
     @property
@@ -517,6 +527,15 @@ class PostgresCursor:
 
     def close(self) -> None:
         self._cursor.close()
+
+
+def dict_rows(cursor: Any) -> list[dict[str, Any]]:
+    """Every row an answer has left, each a dict of its columns - ``[dict(row) for row in cursor]``, which on
+    PostgreSQL asked each :class:`Row` for each of its columns by name: for a reader of hundreds of thousands."""
+    if isinstance(cursor, PostgresCursor):
+        columns = cursor._columns
+        return [dict(zip(columns, row)) for row in cursor._cursor.fetchall()]
+    return [dict(row) for row in cursor.fetchall()]
 
 
 class PostgresConnection:
@@ -807,7 +826,7 @@ def acquire_schema_lock(conn: Any) -> None:
             raise StoreBackendError(UNTYPED_STORE)
 
 
-#: Said by every store on a PostgreSQL store made before 2.0.0 (1.504), until it is migrated.
+#: Said by every store on a PostgreSQL store made before 2.0.0, until it is migrated.
 UNTYPED_STORE = (
     "This PostgreSQL store was made before 2.0.0: its columns are untyped text, and this version reads "
     "typed ones (timestamptz, boolean, numeric, varchar, json). Stop every dbabrain process that writes "
@@ -815,7 +834,7 @@ UNTYPED_STORE = (
 
 
 def postgres_store_is_untyped(conn: Any) -> bool:
-    """Is this a PostgreSQL store made before its columns were typed (1.504)? Read off ``schema_meta``:
+    """Is this a PostgreSQL store made before its columns were typed? Read off ``schema_meta``:
     every store records into it, a typed store makes its ``updated_at`` a ``timestamptz``, and the
     migration converts it last - so it says whether the whole store has been converted. A store with no
     ``schema_meta`` is a new one, made typed."""
@@ -834,7 +853,7 @@ def remote_schema_is_current(target: "StoreTarget", owner: str, version: int) ->
     becomes one indexed SELECT instead of ~55 DDL statements - which matters because the daemon's
     processes are new every time and cannot use the in-process memo.
 
-    **A newer store is current** (2.7.0.58). Every step this DDL takes is additive, so a store another
+    **A newer store is current**. Every step this DDL takes is additive, so a store another
     process brought further holds all this code asks of it. Asked for equality, a worker one version
     behind rebuilt the schema at the start of each of its processes - hundreds an hour, each re-basing
     every identity sequence - from the moment a newer tree opened the store (2026-12-22, 85 minutes).
@@ -851,7 +870,7 @@ def remote_schema_is_current(target: "StoreTarget", owner: str, version: int) ->
         row = conn.execute(
             "SELECT schema_version FROM schema_meta WHERE schema_name = ?", (owner,)
         ).fetchone()
-        # An untyped store is never current (1.504): the DDL path is where it is refused, by name.
+        # An untyped store is never current: the DDL path is where it is refused, by name.
         return row is not None and int(row[0]) >= int(version) and not postgres_store_is_untyped(conn)
     except Exception:  # noqa: BLE001 - missing table/database: not current.
         return False
@@ -916,11 +935,11 @@ def resync_identity_sequences(conn: Any) -> None:
     future path that inserts explicit ids. It is idempotent and cheap, and runs only when
     ``initialize()`` actually does work.
 
-    **Forwards only** (2.7.0.58). ``MAX(id)`` sees committed rows alone: beside a process that is
+    **Forwards only**. ``MAX(id)`` sees committed rows alone: beside a process that is
     inserting, it is lower than the ids already handed out, and a sequence set back to it hands them out
     again - *duplicate key value violates unique constraint "backup_files_pkey"*, a backup the catalog
-    was not written for (2026-12-22). A schema step runs beside a node that works, so a sequence is moved
-    only when it is behind the rows.
+    was not written for. A schema step runs beside a node that works, so a sequence is moved only when it
+    is behind the rows.
     """
     if not isinstance(conn, PostgresConnection):
         return
@@ -946,7 +965,7 @@ def record_schema_version(conn: Any, owner: str, version: int) -> None:
 
     ``ON CONFLICT ... DO UPDATE`` is supported by both engines, so the upsert needs no translation.
 
-    G-09 (2.1): the estate's ``schema_meta`` read ``MetricStore 4`` "since 2026-12-03T06:03:07Z" while no
+    Until 2.1 one store's ``schema_meta`` read ``MetricStore 4`` "since 2026-12-03T06:03:07Z" while no
     code had said 4 before 2026-12-05 - the upsert changed the version and left ``updated_at`` at the row's
     first insert, so the date named the wrong moment and the writer (d1cdce5d's code, run from the master)
     looked unknown. The date now moves with the version. And an older tree no longer lowers the marker: a

@@ -14,9 +14,8 @@
 --   WARNING  at warn_per_hour (6: a switch every 10 minutes - already faster than the 15 to 20 the
 --            rule sizes for; Oracle's published guidance is 3 to 6 an hour at most),
 --   CRITICAL at critical_per_hour (12: every 5 minutes, three to four times the rule).
--- 2.1.0 (audits/20261211_audit_metrics_oracle_gap.md, section 4): until then 12 and 30, which
--- flagged only severe undersizing.
--- A thread with no switch in the hour is OK: an idle database does not switch at all.
+-- Until 2.1.0 these were 12 and 30, which flagged only severe undersizing. A thread with no
+-- switch in the hour is OK: an idle database does not switch at all.
 --
 -- All thresholds are declared in the top-level params CTE so every number appears once.
 

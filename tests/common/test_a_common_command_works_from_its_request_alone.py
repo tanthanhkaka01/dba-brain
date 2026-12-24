@@ -359,7 +359,7 @@ def _stated_cases(work: Path) -> dict[str, tuple[str, dict, str]]:
         "db-status": ("db-status", {"connection": _SQL}, "ok"),
         "create-table-from-xlsx": ("create-table-from-xlsx", {
             "connection": _SQL, "database_name": "d", "table_name": "t", "file_path": str(sheet),
-            "timeout_seconds": 3}, _SQL_REACHED),
+            "max_unpacked_mb": 16, "timeout_seconds": 3}, _SQL_REACHED),
         "trace-session": ("trace-session", {"connection": _SQL, "session_id": 55, "timeout_seconds": 3},
                           _SQL_REACHED),
         "copy-schema": ("copy-schema", {

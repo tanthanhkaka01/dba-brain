@@ -91,7 +91,7 @@ statement. `transport.standing` keeps a few processes that take one request afte
 standing form - today `metric-batch` alone (`common/cli_standing.py`, [13](./13_common.md)).
 
 ```python
-with standing.keep("metric-batch", processes=16, max_requests=200,          # the owner: one collect pass,
+with standing.keep("metric-batch", processes=16, max_requests=200,          # the owner: one collect process,
                    leave_seconds=5) as kept:                                 # with its node's three numbers
     data = standing.run("metric-batch", request, timeout_seconds=132)        # any thread of that owner
 ```

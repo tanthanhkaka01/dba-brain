@@ -1,5 +1,5 @@
 -- Oracle 8i incident metric - PROCESS_LIMIT. processes/sessions utilization vs configured
--- limit (v$resource_limit). Directly guards the 2026-05-04 ORA-12500 failure (connections
+-- limit (v$resource_limit). Directly guards against an ORA-12500 failure (connections
 -- climbing toward the processes limit; the 1.5GB/600-process file failed above ~217).
 SELECT
     resource_name AS metric_item,

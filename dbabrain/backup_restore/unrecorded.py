@@ -1,13 +1,12 @@
-"""A backup run the catalog holds no file of: its receipt kept, and the run recorded later by its age (2.5.0, item
-2.2.0.5 S6, section 5.2 of its plan, step 3 (c)).
+"""A backup run the catalog holds no file of: its receipt kept, and the run recorded later by its age
+(2.5.0).
 
 The catalog is written when the script ends, before any file goes to the repository: a catalog that cannot be written
 leaves every file of that backup at its source only, and nothing names them again - the scrub and the offload read the
 catalog. So the whole receipt is kept (:func:`keep`), in a file on the node beside the run
 (``<runtime_dir>/receipts/<job_run_id>.json``), because the store may be what failed, and on the run's ``backup_done``
 row. A later backup's recover step (:func:`carry_on`) then decides by the age of the run, the seconds since its backup
-ended (Q6, the operator, 2026-12-17: *do both, by time - the newest 1500 s are recovered; from 1500 s to 86400 s,
-check size, sha256 ... and recover when everything matches*):
+ended:
 
 - up to the entry's ``late_hash_window_seconds``: every file hashed now and recorded, held to what its receipt says of
   it - a file its run could not hash takes the hash read now, as a late checksum (``take_late_checksum``);
@@ -21,9 +20,9 @@ written as what they are, never proven, and each file is deleted at its source h
 (``backup._discard_unproven``). Both numbers are the entry's, never this module's.
 
 **A checksum its receipt states was taken by its run**, and the row is written with it: it is not a late one, however
-late the row is (2.7.0.58). Every row was marked ``checksum_taken_late_at`` after it was written, and a row so marked is
-verified as one written with no checksum - so the 11 files of the first run recorded this way on a node read as
-*changed after it was signed*, and were never copied to the repository (2026-12-22).
+late the row is. Every row was marked ``checksum_taken_late_at`` after it was written, and a row so marked is verified
+as one written with no checksum - so the 11 files of the first run recorded this way on a node read as *changed after it
+was signed*, and were never copied to the repository.
 """
 
 from __future__ import annotations

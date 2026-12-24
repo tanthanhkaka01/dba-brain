@@ -66,8 +66,8 @@ BACKUP_RESTORE_NOTIFY_DEFAULTS = NotifyConfig(
 
 def parse_backup_restore_notify(entry: dict[str, Any], *, context: str) -> NotifyConfig:
     """The ``notify`` object of one backup job or restore entry - its own rules, never another
-    record's (1.518). ``BACKUP_RESTORE_NOTIFY_DEFAULTS`` stands only for a rule part the record
-    leaves out, and such a record is refused in its run (R50)."""
+    record's. ``BACKUP_RESTORE_NOTIFY_DEFAULTS`` stands only for a rule part the record leaves
+    out, and such a record is refused in its run (R50)."""
     try:
         return parse_notify_config(entry, context=context, defaults=BACKUP_RESTORE_NOTIFY_DEFAULTS)
     except NotifyConfigError as exc:
@@ -75,22 +75,22 @@ def parse_backup_restore_notify(entry: dict[str, Any], *, context: str) -> Notif
 
 
 # RESTORE_PARSER_DEFAULTS - what a share-driven entry reads where its file states nothing - is
-# lib.restore.stated's since 0.39.0 (1.366): each value that decides the run is what an entry that
-# left it out had been running on, and that entry is refused inside its run until it states it.
+# lib.restore.stated's since 0.39.0: each value that decides the run is what an entry that left it
+# out had been running on, and that entry is refused inside its run until it states it.
 
 
-#: Why an SMB entry no longer runs (2.2, 1.596) - one sentence, in lib.restore.kind.
+#: Why an SMB entry no longer runs (2.2) - one sentence, in lib.restore.kind.
 SMB_RETIRED = restore_kind.SMB_RETIRED
 
 
 def retired_smb_entries(config_path: str | Path | None = None) -> dict[str, dict[str, Any]]:
-    """Each SMB entry of the restore file, ``{restore_id: {"active", "why"}}`` - none runs since 2.2 (1.596)."""
+    """Each SMB entry of the restore file, ``{restore_id: {"active", "why"}}`` - none runs since 2.2."""
     path = Path(config_path) if config_path else DEFAULT_CONFIG_PATH
     if not path.exists():
         path = DEFAULT_RESTORE_CONFIG_PATH
     if not path.exists():
         return {}
-    # Raw (2.2, P4): an SMB entry states no script, so its model leaves it out of every reader - and naming each
+    # Raw (2.2): an SMB entry states no script, so its model leaves it out of every reader - and naming each
     # one, with how to restate it, is this function's whole job.
     raw = load_json_file(path, raw=True)
     section = raw.get("backup_restore") if isinstance(raw, dict) else None
@@ -152,7 +152,7 @@ def _same_machine(first: str, second: str) -> bool:
     r"""One machine under two spellings - a name and its IP, a short name and an FQDN.
 
     The guard compared strings, so ``\\PRODSQL\...`` against ``10.0.0.5,1433`` passed while both
-    were the production server (review 0.25.0, B4.6).
+    were the production server.
     """
     if not first or not second:
         return False
@@ -160,8 +160,8 @@ def _same_machine(first: str, second: str) -> bool:
 
 
 class ProductionTargetRefused(errors.Refused, ValueError):
-    """A restore aimed at a production instance its entry does not allow (1.223). A ValueError too,
-    so a caller that handles an unsafe restore config handles this one the same way."""
+    """A restore aimed at a production instance its entry does not allow. A ValueError too, so a
+    caller that handles an unsafe restore config handles this one the same way."""
 
 
 def target_environment(target_server_id: str, *, data_dir: Any = None) -> str | None:
@@ -169,7 +169,7 @@ def target_environment(target_server_id: str, *, data_dir: Any = None) -> str | 
     ``None`` when the inventory has no record of it (or no target is named).
 
     Two answers rather than one ``""``, because the refusal says what to do and the two need
-    different things done: a label added to a record, or a record registered (D-39.6).
+    different things done: a label added to a record, or a record registered.
     """
     from dbabrain.lib import data_sources
 
@@ -183,8 +183,8 @@ def target_environment(target_server_id: str, *, data_dir: Any = None) -> str | 
 
 
 def assert_target_is_allowed(*, restore_id: str, target_server_id: str, allowed: bool, data_dir: Any = None) -> None:
-    """Refuse a restore into a production instance its entry does not allow (1.223), and into a
-    target whose environment the inventory does not state - or that it does not list (D-39.6)."""
+    """Refuse a restore into a production instance its entry does not allow, and into a target
+    whose environment the inventory does not state - or that it does not list."""
     why = restore_integrity.production_target_refusal(
         target_environment(target_server_id, data_dir=data_dir), allowed=allowed,
         restore_id=restore_id, target=target_server_id)
@@ -204,10 +204,10 @@ def _parse_int(value: Any, *, default: int) -> int:
 
 #: What a SQL Server restore copies from its source (`copy_selection`).
 #: ``chain`` - the backups the restore applies, chosen by LSN from the catalog (one choice for the copy
-#: and the restore: dbabrain/lib/restore/position_chain.py, 2.7.0.11; the time-based
-#: sqlserver_backup_chain.py and its fall back to the window went with the share route in 2.2.0, 1.596). ``window`` - every file written in `copy_recent_hours`, as
-#: before 0.26.0: for an entry that wants the whole range on the target - every restore point of
-#: the window, not only the latest chain - and has the room for it.
+#: and the restore: dbabrain/lib/restore/position_chain.py; the time-based sqlserver_backup_chain.py and its fall back
+#: to the window went with the share route in 2.2.0). ``window`` - every file written in `copy_recent_hours`, as before
+#: 0.26.0: for an entry that wants the whole range on the target - every restore point of the window, not only the
+#: latest chain - and has the room for it.
 COPY_SELECTIONS = ("chain", "window")
 
 

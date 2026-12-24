@@ -1,8 +1,7 @@
 """``server-metrics.html``: the tables beside the charts: linked servers, volumes, capacity, Query Store (findings and coverage), databases, jobs, access.
 
-Split out of ``reports/server_report.py`` on 2026-10-03 (Q11,
-``audits/20261002_audit_typed_requests_and_errors.md`` section 5). ``server_report`` re-exports
-every name, so no import changes.
+Split out of ``reports/server_report.py``, which re-exports every name, so no import
+changes.
 """
 
 from __future__ import annotations
@@ -147,7 +146,7 @@ _NOT_A_VOLUME = {*OS_DISK_NOT_A_VOLUME_ITEMS, "disk_usage"}
 
 def _stopped_before(held_at: str, new_at: str) -> bool:
     """Two readings of one volume further apart than ``stale_after_seconds.volume`` are not one collection cycle: the
-    older collector has stopped writing, and its figure is not the volume's any more (B5)."""
+    older collector has stopped writing, and its figure is not the volume's any more."""
     from datetime import datetime
 
     try:
@@ -187,7 +186,7 @@ def _volume_from_os_row(row: dict) -> dict | None:
         "name": item,
         "source": "os",
         # The collector's verdict before any severity_map, as the fleet page shows it: a remap
-        # silences an alert, not the page (audit 2026-11-05, B6).
+        # silences an alert, not the page.
         "status": _volume_status(row),
         "totalGB": round(total, 2),
         "usedGB": round(used, 2) if used is not None else None,
@@ -229,7 +228,7 @@ def _volume_from_engine_row(row: dict) -> dict | None:
         "name": item,
         "source": "engine",
         # The collector's verdict before any severity_map, as the fleet page shows it: a remap
-        # silences an alert, not the page (audit 2026-11-05, B6).
+        # silences an alert, not the page.
         "status": _volume_status(row),
         "totalGB": round(total, 2) if total is not None else None,
         "usedGB": round(used, 2) if used is not None else None,
@@ -272,14 +271,14 @@ def build_volumes(rows: list[dict]) -> dict:
             # The newer reading wins when the other collector has stopped (older by more than
             # STOPPED_AFTER); inside one collection cycle the OS row, read first, keeps its file
             # system and device. Taking a source first kept an OS row its collector
-            # had stopped writing over a SQL row from minutes ago (audit 2026-11-05, B5).
+            # had stopped writing over a SQL row from minutes ago.
             key = _volume_key(volume["name"])
             held = volumes.get(key)
             if held is None or _stopped_before(held["collectedAt"], volume["collectedAt"]):
                 volumes[key] = volume
 
-    # What the host's own log says of the disks under them (2.5.0.6): a volume on a failing one is that signal's
-    # severity however empty it is, its own capacity verdict kept beside it, and is listed first.
+    # What the host's own log says of the disks under them: a volume on a failing one is that signal's severity
+    # however empty it is, its own capacity verdict kept beside it, and is listed first.
     damage = failing_disk(next((row for row in rows if str(row.get("metric_code") or "") == DISK_SIGNAL_CODE
                                 and str(row.get("metric_item") or "") == DISK_SIGNAL_ITEM), None))
     for key, volume in volumes.items():
@@ -332,6 +331,7 @@ def build_capacity(rows: list[dict], *, server_id: str = "") -> list[dict]:
     """
     by_item: dict[str, list[tuple[str, str]]] = {}
     names: dict[str, str] = {}
+    named_at: dict[str, str] = {}
     newest_at = ""
     newest_keys: set[str] = set()
     for row in rows:
@@ -343,15 +343,15 @@ def build_capacity(rows: list[dict], *, server_id: str = "") -> list[dict]:
         if not item:
             continue
         # One volume under each spelling the engine used for it (`E:` on 2008 R2, `E:\` after), so
-        # an upgrade does not leave two forecasts for one drive (audit 2026-11-05, B7).
+        # an upgrade does not leave two forecasts for one drive.
         key = _volume_key(item) or item
         at = str(row.get("collected_at") or "")
         if at > newest_at:
             newest_at, newest_keys = at, set()
         if at == newest_at:
             newest_keys.add(key)
-        if at >= max((a for a, _v in by_item.get(key, [])), default=""):
-            names[key] = item
+        if at >= named_at.get(key, ""):
+            names[key], named_at[key] = item, at
         by_item.setdefault(key, []).append((row.get("collected_at"), row.get("metric_value")))
     # Only volumes the newest collection still reports: a volume removed keeps no forecast from
     # its old samples, with a days-old "free now".
@@ -407,8 +407,8 @@ def _query_store_finding(row: dict) -> dict:
         "recentAvgCpuMs": None if recent_avg is None else round(recent_avg * 1000, 2),
         "bestAvgCpuMs": None if best_avg is None else round(best_avg * 1000, 3),
         "cpuRatio": as_float(fields.get("cpu_ratio")),
-        # The query's bad plans together - what the frequency finding is judged on since 2026-10-03:
-        # a statement that flips between several bad plans burns as much as one bad plan does.
+        # The query's bad plans together - what the frequency finding is judged on: a statement that
+        # flips between several bad plans burns as much as one bad plan does.
         "queryBadPlans": as_float(fields.get("query_bad_plan_count")),
         "queryBadCpuSec": as_float(fields.get("query_bad_cpu_sec")),
         "maxDurationSec": as_float(fields.get("max_duration_sec")),
@@ -422,14 +422,13 @@ def build_query_store_findings(rows: list[dict]) -> dict:
     query plan: when it was first and last reported, how often, its worst severity and its peak
     numbers, and whether the newest collection still reports it.
 
-    The chart pipeline cannot show these, and on 2026-10-02 it did not: the metric's
-    ``metric_item`` is the *kind* of finding (``query_store_plan_regressed_frequent``), not the
-    query, so three regressed queries in one run became one series carrying one query's message,
-    a kind seen for the first time - fewer than ``charts.min_points`` samples - was not drawn at all while
-    the fleet page already carried a WARNING card for it, and a cleared regression left no trace.
-    A finding is about one statement, so it gets a table; and it keeps a day as shipped, so the morning
-    after a plan flip still shows what happened overnight (the operator, 2026-10-02) - the newest collection
-    alone loses track of a regression the moment it clears.
+    The chart pipeline cannot show these, and once did not: the metric's ``metric_item`` is the *kind* of
+    finding (``query_store_plan_regressed_frequent``), not the query, so three regressed queries in one
+    run became one series carrying one query's message, a kind seen for the first time - fewer than
+    ``charts.min_points`` samples - was not drawn at all while the fleet page already carried a WARNING
+    card for it, and a cleared regression left no trace. A finding is about one statement, so it gets a
+    table; and it keeps a day as shipped, so the morning after a plan flip still shows what happened
+    overnight - the newest collection alone loses track of a regression the moment it clears.
 
     ``rows`` is every row of the metric in the window. An itemless row is the collector saying it
     found nothing; it still dates the newest collection, which is what *now* is measured against.
@@ -567,7 +566,7 @@ DATABASE_SECTION_CODES = [
     QUERY_STORE_CODE, "DATABASE_USER_PERMISSIONS",
     "BACKUP_AGE", *backup_policy.BACKUP_LAST_RESULT_CODES,
     # An Oracle database is its data files: without them its size read "—" here while the fleet
-    # page, which loads them, summed them (2026-10-26).
+    # page, which loads them, summed them.
     "STORAGE_DATA_FILE_SPACE",
 ]
 
@@ -714,13 +713,13 @@ def _freshness_line(freshness: dict, inv: str) -> str:
 def build_server_detail(model: dict | None) -> dict:
     """Everything the inventory says about this one server, for the per-server page - and more.
 
-    The operator, 2026-10-23: *the server metrics page is the page of one instance; it must carry
-    more than the inventory, never less.* Until then a reader of one server's page found no
-    version, no configuration, no security counts and no host facts there - the inventory had them
-    all, in its Server Detail and its Config tab. ``model`` is that inventory's own record for the
-    server (``inventory_report.build_models``), so the two pages read one set of values and no
-    query is added. Where the inventory prints a few of a block's fields (the host: five), this
-    prints every field the block holds.
+    The server metrics page is the page of one instance, and carries more than the inventory,
+    never less. It once did not: a reader of one server's page found no version, no configuration,
+    no security counts and no host facts there - the inventory had them all, in its Server Detail
+    and its Config tab. ``model`` is that inventory's own record for the server
+    (``inventory_report.build_models``), so the two pages read one set of values and no query is
+    added. Where the inventory prints a few of a block's fields (the host: five), this prints
+    every field the block holds.
 
     ``tests/reports/test_the_server_page_carries_everything_the_inventory_says_about_a_server.py`` holds
     the page to every per-server field the inventory's template reads.
@@ -751,7 +750,7 @@ def build_server_detail(model: dict | None) -> dict:
         ["Page life expectancy", "" if m.get("ple") is None else _num(m.get("ple"), "s")],
         ["Active sessions", "" if m.get("sessions") is None else _num(m.get("sessions"))],
     ]
-    # A fact taken from the canonical file is marked "static", as the detail rows are (B3).
+    # A fact taken from the canonical file is marked "static", as the detail rows are.
     static_fields = set(m.get("staticFields") or [])
     for row, field in zip(summary_rows, (None, None, "os", None, None, "ramGB", "ha", None, None, None)):
         if field in static_fields and row[1]:
@@ -820,7 +819,7 @@ def build_databases(code_map, backup_result=None) -> dict:
             "backupOk": protected,
             "backupGraded": sum(1 for row in rows if row.get("backupStatus") not in (None, "", backup_policy.NOT_REQUIRED)),
             "asOf": max((row["asOf"] for row in rows if row["asOf"]), default=""),
-            # The oldest input of any row: a daily size sits beside a 15-minute log % (B9).
+            # The oldest input of any row: a daily size sits beside a 15-minute log %.
             "oldestAsOf": min((row["oldestAsOf"] for row in rows if row.get("oldestAsOf")), default=""),
         },
     }
@@ -854,8 +853,8 @@ def _job_fields(message) -> dict[str, str]:
     # DOTALL, because a value may span lines: an Oracle DBMS_JOB stores its `what` as the PL/SQL
     # block it was submitted with, newlines and all. Without it the pattern could not reach the
     # end of the value, the whole match failed, and `command` came back **missing** rather than
-    # truncated — the field the section exists for, silently absent on the first real 8i job
-    # (2.236, run 28790). Whitespace is collapsed so a multi-line block renders as one line.
+    # truncated — the field the section exists for, silently absent on the first real 8i job.
+    # Whitespace is collapsed so a multi-line block renders as one line.
     for match in re.finditer(rf"(?:^|,\s*)({names})=(.*?)(?=,\s*(?:{names})=|$)", text, re.DOTALL):
         fields[match.group(1)] = " ".join(match.group(2).split())
     return fields
@@ -1005,11 +1004,10 @@ def build_access(rows: list[dict]) -> dict:
 
     Two tables from two metrics, because SQL Server keeps the answer in two scopes and the join
     between them is the interesting part. A database user carries the *source* instance's SID
-    after a restore, so it resolves to nothing until the login is recreated with that SID: the
-    2026-08-10 migration onto 192.0.2.11 landed 13 databases whose 55 users all pointed at
-    logins that did not exist, and the page had no way to show it. ``login`` on a user row is
-    exactly that mapping — ``<orphaned/none>`` from the metric means the user cannot be reached by
-    anyone.
+    after a restore, so it resolves to nothing until the login is recreated with that SID: one
+    migration landed 13 databases whose 55 users all pointed at logins that did not exist, and the
+    page had no way to show it. ``login`` on a user row is exactly that mapping —
+    ``<orphaned/none>`` from the metric means the user cannot be reached by anyone.
 
     Built from the **raw store rows** like the linked-server and backup sections: both metrics are
     inventories collected once a night, so the chart pipeline drops them for having too few

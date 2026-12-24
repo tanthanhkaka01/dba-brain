@@ -89,3 +89,19 @@ def test_an_oracle_piece_is_given_its_sets_scns_and_a_two_thread_set_none():
     assert found["/u01/l1"]["chain_diff_base"] == "1000"
     assert found["/u01/arch"] == {"chain_first": "900", "chain_last": "4000", "chain_timeline": "1"}
     assert "/u01/rac" not in found and "/u01/ctl" not in found
+
+
+def test_a_walk_begins_on_its_own_timeline_or_on_a_log_that_names_none():
+    base = coords.Coordinates(first=10, timeline=1)
+
+    def walked(timeline):
+        return coords.walk_one("postgresql", 10, base, [("log", coords.Coordinates(first=5, last=20, timeline=timeline), True)])
+
+    assert walked(2) == ([], None, "none")
+    assert walked(1) == walked(None) == (["log"], None, "")
+
+
+def test_every_engine_but_oracle_has_one_stream_of_logs_and_it_is_thread_1():
+    logs = [("a", coords.Coordinates(first=1, last=2, base=7), True), ("b", coords.Coordinates(), True)]
+    assert coords.threads("sqlserver", logs) == {1: logs} and coords.threads("postgresql", []) == {1: []}
+    assert set(coords.threads("oracle", logs)) == {7, 1}

@@ -66,6 +66,7 @@ def read_row(store):
 
 
 NOW = datetime(2026, 7, 27, 8, 0, tzinfo=timezone.utc)
+KINDS = (schedule.BACKUP_JOB_PREFIX, schedule.RESTORE_JOB_PREFIX, schedule.OFFLOAD_JOB_PREFIX)
 
 
 def test_a_run_abandoned_past_its_timeout_is_closed_and_named(store, read_row):
@@ -77,7 +78,7 @@ def test_a_run_abandoned_past_its_timeout_is_closed_and_named(store, read_row):
     )
 
     reaped = schedule.reap_stale_runs(
-        store=store,
+        store=store, kinds=KINDS,
         timeouts={schedule.restore_job_code("ACME_ORA_TO_CLOUD"): 21600},
         now=NOW,
     )
@@ -95,7 +96,7 @@ def test_a_run_abandoned_past_its_timeout_is_closed_and_named(store, read_row):
 def test_a_run_still_inside_its_timeout_is_left_alone(store, read_row):
     log_id = _running(store, schedule.restore_job_code("R1"), started=NOW - timedelta(minutes=30))
 
-    assert schedule.reap_stale_runs(store=store, timeouts={schedule.restore_job_code("R1"): 7200}, now=NOW) == []
+    assert schedule.reap_stale_runs(store=store, kinds=KINDS, timeouts={schedule.restore_job_code("R1"): 7200}, now=NOW) == []
     assert read_row(log_id)["status"] == "RUNNING"
 
 
@@ -103,15 +104,16 @@ def test_timeout_zero_means_never_time_out(store, read_row):
     """Same convention as everywhere else in time_window: 0 disables the timeout."""
     log_id = _running(store, schedule.restore_job_code("R1"), started=NOW - timedelta(days=5))
 
-    assert schedule.reap_stale_runs(store=store, timeouts={schedule.restore_job_code("R1"): 0}, now=NOW) == []
+    assert schedule.reap_stale_runs(store=store, kinds=KINDS, timeouts={schedule.restore_job_code("R1"): 0}, now=NOW) == []
     assert read_row(log_id)["status"] == "RUNNING"
 
 
-def test_a_job_code_with_no_config_left_is_not_touched(store, read_row):
-    """Its entry was removed from restore_config.json, so no timeout applies to it."""
+def test_a_job_code_with_no_config_left_is_not_closed_by_its_age(store, read_row):
+    """Its entry was removed from restore_config.json, so no timeout applies to it; and its row names no
+    process, so nothing proves it ended."""
     log_id = _running(store, schedule.restore_job_code("DELETED_ENTRY"), started=NOW - timedelta(days=5))
 
-    assert schedule.reap_stale_runs(store=store, timeouts={}, now=NOW) == []
+    assert schedule.reap_stale_runs(store=store, kinds=KINDS, timeouts={}, now=NOW) == []
     assert read_row(log_id)["status"] == "RUNNING"
 
 
@@ -123,7 +125,7 @@ def test_a_stale_row_is_reaped_even_after_a_newer_run_overtook_it(store, read_ro
     stale_id = _running(store, job_code, started=NOW - timedelta(hours=10))
     fresh_id = _running(store, job_code, started=NOW - timedelta(minutes=5))
 
-    reaped = schedule.reap_stale_runs(store=store, timeouts={job_code: 7200}, now=NOW)
+    reaped = schedule.reap_stale_runs(store=store, kinds=KINDS, timeouts={job_code: 7200}, now=NOW)
 
     assert len(reaped) == 1
     assert read_row(stale_id)["status"] == "TIMEOUT"
@@ -135,7 +137,7 @@ def test_a_backup_job_is_reaped_under_its_backup_id(store, read_row):
     log_id = _running(store, job_code, started=NOW - timedelta(hours=3),
                       metadata={"backup_id": "ACME_PG_LAB01_PRIMARY", "job": "wal"})
 
-    reaped = schedule.reap_stale_runs(store=store, timeouts={job_code: 3600}, now=NOW)
+    reaped = schedule.reap_stale_runs(store=store, kinds=KINDS, timeouts={job_code: 3600}, now=NOW)
 
     assert reaped[0]["backup_id"] == "ACME_PG_LAB01_PRIMARY"
     assert "backup_id=ACME_PG_LAB01_PRIMARY" in read_row(log_id)["message"]
@@ -146,7 +148,7 @@ def test_the_id_is_recovered_from_the_job_code_when_the_metadata_lost_it(store, 
     job_code embeds the id by construction."""
     log_id = _running(store, schedule.restore_job_code("R_NO_META"), started=NOW - timedelta(hours=10))
 
-    reaped = schedule.reap_stale_runs(store=store, timeouts={schedule.restore_job_code("R_NO_META"): 7200}, now=NOW)
+    reaped = schedule.reap_stale_runs(store=store, kinds=KINDS, timeouts={schedule.restore_job_code("R_NO_META"): 7200}, now=NOW)
 
     assert reaped[0]["restore_id"] == "R_NO_META"
     assert "restore_id=R_NO_META" in read_row(log_id)["message"]
@@ -161,7 +163,7 @@ def test_reaping_pushes_a_critical_alert_naming_the_run(store, tmp_path, monkeyp
              metadata={"restore_id": "ACME_TO_MSSQL2025_DOCKER", "target_id": "MSSQL2025-DOCKER"})
 
     schedule.reap_stale_runs(
-        store=store, app_config=_Config(store.sqlite_path), timeouts={job_code: 7200}, now=NOW,
+        store=store, kinds=KINDS, app_config=_Config(store.sqlite_path), timeouts={job_code: 7200}, now=NOW,
     )
 
     with sqlite3.connect(str(tmp_path / "runtime.sqlite")) as conn:
@@ -204,7 +206,7 @@ def test_a_run_that_finished_after_the_read_keeps_its_done(store, read_row, monk
                       metadata={"restore_id": "LAB_PG"})
     _finishes_between_the_read_and_the_write(store, monkeypatch, log_id)
 
-    reaped = schedule.reap_stale_runs(store=store, timeouts={job_code: 21600}, now=NOW)
+    reaped = schedule.reap_stale_runs(store=store, kinds=KINDS, timeouts={job_code: 21600}, now=NOW)
 
     assert reaped == []
     row = read_row(log_id)
@@ -220,7 +222,7 @@ def test_no_timeout_alert_is_sent_for_a_run_that_finished(store, tmp_path, monke
                       metadata={"restore_id": "LAB_PG"})
     _finishes_between_the_read_and_the_write(store, monkeypatch, log_id)
 
-    schedule.reap_stale_runs(store=store, app_config=_Config(store.sqlite_path),
+    schedule.reap_stale_runs(store=store, kinds=KINDS, app_config=_Config(store.sqlite_path),
                              timeouts={job_code: 21600}, now=NOW)
 
     with sqlite3.connect(str(tmp_path / "runtime.sqlite")) as conn:

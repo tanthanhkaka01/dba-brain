@@ -1,4 +1,4 @@
-"""``compare-databases`` - plumbing only (2.1, G-06).
+"""``compare-databases`` - plumbing only (2.1).
 
 :mod:`dbabrain.common.database_compare` does the work; this reads the request, runs it and answers in the
 envelope of :mod:`dbabrain.lib.response`.

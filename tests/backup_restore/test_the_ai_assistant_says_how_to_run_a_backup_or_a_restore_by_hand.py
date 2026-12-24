@@ -250,11 +250,14 @@ def test_every_line_of_a_restore_entry_is_one_the_cli_takes_and_names_that_entry
                 request = json.loads(args.request)
                 assert request["restore_id"] == restore_id
                 assert bool(request.get("dry_run")) is (step["kind"] == "dry_run")
+            elif step["kind"] == "stop":
+                assert args.command == "restore-stop" and args.restore_id == restore_id
             else:
                 assert args.command == "restore-workflow" and args.restore_id == restore_id
                 assert args.dry_run is (step["kind"] == "dry_run")
             assert args.config == "config.json"
         assert parsed or "cli_not_written" in step, step["step"]
+    assert [step["gate"] for step in runbook["steps"] if step["kind"] == "stop"] == ["restore"] * bool(runbook["steps"])
     assert _parsed(runbook["list"]["cli"], node).command == "list-restores"
 
 
@@ -313,7 +316,7 @@ def test_each_kind_of_restore_entry_is_given_only_the_commands_that_run_it():
     def commands(restore_id: str) -> set[str]:
         return {_parsed(step["cli"], WORKER).command for step in _restore(restore_id)["steps"] if "cli" in step}
 
-    assert commands("ACME_STORE_TO_LAB") == {"restore-by-id", "restore-workflow"}
+    assert commands("ACME_STORE_TO_LAB") == {"restore-by-id", "restore-workflow", "restore-stop"}
     assert commands("ACME_APPDB_TO_DRILL") == set(), "an SMB entry is not run: no line would run it"
     assert _restore("ACME_STORE_TO_LAB")["entry_kind"].startswith("script-driven")
     retired = _restore("ACME_APPDB_TO_DRILL")

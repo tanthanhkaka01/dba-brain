@@ -2,8 +2,8 @@
 # OS_PROCESS_TOP_MEMORY (Linux): the top OS_TOP_N (5) process names by resident memory, WARNING when
 # one name holds OS_PROCESS_MEMORY_WARN_PERCENT (60) of RAM - except a database engine's process
 # (OS_DB_PROCESS_NAMES, * patterns), which holds most of a dedicated host's memory by design: its
-# row is LOGGING (2.1.0; audit 20261211 Windows (d) 5 - no source grades a per-process share, and
-# sqlservr above 60 % is a healthy SQL Server host).
+# row is LOGGING (2.1.0 - no source grades a per-process share, and sqlservr above 60 % is a healthy
+# SQL Server host).
 json_escape() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
 top_n=${OS_TOP_N:-5}
 warn_percent=${OS_PROCESS_MEMORY_WARN_PERCENT:-60}

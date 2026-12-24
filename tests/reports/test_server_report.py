@@ -324,7 +324,7 @@ def test_one_shared_page_indexes_the_fleet_and_the_series_live_in_per_server_fil
     assert "database-inventory.html" in html                 # back link is the stable one
     assert "Database size history" in html
     assert "MDF/NDF data and LDF log are shown separately" in html
-    index = json.loads(re.search(r"const SERVERS = (\[.*?\]);\s*/\*", html, re.S).group(1))
+    index = json.loads(re.search(r"const SERVERS = (\[.*?\]);\s*\n", html, re.S).group(1))
     # The picker is keyed by server_id (unique); the role name rides along for the tooltip.
     assert index[0]["name"] == SERVER and index[0]["role"] == "ERP-WINHOST01"
     assert index[0]["file"] == series_file_name(SERVER)
@@ -358,7 +358,7 @@ def test_instances_sharing_one_host_each_get_their_own_page(sqlite_path, tmp_pat
     assert len(links) == 3
     assert len(set(links.values())) == 3          # three distinct links, not one shared one
     html = (out_dir / PAGE_NAME).read_text(encoding="utf-8")
-    index = json.loads(re.search(r"const SERVERS = (\[.*?\]);\s*/\*", html, re.S).group(1))
+    index = json.loads(re.search(r"const SERVERS = (\[.*?\]);\s*\n", html, re.S).group(1))
     assert [s["name"] for s in index] == ["ACME-192-0-2-249-PGLAB-5433",
                                           "ACME-192-0-2-249-PGLAB-5434",
                                           "ACME-192-0-2-249-PGLAB-5435"]

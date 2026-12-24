@@ -1,11 +1,11 @@
-"""Which backup files a cleanup may delete, and with what facts - the rules, no host (0.38.0, 1.329).
+"""Which backup files a cleanup may delete, and with what facts - the rules, no host (0.38.0).
 
-The operator, 2026-11-10: *deleting this file is very dangerous* - one file per command, with its
-name, path, bytes and checksum all stated and all true on the host. ``delete-verified-file`` is that
-command, and from 0.38.0 it is the **only** way dbabrain deletes a backup file: the path lists, the
-``find -delete`` of a staging folder, the SMB delete and the ``rm -rf`` of an emptied backup set are
-gone, and every cleanup that used them (a backup entry's prune, a restore's staging cleanup, the
-target import folder's) builds its request here.
+The rule: *deleting this file is very dangerous* - one file per command, with its name, path, bytes
+and checksum all stated and all true on the host. ``delete-verified-file`` is that command, and from
+0.38.0 it is the **only** way dbabrain deletes a backup file: the path lists, the ``find -delete``
+of a staging folder, the SMB delete and the ``rm -rf`` of an emptied backup set are gone, and every
+cleanup that used them (a backup entry's prune, a restore's staging cleanup, the target import
+folder's) builds its request here.
 
 The facts come from the **catalog**, never from the listing being cleaned: a size read from the
 folder a moment ago proves only that the file is what it is, not that it is the file dbabrain wrote
@@ -168,7 +168,7 @@ def read_answer(answer: Mapping[str, Any] | None, items: list[dict[str, Any]], *
         else:
             kept = {"path": item["path"], "status": status or "not answered",
                     "reason": str(line.get("reason") or error or "")}
-            # What the host found where the file lies, when it read it (1.510): a caller records a copy
+            # What the host found where the file lies, when it read it: a caller records a copy
             # whose bytes no longer match by the hash itself, never by reading the reason's words.
             for found in ("size_bytes_found", "sha256_found"):
                 if line.get(found) is not None:

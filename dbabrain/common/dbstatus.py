@@ -70,7 +70,7 @@ _INSTANCE_SQL = {
         "select i.version as version, i.status as status, d.open_mode as state "
         "from v$instance i, v$database d"
     ),
-    # ORD 516, E1: MySQL has no recovery mode a server answers from - a replica or a server set aside is
+    # MySQL has no recovery mode a server answers from - a replica or a server set aside is
     # `read_only`, so that is the state worth saying. Not `super_read_only`: MariaDB (served as mysql) has none.
     "mysql": (
         "SELECT VERSION() AS version, "

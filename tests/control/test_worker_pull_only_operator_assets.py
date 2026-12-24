@@ -19,6 +19,7 @@ leftover, and a leftover is what the prune is there to remove.
 from __future__ import annotations
 
 import stat as stat_mod
+from pathlib import PurePosixPath, PureWindowsPath
 
 import pytest
 
@@ -114,3 +115,52 @@ def test_every_operator_asset_kind_is_walked(kind: str) -> None:
     })
 
     assert worker_data._iter_remote_sql_files(sftp, ROOT) == [f"{kind}/query.sql"]
+
+
+#: Names a Linux worker can hold as one file each, and where Windows would have put them.
+ELSEWHERE = {
+    "tasks/..\\..\\x.sql": "two folders up",
+    "tasks/sqlserver\\x.sql": "another folder",
+    "tasks/C:x.sql": "another drive",
+    "tasks/001_month_end.sql:x.sql": "hidden behind another file",
+}
+
+
+@pytest.mark.parametrize("name", ELSEWHERE)
+def test_a_name_that_windows_would_write_elsewhere_is_refused_by_name(name) -> None:
+    root = PureWindowsPath("V:/tool/assets")
+
+    with pytest.raises(SystemExit) as refused:
+        worker_data.landing_of(root, name)
+
+    assert repr(name) in str(refused.value) and "Nothing was pulled" in str(refused.value)
+    assert worker_data.landing_of(PurePosixPath("/tool/assets"), name) == PurePosixPath("/tool/assets") / name, (
+        "on Linux it is a file like another")
+
+
+@pytest.mark.parametrize("name", ["tasks/../../x.sql", "tasks//etc/x.sql", "/etc/x.sql"])
+def test_a_name_with_a_way_out_in_it_is_refused_on_either(name) -> None:
+    for root in (PureWindowsPath("V:/tool/assets"), PurePosixPath("/tool/assets")):
+        with pytest.raises(SystemExit):
+            worker_data.landing_of(root, name)
+
+
+def test_a_plain_name_lands_under_assets() -> None:
+    root = PureWindowsPath("V:/tool/assets")
+
+    assert worker_data.landing_of(root, "tasks/sqlserver/001 tháng.sql") == root / "tasks" / "sqlserver" / "001 tháng.sql"
+
+
+def test_a_refused_name_stops_the_pull_before_a_file_is_fetched(monkeypatch, tmp_path) -> None:
+    tree = _worker_tree()
+    tree.tree[f"{ROOT}/tasks/sqlserver"].append(_Entry("../../../x.sql"))
+    tree.get_files = lambda wanted: pytest.fail("files were fetched")
+    closed: list[bool] = []
+    tree.close = lambda: closed.append(True)
+    monkeypatch.setattr(worker_data, "worker_connect", lambda *a, **k: tree)
+
+    with pytest.raises(SystemExit, match="x.sql"):
+        worker_data.pull_sql_tree(host="192.0.2.10", user="ops", password="made-up", from_worker_path=ROOT,
+                                  to_master_path=str(tmp_path))
+
+    assert closed and not list(tmp_path.iterdir())

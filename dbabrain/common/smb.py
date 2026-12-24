@@ -3,9 +3,9 @@
 Until 0.24.0 the SQL Server restore reached its backup shares itself: ``smbclient`` on a Linux
 worker, a local PowerShell ``Get-ChildItem`` / ``Remove-Item`` over a UNC path on a Windows master,
 ``cmdkey`` to store the login first. Each app that met a share would have grown its own way, and the
-backup app already had three. The operator's rule (R10): an app does not reach a host itself - it
-asks ``common.cli``. So the share is reached here, one way per platform, and the app keeps what is
-its own - which files, which window, what counts as obsolete.
+backup app already had three. The rule (R10): an app does not reach a host itself - it asks
+``common.cli``. So the share is reached here, one way per platform, and the app keeps what is its
+own - which files, which window, what counts as obsolete.
 
 **One answer shape whatever reached the share.** ``smbclient`` where there is no UNC (a Linux node),
 the UNC path itself where there is (Windows, after ``cmdkey``). A file is ``{"path", "name",
@@ -15,12 +15,12 @@ listed, which is the layout the restore stages into.
 **Every value is in the request** (R09): the host, the share, the login and its password. The
 password never reaches a command line - ``smbclient`` reads it from an auth file this module writes
 0600 and deletes, and every request arrives on stdin (R14). On Windows the login is written to the
-credential manager by ``CredWriteW`` itself (2.88.31): ``cmdkey /pass:`` put it on a command line, where
-any process list showed it - the operator, 2026-12-08: *never expose a password*. Held by
+credential manager by ``CredWriteW`` itself: ``cmdkey /pass:`` put it on a command line, where any
+process list showed it - *never expose a password*. Held by
 ``tests/common/test_no_secret_reaches_a_command_line.py``.
 
-**A file dbabrain recorded on a host reached over WMI is deleted over its share** (2.88.31,
-:func:`stat_entry`, :func:`remove_file`, :func:`count_entries`, :func:`remove_empty_folder`) - by
+**A file dbabrain recorded on a host reached over WMI is deleted over its share**
+(:func:`stat_entry`, :func:`remove_file`, :func:`count_entries`, :func:`remove_empty_folder`) - by
 ``delete-verified-file``, which hashes it over the same share and holds it to its stored facts first.
 These four do no check of their own: they are that command's hands, never a CLI command.
 """
@@ -48,10 +48,10 @@ GET_TIMEOUT_SECONDS = 3600
 
 BACKENDS = ("smbclient", "unc")
 
-#: ``min_protocol`` (2026-12-07): the oldest SMB dialect ``smbclient`` may speak to this share. A
-#: Windows Server 2003 host speaks SMB1 (``NT1``) only, and Samba 4.x's client starts at SMB2: it
-#: waited 20 s on 192.0.2.36 and gave up ("Protocol negotiation timed out"). Absent keeps
-#: smbclient's own minimum. The caller states it, from the instance's ``cmd_access.smb_min_protocol``.
+#: ``min_protocol``: the oldest SMB dialect ``smbclient`` may speak to this share. A Windows Server
+#: 2003 host speaks SMB1 (``NT1``) only, and Samba 4.x's client starts at SMB2: it waited 20 s on
+#: 192.0.2.36 and gave up ("Protocol negotiation timed out"). Absent keeps smbclient's own minimum.
+#: The caller states it, from the instance's ``cmd_access.smb_min_protocol``.
 MIN_PROTOCOLS = ("NT1", "SMB2", "SMB2_02", "SMB2_10", "SMB3", "SMB3_00", "SMB3_02", "SMB3_11")
 
 
@@ -97,7 +97,7 @@ def _timeout(request: dict[str, Any], default: int) -> int:
         raise SmbError(f'"timeout_seconds" must be a number; got {request.get("timeout_seconds")!r}.') from exc
 
 
-#: ``io_timeout_seconds`` (2.1.0, 1.532): the bounds of smbclient's wait for each SMB request (its ``-t``).
+#: ``io_timeout_seconds`` (2.1.0): the bounds of smbclient's wait for each SMB request (its ``-t``).
 IO_TIMEOUT_RANGE = (5, 3600)
 
 
@@ -126,7 +126,7 @@ def _subpath(value: Any) -> str:
     """A path under the share, backslash-separated, no leading or trailing separator.
 
     It becomes part of an ``smbclient -c`` command line, where a quote ends the path and ``!`` starts a
-    program on this node (1.1.0, 1.415). No name on a Windows share holds a quote or a control character."""
+    program on this node (1.1.0). No name on a Windows share holds a quote or a control character."""
     text = str(value or "").replace("/", "\\").strip("\\")
     if '"' in text or any(ord(char) < 32 for char in text):
         raise SmbError(f"a path on a share holds no quote and no control character: {text!r}")
@@ -296,7 +296,7 @@ def get(request: dict[str, Any]) -> dict[str, Any]:
 
 
 def delete(request: dict[str, Any]) -> dict[str, Any]:
-    """Delete ONE file on the share - forced (0.38.0, 1.329).
+    """Delete ONE file on the share - forced (0.38.0).
 
     A share has no host to run a script on: nothing can hash the file where it lies, so this cannot
     hold it to stored facts the way ``delete-verified-file`` does. It is therefore the forced delete
@@ -404,7 +404,7 @@ def _register_if_given(request: dict[str, Any], host: str) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# One entry, by delete-verified-file only (2.88.31)
+# One entry, by delete-verified-file only
 # --------------------------------------------------------------------------- #
 #: What smbclient says for a name that is not there.
 NOT_FOUND_MARKERS = ("NT_STATUS_OBJECT_NAME_NOT_FOUND", "NT_STATUS_OBJECT_PATH_NOT_FOUND", "NT_STATUS_NO_SUCH_FILE")

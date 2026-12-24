@@ -1,4 +1,4 @@
-"""Gone since 0.38.0 (1.329): the path-list delete of backup files.
+"""Gone since 0.38.0: the path-list delete of backup files.
 
 ``delete_file`` / ``delete_files`` removed a path, or a list of paths, with one ``rm`` each and
 nothing on the host held to anything. A backup file is now deleted only by

@@ -14,6 +14,12 @@
         name: mssql-server
         state: restarted
 
+  pre_tasks:
+    - name: The passwords are this lab's own
+      ansible.builtin.include_tasks: ../tasks/refuse-shipped-passwords.yml
+      vars:
+        passwords: [mssql_sa_password, mssql_dbm_cert_password]
+
   tasks:
     - name: Install prerequisite packages
       ansible.builtin.apt:
@@ -76,10 +82,13 @@
       register: mssql_setup_done
 
     - name: Run initial mssql-conf setup with SA password and EULA acceptance
-      ansible.builtin.shell: |
-        MSSQL_SA_PASSWORD="{{ mssql_sa_password }}" MSSQL_PID="{{ mssql_pid }}" \
-        /opt/mssql/bin/mssql-conf -n setup accept-eula
-      args:
+      ansible.builtin.shell:
+        # Every password of this playbook is read from stdin into the step's own environment. In the command, and in a task's
+        # `environment:` - which Ansible writes before the command - the node's process list shows it.
+        cmd: >-
+          IFS= read -r MSSQL_SA_PASSWORD; export MSSQL_SA_PASSWORD;
+          MSSQL_PID={{ mssql_pid | quote }} exec /opt/mssql/bin/mssql-conf -n setup accept-eula
+        stdin: "{{ mssql_sa_password }}"
         executable: /bin/bash
       no_log: true
       when: not mssql_setup_done.stat.exists
@@ -125,12 +134,10 @@
         timeout: 120
 
     - name: Verify SQL Server version
-      ansible.builtin.shell: |
-        {{ mssql_sqlcmd_path }} -S localhost -U SA -b -Q "SELECT @@VERSION;"
-      args:
+      ansible.builtin.shell:
+        cmd: IFS= read -r SQLCMDPASSWORD; export SQLCMDPASSWORD; exec {{ mssql_sqlcmd_path }} -S localhost -U SA -b -Q "SELECT @@VERSION;"
+        stdin: "{{ mssql_sa_password }}"
         executable: /bin/bash
-      environment:
-        SQLCMDPASSWORD: "{{ mssql_sa_password }}"
       no_log: true
       register: mssql_version
       changed_when: false
@@ -147,27 +154,28 @@
 
   tasks:
     - name: Create master key and certificate on primary
-      ansible.builtin.shell: |
-        {{ mssql_sqlcmd_path }} -S localhost -U SA -b <<'SQLEOF'
-        SET NOCOUNT ON;
-        IF NOT EXISTS (SELECT 1 FROM sys.symmetric_keys WHERE name = '##MS_DatabaseMasterKey##')
-          CREATE MASTER KEY ENCRYPTION BY PASSWORD = '{{ mssql_dbm_cert_password }}';
-        IF NOT EXISTS (SELECT 1 FROM sys.certificates WHERE name = 'dbm_certificate')
-        BEGIN
-          CREATE CERTIFICATE dbm_certificate
-            WITH SUBJECT = '{{ mssql_dbm_cert_subject }}',
-            EXPIRY_DATE = '9999-12-31';
-          BACKUP CERTIFICATE dbm_certificate
-            TO FILE = N'/var/opt/mssql/data/dbm_certificate.cer'
-            WITH PRIVATE KEY (
-              FILE = N'/var/opt/mssql/data/dbm_certificate.pvk',
-              ENCRYPTION BY PASSWORD = '{{ mssql_dbm_cert_password }}');
-        END
-        SQLEOF
-      args:
+      ansible.builtin.shell:
+        # -x: without it sqlcmd reads $(...) in the password as a variable of its own.
+        cmd: IFS= read -r SQLCMDPASSWORD; export SQLCMDPASSWORD; exec {{ mssql_sqlcmd_path }} -S localhost -U SA -b -x
+        # The SQL on stdin, not in the command: there the node's process list shows it, the password in it. A quote in the
+        # password is doubled - else the rest of it is SQL.
+        stdin: |
+          {{ mssql_sa_password }}
+          SET NOCOUNT ON;
+          IF NOT EXISTS (SELECT 1 FROM sys.symmetric_keys WHERE name = '##MS_DatabaseMasterKey##')
+            CREATE MASTER KEY ENCRYPTION BY PASSWORD = '{{ mssql_dbm_cert_password | replace("'", "''") }}';
+          IF NOT EXISTS (SELECT 1 FROM sys.certificates WHERE name = 'dbm_certificate')
+          BEGIN
+            CREATE CERTIFICATE dbm_certificate
+              WITH SUBJECT = '{{ mssql_dbm_cert_subject }}',
+              EXPIRY_DATE = '9999-12-31';
+            BACKUP CERTIFICATE dbm_certificate
+              TO FILE = N'/var/opt/mssql/data/dbm_certificate.cer'
+              WITH PRIVATE KEY (
+                FILE = N'/var/opt/mssql/data/dbm_certificate.pvk',
+                ENCRYPTION BY PASSWORD = '{{ mssql_dbm_cert_password | replace("'", "''") }}');
+          END
         executable: /bin/bash
-      environment:
-        SQLCMDPASSWORD: "{{ mssql_sa_password }}"
       no_log: true
       delegate_to: "{{ mssql_primary_inventory_host }}"
       run_once: true
@@ -185,71 +193,89 @@
       delegate_to: "{{ mssql_primary_inventory_host }}"
       run_once: true
 
-    - name: Fetch certificate files from primary to Ansible controller
-      ansible.builtin.fetch:
-        src: "/var/opt/mssql/data/{{ item }}"
-        dest: "/tmp/db-sre-mssql-cert/{{ item }}"
-        flat: true
-      loop:
-        - dbm_certificate.cer
-        - dbm_certificate.pvk
-      delegate_to: "{{ mssql_primary_inventory_host }}"
-      run_once: true
+    - name: Carry the certificate to the secondaries
+      block:
+        - name: Make a folder on the Ansible controller that only its own login opens
+          ansible.builtin.tempfile:
+            state: directory
+            suffix: .db-sre-mssql-cert
+          delegate_to: localhost
+          become: false
+          run_once: true
+          register: mssql_cert_stage
 
-    - name: Copy certificate files to secondaries
-      ansible.builtin.copy:
-        src: "/tmp/db-sre-mssql-cert/{{ item }}"
-        dest: "/var/opt/mssql/data/{{ item }}"
-        owner: mssql
-        group: mssql
-        mode: "0640"
-      loop:
-        - dbm_certificate.cer
-        - dbm_certificate.pvk
-      when: not mssql_is_primary
+        - name: Fetch certificate files from primary to Ansible controller
+          ansible.builtin.fetch:
+            src: "/var/opt/mssql/data/{{ item }}"
+            dest: "{{ mssql_cert_stage.path }}/{{ item }}"
+            flat: true
+          loop:
+            - dbm_certificate.cer
+            - dbm_certificate.pvk
+          delegate_to: "{{ mssql_primary_inventory_host }}"
+          run_once: true
+
+        - name: Copy certificate files to secondaries
+          ansible.builtin.copy:
+            src: "{{ mssql_cert_stage.path }}/{{ item }}"
+            dest: "/var/opt/mssql/data/{{ item }}"
+            owner: mssql
+            group: mssql
+            mode: "0640"
+          loop:
+            - dbm_certificate.cer
+            - dbm_certificate.pvk
+          when: not mssql_is_primary
+      always:
+        # The private key lets whoever holds it and its password speak as a node of the group.
+        - name: Remove the certificate from the Ansible controller
+          ansible.builtin.file:
+            path: "{{ mssql_cert_stage.path }}"
+            state: absent
+          delegate_to: localhost
+          become: false
+          run_once: true
+          when: mssql_cert_stage.path is defined
 
     - name: Create master key and import certificate on secondaries
-      ansible.builtin.shell: |
-        {{ mssql_sqlcmd_path }} -S localhost -U SA -b <<'SQLEOF'
-        SET NOCOUNT ON;
-        IF NOT EXISTS (SELECT 1 FROM sys.symmetric_keys WHERE name = '##MS_DatabaseMasterKey##')
-          CREATE MASTER KEY ENCRYPTION BY PASSWORD = '{{ mssql_dbm_cert_password }}';
-        IF NOT EXISTS (SELECT 1 FROM sys.certificates WHERE name = 'dbm_certificate')
-          CREATE CERTIFICATE dbm_certificate
-            FROM FILE = N'/var/opt/mssql/data/dbm_certificate.cer'
-            WITH PRIVATE KEY (
-              FILE = N'/var/opt/mssql/data/dbm_certificate.pvk',
-              DECRYPTION BY PASSWORD = '{{ mssql_dbm_cert_password }}');
-        SQLEOF
-      args:
+      ansible.builtin.shell:
+        # As on the primary: -x, the SQL on stdin, a quote in the password doubled.
+        cmd: IFS= read -r SQLCMDPASSWORD; export SQLCMDPASSWORD; exec {{ mssql_sqlcmd_path }} -S localhost -U SA -b -x
+        stdin: |
+          {{ mssql_sa_password }}
+          SET NOCOUNT ON;
+          IF NOT EXISTS (SELECT 1 FROM sys.symmetric_keys WHERE name = '##MS_DatabaseMasterKey##')
+            CREATE MASTER KEY ENCRYPTION BY PASSWORD = '{{ mssql_dbm_cert_password | replace("'", "''") }}';
+          IF NOT EXISTS (SELECT 1 FROM sys.certificates WHERE name = 'dbm_certificate')
+            CREATE CERTIFICATE dbm_certificate
+              FROM FILE = N'/var/opt/mssql/data/dbm_certificate.cer'
+              WITH PRIVATE KEY (
+                FILE = N'/var/opt/mssql/data/dbm_certificate.pvk',
+                DECRYPTION BY PASSWORD = '{{ mssql_dbm_cert_password | replace("'", "''") }}');
         executable: /bin/bash
-      environment:
-        SQLCMDPASSWORD: "{{ mssql_sa_password }}"
       no_log: true
       when: not mssql_is_primary
       changed_when: false
 
     - name: Create and start Hadr mirroring endpoint on all nodes
-      ansible.builtin.shell: |
-        {{ mssql_sqlcmd_path }} -S localhost -U SA -b <<'SQLEOF'
-        SET NOCOUNT ON;
-        IF NOT EXISTS (SELECT 1 FROM sys.endpoints WHERE name = 'Hadr_endpoint')
-        BEGIN
-          CREATE ENDPOINT [Hadr_endpoint]
-            STATE = STARTED
-            AS TCP (LISTENER_PORT = {{ mssql_endpoint_port }})
-            FOR DATABASE_MIRRORING (
-              ROLE = ALL,
-              AUTHENTICATION = CERTIFICATE dbm_certificate,
-              ENCRYPTION = REQUIRED ALGORITHM AES);
-        END
-        ELSE IF (SELECT state FROM sys.endpoints WHERE name = 'Hadr_endpoint') <> 0
-          ALTER ENDPOINT [Hadr_endpoint] STATE = STARTED;
-        SQLEOF
-      args:
+      ansible.builtin.shell:
+        cmd: IFS= read -r SQLCMDPASSWORD; export SQLCMDPASSWORD; exec {{ mssql_sqlcmd_path }} -S localhost -U SA -b
+        stdin: |
+          {{ mssql_sa_password }}
+          SET NOCOUNT ON;
+          IF NOT EXISTS (SELECT 1 FROM sys.endpoints WHERE name = 'Hadr_endpoint')
+          BEGIN
+            CREATE ENDPOINT [Hadr_endpoint]
+              STATE = STARTED
+              AS TCP (LISTENER_PORT = {{ mssql_endpoint_port }})
+              FOR DATABASE_MIRRORING (
+                ROLE = ALL,
+                AUTHENTICATION = CERTIFICATE dbm_certificate,
+                ENCRYPTION = REQUIRED ALGORITHM AES);
+          END
+          ELSE IF (SELECT state FROM sys.endpoints WHERE name = 'Hadr_endpoint') <> 0
+            ALTER ENDPOINT [Hadr_endpoint] STATE = STARTED;
         executable: /bin/bash
-      environment:
-        SQLCMDPASSWORD: "{{ mssql_sa_password }}"
       no_log: true
       changed_when: false
       register: hadr_endpoint_result
@@ -276,27 +302,25 @@
       run_once: true
 
     - name: Create Availability Group on primary
-      ansible.builtin.shell: |
-        {{ mssql_sqlcmd_path }} -S localhost -U SA -b <<'SQLEOF'
-        SET NOCOUNT ON;
-        IF NOT EXISTS (SELECT 1 FROM sys.availability_groups WHERE name = N'{{ mssql_ag_name }}')
-          CREATE AVAILABILITY GROUP [{{ mssql_ag_name }}]
-            WITH (CLUSTER_TYPE = NONE, DB_FAILOVER = ON)
-            FOR REPLICA ON
-        {% for host in groups['sqlserver'] %}
-              N'{{ host }}' WITH (
-                ENDPOINT_URL = N'tcp://{{ hostvars[host].ansible_host }}:{{ mssql_endpoint_port }}',
-                AVAILABILITY_MODE = SYNCHRONOUS_COMMIT,
-                FAILOVER_MODE = MANUAL,
-                SEEDING_MODE = AUTOMATIC,
-                SECONDARY_ROLE (ALLOW_CONNECTIONS = NO)){{ ',' if not loop.last }}
-        {% endfor %}
-            ;
-        SQLEOF
-      args:
+      ansible.builtin.shell:
+        cmd: IFS= read -r SQLCMDPASSWORD; export SQLCMDPASSWORD; exec {{ mssql_sqlcmd_path }} -S localhost -U SA -b
+        stdin: |
+          {{ mssql_sa_password }}
+          SET NOCOUNT ON;
+          IF NOT EXISTS (SELECT 1 FROM sys.availability_groups WHERE name = N'{{ mssql_ag_name }}')
+            CREATE AVAILABILITY GROUP [{{ mssql_ag_name }}]
+              WITH (CLUSTER_TYPE = NONE, DB_FAILOVER = ON)
+              FOR REPLICA ON
+          {% for host in groups['sqlserver'] %}
+                N'{{ host }}' WITH (
+                  ENDPOINT_URL = N'tcp://{{ hostvars[host].ansible_host }}:{{ mssql_endpoint_port }}',
+                  AVAILABILITY_MODE = SYNCHRONOUS_COMMIT,
+                  FAILOVER_MODE = MANUAL,
+                  SEEDING_MODE = AUTOMATIC,
+                  SECONDARY_ROLE (ALLOW_CONNECTIONS = NO)){{ ',' if not loop.last }}
+          {% endfor %}
+              ;
         executable: /bin/bash
-      environment:
-        SQLCMDPASSWORD: "{{ mssql_sa_password }}"
       no_log: true
       delegate_to: "{{ mssql_primary_inventory_host }}"
       run_once: true
@@ -304,26 +328,24 @@
       changed_when: true
 
     - name: Join secondaries to Availability Group
-      ansible.builtin.shell: |
-        {{ mssql_sqlcmd_path }} -S localhost -U SA -b <<'SQLEOF'
-        SET NOCOUNT ON;
-        IF NOT EXISTS (
-          SELECT 1
-          FROM sys.availability_replicas ar
-          JOIN sys.availability_groups ag ON ar.group_id = ag.group_id
-          JOIN sys.dm_hadr_availability_replica_states ars ON ar.replica_id = ars.replica_id
-          WHERE ag.name = N'{{ mssql_ag_name }}'
-            AND ar.replica_server_name = @@SERVERNAME
-            AND ars.is_local = 1)
-        BEGIN
-          ALTER AVAILABILITY GROUP [{{ mssql_ag_name }}] JOIN WITH (CLUSTER_TYPE = NONE);
-          ALTER AVAILABILITY GROUP [{{ mssql_ag_name }}] GRANT CREATE ANY DATABASE;
-        END
-        SQLEOF
-      args:
+      ansible.builtin.shell:
+        cmd: IFS= read -r SQLCMDPASSWORD; export SQLCMDPASSWORD; exec {{ mssql_sqlcmd_path }} -S localhost -U SA -b
+        stdin: |
+          {{ mssql_sa_password }}
+          SET NOCOUNT ON;
+          IF NOT EXISTS (
+            SELECT 1
+            FROM sys.availability_replicas ar
+            JOIN sys.availability_groups ag ON ar.group_id = ag.group_id
+            JOIN sys.dm_hadr_availability_replica_states ars ON ar.replica_id = ars.replica_id
+            WHERE ag.name = N'{{ mssql_ag_name }}'
+              AND ar.replica_server_name = @@SERVERNAME
+              AND ars.is_local = 1)
+          BEGIN
+            ALTER AVAILABILITY GROUP [{{ mssql_ag_name }}] JOIN WITH (CLUSTER_TYPE = NONE);
+            ALTER AVAILABILITY GROUP [{{ mssql_ag_name }}] GRANT CREATE ANY DATABASE;
+          END
         executable: /bin/bash
-      environment:
-        SQLCMDPASSWORD: "{{ mssql_sa_password }}"
       no_log: true
       when: not mssql_is_primary and (mssql_ag_force_rebootstrap or not mssql_ag_marker.stat.exists)
       changed_when: true

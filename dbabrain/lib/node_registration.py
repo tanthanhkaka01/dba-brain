@@ -1,29 +1,28 @@
-"""A node's registration certificate - read and checked offline (2.3 A8).
+"""A node's registration certificate - read and checked offline (2.3).
 
-The operator, 2026-12-17: *a node must register with dbabrain.dev before anyone's MCP account is added to it*, and
-*the invite names the node_id - unique, made by dbabrain, never repeated*. A node makes its node_id once (a UUID,
-kept in its runtime store, which the master and the worker share - never in ``data/``, which a deploy copies to
-another machine) and registers it at ``POST /node/register`` with its node token. dbabrain.dev answers a certificate signed with the key that signs
-frame passes (``connector/worker/src/key-token.ts``, ``signRegistration``), under its own prefix ``dbbr1`` - never
-read as a key (``dbbk1``) or a pass (``dbbf1``)::
+The rule: *a node must register with dbabrain.dev before anyone's MCP account is added to it*, and *the invite names the
+node_id - unique, made by dbabrain, never repeated*. A node makes its node_id once (a UUID, kept in its runtime store,
+which the master and the worker share - never in ``data/``, which a deploy copies to another machine) and registers it
+at ``POST /node/register`` with its node token. dbabrain.dev answers a certificate signed with the key that signs frame
+passes (``connector/worker/src/key-token.ts``, ``signRegistration``), under its own prefix ``dbbr1`` - never read as a
+key (``dbbk1``) or a pass (``dbbf1``)::
 
     dbbr1.<payload, base64url JSON>.<Ed25519 signature of "dbbr1.<payload>", base64url>
     payload: {v, node_id, admin_account, node (SHA-256 of the node token), registered_at,
               cert_id, issued_at, valid_until, tunnel_key_seconds, tunnel_key_max_seconds, contact_seconds, skid}
 
-The operator's order (2026-12-17): *first the admin registers the node with dbabrain.dev, registering the admin
-email with it; only after that can other emails register to that same node.* The admin is the account the node
-token belongs to (one email, plan 1.4). A certificate holds for this node only while all of these hold: the signature
-is a key this release ships, its ``node_id`` is this node's, its ``admin_account`` the account this node was linked
-for, and its ``node`` the SHA-256 of
-the node token this node holds now - a relink (a new token) makes it another token's until the node registers
-again - and ``valid_until`` is still ahead. The certificate is the key to the node's premium features (the operator,
-2026-12-17): 14 days, rotated by registering again, no automatic renewal. Pure: no I/O, ``now`` is given.
+The operator's order: *first the admin registers the node with dbabrain.dev, registering the admin email with it;
+only after that can other emails register to that same node.* The admin is the account the node token belongs to (one
+email, plan 1.4). A certificate holds for this node only while all of these hold: the signature is a key this release
+ships, its ``node_id`` is this node's, its ``admin_account`` the account this node was linked for, and its ``node``
+the SHA-256 of the node token this node holds now - a relink (a new token) makes it another token's until the node
+registers again - and ``valid_until`` is still ahead. The certificate is the key to the node's premium features: 14
+days, rotated by registering again, no automatic renewal. Pure: no I/O, ``now`` is given.
 
-**Contact with dbabrain.dev** (the operator, 2026-12-17: *dbabrain is a tool for DBAs - everything must be exact: no
-exceptions, no fallback*): a certificate alone is not enough - revoked or superseded is dbabrain.dev's to say, so the
-node must have had a successful contact with dbabrain.dev within ``N`` seconds. The proof is dbabrain.dev's **signed**
-answer to ``GET /node/status``, kept as received in the node's runtime store, sealed with the store's passphrase
+**Contact with dbabrain.dev** (*dbabrain is a tool for DBAs - everything must be exact: no exceptions, no fallback*):
+a certificate alone is not enough - revoked or superseded is dbabrain.dev's to say, so the node must have had a
+successful contact with dbabrain.dev within ``N`` seconds. The proof is dbabrain.dev's **signed** answer to ``GET
+/node/status``, kept as received in the node's runtime store, sealed with the store's passphrase
 (``db.node_certificate``) - never a plain file, which anyone on the machine could edit - under its own prefix
 ``dbbs1``, signed with the same keys::
 
@@ -31,38 +30,37 @@ answer to ``GET /node/status``, kept as received in the node's runtime store, se
     payload: {v: 1, skid, node_id, node (SHA-256 of the node token), cert_id, state, checked_at (Unix seconds)}
 
 ``N`` is dbabrain.dev's policy, signed into the certificate as ``contact_seconds`` (a whole number of seconds, 1 or
-more - plan 0b item 16, the operator 2026-12-17: *it should be only usable, never changed or set*): until then the
-node's admin stated it (``dbabrain mcp contact-set``, removed), and an admin who can set N can set it so large that the
-contact check means nothing. The node reads ``N`` from the verified certificate and from nowhere else - no default, no
-other source: a certificate that carries none, or one that is not a whole number of seconds, 1 or more, is not valid,
-and the refusal names ``dbabrain mcp register`` for a current one. There is no "last answer stands": an answer older
-than ``N`` opens nothing, whatever it said.
+more), which a node uses and never sets: until then the node's admin stated it (``dbabrain mcp contact-set``,
+removed), and an admin who can set N can set it so large that the contact check means nothing. The node reads ``N``
+from the verified certificate and from nowhere else - no default, no other source: a certificate that carries none,
+or one that is not a whole number of seconds, 1 or more, is not valid, and the refusal names ``dbabrain mcp
+register`` for a current one. There is no "last answer stands": an answer older than ``N`` opens nothing, whatever it
+said.
 
-**dbabrain.dev's address** (the operator, 2026-12-17: *a signed record, not a constant*) is the node's server record,
-under its own prefix ``dbbu1`` and signed with the same keys - handed with the node token at the link and again with
-each certificate, and read again (:func:`verify_server_record`) before every call the node makes to dbabrain.dev::
+**dbabrain.dev's address** (*a signed record, not a constant*) is the node's server record, under its own prefix
+``dbbu1`` and signed with the same keys - handed with the node token at the link and again with each certificate, and
+read again (:func:`verify_server_record`) before every call the node makes to dbabrain.dev::
 
     dbbu1.<payload, base64url JSON>.<Ed25519 signature of "dbbu1.<payload>", base64url>
     payload: {v: 1, skid, server (an https origin), node (SHA-256 of the node token), issued_at (Unix seconds)}
 
-**Where they live** (the operator, 2026-12-17: *one place, not two*): the node token, the linked account, the server
-record, the certificate (and ``N`` in it) and the signed status are one row of the runtime store beside the node_id, sealed with
-the store's passphrase (``db.node_certificate``) - until 2.3 they were five refs of the secret file and the node_id
-a row of the store.
+**Where they live** (*one place, not two*): the node token, the linked account, the server record, the certificate (and
+``N`` in it) and the signed status are one row of the runtime store beside the node_id, sealed with the store's
+passphrase (``db.node_certificate``) - until 2.3 they were five refs of the secret file and the node_id a row of the
+store.
 
-**The gate** (plan ``audits/20261217_plan_mcp_users_levels_grants.md`` 0b, item 10; the operator: *a node not
-registered does not run them at all*): :func:`certificate_standing` says where the node's certificate stands and
-:func:`may_run` whether a premium feature (``lib.dbabrain_key.FEATURES``) may run on it - the only answer to that
-question since 2.3. The dbabrain key decides nothing there any more; it only links a node the first time
-(``lib.dbabrain_key.link_gate_here``). The node's facts - all in its store - are read above ``lib``
-(``db.node_certificate``) and handed in.
+**The gate** (*a node not registered does not run them at all*): :func:`certificate_standing` says where the
+node's certificate stands and :func:`may_run` whether a premium feature (``lib.dbabrain_key.FEATURES``) may run
+on it - the only answer to that question since 2.3. The dbabrain key decides nothing there any more; it only
+links a node the first time (``lib.dbabrain_key.link_gate_here``). The node's facts - all in its store - are read
+above ``lib`` (``db.node_certificate``) and handed in.
 
-**The data key** (2.4.0.1, layer 2 - the operator, 2026-12-18: *every registered node gets its data key*): since then
-a certificate carries ``data_key: {dkid, recipient, wrapped}`` - a key wrapped with age to the node's data recipient,
-which signs the catalog facts a restore acts on (``lib.data_signature``). A certificate that carries none, or one whose
-key the node's keyring does not hold (``db.data_keys``, kept at ``dbabrain mcp register`` after it was opened and held to
-its dkid), opens nothing: ``no_data_key``. It also says the build the node stated (``build: {digest, version}``) -
-recorded by dbabrain.dev, never a reason to refuse (the operator, 2026-12-18: *record the build only*).
+**The data key** (layer 2 - *every registered node gets its data key*): since then a certificate carries ``data_key:
+{dkid, recipient, wrapped}`` - a key wrapped with age to the node's data recipient, which signs the catalog facts a
+restore acts on (``lib.data_signature``). A certificate that carries none, or one whose key the node's keyring does not
+hold (``db.data_keys``, kept at ``dbabrain mcp register`` after it was opened and held to its dkid), opens nothing:
+``no_data_key``. It also says the build the node stated (``build: {digest, version}``) - recorded by dbabrain.dev, never
+a reason to refuse (*record the build only*).
 """
 
 from __future__ import annotations
@@ -173,9 +171,9 @@ def verify_server_record(text: str, *, node_token: str, server: str | None = Non
 def bound_keys(text: str, *, node_token: str, public_keys: Mapping[str, str] | None = None) -> dict[str, str]:
     """The one signing key this node is bound to: ``{skid: public}`` of the key that signed its server record.
 
-    The operator, 2026-12-22 (ORD 577): *dbabrain MCP has two addresses with at least two private keys; a request of
-    one must never be mixed with the other's, and if it strays the node refuses it too - the key and the address are
-    wrong*. A release ships the public half of every signing key in use, and until 2.7.0.62 any of them was taken:
+    The rule: *dbabrain MCP has two addresses with at least two private keys; a request of one must never be mixed
+    with the other's, and if it strays the node refuses it too - the key and the address are wrong*. A release ships
+    the public half of every signing key in use, and until 2.7 any of them was taken:
     a certificate, a status or a pass of the other service would have held on this node. So whatever a linked node
     reads after its link - its certificate, dbabrain.dev's status, every pass - is read with this one key alone, and
     another key of the release is refused exactly as an unknown one is. Only a relink by the admin gives another."""
@@ -251,12 +249,11 @@ def verify_certificate(text: str, *, node_id: str, token_sha256: str, now: float
                        public_keys: Mapping[str, str] | None = None) -> dict[str, Any]:
     """The certificate's payload when it is this node's key now; else :class:`RegistrationInvalid` with the reason.
 
-    The operator, 2026-12-17: the registration certificate is THE key to dbabrain's premium features on its node,
-    lives 14 days and is rotated by registering again. Holds only while: the signature is a key this release ships,
-    the node_id is this node's, the token hash is the node token it holds now (a relink makes it another token's), it
-    carries the contact window dbabrain.dev signed (:func:`contact_seconds_of`), and ``now`` is before
-    ``valid_until``. Superseded or revoked is dbabrain.dev's to say (``GET /node/status``) - not
-    knowable offline. Pure: ``now`` is given."""
+    The registration certificate is THE key to dbabrain's premium features on its node, lives 14 days and is rotated
+    by registering again. Holds only while: the signature is a key this release ships, the node_id is this node's,
+    the token hash is the node token it holds now (a relink makes it another token's), it carries the contact window
+    dbabrain.dev signed (:func:`contact_seconds_of`), and ``now`` is before ``valid_until``. Superseded or revoked is
+    dbabrain.dev's to say (``GET /node/status``) - not knowable offline. Pure: ``now`` is given."""
     payload = signed_payload(text, public_keys=public_keys)
     if not node_id or str(payload.get("node_id") or "") != node_id:
         raise RegistrationInvalid("the registration is for another node_id")
@@ -288,8 +285,8 @@ def check_certificate(certificate: str, *, node_id: str, account: str, node_toke
 
 def check_registration(certificate: str, *, node_id: str, account: str, node_token: str, now: float, status: str,
                        public_keys: Mapping[str, str] | None = None) -> dict[str, Any]:
-    """The full check (the operator, 2026-12-17): :func:`check_certificate` offline, then the contact - the kept signed
-    status about this certificate, ``active``, within ``N`` (the certificate's own ``contact_seconds``).
+    """The full check: :func:`check_certificate` offline, then the contact - the kept signed status about this
+    certificate, ``active``, within ``N`` (the certificate's own ``contact_seconds``).
     What a node asks before it adds anyone (``dbabrain mcp`` user commands) or relays a call: the payload, or
     :class:`RegistrationInvalid` with the reason - revoked, superseded, no contact within N, no N in the certificate."""
     payload = check_certificate(certificate, node_id=node_id, account=account, node_token=node_token, now=now,
@@ -304,7 +301,7 @@ def check_registration(certificate: str, *, node_id: str, account: str, node_tok
 
 
 # --------------------------------------------------------------------------- #
-# The gate: may a premium feature run on this certificate (2.3, plan 0b item 10)
+# The gate: may a premium feature run on this certificate (2.3)
 # --------------------------------------------------------------------------- #
 @dataclass(frozen=True)
 class CertificateStanding:
@@ -440,9 +437,9 @@ def may_run(standing: CertificateStanding, feature: str) -> Decision:
     """May ``feature`` run now - the one answer every gated command asks (``db.node_certificate.gate_here``, the
     scheduler's ``jobs.key_gate``). Only an ``active`` certificate opens a premium feature; there is no grace.
 
-    No exception for a restore a person asks for either (the operator, 2026-12-17: *block it too* - the key's 1.0.0
-    rule let an asked-for restore go on, said CRITICAL): the admin registers the node, then restores. A feature
-    outside ``lib.dbabrain_key.FEATURES`` is not gated and always runs."""
+    No exception for a restore a person asks for either (*block it too* - the key's 1.0.0 rule let an asked-for
+    restore go on, said CRITICAL): the admin registers the node, then restores. A feature outside
+    ``lib.dbabrain_key.FEATURES`` is not gated and always runs."""
     if feature not in FEATURES:
         return Decision(True, "ok", "")
     if standing.state == "active":

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import pytest
 
+from conftest import shows
 from dbabrain.control import deploy_code, worker_unlock
 
 COMPOSE = """# a worker's compose file
@@ -98,6 +99,7 @@ def test_the_passphrase_is_in_no_script_on_no_argv_and_not_on_the_echoed_line() 
     assert first.startswith("cd ")
     assert second == worker_unlock.READ_KEY_LINE, "read off stdin before anything else runs"
     assert worker_unlock.key_stdin("Pa$$#word^1") == encoded + "\n"
+    assert not shows(script, "Pa$$#word^1")
     assert "export DBABRAIN_SECRET_KEY=" not in script, "not in the host shell's environment"
     assert "-e DBABRAIN_SECRET_KEY" not in script, "never in a container's configuration"
     assert sum(f'"${worker_unlock.KEY_VARIABLE}"' in line for line in rest) == 4

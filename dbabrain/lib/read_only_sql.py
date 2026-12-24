@@ -1,6 +1,6 @@
-"""One plain read: the check a statement passes before a read-only tool runs it (0.34.0, 1.260).
+"""One plain read: the check a statement passes before a read-only tool runs it (0.34.0).
 
-Moved down from ``telegram/ai_tools`` in 0.38.0 (1.312): the Telegram assistant and the MCP server
+Moved down from ``telegram/ai_tools`` in 0.38.0: the Telegram assistant and the MCP server
 (``dbabrain mcp``) both run SQL a model wrote, and one rule for both is what keeps them saying the same
 thing about the same statement. Pure: regular expressions over the text, no store, no server.
 
@@ -36,16 +36,16 @@ WRITE_FUNCTIONS = re.compile(
     r"pg_switch_wal|pg_create_\w+|pg_drop_\w+|pg_replication_origin_\w+|pg_logical_emit_message|nextval|setval|"
     r"txid_current|pg_current_xact_id|xp_\w+|sp_\w+|dbms_\w+|utl_\w+|"
     # A statement handed over as text runs unread by this check (PostgreSQL), and MySQL's own that
-    # wait, lock or read a server file - all found missing on the public demo, 2026-11-12 (1.344).
+    # wait, lock or read a server file - all found missing on the public demo, 2026-11-12.
     r"query_to_xml\w*|cursor_to_xml\w*|ts_stat|sleep|benchmark|load_file|get_lock|release_lock|"
     r"release_all_locks|master_pos_wait|source_pos_wait|"
-    # Built in, called from a SELECT, and not undone by a rollback (the review of 2026-12-22, 2.7.0.33).
+    # Built in, called from a SELECT, and not undone by a rollback.
     r"pg_stat_reset\w*|pg_stat_statements_reset|pg_replication_slot_advance|pg_logical_slot_get\w*|pg_copy_\w+|"
     r"pg_wal_replay_(?:pause|resume)|pg_file_\w+|pg_backup_\w+|pg_start_backup|pg_stop_backup|pg_try_advisory\w*|"
     r"pg_log_\w+|pg_import_\w+|pg_notify|pg_restore_\w+|pg_clear_\w+|pg_set_\w+|pg_sync_\w+|pg_prewarm|"
     r"gin_clean_pending_list|brin_(?:de)?summarize\w*|group_replication_\w+|asynchronous_connection_failover_\w+)"
     r"\s*\(", re.IGNORECASE)
-#: Functions that read a table, or run a statement, this check never sees named (2.7.0.32, ORD 572): PostgreSQL's
+#: Functions that read a table, or run a statement, this check never sees named: PostgreSQL's
 #: ``table_to_xml`` takes the table as a value - ``('mcp_' || 'requests')::regclass``, or its bare oid - and
 #: ``schema_to_xml`` / ``database_to_xml`` name none and answer every table; ``ts_rewrite`` and tablefunc's ``crosstab``,
 #: ``connectby`` and ``xpath_table`` run a query, or read a table, handed over as text. The tables read-store closes
@@ -53,7 +53,7 @@ WRITE_FUNCTIONS = re.compile(
 #: server no table is closed, and ``table_to_xml('orders', ...)`` is one more read of what the login may read.
 UNSEEN_READS = re.compile(r"\b((?:table|schema|database)_to_xml\w*|ts_rewrite|crosstab\w*|connectby|xpath_table)\s*\(",
                           re.IGNORECASE)
-#: Of those, the ones that **run a statement handed over as text** (2.7.0.63, ORD 572 M-04): refused on every server -
+#: Of those, the ones that **run a statement handed over as text**: refused on every server -
 #: what they run is read by none of the checks here, and a function in it that acts, acts.
 TEXT_RUNNERS = re.compile(r"\b(ts_rewrite|crosstab\w*|connectby|xpath_table)\s*\(", re.IGNORECASE)
 #: SQL Server functions that open a file of the server by the path they are given. A DBA reads its own audit, trace
@@ -72,7 +72,7 @@ ACTING_PACKAGES = re.compile(
     r"\b(utl_http|utl_tcp|utl_smtp|utl_mail|utl_file|utl_inaddr|dbms_scheduler|dbms_job|dbms_java|dbms_pipe|"
     r"dbms_lock|dbms_alert|dbms_ldap|dbms_network_acl_admin|dbms_xmlquery|dbms_xmlgen|dbms_xmlsave|dbms_sql|"
     r"dbms_aq|dbms_aqadm|dbms_ddl|dbms_cloud|dbms_backup_restore|dbms_system|dbms_datapump|"
-    # What runs a query given as text, or reads a server's file (M-04).
+    # What runs a query given as text, or reads a server's file.
     r"dbms_sqlhash|dbms_xslprocessor|dbms_xmlstore|dbms_xmldom|dbms_advanced_rewrite|"
     r"dbms_export_extension|dbms_aw|dbms_xdb|dbms_fga|dbms_rls|dbms_output|dbms_flashback)\s*\.\s*\w+\s*\(|"
     r"\b(httpuritype|xdburitype|dburitype)\s*\(|"
@@ -83,16 +83,16 @@ ACTING_PACKAGES = re.compile(
     r"configure|update|implement|flush|lock|unlock|restore|keep|unkeep|switch|submit)\w*\s*\(", re.IGNORECASE)
 #: A word, not part of a name: ``$`` and ``#`` are letters of an Oracle or MySQL name (``v$lock``, ``gv$lock``,
 #: ``sys.x$ksppi``) and ``@`` / ``#`` open a SQL Server variable or temporary table (``@lock``, ``#lock``) - with
-#: ``\b`` alone, Oracle's lock view read as the LOCK statement (2.1, 1.524: run-select refused ``SELECT * FROM v$lock``).
+#: ``\b`` alone, Oracle's lock view read as the LOCK statement (2.1: run-select refused ``SELECT * FROM v$lock``).
 _NAME_BEFORE = r"(?<![\w$#@])"
 _NAME_AFTER = r"(?![\w$#])"
 _WRITE_WORDS = re.compile(_NAME_BEFORE + r"(" + "|".join(WRITE_WORDS) + r")" + _NAME_AFTER, re.IGNORECASE)
-#: What makes a SELECT take locks a plain read does not, held until the run's rollback (2.1, 2026-12-09):
-#: SQL Server's table hints that take update or exclusive locks, or keep shared ones to the end of the
-#: transaction - ``SELECT * FROM t WITH (UPDLOCK, HOLDLOCK)`` passed every word above - and PostgreSQL /
-#: MySQL ``FOR SHARE`` / ``FOR KEY SHARE`` (``FOR UPDATE`` and ``LOCK IN SHARE MODE`` stop at UPDATE and
-#: LOCK). Nothing is written, but a long read on production holding them blocks the application behind it.
-#: Not ``NOLOCK`` / ``READPAST`` / ``ROWLOCK`` alone: they take no more than a read does.
+#: What makes a SELECT take locks a plain read does not, held until the run's rollback (2.1): SQL Server's
+#: table hints that take update or exclusive locks, or keep shared ones to the end of the transaction -
+#: ``SELECT * FROM t WITH (UPDLOCK, HOLDLOCK)`` passed every word above - and PostgreSQL / MySQL ``FOR
+#: SHARE`` / ``FOR KEY SHARE`` (``FOR UPDATE`` and ``LOCK IN SHARE MODE`` stop at UPDATE and LOCK).
+#: Nothing is written, but a long read on production holding them blocks the application behind it. Not
+#: ``NOLOCK`` / ``READPAST`` / ``ROWLOCK`` alone: they take no more than a read does.
 LOCK_HINTS = ("UPDLOCK", "XLOCK", "TABLOCK", "TABLOCKX", "HOLDLOCK", "SERIALIZABLE", "REPEATABLEREAD")
 _LOCKING = re.compile(_NAME_BEFORE + r"(" + "|".join(LOCK_HINTS) + r")" + _NAME_AFTER
                       + r"|\bFOR\s+(?:KEY\s+)?SHARE\b", re.IGNORECASE)
@@ -138,7 +138,7 @@ def read_only_sql(sql: str, *, blocked_tables: list[str] | tuple[str, ...] = ())
     _refuse_locking(bare)
     # A call is read with a quoted name's quotes taken off: "pg_sleep"(600) and `sleep`(600) are the
     # same calls, and `bare` - which drops a double-quoted name whole, so that a column called
-    # "update" is no refusal - hid them from this check (found on the public demo, 2026-11-12).
+    # "update" is no refusal - hid them from this check (found on the public demo).
     called = names.replace('"', "").replace("`", "")
     function = WRITE_FUNCTIONS.search(called)
     if function:

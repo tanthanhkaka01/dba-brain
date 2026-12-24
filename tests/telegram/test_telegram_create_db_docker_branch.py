@@ -84,13 +84,29 @@ def test_a_stored_secret_ref_ends_the_credential_question(command) -> None:
     assert "remote_key_name" not in asked
 
 
-def test_choosing_a_key_file_asks_only_for_the_key(command) -> None:
-    asked = questions_asked(command, ["lab01", "mssql", "2025-latest", "single", "-", "-", "-",
-                                      "192.0.2.115", "dev", "key_file", "oracle-cloud.key",
-                                      "no", "no"])
+def test_every_way_to_sign_in_that_is_offered_can_sign_in(command, monkeypatch) -> None:
+    """The command always runs with ``--stored-login-of-its-host``, which refuses every stored SSH key. *SSH key file*
+    was offered all the same: a person answered to the end, and the lab was refused after the last question."""
+    from dbabrain.sre import cli, remote
 
-    assert "remote_key_name" in asked
-    assert "remote_password_ref" not in asked and "remote_password_text" not in asked
+    monkeypatch.setattr(remote, "resolve_remote_ssh_password", lambda **given: given["password"] or given["password_ref"])
+    # The host is one of the inventory, whose login is the ref given.
+    real = remote.require_ref_of_host
+    monkeypatch.setattr(remote, "require_ref_of_host", lambda host, ref, *, data_dir=None, by_key=False: (
+        None if ref == "REMOTE_LAB" else real(host, ref, data_dir=data_dir, by_key=by_key)))
+    monkeypatch.setenv("DBABRAIN_REMOTE_SSH_PASSWORD", "typed")
+    step = next(item for item in command.action_config["parameters"] if item["name"] == "remote_auth")
+    assert "stored-login-of-its-host" in " ".join(command.action_config["command_argv"])
+    for option in step["options"]:
+        # Every question answered as a person would: the ref where the ref is asked, a word elsewhere.
+        args = ["lab01", "mssql", "2025-latest", "single", "-", "-", "-", "192.0.2.115", "dev", option["value"]] + [""] * 8
+        while (asked := cp.first_missing_prompt_parameter(command, args)) is not None:
+            args[int(asked["position"]) - 1] = "REMOTE_LAB" if asked["name"] == "remote_password_ref" else "no"
+        argv = argv_for(command, args)
+        parsed = cli.build_parser().parse_args(argv[argv.index("--config"):])
+
+        login = cli._remote_login(parsed, data_dir="none")
+        assert login["password"] in ("REMOTE_LAB", "typed"), option["label"]
 
 
 def test_the_credential_choice_is_a_closed_list(command) -> None:
@@ -99,7 +115,7 @@ def test_the_credential_choice_is_a_closed_list(command) -> None:
                 if item["name"] == "remote_auth")
     assert step["allow_text_input"] is False
     assert [option["value"] for option in step["options"]] == [
-        "secret_ref", "password", "key_file"]
+        "secret_ref", "password"]
 
 
 # --------------------------------------------------------------------------- #
@@ -107,7 +123,7 @@ def test_the_credential_choice_is_a_closed_list(command) -> None:
 # --------------------------------------------------------------------------- #
 def test_a_worker_deploy_passes_no_remote_flags(command) -> None:
     argv = argv_for(command, ["lab01", "mssql", "2025-latest", "single", "", "", "",
-                              "worker", "", "", "", "", "", "no", ""])
+                              "worker", "", "", "", "", "no", ""])
 
     assert "--remote-host" not in argv
     assert "--remote-password-ref" not in argv
@@ -119,7 +135,7 @@ def test_a_secret_ref_deploy_passes_the_ref_and_nothing_else(command) -> None:
     """The empty-string trap: a step never asked must resolve to `-`, not to ``."""
     argv = argv_for(command, ["lab01", "mssql", "2025-latest", "single", "1455", "MSSQL_LAB_SA",
                               "Secret123!", "192.0.2.115", "dev", "secret_ref",
-                              "REMOTE_192_0_2_115_DEV", "", "", "no", "no"])
+                              "REMOTE_192_0_2_115_DEV", "", "no", "no"])
 
     assert argv[argv.index("--remote-host") + 1] == "192.0.2.115"
     assert argv[argv.index("--remote-user") + 1] == "dev"
@@ -131,6 +147,6 @@ def test_a_secret_ref_deploy_passes_the_ref_and_nothing_else(command) -> None:
 
 def test_recreate_yes_still_carries_both_destructive_flags(command) -> None:
     argv = argv_for(command, ["lab01", "mssql", "2025-latest", "single", "", "", "",
-                              "worker", "", "", "", "", "", "yes", ""])
+                              "worker", "", "", "", "", "yes", ""])
 
     assert "--force" in argv and "--overwrite-secret" in argv

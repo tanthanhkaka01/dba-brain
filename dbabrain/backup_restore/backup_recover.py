@@ -1,13 +1,13 @@
-"""A later backup carries on what earlier runs left open (2.5.0, item 2.2.0.5 S6; UC-240).
+"""A later backup carries on what earlier runs left open (2.5.0).
 
-The operator, 2026-12-17: *a backup recovers through another backup: when a FULL fails at some step, the DIFF or LOG
-after it scans and carries it on*. A DIFF runs ``backup_recover_full`` and ``backup_recover_diff`` before its own backup,
-a LOG those and ``backup_recover_log``, a FULL none. Each reads the rows earlier runs of its level on the job's server left
-``failed`` with ``recoverable: yes``, and carries them on oldest first, through the parts that already did the work:
+A backup recovers through another backup: when a FULL fails at some step, the DIFF or LOG after it carries it on. A DIFF
+runs ``backup_recover_full`` and ``backup_recover_diff`` before its own backup, a LOG those and ``backup_recover_log``,
+a FULL none. Each reads the rows earlier runs of its level on the job's server left ``failed`` with ``recoverable:
+yes``, and carries them on oldest first, through the parts that already did the work:
 
 - a backup whose file was written and not hashed (its ``backup_done``): hashed now, within its own entry's
-  ``late_hash_window_seconds``; past it the file is deleted at its source unproven (2.2.0.1) and the step ``abandoned``,
-  the run that stands in for it named;
+  ``late_hash_window_seconds``; past it the file is deleted at its source unproven and the step ``abandoned``, the run
+  that stands in for it named;
 - a run the catalog could not be written for: recorded by its age, held to its kept receipt, or abandoned
   (``unrecorded.carry_on``);
 - a repository step: the offload of that run, by its own entry - claimed as any offload is, so two runs never carry the
@@ -16,7 +16,7 @@ a LOG those and ``backup_recover_log``, a FULL none. Each reads the rows earlier
 A row is ``recovered`` by tonight's run only on evidence: the offload closed it, or every file of the run is where the
 step was to bring it. One that cannot be carried (its entry gone from the configuration, its files gone from their
 source) is ``abandoned`` with why. Anything else stays open for the next run. Nothing here holds tonight's own backup
-back: what could not be carried is said, and the backup goes on (Q4).
+back: what could not be carried is said, and the backup goes on.
 """
 
 from __future__ import annotations
@@ -86,7 +86,7 @@ def grouped(found: list[dict[str, Any]]) -> list[tuple[int, list[dict[str, Any]]
 def open_repository_steps(catalog: Any, entry: Any, *, taken: set[Any], busy: bool) -> list[dict[str, Any]]:
     """The failed repository steps an offload pass carries on for ``entry``: of runs it has no file left to copy for
     (``taken`` - those go through the pass's own copy), past the entry's pause, and none while one of its backups runs
-    (``busy``, 2.2.0.12). A run whose hash is not finished is a later backup's, or the scrub's."""
+    (``busy``). A run whose hash is not finished is a later backup's, or the scrub's."""
     if busy:
         return []
     with catalog.connect() as conn:
@@ -186,9 +186,8 @@ def _carry_run(run_id: int, found: list[dict[str, Any]], *, by_run_id: int | Non
 # --------------------------------------------------------------------------- #
 def _finish_backup(run: dict[str, Any], steps: BF.BackupSteps, row: dict[str, Any], jobs: list[Any], *,
                    by_run_id: int | None, recovery: Recovery, closed: list[str]) -> Carried | None:
-    """The files that run wrote and could not hash, read now (section 5.2, step 3 (b)), or the whole run recorded now
-    where the catalog holds no file of it (c). None when the run goes on to its repository steps; else what became of
-    it."""
+    """The files that run wrote and could not hash, read now, or the whole run recorded now where the catalog holds
+    no file of it. None when the run goes on to its repository steps; else what became of it."""
     catalog, run_id, backup_id = recovery.catalog, int(run["backup_run_id"]), str(run["backup_id"])
 
     def claim() -> bool:

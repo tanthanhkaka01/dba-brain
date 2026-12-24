@@ -1,12 +1,11 @@
-"""Seal an SSH private key: encrypted in OpenSSH's own format, its passphrase a secret (1.0.0, 1.410).
+"""Seal an SSH private key: encrypted in OpenSSH's own format, its passphrase a secret (1.0.0).
 
 Read on the worker on 2026-11-20: four private keys lay unencrypted in ``data/ssh_keys/``, mode
-644/664 - any login on the host could take them, and so could any copy of the folder (plan
-``audits/20261120_plan_worker_secret_exposure.md``, F4). The operator chose *an encrypted file*
-over moving the keys into the store: each key stays a file standard tools can read (``ssh-keygen
--y -f``), encrypted with bcrypt-KDF in OpenSSH's format, with a random passphrase of its own held in
-the encrypted secret store - so the file alone opens nothing, and the passphrase that opens the store
-is still the one secret.
+644/664 - any login on the host could take them, and so could any copy of the folder. An encrypted
+file was chosen over moving the keys into the store: each key stays a file standard tools can read
+(``ssh-keygen -y -f``), encrypted with bcrypt-KDF in OpenSSH's format, with a random passphrase of
+its own held in the encrypted secret store - so the file alone opens nothing, and the passphrase
+that opens the store is still the one secret.
 
 What one run does, in this order, so a failure leaves the key as it was:
 
@@ -92,7 +91,7 @@ def sealed_bytes(private_key, passphrase: str) -> bytes:
 
 def _say_the_extra(exc: BaseException) -> None:
     """OpenSSH's format seals with bcrypt, which the [ssh] extra brings (paramiko needs it). Without it the
-    answer was cryptography's own *Need bcrypt module* (found by CI on 1.0.0, 1.1.0 item 1.422)."""
+    answer was cryptography's own *Need bcrypt module* (until 1.1.0)."""
     if "bcrypt" in str(exc).lower():
         from dbabrain.lib.packaging import install_hint
 

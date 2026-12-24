@@ -27,7 +27,7 @@ fact, and making them look different is how callers grow branches nobody tests.
 * ``error_kind`` - ``null`` on success; on failure what *kind* of failure it was - one of
   ``lib.errors.KINDS`` (``request``, ``not_configured``, ``refused``, ``unreachable``, ``failed``,
   ``config``, ``internal``) - so a caller decides by the kind and never by matching the sentence,
-  which is written for a person and changes (2026-10-02).
+  which is written for a person and changes.
 * ``data`` - the result proper. Shape is per command and documented there.
 * ``metrics`` - numbers about the run: durations, counts, bytes. Separate from ``data`` because
   the caller charts these and rarely charts the result.
@@ -122,7 +122,7 @@ def emit(result: dict[str, Any]) -> int:
 
 
 def one_line(result: dict[str, Any]) -> str:
-    """The response :func:`emit` prints, as one line - for a command's standing form (2.7.0.34).
+    """The response :func:`emit` prints, as one line - for a command's standing form.
 
     A process that stays answers many requests on one pipe, and the line is what tells one answer
     from the next. The same response, held to the same answer model: only the whitespace differs,
@@ -134,11 +134,10 @@ def one_line(result: dict[str, Any]) -> str:
 def held_to_its_answer(result: dict[str, Any]) -> dict[str, Any]:
     """``result``, or - when its ``data`` breaks the answer object its command declares - the failure of that command.
 
-    Since 2.2 (plan ``audits/20261216_plan_pydantic_models_in_out.md`` P2; the operator, 2026-12-16: *every output a
-    model, no fallback*): a successful answer is printed only as its command's strict model (``lib.models``). One
-    that breaks it - a count where a list is declared, an undeclared key - is a defect of the command, answered as
-    ``internal`` with every field named, never handed to a caller that would read it. A failure's ``data`` is what
-    the command got to, and is not held to the answer of a success.
+    Since 2.2 (*every output a model, no fallback*): a successful answer is printed only as its command's strict
+    model (``lib.models``). One that breaks it - a count where a list is declared, an undeclared key - is a defect
+    of the command, answered as ``internal`` with every field named, never handed to a caller that would read it.
+    A failure's ``data`` is what the command got to, and is not held to the answer of a success.
     """
     if not result.get("success"):
         return result

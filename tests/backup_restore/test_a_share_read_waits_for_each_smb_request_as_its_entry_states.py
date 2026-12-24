@@ -1,6 +1,6 @@
 """A share read waits for each SMB request as long as its backup entry states (1.532).
 
-The operator, 2026-12-10: 50.253's FULL of DtradeProduction (14 GB) failed its repository copy eight
+A server's FULL of one database (14 GB) failed its repository copy eight
 times, every time "smbclient exit 1: parallel_read returned NT_STATUS_IO_TIMEOUT". The worker reads that
 server's share at about 3.6 MB/s, and smbclient gives each SMB request 20 seconds of its own: one read
 outwaited it and the whole 14 GB transfer failed - not the copy's own limits (offload_copy_timeout_seconds,

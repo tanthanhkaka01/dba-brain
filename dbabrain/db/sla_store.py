@@ -119,26 +119,23 @@ class SlaStore:
         scope_clause, scope_params = _build_scope_clause(target_ids, server_ids, db_types)
         params: list[object] = [*metric_codes, *scope_params, window_start, window_end]
         message_column = ", message" if with_message else ""
+        # error_type separates "the service is bad" from "we could not look": without it every authentication failure
+        # counted as a backup/CHECKDB/job breach, which multiplied one collector incident across every policy that
+        # touched that target.
         with self.connect() as conn:
-            return list(
-                conn.execute(
-                    f"""
-                    -- error_type separates "the service is bad" from "we could not look".
-                    -- Without it every authentication failure counted as a backup/CHECKDB/job
-                    -- breach, which multiplied one collector incident across every policy that
-                    -- touched that target.
-                    SELECT target_id, server_id, db_type, db_name, metric_code, metric_item,
-                           metric_value, metric_unit, status, error_type, collected_at{message_column}
-                    FROM metric_results
-                    WHERE metric_code IN ({metric_placeholders})
-                      AND {scope_clause}
-                      AND collected_at >= ?
-                      AND collected_at <= ?
-                    ORDER BY collected_at ASC, result_id ASC;
-                    """,
-                    params,
-                )
-            )
+            return conn.execute(
+                f"""
+                SELECT target_id, server_id, db_type, db_name, metric_code, metric_item,
+                       metric_value, metric_unit, status, error_type, collected_at{message_column}
+                FROM metric_results
+                WHERE metric_code IN ({metric_placeholders})
+                  AND {scope_clause}
+                  AND collected_at >= ?
+                  AND collected_at <= ?
+                ORDER BY collected_at ASC, result_id ASC;
+                """,
+                params,
+            ).fetchall()
 
     def minute_counts(
         self,
@@ -616,7 +613,7 @@ def unreachable_minute_rows(
     narrows the read before ``error_type`` is looked at. The second reads every sample of **every** target in those minutes only (the
     scope is the policy's; the evidence that the collector worked is not), by time range on the
     indexed ``collected_at``. One statement grouping a month of samples by minute and joining it to
-    itself took 33 s on the live store (2026-12-11); a minute is then judged here, in Python:
+    itself took 33 s on the live store; a minute is then judged here, in Python:
     a target's minute qualifies when every sample of it is a connect-phase failure, and its peers are
     the other targets measured in it (a sample that is not a collector failure).
     """
@@ -799,5 +796,5 @@ CREATE TABLE IF NOT EXISTS sla_results
 );
 
 CREATE INDEX IF NOT EXISTS ix_sla_results_run_id ON sla_results(sla_run_id);
--- ix_sla_results_policy_id and ix_sla_results_status are retired (index_check.RETIRED, ORD 559).
+-- ix_sla_results_policy_id and ix_sla_results_status are retired (index_check.RETIRED).
 """

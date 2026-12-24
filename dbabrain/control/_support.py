@@ -156,7 +156,7 @@ def worker_nodes(config_path: str | Path | None = None) -> tuple:
 
 
 def worker_proxies(config_path: str | Path | None = None) -> tuple:
-    """The reverse proxy of each host that has one (``worker_proxy[]`` of config.json, 2.7.0.20) - empty
+    """The reverse proxy of each host that has one (``worker_proxy[]`` of config.json) - empty
     when there is no config or it names none."""
     config = _optional_config(config_path)
     return tuple(config.worker_proxy) if config is not None else ()
@@ -182,7 +182,7 @@ def worker_login(host: str | None, config_path: str | Path | None = None) -> tup
     """The SSH user and password ref the worker node at ``host`` states in config.json - ``(None, None)``
     when the host is not a configured worker; each is ``None`` where the node states none.
 
-    Since 2.7.0.20 an estate may have two workers, and the second has its own login: ``--host`` naming it
+    Since 2.7 an estate may have two workers, and the second has its own login: ``--host`` naming it
     took the first worker's user and password ref, and reached the right machine with the wrong account.
     """
     config = _optional_config(config_path)
@@ -237,7 +237,7 @@ def ssh_connect(host: str, user: str, password: str, port: int = 22) -> RemoteHo
     """The worker host, reached through ``common.cli``. Nothing is opened here: each command and
     each transfer is its own session, so a login that fails says so on the first call.
 
-    A worker node in ``config.json`` with a ``key_file`` is logged into with that key (1.0.0, 1.413:
+    A worker node in ``config.json`` with a ``key_file`` is logged into with that key (1.0.0:
     the worker's sshd takes no passwords); the password still rides along for ``sudo -S``.
     """
     from dbabrain.transport import common_cli
@@ -321,7 +321,7 @@ def ssh_run(client: RemoteHost, command: str, *, sudo: bool = False,
     """
     # Shown, never run, with its passphrases hidden: an operator types `--key-base64 <key>` or
     # `-e DBABRAIN_SECRET_KEY="$(echo <key> | base64 -d)"` into a remote line, and this echo and the
-    # failure message below printed it back in clear (0.27.0 item 1.92).
+    # failure message below printed it back in clear (0.27.0).
     shown = redact_key_arguments(command)
     if not quiet:
         _emit(f"[remote] $ {'sudo ' if sudo else ''}{shown}\n")

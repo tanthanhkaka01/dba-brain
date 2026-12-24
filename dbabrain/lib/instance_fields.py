@@ -1,13 +1,13 @@
-"""Which ``db_instances.json`` fields each engine states - one table (2.2, item 1.604; rules R59).
+"""Which ``db_instances.json`` fields each engine states - one table (2.2; rules R59).
 
-The operator, 2026-12-15: *oracle_home is a field of the instance; the fields are required for each
-db type; shared_config_objects.json is common, the standard, and designed so the automated tests catch
-it.* Until then the reference's ``db_instance`` required six fields of every record and nothing of any
+The rule: *oracle_home is a field of the instance; the fields are required for each db type;
+shared_config_objects.json is common, the standard, and designed so the automated tests catch it.*
+Until then the reference's ``db_instance`` required six fields of every record and nothing of any
 engine; what an engine needed was a short list in :mod:`dbabrain.lib.stated_facts` (a port, an Oracle
-service, a PostgreSQL database) and, for the machine's own facts, whatever a restore entry restated
-in its ``env`` - ``ORACLE_HOME``, ``ORACLE_SID``, ``PGDATA``, ``PG_BIN_DIR``, ``PGPORT`` - once per
-entry onto one target. An ``imp`` onto Oracle on the host itself found ``sqlplus`` nowhere: nothing had
-asked for the home it runs from (rac01, 2026-12-15).
+service, a PostgreSQL database) and, for the machine's own facts, whatever a restore entry restated in
+its ``env`` - ``ORACLE_HOME``, ``ORACLE_SID``, ``PGDATA``, ``PG_BIN_DIR``, ``PGPORT`` - once per entry
+onto one target. An ``imp`` onto Oracle on the host itself found ``sqlplus`` nowhere: nothing had asked
+for the home it runs from.
 
 So every field of the record says, for each engine, one of four terms (:data:`TERMS`). The table is
 here, where ``instance-add`` and the restore plan read it, and in the reference
@@ -68,7 +68,7 @@ TABLE: dict[str, dict[str, str]] = {
     "server_id": _every(REQUIRED),
     "site": _every(REQUIRED),
     "environment": _every(REQUIRED),
-    # The system or service the machine is part of (ORD 552): a label the SLA page groups by, read as it
+    # The system or service the machine is part of: a label the SLA page groups by, read as it
     # is stated and never inferred, so no record is refused without it and none for stating it.
     "system": _every(OPTIONAL),
     "ip": _every(REQUIRED),
@@ -210,7 +210,7 @@ def sentence(server_id: str, found: list[dict[str, str]]) -> str:
 
 
 #: A restore entry's env key that restated its target machine's own fact, and the instance field that holds it
-#: since 1.604. A restore reads the target instance; an entry still stating one is refused in its run, and
+#: since 2.2. A restore reads the target instance; an entry still stating one is refused in its run, and
 #: ``upgrade-config`` (step ``instance-facts``) moves it onto the instance.
 ENTRY_ENV_FACTS = {"ORACLE_HOME": "oracle_home", "ORACLE_SID": "instance_name", "PGDATA": "pg_data_dir",
                    "PG_BIN_DIR": "pg_bin_dir", "PGPORT": "port"}

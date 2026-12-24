@@ -5,11 +5,11 @@ whole directory, or one SFTP transfer per file. It tried the stream and, when ta
 on either end, went file by file - correct, and across two internet hops the difference between
 minutes and hours (10 KB/s measured). Which of the two had run was a line on stderr.
 
-The owner's rule (2026-10-01, review notes G4): a fallback in *how* something is done is kept, but
-it is **reported in the answer, always**, and it **can be pinned** - and a pinned way that cannot be
-used is an error, never a reason to try the other.
+The rule: a fallback in *how* something is done is kept, but it is **reported in the answer,
+always**, and it **can be pinned** - and a pinned way that cannot be used is an error, never a
+reason to try the other.
 
-Since 0.38.0 (1.329) the files travel by ``common.cli copy-files``, each held to its bytes and its
+Since 0.38.0 the files travel by ``common.cli copy-files``, each held to its bytes and its
 sha256, and the entry's ``copy_mode`` names that command's ``transfer``: ``cat`` (one cat channel
 per file, the faster on this estate's links) or ``sftp``; ``auto`` is ``cat``. Nothing steps down
 any more: a way that fails is tried again as itself, by the checksum gate's rounds, never as the
@@ -29,11 +29,11 @@ COPY_SFTP = "sftp"
 COPY_MODES = (COPY_AUTO, COPY_CAT, COPY_SFTP)
 
 #: ``copy-files``' two transfers - how bytes travel over SSH, stated in every request and never
-#: assumed (0.37.0, the operator 2026-11-10: *standardise SFTP and cat in the common cli, set in the
-#: shared config*). ``cat`` - a plain ``cat`` channel with a large window, the source read ahead
-#: (measured: 43 MB/s writing into the repository's NFS folder); ``sftp`` - paramiko's SFTP, read
-#: ahead and pipelined (25 MB/s there), for a host whose login allows SFTP and no command. The one
-#: list: ``common.filecopy`` and the offload's ``offload_transfer`` both read it here.
+#: assumed (0.37.0: *standardise SFTP and cat in the common cli, set in the shared config*). ``cat``
+#: - a plain ``cat`` channel with a large window, the source read ahead (measured: 43 MB/s writing
+#: into the repository's NFS folder); ``sftp`` - paramiko's SFTP, read ahead and pipelined (25 MB/s
+#: there), for a host whose login allows SFTP and no command. The one list: ``common.filecopy`` and
+#: the offload's ``offload_transfer`` both read it here.
 TRANSFERS = (COPY_CAT, COPY_SFTP)
 
 #: What an answer reports when there was nothing to copy.

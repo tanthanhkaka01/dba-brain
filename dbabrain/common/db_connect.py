@@ -25,7 +25,7 @@ Import the driver lazily, per engine: a node that only monitors SQL Server must 
 
 from __future__ import annotations
 
-from dbabrain.lib import errors
+from dbabrain.lib import errors, pg_names, pg_tls
 from dbabrain.lib.packaging import install_hint
 from dbabrain.lib.sql_text import DEFAULT_CONNECT_TIMEOUT_SECONDS  # noqa: F401 - one definition
 
@@ -125,6 +125,7 @@ def connect_engine(
     statement_timeout_seconds: int | None = DEFAULT_STATEMENT_TIMEOUT_SECONDS,
     autocommit: bool = False,
     sqlserver_old_password: str = "",
+    login_names: bool = False,
 ) -> Any:
     """A DB-API connection to ``host``, for whichever engine ``db_type`` names.
 
@@ -136,6 +137,12 @@ def connect_engine(
     inside a cursor (a ``USE`` into an unreachable AG secondary), and inside a transaction one
     such error dooms the ambient transaction, so every later statement fails with error 3930
     ("current transaction cannot be committed"). Autocommit keeps each statement independent.
+
+    ``login_names`` is for SQL a person wrote: on PostgreSQL its bare names are looked for in the login's own
+    ``search_path``. Everything else is dbabrain's own SQL, whose bare names are the server's: ``pg_catalog`` and nothing
+    beside it. A function or an operator somebody made in ``public`` is taken before the server's when its types fit a call
+    more closely, and runs as this login; PostgreSQL 14 and before lets every login make one. **The safe side is the default**:
+    a person's SQL opened without it fails at the first table it names, dbabrain's own opened with it would say nothing.
 
     Raises :class:`DbConnectError` for an unknown engine, a missing driver, or a failed connect,
     with the engine named in the message: "connect failed" without it sends an operator to the
@@ -183,6 +190,7 @@ def connect_engine(
             statement_timeout=statement_timeout_seconds, autocommit=autocommit,
             sqlserver_tls_verify=bool(sqlserver_tls_verify),
             sqlserver_old_password=str(sqlserver_old_password or ""),
+            login_names=bool(login_names),
         )
     except DbConnectError:
         raise
@@ -203,7 +211,7 @@ def _connect_sqlserver(*, host, port, database, username, password, sqlserver_dr
 
 
 def _connect_postgresql(*, host, port, database, username, password, connect_timeout,
-                        statement_timeout, autocommit=False, **_ignored) -> Any:
+                        statement_timeout, autocommit=False, login_names=False, **_ignored) -> Any:
     try:
         from pg8000 import dbapi as pg8000_dbapi  # type: ignore[import-not-found]
     except ImportError as exc:  # pragma: no cover - driver install is environmental.
@@ -212,8 +220,8 @@ def _connect_postgresql(*, host, port, database, username, password, connect_tim
             + install_hint("postgres")
         ) from exc
 
-    conn = pg8000_dbapi.connect(
-        host=host, port=port, database=database or "postgres",
+    conn = pg_tls.connect(
+        pg8000_dbapi, host=host, port=port, database=database or "postgres",
         user=username, password=password, timeout=connect_timeout,
     )
     _widen_pg8000_socket(conn, statement_timeout)
@@ -221,8 +229,18 @@ def _connect_postgresql(*, host, port, database, username, password, connect_tim
     # without autocommit - including the set_config below - and switching autocommit on later does
     # not close it, so an "autocommit" connection ran everything inside one transaction:
     # CREATE DATABASE, ALTER SYSTEM and VACUUM refused, and one failing metric query poisoned the
-    # rest of the batch (2026-09-24).
-    if autocommit:
+    # rest of the batch.
+    if not login_names:
+        # Outside a transaction, whichever way the caller asked to work: a SET inside one is taken back by its rollback.
+        conn.autocommit = True
+        cursor = conn.cursor()
+        try:
+            cursor.execute(f"SET search_path = {pg_names.CATALOG}")
+        finally:
+            cursor.close()
+        if not autocommit:
+            conn.autocommit = False
+    elif autocommit:
         conn.autocommit = True
     if statement_timeout:
         cursor = conn.cursor()
@@ -247,12 +265,12 @@ def _widen_pg8000_socket(conn: Any, statement_timeout: int | None) -> None:
     socket for the connection's whole life, so every read waits at most that long. Any statement
     that ran longer than the connect deadline died with ``timed out`` - reported as *could not
     reach* the instance - and a PostgreSQL SQL task of ``SELECT pg_sleep(300)`` failed after 30 s
-    on a reachable server (the lab drill, 2026-09-25). The connect keeps its short deadline, so a
-    down host is still found out quickly; after it, the server's ``statement_timeout`` is the
-    bound and the socket waits a grace past it. With no statement timeout, reads wait as long as
-    the statement runs.
+    on a reachable server (the lab drill). The connect keeps its short deadline, so a down host
+    is still found out quickly; after it, the server's ``statement_timeout`` is the bound and the
+    socket waits a grace past it. With no statement timeout, reads wait as long as the statement
+    runs.
 
-    ``_usock`` is pg8000's raw socket (1.31); a connection without one is left as it is.
+    ``_usock`` is pg8000's raw socket; a connection without one is left as it is.
     """
     sock = getattr(conn, "_usock", None)
     if sock is None or not hasattr(sock, "settimeout"):
@@ -435,7 +453,7 @@ def parameter_style(db_type: str, connection: Any = None) -> str:
       opened depends on whether an ODBC stack is installed — pyodbc on the Windows master,
       pymssql in the Linux worker container. Answering from ``db_type`` alone was right in
       development and wrong in production, which is exactly where it was found: a table load
-      built ``?`` placeholders and pymssql rejected them (2026-08-13).
+      built ``?`` placeholders and pymssql rejected them.
     * **PostgreSQL changes with the process.** pg8000 reads ``paramstyle`` from a **module
       global** at execute time, and ``db/backend.py`` sets it to ``qmark`` so the runtime store's
       ``?`` placeholders work. So it is ``?`` inside the daemon and ``%s`` in a bare CLI run.

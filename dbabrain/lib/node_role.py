@@ -34,12 +34,11 @@ def declared_node_role(environ: Mapping[str, str] | None = None) -> str:
     """This node's role: ``DBABRAIN_NODE_ROLE``, and ``master`` when it is not set.
 
     The one reader of the variable - the configuration, the Telegram processor (which used to
-    assume ``worker``) and the daemon all ask here. Unset means ``master``, as before 2.0.0 (the
-    operator, 2026-12-02: *if it is not declared, master as before* - for a while that day it was
-    required). A worker declares ``worker`` in its compose file; a worker that forgot would call
-    itself master, and still have no clear file to run and no passphrase to open the sealed ones
-    (plan ``audits/20261202_plan_worker_sealed_at_rest.md`` 1.1). A word that is not a role -
-    ``both``, a typo - is refused rather than read as master.
+    assume ``worker``) and the daemon all ask here. Unset means ``master``, as before 2.0.0 (*if
+    it is not declared, master as before* - for a while that day it was required). A worker
+    declares ``worker`` in its compose file; a worker that forgot would call itself master, and
+    still have no clear file to run and no passphrase to open the sealed ones. A word that is not
+    a role - ``both``, a typo - is refused rather than read as master.
     """
     raw = (os.environ if environ is None else environ).get(NODE_ROLE_ENV, "")
     role = str(raw or "").strip().lower()

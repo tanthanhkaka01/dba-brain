@@ -1,12 +1,12 @@
 -- POSTGRES_TABLE_BLOAT (PostgreSQL): the dead-tuple backlog - dead tuples autovacuum has not removed yet.
 --
--- **The name says bloat; what is read is the backlog** (audit 2026-12-11, D7). Bloat in the sources
+-- **The name says bloat; what is read is the backlog**. Bloat in the sources
 -- (awesome-prometheus-alerts, check_postgres) is space wasted *after* vacuum - free space inside the
 -- pages, tables and indexes, which only VACUUM FULL / REPACK / REINDEX return - and it is estimated in
 -- bytes. This reads the dead share of tuples, which autovacuum removes on its next pass. The code
 -- keeps its name (its history and the pages read it); its rows say dead-tuple backlog. A real
--- wasted-space estimate is not collected (audit gap 15). POSTGRES_VACUUM_HEALTH grades the same tables
--- by autovacuum's own trigger and the time since their last vacuum; this one by the share.
+-- wasted-space estimate is not collected. POSTGRES_VACUUM_HEALTH grades the same tables by
+-- autovacuum's own trigger and the time since their last vacuum; this one by the share.
 --
 -- MAINTENANCE_INDEX_FRAGMENTATION's postgresql variant is marked unsupported with the reason
 -- "PostgreSQL uses bloat, not fragmentation ... future bloat metric". This is that metric.

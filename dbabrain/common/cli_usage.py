@@ -1,8 +1,7 @@
 """The ``common.cli`` help: the usage text of every command ``cli.py`` routes itself, and the login, policy and rules a request states.
 
-Split out of ``common/cli.py`` on 2026-10-03 (Q11,
-``audits/20261002_audit_typed_requests_and_errors.md`` section 5). ``cli`` re-exports every
-name, so no import changes.
+Split out of ``common/cli.py`` on 2026-10-03; ``cli`` re-exports every name, so no
+import changes.
 """
 
 from __future__ import annotations
@@ -411,7 +410,7 @@ SECRET_SET_USAGE = (
 SEAL_SSH_KEY_USAGE = (
     "usage: python -m dbabrain.common.cli seal-ssh-key '<json-request>' | @file.json | -\n"
     "\n"
-    "Seals ONE SSH private key (1.0.0, 1.410): the file is rewritten encrypted in OpenSSH's own\n"
+    "Seals ONE SSH private key: the file is rewritten encrypted in OpenSSH's own\n"
     "format (bcrypt KDF), with a random passphrase of its own stored under passphrase_ref in this\n"
     "node's encrypted store - so the key file alone opens nothing. passphrases.json beside the key\n"
     "names the ref (names only); every login that uses the key resolves it from there.\n"
@@ -496,7 +495,7 @@ SECRET_REMOVE_USAGE = (
 
 
 _RETIRE_COMMON = (
-    "Retiring a server is step by step, the deepest record first (0.41.0, 1.391): an entry that\n"
+    "Retiring a server is step by step, the deepest record first: an entry that\n"
     "names it (entry-remove), then its logins (credential-remove), their secrets (secret-remove),\n"
     "the server itself (instance-remove), and last its row on the report (report-server-remove).\n"
     "There is no command that removes all of it. Each removes ONE record and is REFUSED while\n"

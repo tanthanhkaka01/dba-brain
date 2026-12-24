@@ -60,10 +60,10 @@ probe_health() {
   return 0
 }
 
-# The certificate the listener serves (1.549): what a client is handed, not what some store holds.
-# Expired, or expiring within OS_CERT_WARN_DAYS (30), is WARNING - every TLS client of the endpoint
-# (the database's encrypted connections, WinRM over HTTPS, the application's front door) refuses it
-# on that day, and "certificate expired" is among the commonest causes of an outage there is. Never
+# The certificate the listener serves: what a client is handed, not what some store holds. Expired,
+# or expiring within OS_CERT_WARN_DAYS (30), is WARNING - every TLS client of the endpoint (the
+# database's encrypted connections, WinRM over HTTPS, the application's front door) refuses it on
+# that day, and "certificate expired" is among the commonest causes of an outage there is. Never
 # CRITICAL, as every other finding of the deeper probe. OS_NOW_EPOCH stands for the clock in the
 # tests; nothing sets it on a host.
 cert_warn_days=${OS_CERT_WARN_DAYS:-30}

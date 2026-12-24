@@ -31,7 +31,9 @@ import io
 from typing import Any
 
 from dbabrain.lib.xlsx_import import (
+    CELL_BYTES,
     DEFAULT_MAX_ROWS,
+    ReadBudget,
     XlsxImportError,
     decode_payload,
     header_names,
@@ -153,7 +155,7 @@ def _trim_trailing_blanks(cells: list[str]) -> list[str]:
     return list(cells[:end])
 
 
-def read_table(payload: Any, *, max_rows: int = DEFAULT_MAX_ROWS,
+def read_table(payload: Any, *, max_unpacked_mb: int, max_rows: int = DEFAULT_MAX_ROWS,
                delimiter: Any = "") -> dict[str, Any]:
     """Read a delimited text file. Same return shape as :func:`xlsx_import.read_sheet`::
 
@@ -162,11 +164,14 @@ def read_table(payload: Any, *, max_rows: int = DEFAULT_MAX_ROWS,
          "delimiter": "\\t", "encoding": "utf-16-le"}
 
     ``payload`` is raw bytes or base64 text, exactly as for a workbook, so a caller that has one
-    of the two does not have to know which before it reads.
+    of the two does not have to know which before it reads. ``max_unpacked_mb`` is a workbook's too: what the file and
+    the table read from it may come to - a wide header over short lines is a table far larger than its file.
     """
+    budget = ReadBudget(max_unpacked_mb)
     try:
         data = decode_payload(payload, field="file_base64")
-    except XlsxImportError as exc:  # the shared base64 decoder speaks in its own error type
+        budget.take(len(data), "the file itself")
+    except XlsxImportError as exc:  # the shared base64 decoder and budget speak in their own error type
         raise DelimitedImportError(str(exc)) from exc
     if not data.strip():
         raise DelimitedImportError("The file is empty.")
@@ -206,6 +211,10 @@ def read_table(payload: Any, *, max_rows: int = DEFAULT_MAX_ROWS,
                     f"{describe_delimiter(separator)}; pass \"delimiter\" if that is wrong."
                 )
             row = row[:len(columns)]
+        try:
+            budget.take(CELL_BYTES * len(columns), f"row {len(rows) + 1:,} of a table of {len(columns):,} columns")
+        except XlsxImportError as exc:
+            raise DelimitedImportError(str(exc)) from exc
         while len(row) < len(columns):
             row.append("")
         rows.append(row)

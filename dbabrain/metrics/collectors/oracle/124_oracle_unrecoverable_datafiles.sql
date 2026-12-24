@@ -1,6 +1,5 @@
 -- ORACLE_UNRECOVERABLE_DATAFILES (Oracle 10g+): datafiles changed by a NOLOGGING operation since
--- their last backup, and whether the database forces logging. Gap 3 of
--- audits/20261211_audit_metrics_oracle_gap.md (2.1.0).
+-- their last backup, and whether the database forces logging. Since 2.1.
 --
 -- A direct-path load, an index rebuild or a CREATE TABLE AS SELECT with NOLOGGING writes no redo for
 -- the blocks it makes. A restore of the file from a backup older than that operation, rolled forward

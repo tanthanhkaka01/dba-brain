@@ -53,7 +53,7 @@ def sent(monkeypatch):
     calls: list[dict] = []
     rows_for: dict[str, list] = {}
 
-    def run_sql(request):
+    def run_sql(request, **_kw):
         calls.append(request)
         rows = next((rows for word, rows in rows_for.items() if word in request["sql_text"]), [])
         columns = list(rows[0]) if rows else ["x"]

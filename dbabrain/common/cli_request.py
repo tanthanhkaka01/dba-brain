@@ -1,8 +1,7 @@
 """How a ``common.cli`` command reads its request: the JSON object (inline, ``@file`` or ``-``), the legacy flag form, and the key flags.
 
-Split out of ``common/cli.py`` on 2026-10-03 (Q11,
-``audits/20261002_audit_typed_requests_and_errors.md`` section 5). ``cli`` re-exports every
-name, so no import changes.
+Split out of ``common/cli.py`` on 2026-10-03; ``cli`` re-exports every name, so no
+import changes.
 """
 
 from __future__ import annotations
@@ -21,7 +20,7 @@ from dbabrain.lib.json_io import looks_like_json_request
 COMMAND: ContextVar[str] = ContextVar("common_cli_command", default="")
 
 #: Where each refused finding is also appended, one JSON line each, when set: a run of the suite lists every
-#: request that breaks its model at once (2.2, plan P2).
+#: request that breaks its model at once (2.2).
 MEASURE_ENV = "DBABRAIN_REQUEST_CHECK_LOG"
 
 
@@ -92,7 +91,7 @@ def _checked(request: dict) -> tuple[dict | None, int]:
 def refused(command: str, request: dict) -> dict | None:
     """The response that refuses ``request`` for ``command`` (R49), or ``None`` when it stands.
 
-    The refusal itself, apart from printing it: a command's standing form (2.7.0.34) holds every
+    The refusal itself, apart from printing it: a command's standing form holds every
     request of its line-by-line stream to the same reference and answers a broken one with the same
     envelope, on a line of its own instead of as the process's only output.
     """

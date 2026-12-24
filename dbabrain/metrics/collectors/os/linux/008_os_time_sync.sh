@@ -8,7 +8,7 @@ if command -v timedatectl >/dev/null 2>&1; then
   if [ "$value" = "yes" ]; then status="OK"; elif [ "$value" = "no" ]; then status="WARNING"; else status="UNKNOWN"; fi
   message="timedatectl NTPSynchronized is ${value:-UNKNOWN}."
 elif command -v chronyc >/dev/null 2>&1; then
-  # chronyc answers while unsynchronised too: its Leap status says which (2.1.0, 1.505).
+  # chronyc answers while unsynchronised too: its Leap status says which (2.1.0).
   leap=$(chronyc tracking 2>/dev/null | sed -n 's/^Leap status *: *//p')
   if [ -z "$leap" ]; then value="unsynchronized"; status="WARNING"; message="chronyc tracking failed."
   elif [ "$leap" = "Not synchronised" ]; then value="unsynchronized"; status="WARNING"; message="chronyc Leap status is Not synchronised."

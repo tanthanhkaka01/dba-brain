@@ -16,8 +16,8 @@ from __future__ import annotations
 import difflib
 from typing import Any, Iterable
 
-#: What a SQL Server connection opens when the target names no database (the operator, 2026-09-24).
-#: The same as `run-sql`, which has always connected SQL Server to `master` rather than to a label.
+#: What a SQL Server connection opens when the target names no database. The same as `run-sql`,
+#: which has always connected SQL Server to `master` rather than to a label.
 SQLSERVER_DEFAULT_DATABASE = "master"
 #: The instance name of a SQL Server default instance, for a target that names none.
 SQLSERVER_DEFAULT_INSTANCE = "MSSQLSERVER"
@@ -28,13 +28,13 @@ _LOGIN_FAILED = ("(18456)", "login failed for user")
 #: The statement ran out of time on a connection that had opened - checked BEFORE `_UNREACHABLE`,
 #: because ODBC reports both timeouts under one SQLSTATE: HYT00 is *Login* timeout expired and also
 #: *Query* timeout expired. On 2026-10-01 a 20 s query timeout on a healthy lab read *could not reach
-#: ... the instance is down* (0.26.0 §1.73).
+#: ... the instance is down* (0.26.0).
 _STATEMENT_TIMEOUT = ("query timeout expired", "canceling statement due to statement timeout",
                       "ora-01013")
 #: The last is pg8000's whole sentence for a host that does not answer - *Can't create a connection
-#: to host H and port P (timeout is 30 ...)* - which has none of the other words in it. On the
-#: 0.26.0 soak (2026-10-02) the SQL Server and Oracle drills of a lab that had gone down said *could
-#: not reach ... the instance is down*, and the PostgreSQL ones printed the driver's text raw.
+#: to host H and port P (timeout is 30 ...)* - which has none of the other words in it. The SQL
+#: Server and Oracle drills of a lab that had gone down said *could not reach ... the instance is
+#: down*, and the PostgreSQL ones printed the driver's text raw.
 _UNREACHABLE = ("08001", "hyt00", "08s01", "tcp provider", "named pipes provider", "login timeout expired",
                 "server was not found", "network-related", "could not open a connection",
                 "timed out", "connection refused", "can't create a connection to host")

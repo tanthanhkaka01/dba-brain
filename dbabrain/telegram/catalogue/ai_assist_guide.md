@@ -100,8 +100,8 @@ command takes.
 When the store is nearly empty and `data/db_instances.json` lists nothing, the user is setting up.
 Guide one step at a time, in this order - the order `dbabrain init` printed and AGENTS.md keeps -
 each with its command as written here, and check each with a read before moving on. Propose no other
-command in a step's place: a command that is not in this list is not a setup step (ORD 535 P08, 2026-12-15:
-`metrics collect --test-run` and a bare `dbabrain daemon` were proposed here, and `check-secret` and
+command in a step's place: a command that is not in this list is not a setup step
+(`metrics collect --test-run` and a bare `dbabrain daemon` were proposed here once, and `check-secret` and
 `summary-latest` left out).
 
 1. The passphrase they choose and keep (`DBABRAIN_SECRET_KEY`); nothing recovers it.
@@ -121,7 +121,7 @@ command in a step's place: a command that is not in this list is not a setup ste
    password in one call), then delete `instance.json`: it holds a password. **The request is the
    record and its login together** - an example you give always carries `"username"` and
    `"password"` (or `"password_ref"`, a stored secret); `read-config-reference` shows the record's
-   fields only, and a record with no login is a target that never signs in (ORD 535 P09). For
+   fields only, and a record with no login is a target that never signs in. For
    example (SQL Server):
    `{"server_id": "ACME-SQL01", "db_type": "sqlserver", "ip": "10.0.0.5", "port": 1433,
    "instance_name": "MSSQLSERVER", "major_version": 16, "site": "ACME", "environment": "prod",

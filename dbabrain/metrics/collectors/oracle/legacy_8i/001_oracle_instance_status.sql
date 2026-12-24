@@ -1,6 +1,6 @@
 -- Oracle 8i (8.1.7) legacy variant - INSTANCE_STATUS.
 -- Validated views: v$instance, v$database, v$version, nls_database_parameters - run against both
--- 8.1.7.0.0 instances of the estate through the bridge on 2026-10-09 (0.28.0).
+-- 8.1.7.0.0 instances at hand through the bridge (0.28.0).
 --
 -- The message keeps its first four pairs as they were (instance, status, version, host) and adds
 -- what 8i can answer. Written for 8i: an old-style join, DECODE for the edition, no column 9i

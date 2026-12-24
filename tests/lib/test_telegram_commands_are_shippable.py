@@ -114,7 +114,7 @@ def test_the_exceptions_are_still_real() -> None:
 
 
 def test_the_two_estate_scripts_are_no_longer_commands() -> None:
-    """They are `/spbot_run_sql_task 25 <InternalBarcode>` and `26 <PackageBarcode>` now.
+    """They are `/spbot_run_sql_task 25 <InnerCode>` and `26 <BoxCode>` now.
 
     Pinned by name because the tempting fix, when somebody wants one of these back, is to add the
     command again rather than the SQL task — and it would ship the next time nobody looked.

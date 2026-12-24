@@ -1,11 +1,11 @@
 /* The backup catalog's file table - one implementation, injected into the server page
    (server-metrics.html, a server's own files) and the fleet page (backup.html - backup-restore.html
-   until 2.0.0 - every server's). It needs the page's `esc` and `when`. 0.34.0, 1.217; shared since the fleet page. */
+   until 2.0.0 - every server's). It needs the page's `esc` and `when`. Since 0.34.0; shared since the fleet page. */
 /* ---------- Backup & restore files (0.34.0) ----------
-   The backup catalog, file by file, newest first, in ONE table (the operator: backup and restore
-   need not be two reports). A backup row carries what the backup wrote - its size in bytes, its
-   SHA-256 recorded once and never changed, the engine's own verification, whether it is still on
-   disk and still hashes to that value, the virus scan - and beside it every restore that used it:
+   The backup catalog, file by file, newest first, in ONE table (backup and restore need not be
+   two reports). A backup row carries what the backup wrote - its size in bytes, its SHA-256
+   recorded once and never changed, the engine's own verification, whether it is still on disk and
+   still hashes to that value, the virus scan - and beside it every restore that used it:
    the mark (when, onto which target, the result), how many times, and whether a restore proved it.
    Files restored onto this server from another one are rows of their own.
    The filters are the questions a reader brings - "the FULLs", "what has a restore ever used" -
@@ -25,7 +25,7 @@ const VERIFY_CLS = {passed:"ok", failed:"crit", not_run:""};
 const COPY_VERDICT_CLS = {match:"ok", copied:"ok", recopied:"warn", copying:"warn"};
 /* What happened to the file in the restore that used it last (0.39.0): restore done, restore fail
    with its reason - where the file stood in that run - skipped, running. Never the run's bare phase. */
-/* copied (2.7.0.12): the restore copied it and never applied it - said as what it is, never as a restore. */
+/* copied: the restore copied it and never applied it - said as what it is, never as a restore. */
 const OUTCOME_CLS = {done:"ok", fail:"crit", skipped:"", running:"warn", copied:""};
 function outcomeLabel(m){
   const o = m.outcome || {state:"", label: m.result || ""};
@@ -37,9 +37,9 @@ const outcomeReason = (m, cut) => {
   const shown = cut && why.length > cut ? why.slice(0, cut - 1) + "…" : why;
   return `<div class="detail" title="${esc(why)}">${esc(shown)}</div>`;
 };
-/* copied: every restore or copy that copied it; done / fail: the restores that APPLIED it, by how they ended (2.7.0.12). */
+/* copied: every restore or copy that copied it; done / fail: the restores that APPLIED it, by how they ended. */
 const restoreTally = f => `copied ${esc(f.usedCount)}× · restore done ${esc(f.restoreDone ?? 0)} · fail ${esc(f.restoreFail ?? 0)}`;
-/* No mark: never applied by a restore - never copied either, or copied and not restored (2.7.0.12). */
+/* No mark: never applied by a restore - never copied either, or copied and not restored. */
 const unmarked = f => f.usedCount ? `<span class="sev">copied, not restored</span><div class="detail">${restoreTally(f)}</div>`
   : `<span class="sev">never used</span>`;
 const KIND_LABEL = {backup:"backup", restored_here:"restored here", restore_out:"copied out"};
@@ -102,8 +102,8 @@ function bfRepoCell(f){
   return `<span class="sev warn">${esc(r.state || "waiting")}</span>${where}`;
 }
 
-/* On its server and unreadable there (2.4.0.2): a bad block, a CRC error - the host's own words and when the
-   scrub found it. Red: no restore reads it from there. */
+/* On its server and unreadable there: a bad block, a CRC error - the host's own words and when the scrub
+   found it. Red: no restore reads it from there. */
 function bfDamaged(s){
   return `<span class="sev crit">DAMAGED</span><div class="detail">${when(s.at)}</div>${
     s.why ? `<div class="detail">${esc(s.why)}</div>` : ""}`;
@@ -127,22 +127,25 @@ function bfOnServerCell(f){
 function bfRestoreUseShort(f){
   if (!f.mark) return unmarked(f);
   const m = f.mark;
-  // The target on a line of its own, broken only at its hyphens (0.41.0, 1.394): beside the time it
-  // wrapped a character at a time and each row stood ~150 px high; unbroken, it pushed the table off
-  // a 1366 px screen.
+  // The target on a line of its own, broken only at its hyphens (0.41.0): beside the time it wrapped
+  // a character at a time and each row stood ~150 px high; unbroken, it pushed the table off a 1366
+  // px screen.
   return `${outcomeLabel(m)}${outcomeReason(m, 90)}<div class="detail brk">${when(m.at)}</div>
     <div class="detail brk">→ ${esc(m.target || "")}</div>
     <div class="detail">${restoreTally(f)}</div>`;
 }
 
 /* The opened row: the backup's own facts in full, then each of its files from the server to the
-   repository to its encrypted copy, then the restores that used it. */
+   repository to its encrypted copy, then the restores that used it. Drawn when its row is opened
+   (bindFileFilters): a closed one is hidden from the eye, the search and the printer alike, and drawn
+   for every file at once they were four fifths of the fleet page - a second of the browser's time and
+   half a gigabyte before the page answered. */
 /* Tabler's datagrid for the facts, its card table for the files, its badges for states. */
 function bfFact(k, v){ return `<div class="datagrid-item"><div class="datagrid-title">${k}</div><div class="datagrid-content text-break">${v}</div></div>`; }
 const bfSha = h => h ? `<div class="font-monospace text-secondary text-break small">${esc(h)}</div>` : "—";
-/* On the server, in words - for the opened row, where the list's badge is out of sight (1.345: the
-   operator read "plain removed on the repository" and could not tell whether the file itself was
-   still on its server). The state is the backup row's: its files are released together. */
+/* On the server, in words - for the opened row, where the list's badge is out of sight ("plain
+   removed on the repository" did not tell whether the file itself was still on its server). The
+   state is the backup row's: its files are released together. */
 function bfOnServerSaid(f){
   const s = f.onServer;
   if (!s) return tri(f.onDisk, "on disk", "MISSING");
@@ -174,10 +177,10 @@ function bfMemberRows(r, f){
   }).join("");
 }
 
-/* The backup's life, one line per step, each with the moment the catalog recorded for it (1.345 - the
-   operator: when was it written on the server, copied to the repository, encrypted, the plain copy
-   gone there, deleted on the server?). A step that has not happened says so; none is guessed. A
-   backup of several files reaches a step when its last file does. */
+/* The backup's life, one line per step, each with the moment the catalog recorded for it: written on
+   the server, copied to the repository, encrypted, the plain copy gone there, deleted on the server.
+   A step that has not happened says so; none is guessed. A backup of several files reaches a step
+   when its last file does. */
 function bfTimeline(f){
   if (f.kind !== "backup") return "";
   const r = f.repo, s = f.onServer || {}, on = esc(f.server || "the server");
@@ -214,12 +217,11 @@ function bfTimeline(f){
       `${x.at}${x.note ? ` <span class="text-secondary">- ${x.note}</span>` : ""}`)).join("")}</div>`;
 }
 
-/* A diff's or a log's restore chain (1.345 - the operator: for a diff or a log, can its full, diff and
-   log chain be had?): the full, the differential or incrementals it names and every log since - the
-   files a restore to this one's end reads - and whether each can be had: its repository copy verified,
-   or the file still on its server. Read by the engine's numbers only, never by the order the files ended
-   in (2.5.0.1 - the operator: never fall back): `readBy` is always the engine's word (LSN, WAL position,
-   SCN), and `broken` says where the numbers stop - a gap, or a file with none. */
+/* A diff's or a log's restore chain: the full, the differential or incrementals it names and every log
+   since - the files a restore to this one's end reads - and whether each can be had: its repository copy
+   verified, or the file still on its server. Read by the engine's numbers only, never by the order the
+   files ended in (never fall back): `readBy` is always the engine's word (LSN, WAL position, SCN), and
+   `broken` says where the numbers stop - a gap, or a file with none. */
 function bfChainLink(l){
   const repo = l.repo === "verified" ? `<span class="sev ok">verified</span>${l.repoServer ? ` → ${esc(l.repoServer)}` : ""}`
     : l.repo ? `<span class="sev warn">${esc(l.repo)}</span>` : `<span class="sev">not copied</span>`;
@@ -244,7 +246,7 @@ function bfChain(f){
   const verdict = c.broken
     ? `<span class="sev crit">BROKEN</span> ${esc(c.broken)}`
     : dmg.length && !c.selfGone
-    // Broken at a file its server can no longer read (2.4.0.2): named, with when and the host's words.
+    // Broken at a file its server can no longer read: named, with when and the host's words.
     // The window it breaks in the backup message's own words (lib.integrity.chain_gap_said) where it is a log.
     ? `<span class="sev crit">BROKEN</span> ${dmg[0].gap ? esc(dmg[0].gap) : `at ${esc(dmg[0].name)}`}
        <div class="detail">${esc(dmg[0].name)} damaged on its server ${when(dmg[0].at)}${
@@ -263,7 +265,7 @@ function bfChain(f){
       <th>Level</th><th>File</th><th>Taken</th><th>Repository</th><th>On the server</th></tr></thead><tbody>
       ${bfChainLink(c.full)}${c.diffs.map(bfChainLink).join("")}${logs}</tbody></table></div></div>`;
 }
-function bfDetailRow(f, i, cols, idp = "bf"){
+function bfDetailCell(f, cols){
   const r = f.repo;
   // What is on the repository under its own name: an encrypted copy is `<file>.age`, not the plain path.
   const kept = r && r.files.length === 1 && r.files[0].age && r.files[0].age.path ? r.files[0].age.path : r ? r.path : "";
@@ -284,9 +286,9 @@ function bfDetailRow(f, i, cols, idp = "bf"){
     <div class="card"><div class="table-responsive"><table class="table table-sm table-vcenter card-table"><thead><tr><th>File</th><th>On the server: bytes · SHA-256 · now</th>
       <th>Repository: bytes · SHA-256</th><th>Encrypted .age: bytes · SHA-256</th><th>Key</th>
       <th>Proven</th><th>Plain copy on the repository</th></tr></thead><tbody>${bfMemberRows(r, f)}</tbody></table></div></div>` : "";
-  return `<tr class="more" id="${idp}-more-${i}" hidden><td colspan="${cols}">
+  return `<td colspan="${cols}">
     <div class="datagrid">${facts}</div>${bfTimeline(f)}${files}${bfChain(f)}
-    <div class="subheader mt-3 mb-2">Restores</div><div>${restoreUseCell(f)}</div></td></tr>`;
+    <div class="subheader mt-3 mb-2">Restores</div><div>${restoreUseCell(f)}</div></td>`;
 }
 
 /* The Database filter's choices: the databases of the rows on the page, or of one server's rows
@@ -300,15 +302,15 @@ function dbOptions(files, server){
 
 /* `opts.fleet`: the fleet page (backup.html) - a Server column and filter, and the table
    always open; the server page folds it under its Backup section. */
-/* Each backup entry's retention and point-in-time reach (0.35.0, 1.233), as its newest run recorded them. */
+/* Each backup entry's retention and point-in-time reach (0.35.0), as its newest run recorded them. */
 function retentionLine(rows){
   if (!rows || !rows.length) return "";
   return `<p class="sec-note">Retention: ${rows.map(r =>
     `<b>${esc(r.backupId)}</b> ${esc(r.windows)} · point-in-time reach <b>${esc(r.reach)}</b>`).join("; ")}</p>`;
 }
 
-/* The backup steps that failed and wait for the next backup of their kind to carry them on (2.5.0, 2.2.0.5 S7):
-   each its run, entry, step and why. A step a later backup carried on is no longer listed. */
+/* The backup steps that failed and wait for the next backup of their kind to carry them on (2.5.0): each its
+   run, entry, step and why. A step a later backup carried on is no longer listed. */
 function openStepsLine(rows){
   if (!rows || !rows.length) return "";
   const shown = rows.slice(0, 10).map(r => `run ${esc(r.run)}${r.server ? ` (${esc(r.server)})` : ""} of ${
@@ -322,7 +324,7 @@ function backupFilesBlock(b, opts = {}){
   if (!b || !b.files || !b.files.length) return "";
   const fleet = !!opts.fleet;
   /* `opts.idp`: the ids' prefix, so a page can hold two tables - the fleet page's log backups are the
-     second, read from their own file when opened (0.41.0, 1.393). `opts.inner`: no heading of its own. */
+     second, read from their own file when opened (0.41.0). `opts.inner`: no heading of its own. */
   const idp = opts.idp || "bf";
   const showServer = fleet && !opts.inner;   // the log block is one server's
   const body = b.files.map((f, i)=>{
@@ -353,7 +355,7 @@ function backupFilesBlock(b, opts = {}){
       <td>${bfRepoCell(f)}</td>
       <td>${bfOnServerCell(f)}</td>
       <td>${use_}</td>
-    </tr>${bfDetailRow(f, i, showServer ? 11 : 10, idp)}`;
+    </tr><tr class="more" id="${idp}-more-${i}" hidden></tr>`;
   }).join("");
   const problems = b.notOk + b.changed + b.missing + (b.damaged || 0) + b.notProven + b.infected + (b.unsigned || 0);
   const summary = [`${b.shown} file(s)`, b.notOk ? `${b.notOk} not ok` : "",
@@ -375,7 +377,7 @@ function backupFilesBlock(b, opts = {}){
     : `<details class="fold" id="backupFiles"${problems ? " open" : ""}>
     <summary>Backup &amp; restore files — ${esc(summary)}</summary>
     <div class="in" data-bf="${idp}">`;
-  /* What a restore refuses, said above the table (2.4.0.1, rule R61): a row this node's data key does not verify. */
+  /* What a restore refuses, said above the table (rule R61): a row this node's data key does not verify. */
   const signed = b.unsigned
     ? `<p class="sec-note"><span class="sev crit">NOT SIGNED</span> ${esc(b.unsigned)} catalog row(s) are not signed by
        this node's data key - restore refuses them (a prune or a release keeps their files). Each is marked NOT SIGNED
@@ -419,13 +421,14 @@ function backupFilesBlock(b, opts = {}){
 }
 
 /* The selects filter together, over the rows already rendered - an open section stays open. Picking
-   a server narrows the Database choices to its own; a database it does not have is let go. */
+   a server narrows the Database choices to its own; a database it does not have is let go. `files`: the
+   list the table was drawn from, which an opened row is drawn from in its turn. */
 function bindFileFilters(files, idp = "bf"){
   const root = document.querySelector(`[data-bf="${idp}"]`) || document;
   const sels = [...root.querySelectorAll("select.ffsel")];
   const server = sels.find(s => s.dataset.key === "server");
   const db = document.getElementById(idp + "-db");
-  if (server && db && files) server.addEventListener("change", () => {
+  if (server && db) server.addEventListener("change", () => {
     const keep = db.value;
     db.innerHTML = `<option value="">All</option>` + dbOptions(files, server.value);
     db.value = [...db.options].some(o => o.value === keep) ? keep : "";
@@ -452,6 +455,7 @@ function bindFileFilters(files, idp = "bf"){
     const tr = e.target.closest("tr.bf-main");
     const more = tr && document.getElementById(`${idp}-more-` + tr.dataset.i);
     if (!more) return;
+    if (!more.firstChild) more.innerHTML = bfDetailCell(files[tr.dataset.i], tr.cells.length);
     more.hidden = !more.hidden;
     tr.classList.toggle("open", !more.hidden);
     tr.querySelector("td.caret").innerHTML = more.hidden ? "&#9656;" : "&#9662;";

@@ -28,16 +28,16 @@ and wrong when it is not.
 **Under both rules each database's newest FULL, and everything after it, is kept whatever its age**
 (:func:`_keep_newest_chain`). Without that floor, a database whose backups had stopped for longer
 than the window lost every backup it had on the next prune - the newest full included, at exactly
-the moment the backups were most needed (review 0.25.0, B4.3).
+the moment the backups were most needed.
 
 Both rules keep a file whose ``finished_at`` the engine could not state: "unknown age" and "old"
 are not the same fact, and only one of them is a reason to delete something.
 
-**SQL Server, then, by LSN** (2.2.0, 1.597; the operator, 2026-12-14: *SQL Server by LSN too*): of what
-either rule marks obsolete, a file a kept file's chain still needs is kept - the full a kept diff names,
-the logs and the base a kept log rolls forward from, every stripe of a kept backup - read from the LSNs
-each file's own header gave the listing (:func:`dbabrain.lib.chain_coordinates.still_needed`). A file
-whose header gave none is kept and said.
+**SQL Server, then, by LSN** (2.2.0: *SQL Server by LSN too*): of what either rule marks obsolete, a
+file a kept file's chain still needs is kept - the full a kept diff names, the logs and the base a kept
+log rolls forward from, every stripe of a kept backup - read from the LSNs each file's own header gave
+the listing (:func:`dbabrain.lib.chain_coordinates.still_needed`). A file whose header gave none is kept
+and said.
 """
 
 from __future__ import annotations
@@ -65,7 +65,7 @@ AGE = "age"
 RECOVERY_WINDOW = "recovery_window"
 MODES = (AGE, RECOVERY_WINDOW)
 
-#: A prune that would remove more than this share of an entry's files is refused (0.35.0, 1.221).
+#: A prune that would remove more than this share of an entry's files is refused (0.35.0).
 #: A retention window removes the oldest few each run; half the folder at once is a window cut by
 #: mistake, a clock gone wrong - or ransomware, which renames every file and makes the listing look
 #: like a folder of strangers. The operator says so explicitly to go past it.
@@ -97,7 +97,7 @@ def plan_retention(files: list[dict[str, Any]], *, retention_days: int = DEFAULT
                    windows: dict[str, int | None] | None = None) -> dict[str, Any]:
     """Split ``files`` into what is kept and what is obsolete, with a reason for each.
 
-    ``windows`` (0.35.0, 1.231) is a window per level - ``full`` / ``diff`` / ``log``, in seconds,
+    ``windows`` (0.35.0) is a window per level - ``full`` / ``diff`` / ``log``, in seconds,
     ``None`` = keep - from a ``cleanup_retention`` that names file types
     (``lib.cleanup_retention.windows_by_level``). Under **age** each file is judged by its own
     level's; under **recovery_window** the anchor is the full's window, as a chain is. The floor
@@ -108,7 +108,7 @@ def plan_retention(files: list[dict[str, Any]], *, retention_days: int = DEFAULT
     ``retention_seconds``, when positive, is the window exactly as the config states it, and wins
     over ``retention_days``. The planner reasoned in whole days only, so a `cleanup_retention` under a
     day became 0 days and the caller replaced it with 14 - a two-hour lab retention kept two weeks
-    of backups, without a word (review 0.25.0, B4.4).
+    of backups, without a word.
     """
     seconds = int(retention_seconds or 0)
     days = _days(retention_days) if seconds <= 0 else seconds / 86400.0
@@ -150,7 +150,7 @@ def plan_retention(files: list[dict[str, Any]], *, retention_days: int = DEFAULT
         # The window as words, in the unit it was given: "14-day", "7200-second".
         "window": window,
         "cutoff": cutoff,
-        # Per level, when the retention names types (1.231): each level's cutoff, None = keep.
+        # Per level, when the retention names types: each level's cutoff, None = keep.
         **({"windows": dict(windows), "level_cutoffs": level_cutoffs} if windows else {}),
         "obsolete": obsolete,
         "keep": keep,
@@ -176,8 +176,8 @@ def _source_cutoff(files: list[dict[str, Any]], span: timedelta) -> str:
 
     Without it the cutoff was this node's wall clock. A node at +08 judging a lab container that
     keeps UTC put the cutoff six hours after the present: a backup finished a minute earlier read
-    as older than a two-hour window, and only the newest-chain floor kept anything at all (the
-    0.26.0 soak's labs, 2026-10-02). At fourteen days the same eight hours went unnoticed.
+    as older than a two-hour window, and only the newest-chain floor kept anything at all. At
+    fourteen days the same eight hours went unnoticed.
     """
     there_now: datetime | None = None
     for row in files:
@@ -197,7 +197,7 @@ def _source_cutoff(files: list[dict[str, Any]], span: timedelta) -> str:
 
 def _by_age(files: list[dict[str, Any]], *, cutoff: str, days: str,
             level_cutoffs: dict[str, str | None] | None = None) -> list[dict[str, Any]]:
-    """Older than the cutoff - its own level's, when the retention names types (1.231).
+    """Older than the cutoff - its own level's, when the retention names types.
     :func:`_keep_newest_chain` then spares each database's newest chain."""
     rows = []
     for row in files:
@@ -254,7 +254,7 @@ def _keep_newest_chain(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
     Under **age** a database whose backups had been failing (or whose job was paused) for longer
     than the window lost **every** backup on the next ``prune --apply``, newest FULL included -
-    exactly the situation the estate's monitoring exists for (review 0.25.0, B4.3). A database with
+    exactly the situation the estate's monitoring exists for. A database with
     no FULL in the listing is left to the rule that judged it.
     """
     newest: dict[str, str] = {}
@@ -282,7 +282,7 @@ _HEADER_LSNS = {"first_lsn": "first", "last_lsn": "last", "checkpoint_lsn": "che
 
 
 def _keep_what_a_kept_file_needs(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """SQL Server, per database: an obsolete file a kept file's chain needs, by LSN, is kept (1.597).
+    """SQL Server, per database: an obsolete file a kept file's chain needs, by LSN, is kept.
     Another engine's listing carries no ``last_lsn`` and is handed back as it came."""
     if not any("last_lsn" in row for row in rows):
         return rows

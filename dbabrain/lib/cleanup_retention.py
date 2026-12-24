@@ -80,7 +80,7 @@ def parse(entry: dict[str, Any], *, context: str, required: bool = True) -> int:
                 "alone (never the newest full, nor anything at or after it).")
 
     if isinstance(raw, dict):
-        # The per-type form (1.227). A reader that still prunes every type with one number gets the
+        # The per-type form. A reader that still prunes every type with one number gets the
         # LONGEST window the object states, so nothing is removed earlier than any type asked for.
         return parse_per_type({FIELD: raw}, context=context).longest()
     try:
@@ -96,12 +96,12 @@ def parse(entry: dict[str, Any], *, context: str, required: bool = True) -> int:
 
 
 # --------------------------------------------------------------------------------------------- #
-# Per file type (0.35.0, 1.227 - audits/20261029_plan_cleanup_retention_per_file_type.md)
+# Per file type (0.35.0)
 # --------------------------------------------------------------------------------------------- #
 #: A window that never removes by age. Removed only by hand.
 KEEP = "keep"
 
-#: What an integer reader is handed for a "keep" (1.227): a hundred years. 0 would mean the
+#: What an integer reader is handed for a "keep": a hundred years. 0 would mean the
 #: opposite - no age gate, everything a candidate.
 KEEP_AS_SECONDS = 100 * 365 * 24 * 3600
 
@@ -112,12 +112,12 @@ ENGINE_FILE_TYPES: dict[str, tuple[str, ...]] = {
     "postgresql": ("FULL_BASE", "INCR_BASE", "MANIFEST", "WAL"),
     "oracle": ("RMAN_L0", "RMAN_L1", "ARCHIVELOG", "CONTROLFILE", "SPFILE", "EXP_DUMP", "EXPDP_DUMP"),
 }
-#: How an Oracle entry backs up - ``oracle_backup_method`` (2.88.28; the operator: *dbabrain reads the
-#: config and runs RMAN or the export accordingly*): RMAN, ``exp`` (8i on) or Data Pump ``expdp``.
+#: How an Oracle entry backs up - ``oracle_backup_method`` (*dbabrain reads the config and runs RMAN
+#: or the export accordingly*): RMAN, ``exp`` (8i on) or Data Pump ``expdp``.
 ORACLE_BACKUP_METHODS = ("rman", "exp", "expdp")
-#: Whether an RMAN entry's pieces are compressed - ``oracle_rman_compression`` (2.2, 1.607; the operator,
-#: 2026-12-15: *ok, do it*): ``basic`` (``AS COMPRESSED BACKUPSET``, the algorithm that needs no Advanced
-#: Compression licence) or ``none``. LOW / MEDIUM / HIGH are not offered: each needs that licence.
+#: Whether an RMAN entry's pieces are compressed - ``oracle_rman_compression`` (2.2: *ok, do it*):
+#: ``basic`` (``AS COMPRESSED BACKUPSET``, the algorithm that needs no Advanced Compression licence) or
+#: ``none``. LOW / MEDIUM / HIGH are not offered: each needs that licence.
 ORACLE_RMAN_COMPRESSIONS = ("basic", "none")
 #: What each method writes. An entry that states no method ran on RMAN, the only one there was.
 ORACLE_METHOD_FILE_TYPES: dict[str, tuple[str, ...]] = {
@@ -127,11 +127,11 @@ ORACLE_METHOD_FILE_TYPES: dict[str, tuple[str, ...]] = {
 }
 ENGINE_ALIASES = {"mssql": "sqlserver", "postgres": "postgresql"}
 
-#: Each engine's base type and the types that restore only on top of one (T2, T3).
+#: Each engine's base type and the types that restore only on top of one.
 BASE_TYPE = {"sqlserver": "FULL", "postgresql": "FULL_BASE", "oracle": "RMAN_L0"}
 DEPENDENT_TYPES = {"sqlserver": ("DIFF", "LOG"), "postgresql": ("INCR_BASE", "WAL"),
                    "oracle": ("RMAN_L1", "ARCHIVELOG")}
-#: The type point-in-time recovery replays (T3).
+#: The type point-in-time recovery replays.
 LOG_TYPE = {"sqlserver": "LOG", "postgresql": "WAL", "oracle": "ARCHIVELOG"}
 
 #: Every key the object form takes.
@@ -150,12 +150,12 @@ class Retention:
 
     windows: dict[str, int | None] = field(default_factory=dict)
     default: int | None = DEFAULT_SECONDS
-    #: The integer form: every type, one window - CERT included, exactly as before 1.227.
+    #: The integer form: every type, one window - CERT included, exactly as before 0.35.0.
     uniform: bool = False
 
     def window_for(self, file_type: str) -> int | None:
         """The window of one type: its own, else the default - except CERT, which an object that
-        does not name it keeps (T4: a backup encrypted with a certificate nobody kept cannot be
+        does not name it keeps (a backup encrypted with a certificate nobody kept cannot be
         restored)."""
         kind = str(file_type or "").strip().upper()
         if kind in self.windows:
@@ -166,7 +166,7 @@ class Retention:
 
     def longest(self) -> int:
         """The longest window stated, in seconds, for a reader that applies one number to all.
-        CERT is left out: its default is keep (T4), and counted it would make every such reader
+        CERT is left out: its default is keep, and counted it would make every such reader
         keep everything for a century."""
         stated = [w for kind, w in self.windows.items() if kind != "CERT"] + [self.default]
         if any(w is None for w in stated):
@@ -183,7 +183,7 @@ class Retention:
 
     @declared(answers="output_retention_record")
     def as_record(self) -> dict[str, Any]:
-        """The windows as a backup run records them: the declared ``output_retention_record`` (2.2, 1.632).
+        """The windows as a backup run records them: the declared ``output_retention_record`` (2.2).
 
         One form, typed. The run recorded :meth:`as_config` - an integer, or an object whose windows were seconds
         or the word ``keep`` - so its reader had two shapes to tell apart and a word to read. Here a window is
@@ -216,7 +216,7 @@ def written_types(engine: str | None, method: str = "") -> tuple[str, ...]:
 
 def parse_per_type(entry: dict[str, Any], *, context: str, engine: str | None = None,
                    required: bool = True, method: str = "") -> Retention:
-    """``cleanup_retention`` as windows per file type (1.227). The integer form (and the legacy
+    """``cleanup_retention`` as windows per file type. The integer form (and the legacy
     spellings) is every type under one window, exactly as before; the object form names types -
     ``FULL``, ``LOG``, ``WAL``, ``ARCHIVELOG`` ... - and ``default`` for a type it does not name.
     With ``engine``, a type that engine never writes is refused."""
@@ -249,7 +249,7 @@ def parse_per_type(entry: dict[str, Any], *, context: str, engine: str | None = 
 
 
 def dependents_past_their_base(retention: Retention, *, engine: str) -> list[str]:
-    """T2: each type that restores only on top of a base, kept longer than the base - it restores
+    """Each type that restores only on top of a base, kept longer than the base - it restores
     nothing once its base is gone. ``LOG: 14 days, FULL: 7 days`` reads as 14 days of point-in-time
     and gives 7. Each finding in words; empty when the windows are consistent."""
     kind = _engine(engine)
@@ -293,13 +293,13 @@ def chain_member_split(retention: Retention, *, engine: str) -> str:
 
 
 def point_in_time_reach(retention: Retention, *, engine: str) -> int | None:
-    """T3: how far back point-in-time recovery reaches - the shorter of the base and the log window
+    """How far back point-in-time recovery reaches - the shorter of the base and the log window
     (``None`` = both kept, no limit by age). The number an operator means by "retention"."""
     kind = _engine(engine)
     if kind not in BASE_TYPE:
         return retention.default
     if kind == "oracle":
-        # The archivelog BACKUPS follow the level 0's window (1.230): ARCHIVELOG is how long a log
+        # The archivelog BACKUPS follow the level 0's window: ARCHIVELOG is how long a log
         # stays on disk, and a log on disk is not what a restore elsewhere reads.
         return retention.window_for("RMAN_L0")
     windows = [retention.window_for(BASE_TYPE[kind]), retention.window_for(LOG_TYPE[kind])]
@@ -307,8 +307,8 @@ def point_in_time_reach(retention: Retention, *, engine: str) -> int | None:
     return min(numbers) if numbers else None
 
 
-#: The listing's levels (``list-backup-files`` kinds) and the type that decides each, per engine
-#: (1.231). Oracle's log level is its archivelog BACKUPS, which follow the level 0 (1.230).
+#: The listing's levels (``list-backup-files`` kinds) and the type that decides each, per engine.
+#: Oracle's log level is its archivelog BACKUPS, which follow the level 0.
 LEVEL_TYPES = {
     "sqlserver": {"full": "FULL", "diff": "DIFF", "log": "LOG"},
     "postgresql": {"full": "FULL_BASE", "diff": "INCR_BASE", "log": "WAL"},
@@ -328,13 +328,13 @@ def windows_by_level(retention: Retention, *, engine: str) -> dict[str, int | No
 
 
 def shorter_than_its_interval(window: int | None, interval_seconds: int | None) -> bool:
-    """T5: a window shorter than the job's own interval removes what the job just wrote."""
+    """A window shorter than the job's own interval removes what the job just wrote."""
     return bool(window and interval_seconds and 0 < window < int(interval_seconds))
 
 
 def registrar_refusal(entry: dict[str, Any], *, context: str, engine: str) -> str:
-    """Why a registrar refuses this entry's ``cleanup_retention`` (decision D-R3: refuse a dependent
-    type kept past its base when the entry is written; an existing file keeps loading)."""
+    """Why a registrar refuses this entry's ``cleanup_retention``: a dependent
+    type kept past its base is refused when the entry is written; an existing file keeps loading."""
     try:
         retention = parse_per_type(entry, context=context, engine=engine)
     except CleanupRetentionError as exc:
@@ -365,7 +365,7 @@ def states_it(record: dict[str, Any]) -> bool:
 
 
 def types_a_job_writes(engine: str, job: dict[str, Any]) -> tuple[str, ...] | None:
-    """The file types one backup job writes, for the fold (1.232) - read from its script and its
+    """The file types one backup job writes, for the fold - read from its script and its
     BACKUP_LEVEL. An incremental job writes into its full's chain and gives it no window of its own
     (the chain rule), so it answers ``()``. ``None`` when the job's shape is not one this knows."""
     kind = _engine(engine)
@@ -391,7 +391,7 @@ def types_a_job_writes(engine: str, job: dict[str, Any]) -> tuple[str, ...] | No
 
 
 def fold_entry(entry: dict[str, Any], *, where: str) -> tuple[list[dict[str, Any]], list[str]]:
-    """Move a backup entry's jobs' retentions onto the entry (1.232, decision D-R2: what each job
+    """Move a backup entry's jobs' retentions onto the entry (what each job
     MEANT). Jobs that agree become the integer - nothing changes. Jobs that differ become the object,
     each job's value on the types it writes and the longest as ``default``: until now the shortest
     job's window cut every type in the folder, and that is what changes - named in the change, so
@@ -450,7 +450,7 @@ def fold_into_entries(document: dict[str, Any]) -> tuple[list[dict[str, Any]], l
 
 def removed_by_retention(retention: Retention, file_type: str, ended_at: str | None, *,
                          now_utc: str) -> str:
-    """Why a stored file that is gone was its retention's to remove, or ``""`` (0.35.0, 1.233).
+    """Why a stored file that is gone was its retention's to remove, or ``""`` (0.35.0).
 
     The backup scripts prune their own folders - ``find``, RMAN, the chain sweep - and tell the
     catalog nothing, so a scrub that finds such a file gone must not read it as an attack: three
@@ -477,12 +477,12 @@ def removed_by_retention(retention: Retention, file_type: str, ended_at: str | N
 
 @declared(answers="output_retention_record")
 def record_of_seconds(seconds: int) -> dict[str, Any]:
-    """One window for every type, as :meth:`Retention.as_record` records it (2.2, 1.632)."""
+    """One window for every type, as :meth:`Retention.as_record` records it (2.2)."""
     return Retention(windows={}, default=int(seconds), uniform=True).as_record()
 
 
 def describe_record(value: Any) -> str:
-    """A recorded retention in words, for a page: a run's ``output_retention_record`` (2.2, 1.632), or what a run
+    """A recorded retention in words, for a page: a run's ``output_retention_record`` (2.2), or what a run
     recorded before it - the integer or the config object (:func:`describe_config`)."""
     if isinstance(value, dict) and "uniform" in value:
         default = describe_window(value.get("default_seconds"))

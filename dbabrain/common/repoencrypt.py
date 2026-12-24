@@ -1,9 +1,9 @@
 """Encrypt ONE backup file where it lies on the repository, and prove the result (0.37.0).
 
-The operator, 2026-11-10 (translated): *one encryption for every database type, done at the shared
-repository: copy there, compare checksum and bytes, then encrypt AT the repository; once the
-encryption is proven, delete the old file - on the repository and on the server_id*; and *the key
-has a lifetime, 90 days by default: past it, an old key can only decrypt, never encrypt*.
+The rule: *one encryption for every database type, done at the shared repository: copy there,
+compare checksum and bytes, then encrypt AT the repository; once the encryption is proven, delete
+the old file - on the repository and on the server_id*; and *the key has a lifetime, 90 days by
+default: past it, an old key can only decrypt, never encrypt*.
 
 Two commands, each working from its request alone (R09):
 
@@ -154,7 +154,7 @@ def _encrypt_answer(path: str, result: dict[str, Any], *, size: int, sha: str, k
 class _Measured:
     """A reader that measures what passes through it - and stops at the request's deadline.
 
-    The request's ``timeout_seconds`` was accepted and never read until 2.1 (1.518): a read that kept
+    The request's ``timeout_seconds`` was accepted and never read until 2.1: a read that kept
     moving, however slowly, ran for as long as its caller's process was let live. The deadline is
     checked before each chunk; past it the read raises, and ``late`` says so for the refusal - pyrage
     may wrap what a reader raises in an error of its own."""
@@ -263,14 +263,14 @@ def fetch_decrypted_file(request: dict[str, Any], *, open_reader: Callable[[dict
                          open_target: Callable[[dict[str, Any]], Any] | None = None) -> dict[str, Any]:
     """ONE ``.age`` file from the repository, decrypted on its way to a restore target (0.37.0).
 
-    The operator, 2026-11-10: *the way back - copy from the repository to a VM, then unpack*. The
-    ``.age`` is streamed from the repository (``transfer``: cat - read by a process of its own - or
-    sftp), measured as it passes, decrypted on the way with the key's identity (never written
-    anywhere), and the plaintext written to ``target_path`` through a partial name. It takes its name
-    only when the ``.age`` is the bytes and sha256 measured when it was encrypted AND the plaintext is
-    the plain file's bytes and sha256 - the very file the backup wrote. Anything else: the partial is
-    removed, nothing takes the name. ``overwrite`` (required) says whether a file already at the name
-    may be replaced - false leaves it as it is and the file fails.
+    The rule: *the way back - copy from the repository to a VM, then unpack*. The ``.age`` is streamed
+    from the repository (``transfer``: cat - read by a process of its own - or sftp), measured as it
+    passes, decrypted on the way with the key's identity (never written anywhere), and the plaintext
+    written to ``target_path`` through a partial name. It takes its name only when the ``.age`` is the
+    bytes and sha256 measured when it was encrypted AND the plaintext is the plain file's bytes and
+    sha256 - the very file the backup wrote. Anything else: the partial is removed, nothing takes the
+    name. ``overwrite`` (required) says whether a file already at the name may be replaced - false
+    leaves it as it is and the file fails.
 
     **Onto a Windows target** (the target login's ``platform: windows``, 0.39.0 - SQL Server running
     natively there): ``target_path`` is a drive path (``C:/dbabrain_restore/X/APP/FULL/a.bak``), and
@@ -315,12 +315,12 @@ def fetch_decrypted_file(request: dict[str, Any], *, open_reader: Callable[[dict
         transfer = filecopy.transfer_of(request, "fetch-decrypted-file")
     except filecopy.FileCopyError as exc:
         raise RepoEncryptError(str(exc)) from exc
-    # Stated by the request (1.518 phase 4): the restore's staging_stall_seconds.
+    # Stated by the request: the restore's staging_stall_seconds.
     stall = request.get("stall_seconds")
     if isinstance(stall, bool) or not isinstance(stall, int) or stall < 10:
         raise RepoEncryptError("stall_seconds is required: how long one read or write may stop moving, a whole "
                                f"number of seconds, 10 or more; got {stall!r}.")
-    # The whole fetch's limit (1.518): the restore's staging_copy_timeout_seconds.
+    # The whole fetch's limit: the restore's staging_copy_timeout_seconds.
     timeout = _timeout(request.get("timeout_seconds"))
     pyrage, x25519 = K.age()
     try:
@@ -394,7 +394,7 @@ def fetch_decrypted_file(request: dict[str, Any], *, open_reader: Callable[[dict
 
 
 class _Pipe:
-    """The decrypting thread's plaintext, handed to a writer that pulls it (1.510).
+    """The decrypting thread's plaintext, handed to a writer that pulls it.
 
     Bounded: a slow target holds the decryption back rather than letting the plaintext pile up in
     this process's memory. ``abandon`` is the writer's side giving up - the decryption then fails
@@ -445,15 +445,15 @@ class _Pipe:
 def _fetch_onto_winrm(request: dict[str, Any], *, open_reader: Any, open_target: Any, path: str, size: int,
                       sha: str, plain_size: int, plain_sha: str, target_path: Any, name: str, identity: str,
                       overwrite: bool, transfer: str, pyrage: Any, x25519: Any, timeout: int) -> dict[str, Any]:
-    """``fetch-decrypted-file`` onto a Windows target reached by WinRM only (1.510).
+    """``fetch-decrypted-file`` onto a Windows target reached by WinRM only.
 
-    APP-DB (2026-12-05, ORD 504) answers WinRM and SMB, no SSH, so the plaintext could only reach
-    it through a copy staged somewhere else - it sat on the repository and the operator's PC until he
-    asked. Here it is written straight from the decrypting stream into ``<target>.dbabrain_partial``
-    over the remoting pipeline (``WinrmSession.put_stream``): no plain byte is a file anywhere but on
-    the target. Proven three times before it takes its name: the ``.age`` as read, the plaintext as
-    decrypted (both measured here), and the partial **read back on the target** - each held to the
-    facts the request states. Anything else: the partial is removed, the name is not touched."""
+    APP-DB answers WinRM and SMB, no SSH, so the plaintext could only reach it through a copy staged
+    somewhere else - it sat on the repository and the operator's PC until he asked. Here it is
+    written straight from the decrypting stream into ``<target>.dbabrain_partial`` over the remoting
+    pipeline (``WinrmSession.put_stream``): no plain byte is a file anywhere but on the target.
+    Proven three times before it takes its name: the ``.age`` as read, the plaintext as decrypted
+    (both measured here), and the partial **read back on the target** - each held to the facts the
+    request states. Anything else: the partial is removed, the name is not touched."""
     import threading
 
     from dbabrain.common import filecopy
@@ -540,10 +540,10 @@ def _fetch_onto_winrm(request: dict[str, Any], *, open_reader: Any, open_target:
 def decrypt_on_host(request: dict[str, Any], *, open_session: Callable[[Any], Any] | None = None) -> dict[str, Any]:
     """ONE ``.age`` file decrypted where it lies, into ``target_path`` on the SAME host (0.37.0).
 
-    The operator, 2026-11-10: *why copy it to my PC and back - restore directly*. When the restore
-    target is the repository host itself, the bytes need not leave it: ``age -d`` runs there. The
-    key's private half goes to it on stdin and into a process substitution - never on a command
-    line, never written to a disk - for the minutes the decryption takes. Held exactly as
+    The rule: *why copy it to my PC and back - restore directly*. When the restore target is the
+    repository host itself, the bytes need not leave it: ``age -d`` runs there. The key's private
+    half goes to it on stdin and into a process substitution - never on a command line, never
+    written to a disk - for the minutes the decryption takes. Held exactly as
     ``fetch-decrypted-file`` holds a copy: the ``.age`` must be the bytes and sha256 measured when
     it was encrypted BEFORE anything is written; the plaintext must be the plain file's bytes and
     sha256 BEFORE it takes its name (a partial of this run's own is removed when it is not);
@@ -733,7 +733,7 @@ def _refuse_late(path: str, measured: _Measured, exc: BaseException) -> None:
 
 
 def _timeout(value: Any) -> int:
-    # Stated by the request (1.518 phase 4): 3600 was this code's, for a file of any size.
+    # Stated by the request: 3600 was this code's, for a file of any size.
     if isinstance(value, bool) or not isinstance(value, int) or value < 10:
         raise RepoEncryptError(f"timeout_seconds is required: a whole number of seconds, 10 or more; got {value!r}.")
     return value

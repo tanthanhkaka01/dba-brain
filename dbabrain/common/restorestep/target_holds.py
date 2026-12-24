@@ -1,12 +1,12 @@
-"""What the target of a whole-instance restore holds now - read before it is replaced (0.39.0, 1.362).
+"""What the target of a whole-instance restore holds now - read before it is replaced (0.39.0).
 
 A SQL Server restore lands database by database, and its guard asks about one name
 (:func:`dbabrain.common.restorestep.sqlserver.existing_guard`). A PostgreSQL base backup and an
 Oracle ``DUPLICATE`` have no such name to ask about: the backup *becomes* the target's data
 directory, or rebuilds the target's whole database. Until 0.39.0 neither step read
 ``overwrite_existing`` at all - whatever the target held was replaced, and nothing asked. The
-operator, 2026-11-13 (translated): *overwriting a DB must be set explicitly, off by default* - and,
-asked of these two engines: *what does not overwriting mean for Oracle, PostgreSQL?*
+rule: *overwriting a DB must be set explicitly, off by default* - and, asked of these two engines:
+*what does not overwriting mean for Oracle, PostgreSQL?*
 
 It means this. Without ``overwrite_existing: true`` the step replaces a target only when the target
 holds **no user data**:
@@ -140,7 +140,7 @@ def read_oracle(text: str, sid: str) -> Holds:
 
 def answer(holds: Holds, *, overwrite: bool) -> dict[str, Any]:
     """What the target held, as the restore step answers it - the declared object ``output_target_held``
-    (2.2, 1.617). It was one sentence, with *replaced* appended to its end: whether the target was read,
+    (2.2). It was one sentence, with *replaced* appended to its end: whether the target was read,
     whether it was empty and whether it was replaced are each their own fact."""
     return {"read": holds.read, "empty": holds.empty, "what": holds.what,
             "replaced": bool(overwrite and not holds.empty)}

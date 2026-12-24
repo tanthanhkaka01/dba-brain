@@ -76,7 +76,7 @@ DEFAULT_MAX_FAILED = 8
 DEFAULT_LOCKOUT_MINUTES = 15
 #: Failed attempts from one address, inside the same window, before that address is refused. Below
 #: the account's number on purpose: the per-account lock alone let anyone lock any account - the
-#: only admin's included - with eight wrong passwords, repeatably (review 0.25.0, B3.3). One address
+#: only admin's included - with eight wrong passwords, repeatably. One address
 #: now stops before it can lock anything. 0 turns it off.
 DEFAULT_MAX_FAILED_PER_IP = 5
 
@@ -281,12 +281,11 @@ class WebAuthStore:
         """Add the first-run ``admin`` / ``admin`` to a store that already holds other accounts.
 
         The first run creates it only on an empty table, and a store that outlived its first node
-        never gets one: the 0.26 soak node reused a store whose only account was a person's, made
-        by an earlier test run, and nobody could sign in (2026-10-03, the operator: *dbabrain is a
-        public tool - admin/admin for the first sign-in*). Asked for by name
-        (``webhost.cli bootstrap-admin``), so it never comes back by itself. Changed at its first
-        sign-in like the first run's. False when an active ``admin`` already exists - its password
-        is somebody's, and this never resets one.
+        never gets one: a node once reused a store whose only account was a person's, made by an
+        earlier test run, and nobody could sign in (*dbabrain is a public tool - admin/admin for
+        the first sign-in*). Asked for by name (``webhost.cli bootstrap-admin``), so it never
+        comes back by itself. Changed at its first sign-in like the first run's. False when an
+        active ``admin`` already exists - its password is somebody's, and this never resets one.
         """
         if self.get_user(BOOTSTRAP_USERNAME) is not None:
             return False
@@ -361,7 +360,7 @@ class WebAuthStore:
         Both limits count failures **inside the lockout window**, from ``web_login_attempts``. The
         account's count was a running total that a lock's expiry did not reset, so one more miss
         relocked it at once; and an address held below the account's limit could still lock it
-        slowly, a few misses per window (review 0.25.0, B3.3).
+        slowly, a few misses per window.
         """
         self.initialize()
         try:

@@ -28,7 +28,10 @@ the two orderings agree.
 
 from __future__ import annotations
 
+import os
+import re
 import shutil
+from datetime import datetime, timedelta
 from pathlib import Path
 
 #: Length of the ``YYYYMMDD`` prefix this module writes.
@@ -72,6 +75,39 @@ def archive_daily(paths: list[Path] | list[str], *, stamp: str) -> list[Path]:
             continue
         written.append(target)
     return written
+
+
+#: A dated file this tool writes into the report folder: the day, the time of the run where each run keeps its own, and the
+#: page's name or its data's. Anything else in the folder is somebody's own and is never one of these.
+_DATED = re.compile(r"(?P<day>\d{8})(?:_(?P<time>\d{6}))?_(?P<name>"
+                    r"(?:database-inventory(?:-report|-summary)?|server-metrics(?:_[^/]+)?|index-usage(?:_[^/]+)?|"
+                    r"backup-restore(?:-logs_[^/]+)?|backup|restore|sla)\.(?:html|json|md))")
+
+
+def past_retention(folder: Path, *, keep_seconds: int, now: datetime) -> list[Path]:
+    """The dated files of ``folder`` older than ``keep_seconds``, by the date in the name **and** by the file's own time -
+    a day built again later is as young as its build. ``now`` is on the clock the names are written in.
+
+    The newest of each name stays whatever its age: it is the page a link without a date opens."""
+    oldest_kept = f"{now - timedelta(seconds=keep_seconds):%Y%m%d%H%M%S}"
+    found: dict[str, list[tuple[str, float, Path]]] = {}
+    with os.scandir(folder) as entries:
+        for entry in entries:
+            dated = _DATED.fullmatch(entry.name)
+            if dated is None or not entry.is_file(follow_symlinks=False):
+                continue
+            stamp = dated["day"] + (dated["time"] or "235959")
+            try:
+                datetime.strptime(stamp, "%Y%m%d%H%M%S")
+            except ValueError:
+                continue  # eight digits that are no day
+            found.setdefault(dated["name"], []).append((stamp, entry.stat(follow_symlinks=False).st_mtime, Path(entry.path)))
+    written_before = now.timestamp() - keep_seconds
+    old: list[Path] = []
+    for files in found.values():
+        files.sort(key=lambda item: item[0])
+        old += [path for stamp, written, path in files[:-1] if stamp < oldest_kept and written < written_before]
+    return sorted(old)
 
 
 #: Where the webhost publishes reports. The host serves ``<runtime>/reports`` under

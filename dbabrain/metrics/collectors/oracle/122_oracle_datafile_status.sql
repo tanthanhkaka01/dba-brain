@@ -1,5 +1,5 @@
 -- ORACLE_DATAFILE_STATUS (Oracle, 8i to 26ai): a datafile that needs recovery, is offline, or was
--- left in backup mode. Gap 1 of audits/20261211_audit_metrics_oracle_gap.md (2.1.0).
+-- left in backup mode. Since 2.1.
 --
 -- INSTANCE_STATUS and DATABASE_STATUS read OPEN while a file of the database is missing from it: a
 -- file taken offline by a media error, or one restored and never recovered, is data the users
@@ -75,7 +75,7 @@ SELECT
         ', to_recover=' || r.files ||
         ', in_backup_mode=' || b.files
 -- Each count in its own inline view: 8i refuses a scalar subquery beside an aggregate (ORA-00937,
--- the first run on 1.235 / 1.236, 2026-12-11).
+-- seen on the first run).
 FROM (SELECT COUNT(*) AS files, SUM(DECODE(status, 'ONLINE', 0, 'SYSTEM', 0, 1)) AS not_online FROM v$datafile) a,
      (SELECT COUNT(*) AS files FROM v$recover_file) r,
      (SELECT COUNT(*) AS files FROM v$backup WHERE status = 'ACTIVE') b

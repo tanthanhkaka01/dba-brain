@@ -42,7 +42,7 @@ from dbabrain.lib.json_io import atomic_write_text
 #: silently dropped — the inventory grows faster than any allow-list of keys would.
 REQUIRED_FIELDS: tuple[str, ...] = ("server_id", "db_type", "ip")
 
-#: What a REGISTRATION states besides those (0.39.0, D-39.6): the inventory reference marks both
+#: What a REGISTRATION states besides those (0.39.0): the inventory reference marks both
 #: required of every record, and this command wrote records without them. Nothing can stand in for
 #: either - which site a machine belongs to and whether it is production are known to its owner,
 #: not derivable from an ip - and a restore onto a target whose record states no environment is
@@ -262,12 +262,12 @@ def add_instance(request: dict[str, Any] | None = None, *,
             password=password, password_ref=password_ref, key=key)
 
     # Every engine but SQL Server connects to a NAMED database. Until 2.2 the target builder took
-    # `service_name or instance_name or server_name or server_id` in its place - so a label, or the
-    # record's own name, was handed to the server as a database (2026-09-15: `database "DBOPS-STORE"
-    # does not exist`, which names the label and not the mistake). Since F02 (ORD 535) nothing is
-    # taken in its place: a record without it is refused here and at every connection (rules R50),
-    # and this sentence says so - it said "falls back to the server_id" after that was no longer true
-    # (ORD 535 P14). Oracle is exempt: it connects BY service and ignores the database.
+    # `service_name or instance_name or server_name or server_id` in its place - so a label, or
+    # the record's own name, was handed to the server as a database (`database "DBOPS-STORE" does
+    # not exist`, which names the label and not the mistake). Nothing is taken in its place: a
+    # record without it is refused here and at every connection (rules R50), and this sentence
+    # says so - it said "falls back to the server_id" after that was no longer true. Oracle is
+    # exempt: it connects BY service and ignores the database.
     if db_type in _DATABASE_IS_NAMED and not str(payload.get("database_name") or "").strip():
         label = str(payload.get("service_name") or "").strip()
         # The values that are NOT used are quoted, so a reader who expected one of them sees it named.
@@ -305,7 +305,7 @@ def add_instance(request: dict[str, Any] | None = None, *,
         gaps = stated_facts.instance_gaps(record)
         if gaps:
             raise InstanceAdminError(f"{stated_facts.sentence(gaps)} Nothing was written.")
-        # Each engine's own fields (2.2, item 1.604; rules R59): every one its engine requires, named together - the
+        # Each engine's own fields (2.2; rules R59): every one its engine requires, named together - the
         # reference's db_instance.required_by is the same table. cmd_access is remote-credential-add's, which writes
         # it with the OS login it names, so it is said in the answer instead.
         unstated = instance_fields.gaps(record, leave_out=("cmd_access",))
@@ -352,11 +352,11 @@ def add_instance(request: dict[str, Any] | None = None, *,
         "files_written": written,
         "next": [
             "dbabrain check-credentials",
-            # 1.5.0 (1.454): this said `dbabrain common.cli run-sql '{"target": ...}'` - no such command,
+            # 1.5.0: this said `dbabrain common.cli run-sql '{"target": ...}'` - no such command,
             # and run-sql takes a connection, never a server_id (R09): the first step a new install was
             # told to take after adding a server failed twice. check-secret signs in with the login just
             # stored, by its ref, on the host the inventory names.
-            # ORD 535 P15: it named the ref in single-quoted JSON with double quotes inside, which PowerShell 5.1
+            # It named the ref in single-quoted JSON with double quotes inside, which PowerShell 5.1
             # hands over without them - the first command after adding a server failed on the shell the guide uses.
             # '{}' signs in with every stored login, this one among them, and reads the same on every shell.
             "dbabrain common check-secret '{}'",
@@ -367,7 +367,7 @@ def add_instance(request: dict[str, Any] | None = None, *,
 
 
 def _unstated_access(record: dict[str, Any]) -> list[str]:
-    """A record whose engine requires cmd_access and states none (1.604): instance-add leaves it to
+    """A record whose engine requires cmd_access and states none: instance-add leaves it to
     remote-credential-add, which writes it with the login it names - said now, not found by check-objects later."""
     if record.get("active") is False or instance_fields.term("cmd_access", record) != instance_fields.REQUIRED \
             or instance_fields.stated(record.get("cmd_access")):
@@ -377,7 +377,7 @@ def _unstated_access(record: dict[str, Any]) -> list[str]:
 
 
 def _unstated_version(db_type: str, record: dict[str, Any]) -> list[str]:
-    """What a record without ``major_version`` will not collect (ORD 535 P17): a metric whose SQL differs by version
+    """What a record without ``major_version`` will not collect: a metric whose SQL differs by version
     is not guessed for it, so it is said here, at the moment the record is written, not found later in a scan."""
     if db_type in ("", "host") or record.get("major_version") or record.get(f"{db_type}_major_version"):
         return []
@@ -398,8 +398,8 @@ def _with_credential(root: Path, server_id: str, db_type: str,
     # legitimately carries more than one database login - a monitor account and a DBA
     # account, or `sys` beside an application user - and four of this estate's do. Replacing
     # the group to add one silently deleted the others, which is only visible later as a
-    # target that resolves to the wrong login or to none. Measured 2026-09-14, standing a
-    # node up one `instance-add` at a time: 38 groups on the master came back as 34.
+    # target that resolves to the wrong login or to none. Measured, standing a node up one
+    # `instance-add` at a time: 38 groups on the master came back as 34.
     group = next((item for item in users["database_credentials"]
                   if isinstance(item, dict) and str(item.get("server_id")) == server_id), None)
     if group is None:
@@ -431,7 +431,7 @@ def _add_beside_default(payload: dict[str, Any], root: Path, *, server_id: str, 
 
     Until 0.26.0 the only way to write one was to register the server again with the new login -
     which moved its ``default_credential_name`` - and then again with the old one to move it back
-    (0.26.0 sheet §6 C8: ten such logins on the estate, copied between nodes by hand). Every
+    (ten such logins on one estate, copied between nodes by hand). Every
     refusal here is a request that would otherwise write something other than what it says.
     """
     instances_path = data_sources.db_instances_path(root)
@@ -515,7 +515,7 @@ def _store_secret(root: Path, ref: str, value: str, key: str) -> str:
     target needs. Doing it through the bulk path would mean writing that plaintext file first.
     """
     path = data_sources.secret_text_path(root)
-    # Under the store's lock, as every other writer of it (review 0.25.0, B9.1). This one was left
+    # Under the store's lock, as every other writer of it. This one was left
     # out: it read, added and wrote back with nothing between it and a console password change or a
     # rotation, and whichever wrote second kept only its own change.
     with FileLock(path):

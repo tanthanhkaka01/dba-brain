@@ -97,10 +97,10 @@ Level 1. Every task with its target, its window, its interval and whether it ask
 #19 ORACLE-019-GET_JOB_DETAILS
   params: job_no*   (* = required)
   -> ACME-198-51-100-235 db=ORAAPP manual (run with /spbot_run_sql_task) timeout 1800s output=xlsx via=api
-#24 SQL024-ACME-192-0-2-250-PAYROLL-ENGINE-MANUAL
-  params: fromdate, todate, companyid, employeeid, fromstepno   (* = required)
+#24 SQL024-ACME-192-0-2-250-BILLING-BATCH-MANUAL
+  params: fromdate, todate, regionid, customerid, fromstepno   (* = required)
   -> ACME-192-0-2-250 db=- manual (run with /spbot_run_sql_task) timeout 14400s output=plain
-#28 SQL028-ACME-192-0-2-250-PAYROLL-ENGINE-EVERY-5-MIN
+#28 SQL028-ACME-192-0-2-250-BILLING-BATCH-EVERY-5-MIN
   -> ACME-192-0-2-250 db=- every 100s timeout 300s output=plain
 
 (6 inactive entries hidden; set active:true to use them.)
@@ -123,9 +123,9 @@ Level 1. Newest first, with duration and row count, so a task that quietly got s
 
 ```
 ✅ Last 10 SQL task run(s), newest first:
-#3772 [DONE] sql_id=28 SQL028-ACME-192-0-2-250-PAYROLL-ENGINE-EVERY-5-MIN
+#3772 [DONE] sql_id=28 SQL028-ACME-192-0-2-250-BILLING-BATCH-EVERY-5-MIN
     2026-09-12 07:44:09 +07 took 52s rows=179 on ACME-192-0-2-250
-#3771 [DONE] sql_id=28 SQL028-ACME-192-0-2-250-PAYROLL-ENGINE-EVERY-5-MIN
+#3771 [DONE] sql_id=28 SQL028-ACME-192-0-2-250-BILLING-BATCH-EVERY-5-MIN
     2026-09-12 07:41:17 +07 took 52s rows=179 on ACME-192-0-2-250
 ```
 

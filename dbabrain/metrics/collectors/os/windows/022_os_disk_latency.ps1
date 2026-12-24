@@ -9,14 +9,14 @@ $ErrorActionPreference = 'Stop'
 # Get-Counter's cooked values failed outright on one host of the estate. "Avg. Disk sec/Read" is an
 # average timer: its numerator counts ticks of Frequency_PerfTime and its _Base counts the I/Os, so
 #   ms per read = (d AvgDisksecPerRead / Frequency_PerfTime) / d AvgDisksecPerRead_Base * 1000.
-# Reads and writes are graded apart (2.1.0, audit 20261211 Windows gap 2 and (d) 1): read_ms and
-# write_ms, each once the sample held OS_DISK_MIN_IOS (10) I/Os of its kind, WARNING at
-# OS_DISK_AWAIT_WARN_MS (20 - Zabbix; Microsoft: consistently above 10-15 ms is a SQL Server I/O
-# problem), CRITICAL at OS_DISK_AWAIT_CRITICAL_MS (50). The value is the worse of the two graded (the
-# combined await when neither was), the message says which. The same names and limits as Linux.
-# The sample is two seconds once an interval - a spot reading. The since-boot totals (reads_total,
-# read_ms_total, writes_total, write_ms_total) are in the message; the interval between two reads is
-# graded by OS_DISK_LATENCY_INTERVAL from OS_DISK_COUNTERS (a store metric, 2.1.0; 64-bit time sums there).
+# Reads and writes are graded apart (2.1.0): read_ms and write_ms, each once the sample held
+# OS_DISK_MIN_IOS (10) I/Os of its kind, WARNING at OS_DISK_AWAIT_WARN_MS (20 - Zabbix; Microsoft:
+# consistently above 10-15 ms is a SQL Server I/O problem), CRITICAL at OS_DISK_AWAIT_CRITICAL_MS (50). The
+# value is the worse of the two graded (the combined await when neither was), the message says which. The
+# same names and limits as Linux. The sample is two seconds once an interval - a spot reading. The
+# since-boot totals (reads_total, read_ms_total, writes_total, write_ms_total) are in the message; the
+# interval between two reads is graded by OS_DISK_LATENCY_INTERVAL from OS_DISK_COUNTERS (a store metric,
+# 2.1.0; 64-bit time sums there).
 # - the volume's current queue in the message, not graded.
 # OS_PERF_BEFORE / OS_PERF_AFTER name JSON files that stand for the two reads in the tests; nothing
 # sets them on a host.

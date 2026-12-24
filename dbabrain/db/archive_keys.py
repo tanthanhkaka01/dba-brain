@@ -14,7 +14,7 @@ index, and one duplicate id would make it fail. So it is a command the operator 
 store can take it (``db.cli archive-keys``): the plan reads and reports - rows, missing ids,
 duplicate ids - and ``--apply`` adds the key only to a table the plan found clean.
 
-**Nothing is lost by it** (2.3, audit 2026-12-17 F3; the operator: *the code never drops or deletes by itself*).
+**Nothing is lost by it** (2.3: *the code never drops or deletes by itself*).
 Until 2.3 ``--apply`` deleted the extra copies of an id held twice by the same row, and on SQLite dropped the old
 copy of the table once the keyed one was filled - neither said by the command's name. Now the extra copies are
 MOVED into a kept table, ``<table>_same_rows_<stamp>``, and on SQLite the old copy stays as
@@ -33,8 +33,8 @@ from dbabrain.lib import errors
 
 #: table -> the id each row kept from the table it was archived from.
 ARCHIVE_KEYS = {"job_runs_history": "log_id", "metric_results_archive": "result_id",
-                # 2.0.0: the requests' archive was made keyless on purpose; the operator, 2026-12-03:
-                # every table has a primary key, on SQLite and PostgreSQL.
+                # 2.0.0: the requests' archive was made keyless on purpose: every table has a primary
+                # key, on SQLite and PostgreSQL.
                 "app_command_requests_history": "request_id"}
 
 
@@ -112,7 +112,7 @@ def apply(conn: Any, *, backend: str, schema_sql: dict[str, str], stamp: str | N
                 (table,)).fetchall()]
             # A view reading the table (metric_results_all) is rewritten by a rename to read the
             # old copy; in the legacy mode it keeps the table's name, which the new table has again.
-            # The new table takes the archive's foreign key too (1.536), and the rows it held are
+            # The new table takes the archive's foreign key too, and the rows it held are
             # copied as they were - a run they name may be gone - as PostgreSQL adds a key NOT VALID.
             # SQLite reads the pragma only outside a transaction, hence the commit.
             conn.commit()
@@ -180,12 +180,11 @@ def require_keyed_sqlite_archives(conn: Any) -> list[dict[str, Any]]:
     """A SQLite store's archives held to their primary key when it is initialized - read, never changed.
 
     From 2.0.0 to 2.3 a SQLite store's start keyed an archive itself: renamed the table aside, made it again,
-    copied the rows, DROPPED the old copy, and deleted the rows an id held twice. The operator, 2026-12-17,
-    after a start-up rebuild came within a foreign key of losing 715 rows: *never drop anything, and the code
-    must never drop or delete on its own.* So an archive without its key stops the start with
-    :class:`StoreTableNotAsBuilt`, naming what the plan found; ``db.cli archive-keys`` (then ``--apply``) is
-    the operator's own step. Every SQLite store made from 0.24.0 has the keys (2.0.0 for the requests'
-    archive). Answers the plan when every archive is keyed or absent."""
+    copied the rows, DROPPED the old copy, and deleted the rows an id held twice. The rule: *never drop
+    anything, and the code must never drop or delete on its own.* So an archive without its key stops the
+    start with :class:`StoreTableNotAsBuilt`, naming what the plan found; ``db.cli archive-keys`` (then
+    ``--apply``) is the operator's own step. Every SQLite store made from 0.24.0 has the keys (2.0.0 for the
+    requests' archive). Answers the plan when every archive is keyed or absent."""
     from dbabrain.db.store_schema import StoreTableNotAsBuilt
 
     report = plan(conn, backend="sqlite")

@@ -213,7 +213,7 @@ def oracle(monkeypatch):
         calls.append(command)
         if "sqlplus" in command and "rman" not in command and len([c for c in calls if "sqlplus" in c]) == 1:
             return {"exit_code": 0, "stdout": state["held"], "stderr": ""}
-        return instance.reply(command) or {"exit_code": 0, "stdout": "", "stderr": ""}
+        return instance.reply(command, kw.get("stdin")) or {"exit_code": 0, "stdout": "", "stderr": ""}
 
     monkeypatch.setattr(pg, "run", fake_run)
     monkeypatch.setattr(ora, "run", fake_run)
@@ -322,10 +322,10 @@ def test_a_duplicate_that_printed_its_banner_but_left_the_database_mounted_faile
     instance = OracleInstance("FREE", stuck="duplicate")
 
     def fake_run(host, command, **kw):
-        answer = instance.reply(command)
+        answer = instance.reply(command, kw.get("stdin"))
         if answer:
             return answer
-        if "STARTUP NOMOUNT" in instance._script(command):
+        if "STARTUP NOMOUNT" in (kw.get("stdin") or ""):
             instance.status = "STARTED"
         return {"exit_code": 0, "stdout": "Finished Duplicate Db at 15-DEC-26", "stderr": ""}
 

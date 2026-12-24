@@ -63,7 +63,8 @@ def test_a_sql_server_restore_from_the_repository_says_each_hop():
 ])
 def test_a_repository_entry_the_workflow_refuses_is_said_refused_before_its_lines(change, words):
     runbook = _runbook({**MSSQL_FROM_REPO, **change})
-    assert all(words in step["will_be_refused"] for step in _changing(runbook) if step["gate"] == R.GATE_RESTORE)
+    assert all(words in step["will_be_refused"] for step in _changing(runbook)
+               if step["gate"] == R.GATE_RESTORE and step["kind"] == "run")
     assert any(guard.startswith("REFUSED before anything runs") and words in guard for guard in runbook["guards"])
 
 

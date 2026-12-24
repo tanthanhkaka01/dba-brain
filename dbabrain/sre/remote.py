@@ -30,7 +30,6 @@ def resolve_remote_ssh_password(
     *,
     password: str | None,
     password_ref: str | None,
-    password_env: str | None = None,
     key: str | None = None,
     key_base64: str | None = None,
     data_dir: str | Path | None = None,
@@ -40,15 +39,14 @@ def resolve_remote_ssh_password(
     one reader and every app shares it."""
     try:
         return resolve_ssh_password(
-            password=password, password_ref=password_ref, password_env=password_env,
-            key=key, key_base64=key_base64, data_dir=data_dir,
+            password=password, password_ref=password_ref, key=key, key_base64=key_base64, data_dir=data_dir,
         )
     except SshError as exc:
         raise RemoteHostError(str(exc)) from exc
 
 
 def require_ref_of_host(host: str, password_ref: str | None, *, data_dir=None, by_key: bool = False) -> None:
-    """Refuse to send a stored login to a host it is not the login of (2.7.0.63, ORD 572 N-13).
+    """Refuse to send a stored login to a host it is not the login of.
 
     ``create-db-docker`` signs in where it is told with the secret it is told - right for an operator at a shell, who
     holds the store anyway. Over Telegram it is asked by anybody at the command's level: a host of their own and the

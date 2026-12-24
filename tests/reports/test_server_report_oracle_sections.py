@@ -106,13 +106,13 @@ def test_the_invalid_object_examples_survive_the_commas_between_them():
     value at, and a trailing explanation follows it."""
     section = build_oracle_objects([
         _row("INVALID_OBJECTS", "LTR/VIEW", "73",
-             "owner=LTR, object_type=VIEW, invalid=73, examples=CAPSEWVIEWLT,VSUPERMARKET2; "
+             "owner=LTR, object_type=VIEW, invalid=73, examples=OPENORDERVIEW,STOCKVIEW2; "
              "INVALID code raises ORA-04068 at call time, not at the time it broke.",
              status="WARNING"),
     ])
 
     row = section["invalidObjects"][0]
-    assert row["examples"] == ["CAPSEWVIEWLT", "VSUPERMARKET2"]
+    assert row["examples"] == ["OPENORDERVIEW", "STOCKVIEW2"]
     assert row["count"] == 73 and row["objectType"] == "VIEW"
     assert section["summary"]["invalidObjects"] == 73
 
@@ -121,15 +121,15 @@ def test_an_unusable_index_partition_is_distinguished_from_a_whole_unusable_inde
     """dba_ind_partitions rows are keyed OWNER.INDEX:PARTITION. The partition half is what says
     only one partition is broken, not the index — a different piece of work."""
     section = build_oracle_objects([
-        _row("INDEX_UNUSABLE", "LTR.IDX_A", "UNUSABLE", "index=LTR.IDX_A on table LTR.T is UNUSABLE",
+        _row("INDEX_UNUSABLE", "SHOP.IDX_A", "UNUSABLE", "index=SHOP.IDX_A on table SHOP.T is UNUSABLE",
              status="CRITICAL"),
-        _row("INDEX_UNUSABLE", "LTR.IDX_B:P2026", "UNUSABLE",
-             "index partition=LTR.IDX_B:P2026 is UNUSABLE", status="CRITICAL"),
+        _row("INDEX_UNUSABLE", "SHOP.IDX_B:P2026", "UNUSABLE",
+             "index partition=SHOP.IDX_B:P2026 is UNUSABLE", status="CRITICAL"),
     ])
 
     by_index = {entry["index"]: entry for entry in section["unusableIndexes"]}
-    assert by_index["LTR.IDX_A"]["partition"] == ""
-    assert by_index["LTR.IDX_B:P2026"]["partition"] == "P2026"
+    assert by_index["SHOP.IDX_A"]["partition"] == ""
+    assert by_index["SHOP.IDX_B:P2026"]["partition"] == "P2026"
     assert section["summary"]["unusableIndexes"] == 2
 
 
@@ -137,8 +137,8 @@ def test_a_segment_near_max_extents_reports_both_halves_of_its_ratio():
     """It fails with ORA-01631 while the tablespace still shows free space, so the storage table
     above predicts nothing about it. The percentage alone does not say how much room is left."""
     section = build_oracle_objects([
-        _row("SEGMENT_EXTENT_LIMIT", "LTR.BIG_TABLE", "96.5",
-             "segment=LTR.BIG_TABLE, type=TABLE, tablespace=USERS, extents=193/200 (96.5%); "
+        _row("SEGMENT_EXTENT_LIMIT", "SHOP.BIG_TABLE", "96.5",
+             "segment=SHOP.BIG_TABLE, type=TABLE, tablespace=USERS, extents=193/200 (96.5%); "
              "at the ceiling the next extent fails with ORA-01631 even with free space in the "
              "tablespace.", status="CRITICAL"),
     ])
@@ -150,13 +150,13 @@ def test_a_segment_near_max_extents_reports_both_halves_of_its_ratio():
 
 def test_the_largest_segment_comes_first_because_that_is_what_used_the_room():
     section = build_oracle_objects([
-        _row("TOP_SEGMENT_SIZE", "LTR.SMALL", "97.88",
-             "segment=LTR.SMALL, type=INDEX, tablespace=USERS, size_mb=97.88, extents=7"),
-        _row("TOP_SEGMENT_SIZE", "LTR.PI_BARCODE_D", "1564.5",
-             "segment=LTR.PI_BARCODE_D, type=TABLE, tablespace=USERS, size_mb=1564.5, extents=17"),
+        _row("TOP_SEGMENT_SIZE", "SHOP.SMALL", "97.88",
+             "segment=SHOP.SMALL, type=INDEX, tablespace=USERS, size_mb=97.88, extents=7"),
+        _row("TOP_SEGMENT_SIZE", "SHOP.STOCK_LINES", "1564.5",
+             "segment=SHOP.STOCK_LINES, type=TABLE, tablespace=USERS, size_mb=1564.5, extents=17"),
     ])
 
-    assert [row["segment"] for row in section["topSegments"]] == ["LTR.PI_BARCODE_D", "LTR.SMALL"]
+    assert [row["segment"] for row in section["topSegments"]] == ["SHOP.STOCK_LINES", "SHOP.SMALL"]
     assert section["summary"]["largestSegmentMB"] == 1564.5
 
 
@@ -250,10 +250,10 @@ def test_the_two_lists_are_kept_apart_because_they_name_different_problems():
     3.5 gets each is the heaviest thing on the instance and absent from the disk-read list."""
     section = build_oracle_top_sql([
         _row("TOP_DISK_READ_SQL", "970936777", "469950",
-             "disk_reads=469950, executions=150, reads_per_exec=3133, sql=select * from PP_COLOR"),
+             "disk_reads=469950, executions=150, reads_per_exec=3133, sql=select * from PRICE_LIST"),
         _row("TOP_BUFFER_GETS_SQL", "1446557931", "15376917",
              "buffer_gets=15376917, executions=4399572, gets_per_exec=3.5, disk_reads=0, "
-             "rows_processed=2178201, sql=SELECT PO_NO FROM CT_JO_MASTER WHERE OU_CODE = :b1"),
+             "rows_processed=2178201, sql=SELECT PO_NO FROM SO_HEADER WHERE OU_CODE = :b1"),
     ])
 
     assert section["summary"]["byDiskReads"] == 1 and section["summary"]["byBufferGets"] == 1

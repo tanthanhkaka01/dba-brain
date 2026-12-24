@@ -11,6 +11,7 @@ it needs instead of an AttributeError.
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -71,6 +72,23 @@ def test_a_file_sent_over_winrm_lands_whole_under_its_name(tmp_path, host):
     assert answer["status"] == FT.STATUS_COPIED and answer["replace_mode"] == "move-item"
     assert host.files == {r"C:\build\image.tar": b"layer" * 100}, "no partial file left behind"
     assert host.made == [r"C:\build"]
+
+
+def test_the_command_says_the_file_was_sent(tmp_path, host, capsys):
+    """The file was on the host and the answer said the command had failed: how it took its name was no word the
+    answer's own model knew."""
+    from dbabrain.common import cli
+
+    local = tmp_path / "image.tar"
+    local.write_bytes(b"layer" * 100)
+    login = {"method": "winrm", "host": "win-host", "username": "u", "password": "p"}
+    request = {"access": login, "local_path": str(local), "remote_path": r"C:\build\image.tar"}
+
+    code = cli.main(["send-file", json.dumps(request)])
+
+    answer = json.loads(capsys.readouterr().out)
+    assert code == 0 and answer["success"] is True, answer
+    assert answer["data"]["replace_mode"] == "move-item"
 
 
 def test_a_copy_that_arrives_different_is_removed_and_refused(tmp_path, host):

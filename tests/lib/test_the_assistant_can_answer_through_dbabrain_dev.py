@@ -129,7 +129,7 @@ def test_a_node_set_to_opus_at_high_on_the_relay_is_refused_both_named():
 
 
 def test_the_own_key_provider_talks_to_anthropic(fake_sdk):
-    assistant.sdk_call(A.parse_ai_assist(_document()), "sk-ant-own")
+    assistant.sdk_call(A.parse_ai_assist(_document()), "sk-ant-own").ready()
 
     assert "base_url" not in _FakeClient.built
 

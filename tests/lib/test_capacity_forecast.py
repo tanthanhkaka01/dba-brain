@@ -141,3 +141,15 @@ def test_the_refusal_reads_as_a_refusal():
     text = cf.describe(cf.forecast(_series([500, 499])))
 
     assert "insufficient history" in text
+
+
+def test_the_slope_is_the_median_of_every_pair_and_two_samples_of_one_moment_are_no_pair():
+    """Held to the definition, written out: neighbours alone would follow the noise, and a pair of one moment has no slope."""
+    import statistics
+
+    from dbabrain.lib.capacity_forecast import _theil_sen_per_day
+
+    points = [(0.0, 100.0), (3600.0, 97.0), (3600.0, 96.0), (7200.0, 120.0), (10800.0, 90.0), (18000.0, 88.0), (21600.0, 89.5)]
+    pairs = [(b[1] - a[1]) / (b[0] - a[0]) * 86400.0 for at, a in enumerate(points) for b in points[at + 1:] if b[0] > a[0]]
+    assert len(pairs) == 20 and _theil_sen_per_day(points) == statistics.median(pairs)
+    assert _theil_sen_per_day([(5.0, 1.0), (5.0, 2.0)]) == 0.0

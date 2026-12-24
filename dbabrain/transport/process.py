@@ -35,7 +35,7 @@ def execute(spec: CommandSpec, *, stay: bool = False) -> ProcessResult:
     """Start the process the spec names - the one place a call to ``common`` or ``db`` starts one.
 
     A one-shot (the default) is handed its request, waited for and read: what ``subprocess.run`` did
-    here until 2.7.0.34, step for step. ``stay=True`` returns as soon as the process is started, for
+    here until 2.7, step for step. ``stay=True`` returns as soon as the process is started, for
     a command's standing form (``lib.common_cli.build_standing_command``): nothing is written to it
     and nothing is waited for. Both in one function so that there is still one place to read to
     know how a process of this layer is started (R40) - the same pipes, the same inherited group,

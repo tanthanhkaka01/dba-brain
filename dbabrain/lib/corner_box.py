@@ -1,8 +1,8 @@
-"""The report pages' corner box: what a page is given to draw it, and what its two routes take (2.1, 1.569).
+"""The report pages' corner box: what a page is given to draw it, and what its two routes take (2.1).
 
-The operator, 2026-12-11: *attach petweb's AI Q&A and its feedback box to the dbabrain report pages; keep the
-assistant's name; full logs like petweb.* dbabrain.dev's site kit already draws that box (kit 1.19.0, ``k-assist``: ask
-the assistant, leave feedback, report a page's bug, get in touch) on a page marked ``<html data-k-assist="<api>/">``
+A reader asks the assistant about a page, or leaves word of it, from the page itself. dbabrain.dev's site kit already
+draws that box (kit 1.19.0, ``k-assist``: ask the assistant, leave feedback, report a page's bug, get in touch) on a
+page marked ``<html data-k-assist="<api>/">``
 - the report pages carry the kit, so the box is the kit's, never a second one written here.
 
 The box is the serving node's, not the page's: the same page is published on dbabrain.dev/reports/, where no

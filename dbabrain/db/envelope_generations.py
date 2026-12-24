@@ -1,13 +1,13 @@
-"""Rows whose secret is an envelope sealed with the store's passphrase - re-sealed as a NEW row (1.0.0, 1.411).
+"""Rows whose secret is an envelope sealed with the store's passphrase - re-sealed as a NEW row (1.0.0).
 
 Two tables keep something only the secret store's passphrase opens: ``repository_keys`` (an age key's
 private half) and ``backup_certificates`` (a SQL Server backup certificate and its private key). When
-the passphrase is changed, the operator, 2026-11-21 (translated): *do not update that important data
-and lose its trace - set the old one inactive, then make the new one active*. So a rotation never
-rewrites an envelope: each active row is copied whole into a new row sealed with the new passphrase,
-and the old row is marked ``retired_at`` / ``replaced_by`` / ``retired_reason`` and left exactly as it
-was. Everything that refers to the old row by its id (an encrypted file's ``key_id``) is followed to the
-active row of the same key by the store that reads it.
+the passphrase is changed, *do not update that important data and lose its trace - set the old one
+inactive, then make the new one active*. So a rotation never rewrites an envelope: each active row is
+copied whole into a new row sealed with the new passphrase, and the old row is marked ``retired_at`` /
+``replaced_by`` / ``retired_reason`` and left exactly as it was. Everything that refers to the old row
+by its id (an encrypted file's ``key_id``) is followed to the active row of the same key by the store
+that reads it.
 
 The table's own UNIQUE (``recipient``; ``server_id, certificate_name, thumbprint``) held one row per key;
 from schema 2 it holds one ACTIVE row per key - a partial unique index - so the retired generations
@@ -57,8 +57,7 @@ def migrate(conn: Any, backend: str, *, table: str, old_constraint: str, index: 
 
 
 # Until 2.3 this migration dropped schema 1's UNIQUE on PostgreSQL and, on SQLite, renamed the table aside, made it
-# again from today's CREATE, copied the rows and DROPPED the old copy - at start, on its own. The operator,
-# 2026-12-17, after a start-up rebuild of another table came within a foreign key of losing 715 rows: *never drop
+# again from today's CREATE, copied the rows and DROPPED the old copy - at start, on its own. The rule: *never drop
 # anything, and the code must never drop or delete on its own.* Every store made from 1.0.0 is built without it.
 def holds_constraint(conn: Any, backend: str, table: str, constraint: str) -> bool:
     if backend == backend_mod.POSTGRESQL_BACKEND:

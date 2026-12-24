@@ -16,11 +16,11 @@
 -- (2008 RTM/SP and 2008 R2 RTM) do not have this DMV and a static reference would fail compilation
 -- at bind time. The existence check and dynamic SQL prevent compile failures on older builds while
 -- reporting LOGGING ("not readable on this build").
--- 0 grades a stopped Agent whose start type is Manual or Disabled OK; 1, CRITICAL like any stopped Agent (2.7.0.50; why it
--- is a setting: the file of 2012 and later).
--- RECOVERING with is_auto_close_on = 1 may be a database opening for its next connection: read again after ten seconds, and
--- judged by what it is then (2.7.0.74; why: the file of 2012 and later). collation_name is NULL while a database is not open, and with + it emptied the whole
--- message of exactly the rows that need one.
+-- 0 grades a stopped Agent whose start type is Manual or Disabled OK; 1, CRITICAL like any stopped Agent (why it is a
+-- setting: the file of 2012 and later). RECOVERING with is_auto_close_on = 1 may be a database opening for its next
+-- connection: read again after ten seconds, and judged by what it is then (why: the file of 2012 and later).
+-- collation_name is NULL while a database is not open, and with + it emptied the whole message of exactly the rows that
+-- need one.
 DECLARE @agent_not_automatic_is_down int = 1;
 DECLARE @status TABLE (
     metric_item varchar(256),

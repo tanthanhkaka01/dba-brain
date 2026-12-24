@@ -9,8 +9,8 @@ They are a node's facts all the same. Nothing reads the ``compose_path`` a lab's
 ``move-db-docker`` and ``create-db-docker --force`` find an existing lab by putting the folder and
 the lab's name together, so the folder is where that node's labs are - not something the code can
 know. Since 0.29.0 the node states both in ``sre_config.json`` (``sre.docker_db``) and the code
-holds neither (the operator, 2026-10-12: *a field, so the code hard-codes nothing and falls back
-to nothing*). ``upgrade-config`` writes the two earlier constants into a node that states none
+holds neither (*a field, so the code hard-codes nothing and falls back to nothing*).
+``upgrade-config`` writes the two earlier constants into a node that states none
 (``lib.earlier_defaults``), and the shipped ``sre_config.json`` states them for a new one.
 
 This module is the one reader of that statement. It is for the apps: a ``common.cli`` command
@@ -20,7 +20,7 @@ and puts it in the request; a request that states none is refused by name.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, Iterator, NamedTuple
 
 from dbabrain.lib.json_io import load_json_file
 
@@ -44,6 +44,29 @@ def read(document: Any) -> LabFolders:
         return LabFolders()
     return LabFolders(containers_dir=str(block.get("containers_dir") or "").strip(),
                       backup_mount=str(block.get("backup_mount") or "").strip())
+
+
+def stated_by_a_backup_or_restore(folder: str, data_dir: str | Path) -> str:
+    """The first folder of ``restore_config.json`` that is ``folder`` or lies in it; ``""`` for none.
+
+    A lab asked for in a chat sees its own backup folder, and whoever asks names the lab. Named as the folder a
+    restore stages in - empty until the next restore runs - it would be handed that backup, decrypted."""
+    path = Path(data_dir) / "restore_config.json"
+    if not path.is_file():
+        return ""
+    own = folder.rstrip("/")
+
+    def texts(node: Any) -> Iterator[str]:
+        if isinstance(node, dict):
+            node = list(node.values())
+        if isinstance(node, list):
+            for item in node:
+                yield from texts(item)
+        elif isinstance(node, str) and node.startswith("/"):
+            yield node.strip()
+
+    return next((text for text in texts(load_json_file(path))
+                 if text.rstrip("/") == own or text.startswith(own + "/")), "")
 
 
 def load(data_dir: str | Path) -> LabFolders:

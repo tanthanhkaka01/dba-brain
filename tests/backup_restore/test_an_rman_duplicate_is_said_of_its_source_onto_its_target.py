@@ -1,8 +1,8 @@
 """An RMAN duplicate is said as a duplicate of its source's database onto its target's (2.5.0, 2.2.0.10).
 
-Read with the operator on 2026-12-17: *RMAN DUPLICATE of FREE from /opt/db_ops/backup/ORD531_ORARAC01_NOW*. FREE
+Read with the operator on 2026-12-17: *RMAN DUPLICATE of FREE from /opt/db_ops/backup/DRILL_NOW*. FREE
 is the target's SID - the database the duplicate replaces - and ``restore_by_id`` wrote it as what was duplicated;
-the database copied was rac01's PRIDB. A reader took the drill for a copy of the lab container onto itself.
+the database copied was another server's SALESDB. A reader took the drill for a copy of the lab container onto itself.
 
 Now the plan carries, beside the step's request, what is duplicated and onto what: the source's server_id and SID
 (as its ``db_instances.json`` record states it, the rule the target's SID is read by) and the target's. A source

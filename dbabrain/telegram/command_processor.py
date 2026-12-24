@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
 from dbabrain.lib.rows import row_value
+from dbabrain.lib.coerce import as_utc_datetime
 from dbabrain.lib import data_sources
 from dbabrain.lib.target_flags import is_record_active
 from dbabrain.lib import field_names
@@ -87,6 +88,7 @@ from dbabrain.telegram.command_replies import (  # noqa: F401 - re-exported: eve
 )
 from dbabrain.telegram.command_permissions import (  # noqa: F401 - re-exported: every name kept its address
     ACTION_LEVEL_RECOMMENDED,
+    refuse_the_nodes_own_server,
     ACTION_TYPES,
     _WARNED_LEVELS,
     _command_runs_on_node,
@@ -152,6 +154,7 @@ from dbabrain.telegram.command_conversation import (  # noqa: F401 - re-exported
     forget_secret_answer,
     load_json_object,
     masked_answer,
+    masked_command_line,
     normalise_answer,
     prompt_choice_text,
     prompt_condition_holds,
@@ -166,6 +169,7 @@ from dbabrain.telegram.command_conversation import (  # noqa: F401 - re-exported
     state_json_dict,
     workflow_history,
     workflow_run_key,
+    secret_positions,
 )
 from dbabrain.telegram.command_background import (  # noqa: F401 - re-exported: every name kept its address
     _exit_code_path,
@@ -216,7 +220,9 @@ def process_pending_command_messages(
     commands_path: str | Path = DEFAULT_COMMANDS_PATH,
     config_path: str | Path = DEFAULT_CONFIG_PATH,
     limit: int = 50,
+    delete_message: Any = None,
 ) -> dict[str, int]:
+    """``delete_message(chat_id, message_id)`` removes from the chat a command whose line holds a secret answer."""
     store = DbaBrainStore(sqlite_path)
     rows = store.fetch_pending_telegram_command_messages(limit=limit)
 
@@ -249,7 +255,8 @@ def process_pending_command_messages(
             counts["already_claimed"] += 1
             continue
         if interrupted:
-            _close_interrupted_command(store, row)
+            command, args = _command_of(row, load_support_commands(commands_path))
+            _close_interrupted_command(store, row, text=_said_back(store, row, command, args, delete_message=delete_message))
             counts["skipped"] += 1
             counts["queued_reply"] += 1
             continue
@@ -259,6 +266,7 @@ def process_pending_command_messages(
             telegram_command_message_id=int(row["telegram_command_message_id"]),
             commands_path=commands_path,
             config_path=config_path,
+            delete_message=delete_message,
         )
         counts["processed"] += int(result["processed"])
         counts["queued_reply"] += int(result["queued_reply"])
@@ -268,6 +276,88 @@ def process_pending_command_messages(
     return counts
 
 
+def _command_of(row: Any, commands: list[SupportCommand]) -> tuple[SupportCommand | None, list[str]]:
+    """The command a message asks for, and the answers that stand in its line."""
+    parsed = parse_command_message(str(row["text"] or ""))
+    key = parsed["command_key"] or command_key_from_message(str(row["command_prefix"] or ""), str(row["command_payload"] or ""))
+    command = find_support_command_by_key(key, commands)
+    return command, list(parsed["args"]) if command is None else command_args_from_text(
+        str(row["text"] or ""), command, parsed["args"])
+
+
+def _said_back(store: Any, row: Any, command: SupportCommand | None, args: list[str], *, delete_message: Any) -> str:
+    """The line of a command as it may be kept and said back. One that holds a secret answer is masked where it is
+    stored and deleted from the chat: everybody in it could read the password, and so could whoever reads the store."""
+    if command is None:
+        return str(row["text"] or "").strip()
+    line, secrets = masked_command_line(command, args)
+    if not secrets:
+        return str(row["text"] or "").strip()
+    forget_secret_answer(store, row, delete_message=delete_message, kept=line)
+    return line
+
+
+def _forget_what_nobody_went_on_with(store: Any, state: Any, command: SupportCommand | None, *, limit_seconds: int) -> None:
+    """A question left unanswered past its limit gives up the secret answers before it. The question itself still waits:
+    an answer that was sent in time and is read late asks for the secret again."""
+    asked = as_utc_datetime(state["created_at"])
+    if asked is None or (datetime.now(timezone.utc) - asked).total_seconds() <= limit_seconds:
+        return
+    held = _state_data(state, command)
+    kept = ws.without_secrets(held, mask="")
+    if kept != held:
+        store.update_telegram_conversation_state(
+            state_id=int(state["state_id"]), status="waiting", state_data=kept,
+            note=f"Unanswered for more than {limit_seconds} s: the secret answers before it are no longer kept")
+
+
+def _state_data(state: Any, command: SupportCommand | None) -> dict[str, Any]:
+    """A run's state, with the positions of its secret answers. Of a command that is no longer in the file nobody knows
+    which they are: every answer counts as one."""
+    data = state_json_dict(state)
+    data["secret_positions"] = (secret_positions(command) if command is not None
+                                else list(range(1, len(data.get("args") or []) + 1)))
+    return data
+
+
+def _answered_too_late(state: Any, message: Any, *, limit_seconds: int) -> bool:
+    """Whether ``message`` came longer than the limit after the question of ``state`` was asked. By the moment Telegram
+    gave the message, not this pass's: an answer sent in time while the bot was away is in time."""
+    asked, answered = as_utc_datetime(state["created_at"]), as_utc_datetime(message["message_date"])
+    return asked is not None and answered is not None and (answered - asked).total_seconds() > limit_seconds
+
+
+def _close_the_late_question(*, store: Any, state: Any, message: Any, command: SupportCommand, state_data: dict[str, Any],
+                             limit_seconds: int, delete_message: Any) -> None:
+    """A question answered too late is closed, said, and nothing of its command is run.
+
+    A question had no end: a word typed in the chat months later was the last answer of a command its person had
+    forgotten, and ran it."""
+    awaited = _parameter_at_position(command, int(state_data.get("parameter_position") or 1)) or {}
+    if ws.is_secret(awaited):
+        forget_secret_answer(store, message, delete_message=delete_message)
+    store.finish_telegram_workflow_step(
+        run_key=workflow_run_key(state["source_telegram_command_message_id"], state["state_id"]), status="abandoned",
+        answer_telegram_message_id=int(message["telegram_message_id"]))
+    note = f"The question was answered after more than {limit_seconds} s"
+    queue_message({
+        "store": store_block_from(store),
+        "message_type": "failed",
+        "chat_id": str(state["chat_id"]),
+        "text": f"/{command.command_text}: this question waited longer than {limit_seconds} seconds and is closed. Nothing "
+                "was run and the message was not taken as its answer - send the command again to start over.",
+        "reply_message_id": int(message["message_id"]) if message["message_id"] is not None else None,
+        "note": f"{note}: {command.command_text}",
+        "source_type": "telegram_conversation_states",
+        "source_id": str(state["state_id"]),
+        "metadata": {"command_id": command.command_id, "command_text": command.command_text,
+                     "reply_markup": ws.hide_keyboard()},
+    }, fallback_store=store)
+    store.update_telegram_conversation_state(
+        state_id=int(state["state_id"]), status="cancelled", state_data=state_data,
+        consumed_telegram_message_id=int(message["telegram_message_id"]), note=note)
+
+
 def process_pending_conversation_messages(
     *,
     sqlite_path: str | Path,
@@ -275,8 +365,10 @@ def process_pending_conversation_messages(
     config_path: str | Path = DEFAULT_CONFIG_PATH,
     limit: int = 50,
     delete_message: Any = None,
+    question_timeout_seconds: int = 3600,
 ) -> dict[str, int]:
-    """``delete_message(chat_id, message_id)`` removes a secret answer from the chat (F8.4)."""
+    """``delete_message(chat_id, message_id)`` removes a secret answer from the chat. ``question_timeout_seconds``: how
+    long a question waits (``telegram_config.json``)."""
     store = DbaBrainStore(sqlite_path)
     commands = load_support_commands(commands_path)
     commands_by_id = {command.command_id: command for command in commands}
@@ -303,6 +395,8 @@ def process_pending_conversation_messages(
         if message is None:
             # Still waiting for the user. Claiming here would lock the state for the whole
             # stale window and the reply, when it comes, would sit unprocessed.
+            _forget_what_nobody_went_on_with(store, state, commands_by_id.get(int(state["command_id"])),
+                                             limit_seconds=question_timeout_seconds)
             counts["waiting"] += 1
             continue
 
@@ -318,14 +412,20 @@ def process_pending_conversation_messages(
             store.update_telegram_conversation_state(
                 state_id=int(state["state_id"]),
                 status="error",
-                state_data=state_json_dict(state),
+                state_data=_state_data(state, None),
                 consumed_telegram_message_id=int(message["telegram_message_id"]),
                 note=f"Command not found: {state['command_id']}",
             )
             counts["failed"] += 1
             continue
 
-        state_data = state_json_dict(state)
+        state_data = _state_data(state, command)
+        if _answered_too_late(state, message, limit_seconds=question_timeout_seconds):
+            _close_the_late_question(store=store, state=state, message=message, command=command, state_data=state_data,
+                                     limit_seconds=question_timeout_seconds, delete_message=delete_message)
+            counts["processed"] += 1
+            counts["queued_reply"] += 1
+            continue
         args = list(state_data.get("args") or [])
         parameter_position = int(state_data.get("parameter_position") or 1)
         while len(args) < parameter_position:
@@ -345,7 +445,7 @@ def process_pending_conversation_messages(
                     # A .sql body is text; a .xlsx is a zip, and decoding it as utf-8 either
                     # raises or silently mangles it. `file_encoding: "base64"` says the awaited
                     # parameter wants the bytes, carried the way a JSON request can carry them.
-                    # A per-parameter cap (review 0.25.0, F8.3): the file is read whole into memory
+                    # A per-parameter cap: the file is read whole into memory
                     # and, as base64, grows by a third inside a JSON request. Absent, Telegram's own
                     # bot limit is the only bound, as before.
                     max_bytes = _max_file_bytes(awaited)
@@ -399,7 +499,7 @@ def process_pending_conversation_messages(
             if not from_file and ws.is_secret(awaited_step):
                 # A password typed to the bot: kept in this run's memory and arguments only. The stored
                 # message rows get `***`, and the message itself is deleted from the chat, where every
-                # member could read it (review 0.25.0, F8.4).
+                # member could read it.
                 forget_secret_answer(store, message, delete_message=delete_message)
 
             # Validate now, not at execution. A value mistyped at step 2 of a 14-step workflow used
@@ -461,9 +561,28 @@ def process_pending_conversation_messages(
             counts["queued_reply"] += 1
             continue
 
+        # Asked when the command arrived, and again here: a question waits as long as nobody answers it, and
+        # by then the person may have been taken off, their level or the group's lowered, the command raised.
+        permission = command_permission(
+            row=message, command=command, data_dir=Path(commands_path).resolve().parent)
+        if not permission["allowed"]:
+            queue_permission_denied_reply(
+                store=store, row=message, command=command, permission=permission,
+                source_type="telegram_conversation_states", source_id=str(state["state_id"]),
+                reply_markup=ws.hide_keyboard())
+            store.update_telegram_conversation_state(
+                state_id=int(state["state_id"]), status="error", state_data=state_data,
+                consumed_telegram_message_id=int(message["telegram_message_id"]),
+                note=str(permission["reason"]))
+            counts["queued_reply"] += 1
+            counts["failed"] += 1
+            continue
+
         action_result: dict[str, Any] | None = None
         action_error: str | None = None
         try:
+            refuse_the_nodes_own_server(command=command, args=args, level=int(permission["level"]),
+                                        data_dir=Path(commands_path).resolve().parent)
             action_result = execute_command_action(
                 store=store,
                 row=message,
@@ -571,6 +690,7 @@ def process_one_command_message(
     telegram_command_message_id: int,
     commands_path: str | Path = DEFAULT_COMMANDS_PATH,
     config_path: str | Path = DEFAULT_CONFIG_PATH,
+    delete_message: Any = None,
 ) -> dict[str, int | str]:
     store = DbaBrainStore(sqlite_path)
     row = store.fetch_telegram_command_message(telegram_command_message_id=telegram_command_message_id)
@@ -650,6 +770,10 @@ def process_one_command_message(
             "status": "skipped_wrong_node_role",
         }
 
+    # After the check above: the other node still has to read the line it was sent. Before every other end of the
+    # command, a refusal included - a password is in the chat whether or not its sender may run it.
+    _said_back(store, row, command, parsed_message["args"], delete_message=delete_message)
+
     # Only a negative command_type disables a command. command_type=0 is the public tier
     # (runs for everyone) and must fall through to the permission check, not be treated as off.
     if command.command_type < 0:
@@ -712,6 +836,8 @@ def process_one_command_message(
         # runs, so a command that fails still shows what it was asked to do.
         record_inline_answers(store=store, row=row, command=command, args=parsed_message["args"])
         try:
+            refuse_the_nodes_own_server(command=command, args=parsed_message["args"], level=int(permission["level"]),
+                                        data_dir=Path(commands_path).resolve().parent)
             action_result = execute_command_action(
                 store=store,
                 row=row,

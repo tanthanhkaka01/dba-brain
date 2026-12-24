@@ -27,7 +27,7 @@ _KIND = {"1": FULL, "5": DIFF, "2": LOG, "D": FULL, "I": DIFF, "L": LOG}
 #: And *the volume on device is empty* (3254): a file with nothing in it. The marker a restore's
 #: copy leaves in its staging folder (`.dbops-staging`, 0.26.0) is one, and with it in the folder
 #: every script-driven SQL Server restore stopped at the listing - *cannot read
-#: .../.dbops-staging* - before restoring anything (the lab, 2026-10-02, before the soak's clock).
+#: .../.dbops-staging* - before restoring anything (on a lab).
 _NOT_A_BACKUP = frozenset({"3241", "3242", "3243", "3254"})
 _NUMBERED = re.compile(r"\((\d{3,5})\)")
 #: What this tool's SQL Server jobs name their pieces; anything else in the folder is not ours.
@@ -39,7 +39,7 @@ _LIST = ("SELECT full_filesystem_path AS path, size_in_bytes AS size "
 
 
 def lsn(value: Any) -> int:
-    """A header's LSN exactly, 0 when it gave none (2.1.0, 1.570). It was ``int(float(...))``: an LSN has 17 or
+    """A header's LSN exactly, 0 when it gave none (2.1.0). It was ``int(float(...))``: an LSN has 17 or
     more digits and a float holds 15-16, so the last ones were rounded away. A driver that answers a float
     itself is read as before, rounded: a chain check given 0 would judge nothing."""
     exact = as_int(value)
@@ -54,11 +54,11 @@ def lsn(value: Any) -> int:
 def lsn_text(value: Any) -> str | None:
     """A header's LSN as the listing answers it: every digit, as text, or ``None`` when the header gave none (0).
 
-    ``output_backup_file_listing`` declares the LSNs digits as text (2.2, 1.616): an LSN is ``numeric(25,0)``, longer
-    than a 64-bit integer, and the catalog keeps it as text too. :func:`lsn` answered an integer, and restore run 23677
-    (2026-12-19) was refused at the answer's check after three hours of copying (2.6.0.6). Every reader of the listing
-    turns it back into a number (``chain_coordinates.as_int``, ``integrity.sqlserver_chain_break``); ``None`` is the
-    "not known" each of them already read a 0 as."""
+    ``output_backup_file_listing`` declares the LSNs digits as text (2.2): an LSN is ``numeric(25,0)``, longer
+    than a 64-bit integer, and the catalog keeps it as text too. :func:`lsn` answered an integer, and a restore was
+    refused at the answer's check after three hours of copying. Every reader of the listing turns it back into a number
+    (``chain_coordinates.as_int``, ``integrity.sqlserver_chain_break``); ``None`` is the "not known" each of them
+    already read a 0 as."""
     number = lsn(value)
     return str(number) if number else None
 
@@ -123,7 +123,7 @@ def list_files(request: dict[str, Any], skipped: list[str] | None = None) -> lis
                     finished_at=finished.isoformat() if hasattr(finished, "isoformat") else None,
                     first_lsn=lsn_text(head.get("FirstLSN")),
                     last_lsn=lsn_text(head.get("LastLSN")),
-                    # What a chain is checked by before anything is restored (0.35.0, 1.250): a
+                    # What a chain is checked by before anything is restored (0.35.0): a
                     # DIFF belongs to the FULL whose checkpoint it names.
                     checkpoint_lsn=lsn_text(head.get("CheckpointLSN")),
                     differential_base_lsn=lsn_text(head.get("DifferentialBaseLSN")),

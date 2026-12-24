@@ -309,12 +309,12 @@ recent_vs_best AS
         ORDER BY bb.avg_cpu_sec ASC
     ) AS b
 ),
--- QUERY_PLAN_REGRESSED_FREQUENT's CPU leg is the query's, not one plan's. On 2026-10-02 at 07:05 a
--- statement that had flipped between two bad plans burned 384 s on them (268 + 115) and another
--- 378 s (262 + 116): every plan under 300 s, so neither query was reported, though each was as
--- slow for its callers as the one that was. A bad plan here is one run often enough to judge, at
--- the warning ratio or worse; the recent CPU of a query's bad plans is summed, and the finding is
--- reported once per query - on its heaviest bad plan, with the sum and the count in the message.
+-- QUERY_PLAN_REGRESSED_FREQUENT's CPU leg is the query's, not one plan's. Once a statement that
+-- had flipped between two bad plans burned 384 s on them (268 + 115) and another 378 s (262 +
+-- 116): every plan under 300 s, so neither query was reported, though each was as slow for its
+-- callers as the one that was. A bad plan here is one run often enough to judge, at the warning
+-- ratio or worse; the recent CPU of a query's bad plans is summed, and the finding is reported
+-- once per query - on its heaviest bad plan, with the sum and the count in the message.
 query_bad AS
 (
     SELECT

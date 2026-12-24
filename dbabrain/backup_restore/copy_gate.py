@@ -1,9 +1,9 @@
-"""The copy gate: one staged file, proven by checksum before it is used (0.34.0, 1.211).
+"""The copy gate: one staged file, proven by checksum before it is used (0.34.0).
 
-The operator, 2026-10-29: *a restore stores the checksum before the copy and after it; only when
-they match does the restore run; when they differ, copy again over it, with a copy max retry in the
-restore config* - and the same for a copy-only run between two ``server_id``s. This module is that
-rule for one file, and nothing else:
+A restore stores the checksum before the copy and after it; only when they match does the restore
+run; when they differ, the file is copied again over it, up to the copy max retry of the restore
+entry - and the same for a copy-only run between two ``server_id``s. This module is that rule for
+one file, and nothing else:
 
 1. **The source, on its own server** (``hash_source``). Not there → ``source_missing``. Different from
    what its backup recorded → ``source_mismatch``: the backup itself changed after it was written,
@@ -15,12 +15,12 @@ rule for one file, and nothing else:
    network error, a refused login), is an attempt spent: wait ``copy_retry_interval_seconds`` and copy
    again **over** what is there. Out of attempts → ``copy_failed_after_retries``.
 
-**"Equal" is the checksum AND the size in bytes** (1.245; the operator's scenario, 2026-10-30:
-*re-hash at the destination, compare checksum and bytes*). Two files of different sizes cannot share
-a SHA-256 in practice, so the size adds no strength to the hash - it is there because it is the
-second, independent reading of the file the scenario asks for, and because a size read from another
-call (``stat`` beside ``sha256sum``) catches a hasher that answered for the wrong file. A size that
-was not read (``None``) is not a difference; a size that differs is, and the attempt says so.
+**"Equal" is the checksum AND the size in bytes** (hashed again at the destination, checksum and
+bytes compared). Two files of different sizes cannot share a SHA-256 in practice, so the size adds
+no strength to the hash - it is there because it is the second, independent reading of the file,
+and because a size read from another call (``stat`` beside ``sha256sum``) catches a hasher that
+answered for the wrong file. A size that was not read (``None``) is not a difference; a size that
+differs is, and the attempt says so.
 
 Every step is written to the catalog **as it happens** (``restore_run_files``, ``copy_attempts``):
 a run that dies on attempt 2 leaves attempt 1 and the source's hash behind, which is the evidence.
@@ -31,8 +31,8 @@ own copy in.
 
 **What raises instead of deciding:** a source that cannot be *asked* (its server unreachable). That
 is not a verdict about this file - it is a run that cannot proceed, and the caller ends the run. And a catalogued
-file whose catalog row does not verify against the node's data key (2.4.0.1): :class:`CatalogRowRefused`, before
-anything is hashed or copied - a restore applies, and a repository keeps, only what this node signed.
+file whose catalog row does not verify against the node's data key: :class:`CatalogRowRefused`, before anything
+is hashed or copied - a restore applies, and a repository keeps, only what this node signed.
 """
 
 from __future__ import annotations
@@ -59,7 +59,7 @@ Copier = Callable[["FileToCopy"], "int | None"]
 
 class CatalogRowRefused(errors.Refused):
     """A file the run would copy whose catalog row does not verify against the node's data key - named, nothing was
-    copied (2.4.0.1, phase 2.5)."""
+    copied."""
 
 
 #: How many refused files a refusal names; the rest are counted.
@@ -101,7 +101,7 @@ class FileToCopy:
     #: What the backup recorded (``backup_files.checksum_after_backup``); None when uncatalogued.
     checksum_after_backup: str | None = None
     #: The size it recorded with it (``backup_files.size_bytes``) - what a copy proven against the
-    #: catalog alone (``confirm_on_target``) is held to beside the checksum (1.245).
+    #: catalog alone (``confirm_on_target``) is held to beside the checksum.
     size_after_backup: int | None = None
     #: Each side's path on that server itself, through a container's mount (the catalog keeps both).
     source_host_path: str = ""
@@ -138,8 +138,8 @@ class FileOutcome:
 
 
 def same_bytes(found: "tuple[str, int | None] | None", sha256: str | None, size: int | None) -> bool:
-    """A hasher's answer equal to an expected checksum AND size (1.245). A size either side did not
-    read is no difference - the checksum still decides; a size both read must be the same."""
+    """A hasher's answer equal to an expected checksum AND size. A size either side did not read is
+    no difference - the checksum still decides; a size both read must be the same."""
     if found is None or not sha256 or not found[0] or found[0].lower() != sha256.lower():
         return False
     return found[1] is None or size is None or int(found[1]) == int(size)
@@ -217,13 +217,13 @@ def copy_verified_batch(
     ``copy_said`` is for a copier whose files travel together when the round is hashed (the restore's
     staging copy): what the round said about one file that did not arrive - "will not fit", the
     transfer's own error. Without it the attempt records only that the file is not there, and the
-    reason a person needs is on nobody's screen (0.38.0, 1.329).
+    reason a person needs is on nobody's screen (0.38.0).
     """
     if integrity is None:
         # R50: the entry states it, or the gate does not run - never a silent 3.
         raise I.IntegrityConfigError("no integrity stated for this run.")
     record: Any = catalog if (catalog is not None and restore_run_id is not None) else _NoRecord()
-    # 0. Only what this node signed is copied (2.4.0.1): checked for the whole run before any file is touched.
+    # 0. Only what this node signed is copied: checked for the whole run before any file is touched.
     refuse_unsigned(items, catalog)
     outcomes: list[FileOutcome] = [FileOutcome(verdict="copying") for _ in items]
 
@@ -417,7 +417,7 @@ def confirm_on_target(
         target = found.get(item.target_path)
         # A PostgreSQL base backup is hashed through its manifest, and its recorded size is the whole
         # directory's: held to the manifest's size, a backup already on the target never matched and
-        # was copied again (found 2026-11-02, 1.215). The manifest's checksum covers every file.
+        # was copied again. The manifest's checksum covers every file.
         recorded = None if I.is_base_directory(item.file_type, item.file_name) else item.size_after_backup
         if not same_bytes(target, item.checksum_after_backup, recorded):
             remaining.append(index)
@@ -446,7 +446,7 @@ def close_restore_runs(catalog: Any, runs: list[tuple[int, bool]], *, phase: str
         return
     for restore_run_id, proven in runs:
         try:
-            # end=True: its end is its start plus its length on the clock it started with (2.2.0.13).
+            # end=True: its end is its start plus its length on the clock it started with.
             if proven:
                 catalog.set_restore_run(restore_run_id, phase=phase, end=True, error_text=error_text)
             else:
@@ -456,8 +456,8 @@ def close_restore_runs(catalog: Any, runs: list[tuple[int, bool]], *, phase: str
 
 
 def record_run(catalog: Any, restore_run_id: int | None, **values: Any) -> None:
-    """Move one run row on - its phase, its point in time, its verify counts (1.214) - and never fail
-    the restore for it: the record is not the restore, as :func:`close_restore_runs` holds."""
+    """Move one run row on - its phase, its point in time, its verify counts - and never fail the
+    restore for it: the record is not the restore, as :func:`close_restore_runs` holds."""
     if catalog is None or restore_run_id is None:
         return
     try:

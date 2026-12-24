@@ -106,8 +106,7 @@ def safe_next(target: str, *, default: str) -> str:
 
     Never an absolute URL from a form field - that is an open redirect, and a login page is
     exactly where one gets used. "Starts with /" was the whole check, and `//evil.example`
-    (protocol-relative) and `/\\evil.example` (browsers read `\\` as `/`) both pass it
-    (review 0.25.0, B6.1).
+    (protocol-relative) and `/\\evil.example` (browsers read `\\` as `/`) both pass it.
     """
     text = str(target or "")
     if (not text.startswith("/") or text.startswith("//") or "\\" in text
@@ -243,13 +242,13 @@ class WebSettings:
     min_level_run: int = 50
     min_level_admin: int = 90
     #: The report pages share the console's listener and origin. They carry server names, IPs,
-    #: versions and health, and were readable by anyone who could reach the port (review 0.25.0,
-    #: B6.2). On by default; ``false`` restores the old open behaviour for an estate that puts
-    #: its own authentication in front.
+    #: versions and health, and were readable by anyone who could reach the port. On by default;
+    #: ``false`` restores the old open behaviour for an estate that puts its own authentication
+    #: in front.
     reports_require_login: bool = True
-    #: The reverse proxy's own address (2.7.0.20): the one peer whose word for the client's address is
-    #: believed (`lib.web_proxy`). Stated by the node, never by the code - empty means no proxy is in
-    #: front, and then no forwarded address is read from anybody.
+    #: The reverse proxy's own address: the one peer whose word for the client's address is believed
+    #: (`lib.web_proxy`). Stated by the node, never by the code - empty means no proxy is in front,
+    #: and then no forwarded address is read from anybody.
     proxy_address: str = ""
 
     @classmethod
@@ -286,13 +285,13 @@ class WebApp:
                  schedules_here: Any = None) -> None:
         self.auth = auth_store
         self.config = config_store
-        # Whether this node holds the scheduler lease right now (2.7.0.20, the proxy step): a callable
-        # answering `db.scheduler_commands.schedules_here` - one read of the lease row. It is all the
-        # health path asks; `scheduler` below reads the whole status for a page a person opens, and
-        # is too much to run for a proxy that asks every few seconds. Without it the health path
-        # answers that it does not know, which a proxy reads as "not this node".
+        # Whether this node holds the scheduler lease right now (the proxy step): a callable answering
+        # `db.scheduler_commands.schedules_here` - one read of the lease row. It is all the health
+        # path asks; `scheduler` below reads the whole status for a page a person opens, and is too
+        # much to run for a proxy that asks every few seconds. Without it the health path answers that
+        # it does not know, which a proxy reads as "not this node".
         self.schedules_here = schedules_here
-        # How this node reads the scheduler lease (2.7.0.20): a callable answering
+        # How this node reads the scheduler lease: a callable answering
         # `db.scheduler_commands.report`. Every node serves its own console, so the page of a node
         # that stands by must say that the schedule below is run by the other one, and which.
         # Optional for the reason the stores below are: without it the page says nothing of it.
@@ -328,11 +327,11 @@ class WebApp:
         #: The directory those reports are served from, so the console can offer only the pages
         #: that actually exist. Set by `server.serve` alongside the mount. Without it the sidebar
         #: linked all three stable pages unconditionally, and on a node that had only ever run the
-        #: index report that was **three 404s with labels on them** - measured 2026-09-10, by the
-        #: same rule this file already states two lines up.
+        #: index report that was **three 404s with labels on them** - measured, by the same rule
+        #: this file already states two lines up.
         self.reports_root = None
         self._now = now or (lambda: datetime.now(timezone.utc))
-        #: How the box's question waits for its answer (2.1, 1.569) - a test stands its own in, and waits for nothing.
+        #: How the box's question waits for its answer (2.1) - a test stands its own in, and waits for nothing.
         self._sleep = time.sleep
         self._clock = time.monotonic
 
@@ -349,7 +348,7 @@ class WebApp:
 
         Root-relative on purpose. The console and the reports are two mounts on one listener, so
         a link between them never needs a host - which is what stops it going stale the way
-        `report_base_url` did when the estate moved (see docs/06_reports_app.md, 2026-09-10).
+        `report_base_url` did when the estate moved (see docs/06_reports_app.md).
         """
         mount = str(self.reports_mount or "").strip("/")
         return f"/{mount}" if mount else ""
@@ -423,7 +422,7 @@ class WebApp:
             return self._post_login(request) if request.method == "POST" else self._get_login(request)
         if head == "logout":
             # Only a form posted from this console signs out. A GET did, with no token, so any page
-            # - an <img src> on a wiki - could end a user's session (review 0.25.0, B6.3).
+            # - an <img src> on a wiki - could end a user's session.
             if request.method != "POST":
                 return Response.redirect(f"{self.prefix}/")
             return self._post_logout(request)
@@ -444,13 +443,13 @@ class WebApp:
                 return Response.json({"error": "change your password first"}, status=403)
             return Response.redirect(f"{self.prefix}/password")
 
-        # Parsed and never checked before (review 0.25.0, B6.3): raising it hid nothing.
+        # Parsed and never checked before: raising it hid nothing.
         self._require_level(session, self.settings.min_level_view, "Viewing the console")
         # The pages decide whether to show the Administration links from the session itself.
         session["can_admin"] = self._can(session, self.settings.min_level_admin)
-        # ... and what to call the assistant's page and its link (0.38.0, 1.326). Read only for
-        # the one who is shown them, and on each request: a node renames its assistant by editing
-        # the field, with no restart.
+        # ... and what to call the assistant's page and its link (0.38.0). Read only for the one
+        # who is shown them, and on each request: a node renames its assistant by editing the
+        # field, with no restart.
         session["assistant_name"] = self.assistant_name() if session["can_admin"] else ""
         if not segments or head == "dashboard":
             return self._get_overview(request, session)
@@ -488,7 +487,7 @@ class WebApp:
             return self._route_assist(rest[1:], request, session)
         if name == "logs":
             # Logs carry what every app printed - hosts, errors, at worst a secret an app let slip.
-            # Admin only (review 0.25.0, F2.1 / B6.3).
+            # Admin only.
             if not self._can(session, self.settings.min_level_admin):
                 return Response.json({"error": f"reading logs needs level {self.settings.min_level_admin}"},
                                      status=403)
@@ -509,7 +508,7 @@ class WebApp:
         return f"{self.settings.cookie_name}_login"
 
     def _login_page(self, request: Request, *, status: int = 200, **shown: Any) -> Response:
-        """The sign-in form with its own token - before a session there is none to carry one (2.7.0.79, ORD 572 N-14).
+        """The sign-in form with its own token - before a session there is none to carry one.
 
         Without it a page anywhere could post somebody else's username and password here, and whoever had it open went on
         working signed in as them. The same value goes into the form and into a cookie of this browser, and
@@ -620,8 +619,8 @@ class WebApp:
             client_ip=request.client_ip,
             user_agent=request.headers.get("user-agent", ""),
         )
-        # A sign-in that names no page lands on the reports when this listener serves them (2.1, 1.523): what
-        # people come for; the console is one link away, at the reports' menu foot.
+        # A sign-in that names no page lands on the reports when this listener serves them (2.1): what people
+        # come for; the console is one link away, at the reports' menu foot.
         target = safe_next(form.get("next") or "", default=f"{self.reports_prefix or self.prefix}/")
         return Response.redirect(target).with_cookie(
             self.settings.cookie_name, issued["token"],
@@ -656,8 +655,8 @@ class WebApp:
     def report_refusal(self, session: dict[str, Any]) -> Response | None:
         """The page a signed-in user below ``min_level_view`` gets in place of a report; ``None`` for one who may read it.
 
-        The reports asked for a session and not for its level (2.7.0.79, ORD 572 N-14): an account kept out of the console
-        by its level read every server's name, address and health there."""
+        The reports asked for a session and not for its level: an account kept out of the console by its level read
+        every server's name, address and health there."""
         try:
             self._require_level(session, self.settings.min_level_view, "Reading the reports")
         except Refused as exc:
@@ -833,9 +832,9 @@ class WebApp:
         """A change to what runs, or to who may run it, needs admin level and the password again.
         ``payload`` is the submitted record, ``None`` for a retirement.
 
-        See :mod:`dbabrain.lib.config_exec_fields` (review 0.25.0, F9.1). The password is checked
-        against the account in this session, so a script running in the operator's browser - the
-        XSS case - cannot make the change without knowing it.
+        See :mod:`dbabrain.lib.config_exec_fields`. The password is checked against the account
+        in this session, so a script running in the operator's browser - the XSS case - cannot
+        make the change without knowing it.
         """
         import json as _json
 
@@ -887,9 +886,9 @@ class WebApp:
     def _route_users(self, rest: list[str], request: Request, session: dict[str, Any]) -> Response:
         """Accounts, managed from the console - Grafana's *Users* page, on this console's levels.
 
-        Until 2026-10-02 accounts could only be managed with ``webhost.cli``; the operator asked for
-        the basic functions in the console (*add a user, set permissions*). Reading the list is an
-        admin's too: who can sign in, and when they last did, is not for every viewer.
+        Accounts could once only be managed with ``webhost.cli``; the basic functions - add a user,
+        set permissions - are in the console too. Reading the list is an admin's too: who can sign
+        in, and when they last did, is not for every viewer.
 
         The rules every change keeps: admin level and the actor's password again; nobody grants a
         level above their own or touches an account above their own; nobody lowers or disables
@@ -937,12 +936,12 @@ class WebApp:
         try:
             document = ai_assist_rules.load_document(self.data_dir / ai_assist_rules.FILE_NAME)
         except (OSError, ValueError, errors.InvalidConfig):
-            # A file its model refuses (2.2, P4) cannot be read: here that is the assistant not configured.
+            # A file its model refuses (2.2) cannot be read: here that is the assistant not configured.
             return ""
         return ai_assist_rules.stated_name(document)
 
     # ------------------------------------------------------------------ #
-    # The report pages' corner box (2.1, 1.569)
+    # The report pages' corner box (2.1)
     # ------------------------------------------------------------------ #
     #: How often a question in the box looks for its answer while it waits.
     ASSIST_POLL_SECONDS = 1.0
@@ -1057,12 +1056,12 @@ class WebApp:
             "question_id": question_id})
 
     def _route_ai(self, rest: list[str], request: Request, session: dict[str, Any]) -> Response:
-        """The AI assistant: what it cost, and every question it was asked (0.35.0, 1.266).
+        """The AI assistant: what it cost, and every question it was asked (0.35.0).
 
-        petweb's admin page is the model (0.34.0 D-AI8): usage by day, user and model, then each
-        question with its whole transcript - every message, API call and tool run. An admin's page,
-        like *Users*: the transcripts are what people asked, in their words, and what the tools read.
-        Read-only; nothing here changes the assistant.
+        The assistant's admin page: usage by day, user and model, then each question with its whole
+        transcript - every message, API call and tool run. An admin's page, like *Users*: the
+        transcripts are what people asked, in their words, and what the tools read. Read-only;
+        nothing here changes the assistant.
         """
         self._require_level(session, self.settings.min_level_admin, "Reading the AI assistant's record")
         if request.method != "GET":
@@ -1248,9 +1247,9 @@ class WebApp:
         return None
 
     def _reads_config(self, session: dict[str, Any], source_file: str) -> bool:
-        """May this account read *source_file* here (2.7.0.63, ORD 572 N-08)? What the configuration names - every
-        server's address, its logins, the refs of their passwords, who may do what - was read by any account that could
-        sign in. It takes the level that edits it, and a permission file the admin's."""
+        """May this account read *source_file* here? What the configuration names - every server's address, its logins,
+        the refs of their passwords, who may do what - was read by any account that could sign in. It takes the level
+        that edits it, and a permission file the admin's."""
         from dbabrain.lib.config_exec_fields import is_permission_file
 
         needed = self.settings.min_level_admin if is_permission_file(source_file) else self.settings.min_level_edit

@@ -1,9 +1,9 @@
-"""The person who asks the assistant, as the MCP user of this node their tools run as (2.7.0.75, ORD 572, N-05).
+"""The person who asks the assistant, as the MCP user of this node their tools run as.
 
-Until 2.7.0.75 the assistant ran any tool that reads, on any server and on the node itself, for whoever may ask it: the
-asker's level decided what ``read-store`` showed, and nothing else. The operator, 2026-12-23: *the AI assistant runs by the
-user of the person asking*. So each person **states** the MCP user they are, and their questions reach what that user
-reaches over MCP - decided at every call by the same function (``lib.mcp_held``), and recorded under that user:
+Until 2.7 the assistant ran any tool that reads, on any server and on the node itself, for whoever may ask it: the
+asker's level decided what ``read-store`` showed, and nothing else. The rule: *the AI assistant runs by the user of the
+person asking*. So each person **states** the MCP user they are, and their questions reach what that user reaches over
+MCP - decided at every call by the same function (``lib.mcp_held``), and recorded under that user:
 
 * a Telegram user - ``mcp_user_id`` on their entry of ``users[]`` in ``data/ai_assist.json``;
 * a reader of the report pages' box - their console account's entry in its ``web_users[]``;

@@ -65,8 +65,8 @@ DEFAULT_PATHS: tuple[str, ...] = (
     "SECURITY.md",
 )
 
-#: Text file types worth reading. A binary is not scannable and is refused by rule instead
-#: (`03-16`): the repository holds two `.xlsx` exports of real Oracle data that any text scanner
+#: Text file types worth reading. A binary is not scannable and is refused by rule instead:
+#: the repository holds two `.xlsx` exports of real Oracle data that any text scanner
 #: would pass and that would still leak.
 #: `.html` and `.j2` are here because leaving them out meant a whole class of shipped files was
 #: never certified: the report templates carry long prose comments explaining *why* each section
@@ -75,7 +75,7 @@ DEFAULT_PATHS: tuple[str, ...] = (
 #: file. A type that ships and holds prose has to be read; term coverage is not file coverage.
 DEFAULT_EXTENSIONS: tuple[str, ...] = (
     ".py", ".pyi", ".sql", ".sh", ".ps1", ".bat", ".cmd",
-    # The WMI collectors (2.88.24) carry comments about the hosts they were written for: read them.
+    # The WMI collectors carry comments about the hosts they were written for: read them.
     ".vbs",
     ".json", ".yml", ".yaml", ".toml", ".cfg", ".ini",
     ".md", ".txt", ".env", ".example",
@@ -117,9 +117,8 @@ GENERIC_TERMS: dict[str, str] = {
     "mssqlserver": "how Windows registers a *default* SQL Server instance - a vendor constant",
     "sqlexpress": "the default instance name of SQL Server Express - a vendor constant",
     "freepdb1": "Oracle Free's default PDB name - a vendor constant",
-    # A name any install gives its instance (0.39.0; the operator, 2026-11-14: *a name that collides
-    # easily goes on the allow list*): SQL Server named after its version reads as an estate name and
-    # is every estate's.
+    # A name any install gives its instance (0.39.0: *a name that collides easily goes on the allow
+    # list*): SQL Server named after its version reads as an estate name and is every estate's.
     "mssql2025": "a SQL Server instance named after its version - what any install may call one",
     # Oracle Free's SID and instance name. An Oracle Free lab's record carries it as `sid` and
     # `instance_name`, and the 0.23.0 export was refused over it: 855 hits in 192 files, every one
@@ -366,7 +365,12 @@ def unrecognised_addresses(text: str) -> list[str]:
     `172.17.0.0` is Docker's pool, `0.0.0.0` is bind-all — the first is excluded here and the other
     two by :data:`ALWAYS_ALLOWED`, and everything left is a question for a person.
     """
-    found: list[str] = []
+    return [literal for literal, _column in _unrecognised_at(text)]
+
+
+def _unrecognised_at(text: str) -> list[tuple[str, int]]:
+    """Each literal of :func:`unrecognised_addresses` with where it stands: one that is written twice is judged twice."""
+    found: list[tuple[str, int]] = []
     for match in ADDRESS_LITERAL.finditer(text):
         literal = match.group(1)
         octets = literal.split(".")
@@ -377,7 +381,7 @@ def unrecognised_addresses(text: str) -> list[str]:
             continue
         if literal.startswith(("0.", "127.", "255.")) or literal.endswith(".0.0.0"):
             continue
-        found.append(literal)
+        found.append((literal, match.start()))
     return found
 
 
@@ -483,7 +487,7 @@ def _patterns(searchable: dict[str, tuple[str, str, str]]) -> list[tuple[re.Patt
                                  + r"(?![\w-])", re.IGNORECASE), False))
         # A backup file's name joins the instance to the database: `<server>$<INSTANCE>_<DB>_LOG_...`
         # (the layout SQL Server maintenance scripts write). `_` is a word character, so the instance
-        # was never a whole word there - a showcase shipped `host-570$SALESDW_SALES` (0.35.0, 1.268).
+        # was never a whole word there - a showcase shipped `host-570$SALESDW_SALES` (0.35.0).
         built.append((re.compile(r"(?<=\$)" + trie_regex.alternation(named, fold=True)
                                  + r"(?=_)", re.IGNORECASE), False))
     if wordy:
@@ -508,7 +512,7 @@ def _patterns(searchable: dict[str, tuple[str, str, str]]) -> list[tuple[re.Patt
         core = trie_regex.alternation(shorthand)
         left, right = r"(?<![\d.])(?<!\d-)(?<!\d_)", r"(?!\d)(?![.\-_]\d)"
         # Touching only on the right, an underscore or a word of three letters or more: a unit is
-        # shorter (`0.2x`, `17.1s`, `4.5ms`) - a burn rate `3d 0.2x` read as a machine (1.271).
+        # shorter (`0.2x`, `17.1s`, `4.5ms`) - a burn rate `3d 0.2x` read as a machine.
         built.append((re.compile(f"(?:(?<=[A-Za-z_]){core}{right}|{left}{core}(?=_|[A-Za-z]{{3}}))"),
                       False))
     return built
@@ -539,6 +543,12 @@ def _files(paths: Iterable[str], extensions: Iterable[str], root: Path) -> list[
     return found
 
 
+#: How far from a hit, in characters, a fragment of the request's ``allow`` still speaks for it. It was the whole
+#: line, and a report page's data is one line of two million characters: `version: ` somewhere in it excused every
+#: address and every name of the page, and a real client address was certified as absent.
+ALLOW_REACH = 40
+
+
 def _allowed(line: str, column: int, extra: Iterable[str]) -> str:
     """The reason this hit is deliberate, or an empty string.
 
@@ -550,9 +560,15 @@ def _allowed(line: str, column: int, extra: Iterable[str]) -> str:
         if fragment in window:
             return reason
     for fragment in extra:
-        if fragment and fragment in line:
+        if fragment and _stands_beside(line, column, fragment):
             return "allowed by the request"
     return ""
+
+
+def _stands_beside(line: str, column: int, fragment: str) -> bool:
+    """Whether *fragment* stands within :data:`ALLOW_REACH` characters of the hit at *column*, or around it."""
+    first = max(0, column - ALLOW_REACH - len(fragment))
+    return fragment in line[first: column + ALLOW_REACH + len(fragment)]
 
 
 def scan(request: dict[str, Any] | None = None, *, data_dir: str | Path | None = None) -> dict[str, Any]:
@@ -608,10 +624,10 @@ def scan(request: dict[str, Any] | None = None, *, data_dir: str | Path | None =
         # corrupting the page, and cannot leave without failing for ever. `ALWAYS_ALLOWED` reads
         # only 8 characters back, which is not far enough to see the word `version`.
         for number, line in enumerate(text.splitlines(), start=1):
-            for literal in unrecognised_addresses(line):
+            for literal, column in _unrecognised_at(line):
                 # Not counted in `allowed`: the same line is very often allowed again by the
                 # named-term tier below, and one judgement should not read as two.
-                if _allowed(line, line.find(literal), extra_allow):
+                if _allowed(line, column, extra_allow):
                     continue
                 bucket = findings.setdefault(relative, {
                     "file": relative, "certain": 0, "likely": 0, "review": 0,

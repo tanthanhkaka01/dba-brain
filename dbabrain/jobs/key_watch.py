@@ -1,9 +1,9 @@
 """The scheduler watching the node's registration certificate: the contact with dbabrain.dev, and the warnings (2.3).
 
-Since 2.3 the certificate is what runs the premium features (the operator, 2026-12-17, plan
-``audits/20261217_plan_mcp_users_levels_grants.md`` 0b item 10) - 14 days at most, and nothing renews it but the
-admin running ``dbabrain mcp register`` again. Backups that stop because it ran out are the most dangerous thing a
-DBA tool can do - a schedule that silently stops is a restore that will not exist (1.0.0's rule for the key, D1). So:
+Since 2.3 the certificate is what runs the premium features - 14 days at most, and nothing renews it but the
+admin running ``dbabrain mcp register`` again. Backups that stop because it ran out are the most dangerous thing
+a DBA tool can do - a schedule that silently stops is a restore that will not exist (1.0.0's rule for the key).
+So:
 
 * **inside the window before ``valid_until``** - ``certificate_warn_days`` of ``data/mcp_tools.json`` - the admin is
   warned on Telegram **once a day**, WARNING, CRITICAL on its last day; outside the window nothing is said;
@@ -14,16 +14,16 @@ DBA tool can do - a schedule that silently stops is a restore that will not exis
   the file - never "no warning" in silence;
 * **no certificate at all** is not repeated here: the scheduler's gate says it once per process (``key_gate``).
 
-**dbabrain.dev is asked within the contact window** (the operator, 2026-12-17: the node must have had a successful
-contact with dbabrain.dev within ``N`` seconds, ``N`` dbabrain.dev's, signed into the certificate - plan 0b item 16,
-``lib.node_registration``): the
-daemon asks ``GET /node/status`` at the node's server record's address and keeps dbabrain.dev's signed answer in the
-node's row of the store (``db.node_certificate.keep_status_on`` - until 2.3 ``common.cli key-status``, into the secret
-file). The watch asks once every quarter of ``N`` (whatever the last try did), so a check that fails is tried again three times
-before the last signed answer is older than ``N``; with no certificate that carries ``N`` nothing is asked - nothing
-premium runs then, and the gate says why and names ``dbabrain mcp register``. When a try was made is kept in ``runtime/node_certificate_said.json`` with
-what was said, so a restart neither asks again at once nor says a day's warning twice; it is a record of what this
-watch did, never a proof of anything - the proof is the signed answer.
+**dbabrain.dev is asked within the contact window** (the node must have had a successful contact with dbabrain.dev
+within ``N`` seconds, ``N`` dbabrain.dev's, signed into the certificate, ``lib.node_registration``): the daemon
+asks ``GET /node/status`` at the node's server record's address and keeps dbabrain.dev's signed answer in the
+node's row of the store (``db.node_certificate.keep_status_on`` - until 2.3 ``common.cli key-status``, into the
+secret file). The watch asks once every quarter of ``N`` (whatever the last try did), so a check that fails is
+tried again three times before the last signed answer is older than ``N``; with no certificate that carries ``N``
+nothing is asked - nothing premium runs then, and the gate says why and names ``dbabrain mcp register``. When a try
+was made is kept in ``runtime/node_certificate_said.json`` with what was said, so a restart neither asks again at
+once nor says a day's warning twice; it is a record of what this watch did, never a proof of anything - the proof
+is the signed answer.
 
 The dbabrain key is no longer watched here: it decides only the link to dbabrain.dev (``dbabrain mcp connect``), and
 ``dbabrain key-status`` says its term.
@@ -59,10 +59,10 @@ def warn_days_of(data_dir: str | Path) -> int:
 def _read(path: Path, *, now: datetime, push: Callable[[str, str], None]) -> dict[str, Any]:
     """What this watch said and tried, as its record holds it - ``{}`` only when there is no record yet.
 
-    A record that cannot be read is never taken for "nothing said" in silence (2.3, the operator 2026-12-17: *no
-    fallback*): it is moved aside whole (``<name>.unreadable-<UTC moment>``, kept for whoever looks), that is said
-    CRITICAL - so the day's warnings that follow may repeat one already said, and the reader knows why - and the watch
-    starts a new record. A record that cannot even be moved aside raises: the scan's gate then refuses, naming it."""
+    A record that cannot be read is never taken for "nothing said" in silence (2.3: *no fallback*): it is moved aside
+    whole (``<name>.unreadable-<UTC moment>``, kept for whoever looks), that is said CRITICAL - so the day's warnings
+    that follow may repeat one already said, and the reader knows why - and the watch starts a new record. A record
+    that cannot even be moved aside raises: the scan's gate then refuses, naming it."""
     if not path.exists():
         return {}
     try:

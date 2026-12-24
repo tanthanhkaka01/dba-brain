@@ -214,7 +214,7 @@ def _secret_remove_command(argv: list[str]) -> int:
         return response.emit(response.fail("secret-remove", "both 'ref' and 'value' are required: one secret, "
                                                             "named and proven by its value"))
     source = Path(TOOL_ROOT) / "secrets" / "secret_text.json"
-    # Step 3 of retiring a server (0.41.0, 1.391): a ref a login, an entry or a setting still names is
+    # Step 3 of retiring a server (0.41.0): a ref a login, an entry or a setting still names is
     # not removed - each said, so the step before is named. A ref nothing names goes as before.
     from dbabrain.common import config_retire
 
@@ -239,7 +239,7 @@ def _secret_remove_command(argv: list[str]) -> int:
 
 
 def _seal_ssh_key_command(argv: list[str]) -> int:
-    """``seal-ssh-key`` - one SSH private key encrypted, its passphrase into the store (1.410)."""
+    """``seal-ssh-key`` - one SSH private key encrypted, its passphrase into the store."""
     import os
     from pathlib import Path
 
@@ -268,7 +268,7 @@ def _seal_ssh_key_command(argv: list[str]) -> int:
 
 
 def _sealed_file_command(argv: list[str]) -> int:
-    """``sealed-file`` - a tool root's files sealed with age one by one, and opened (2.0.0, 1.500)."""
+    """``sealed-file`` - a tool root's files sealed with age one by one, and opened (2.0.0)."""
     from dbabrain.common import sealed_file
     from dbabrain.lib import response
     from dbabrain.lib.paths import DEFAULT_DATA_DIR
@@ -335,10 +335,10 @@ AI_KEY_REF = "AI_ASSIST_API_KEY"
 def _ai_key_command(argv: list[str]) -> int:
     """``ai-key`` - the AI assistant's API key stored and the assistant switched on, in one command (0.39.0).
 
-    The operator, 2026-11-14: *a node just installed, the AI key added by a CLI command - write that
-    command, and write it in the full guide, first*. Until then it was two steps nobody was told in
-    one place: ``secret-set`` for the key, then ``data/ai_assist.json`` edited by hand - ``enabled``
-    and ``api_key_ref`` - while the assistant that could have said so was the thing being set up.
+    The rule: *a node just installed, the AI key added by a CLI command - write that command, and
+    write it in the full guide, first*. Until then it was two steps nobody was told in one place:
+    ``secret-set`` for the key, then ``data/ai_assist.json`` edited by hand - ``enabled`` and
+    ``api_key_ref`` - while the assistant that could have said so was the thing being set up.
 
     Bare on a terminal it asks for the key (``getpass``: not echoed, not in the shell's history); a
     request is stdin only, as ``secret-set``'s - inline puts the key on the command line and ``@file``
@@ -591,10 +591,12 @@ def _remote_credential_add_command(argv: list[str]) -> int:
     tail = (f"and wired cmd_access ({outcome['method']}) on {outcome['server_id']}"
             if outcome["cmd_access_written"]
             else "- no cmd_access block written, so nothing reaches the host yet")
+    gone = ", ".join(f"{item['record']}.{item['field']} {item['was']} -> {item['now'] or 'not stated'}"
+                     for item in outcome["replaced_fields"])
     return response.emit(response.ok(
         "remote-credential-add",
         message=f"{verb} {outcome['credential_name']} for {outcome['host']} {tail} - wrote "
-                f"{', '.join(outcome['files_written'])}",
+                f"{', '.join(outcome['files_written'])}" + (f"; replaced: {gone}" if gone else ""),
         data=outcome))
 
 
@@ -790,7 +792,7 @@ def _config_data_dir(config_path: str, *, named: bool) -> Path | None:
     These four looked for ``data_dir`` on the loaded config - a field it does not have - and fell
     back to the process's default data dir when the config could not be read: ``rotate-password
     --config D:/other/config.json`` read and rewrote the secret store of whatever root the process
-    stood in (owner decision G3.1). A named config must load, and its own ``data/`` is used; with
+    stood in. A named config must load, and its own ``data/`` is used; with
     none named, ``None``: the node's own data dir, as ``data_sources`` resolves it for every other
     config-file command (``DBABRAIN_HOME`` / ``DBABRAIN_DATA_DIR``).
     """
@@ -865,7 +867,7 @@ def _rotate_password_command(argv: list[str]) -> int:
     try:
         # Each new password is stored the moment it is verified, before the next ref is touched,
         # and a store failure rolls that change back. Storing them all after every change had run
-        # lost every password after the first store error (review 0.25.0, F11.1).
+        # lost every password after the first store error.
         persist = None
         if not request.get("dry_run"):
             plaintext = request.get("plaintext_store", "secrets/secret_text.json")
@@ -889,7 +891,7 @@ def _rotate_password_command(argv: list[str]) -> int:
     safe = password_rotation.strip_secrets(outcome)
     results = safe.get("results") or []
     # By status: a result carries no `ok`, and reading one made a clean rotation print
-    # "rotated 0 of 1 login(s)" with failed=1 (2026-10-27).
+    # "rotated 0 of 1 login(s)" with failed=1.
     rotated = [item for item in results if item.get("status") == "SUCCESS"]
     failed = [item for item in results if item.get("status") == "FAILED"]
     message = f"rotated {len(rotated)} of {len(results)} login(s)"
@@ -1260,11 +1262,11 @@ def collect_self_status(config_path: str | None = None, *,
         if backend == "postgresql":
             postgres = getattr(store_config, "postgresql", None)
             # The SCHEMA is part of the answer, not a detail. On PostgreSQL the database is
-            # routinely shared - this estate keeps the production store and every soak node in one
+            # routinely shared - one estate keeps the production store and every test node in one
             # `dbabrain` database, told apart only by schema - so a line ending at the database name
             # cannot answer "which store is this node on", which is the only reason to read it.
-            # Asked on 2026-09-15 by an operator looking at exactly that line, with three schemas
-            # in that database and no way to tell from here which one was live.
+            # Asked on 2026-09-15 by an operator looking at exactly that line, with three schemas in
+            # that database and no way to tell from here which one was live.
             port = getattr(postgres, "port", None)
             store_facts = {
                 "backend": "postgresql",
@@ -1402,6 +1404,11 @@ def _dispatch(argv: list[str]) -> int:
     if not argv:
         print(USAGE, file=sys.stderr)
         return 2
+    if argv[0] in {"-h", "--help"}:
+        # The whole list, asked for. It fell through to the parser of the two commands that still have one, which
+        # answered with those two as if there were no other.
+        print(USAGE)
+        return 0
     if argv[0] == "list-targets":
         from dbabrain.lib import data_sources as target_resolve
         from dbabrain.lib import response
@@ -1467,7 +1474,7 @@ def _dispatch(argv: list[str]) -> int:
         return _seal_ssh_key_command(argv[1:])
     if argv[0] == "sealed-file":
         return _sealed_file_command(argv[1:])
-    # Retiring a server, one record per call, the leaf first (1.391). Spelled out: the listing's
+    # Retiring a server, one record per call, the leaf first. Spelled out: the listing's
     # guard reads the dispatch's names from this source.
     if argv[0] in {"entry-remove", "credential-remove", "instance-remove", "report-server-remove"}:
         return _retire_command(argv[0], argv[1:])
@@ -1584,7 +1591,7 @@ def _dispatch(argv: list[str]) -> int:
 
         return cli_backup.run(argv[1:], read_request=_read_json_request)
     if argv[0] == "backup-stop":
-        # 0.34.0 (1.238): the run's process tree on its host first, then its sessions.
+        # 0.34.0: the run's process tree on its host first, then its sessions.
         from dbabrain.common import cli_backup_stop
 
         return cli_backup_stop.run(argv[1:], read_request=_read_json_request)
@@ -1628,6 +1635,11 @@ def _dispatch(argv: list[str]) -> int:
     if argv[0] in {"sqlserver-export-instance", "sqlserver-replay-instance",
                    "sqlserver-verify-instance"}:
         return _gate_command(argv[1:], SQLSERVER_INSTANCE_USAGE, argv[0])
+    if argv[0] not in {"add-sql", "metric-toggle"}:
+        from dbabrain.lib import errors, response
+
+        why = f"common has no command {argv[0]!r}; dbabrain common --help lists every one it has."
+        return response.emit(response.fail(argv[0], why, kind=errors.kind_of(errors.RequestError(why))))
     return config_admin.main(argv)
 
 
@@ -1635,7 +1647,7 @@ if __name__ == "__main__":
     # The answer leaves as UTF-8 when stdout is a pipe: transport.common_cli, this CLI's one client,
     # decodes UTF-8, and a Windows pipe defaults to the ANSI code page - so every non-ASCII
     # character in an answer arrived as U+FFFD, the em dash of an "already exists" refusal among
-    # them (found testing create-db-docker on the labs, 2026-09-25). A console keeps its own.
+    # them (found testing create-db-docker on the labs). A console keeps its own.
     if not sys.stdout.isatty() and hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     raise SystemExit(main())

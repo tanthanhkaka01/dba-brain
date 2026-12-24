@@ -9,6 +9,7 @@ them, ``db.cli retire-index`` drops one - CONCURRENTLY on PostgreSQL, a plain DR
 metric_results and holds every write behind it - and ``check`` names one a store still has.
 """
 
+import re
 import sqlite3
 
 from dbabrain.db import cli as db_cli
@@ -52,6 +53,13 @@ def test_the_retired_ones_are_declared_nowhere():
     assert not set(RETIRED) & set(index_check.declared_indexes()), "a retired index the schema still makes"
 
 
+def test_a_reason_says_what_is_true_of_every_store_and_of_no_one_store():
+    """`check` prints it on any installation: a size, a count or a date read on one store once is wrong on the others."""
+    for index, (_table, why) in index_check.RETIRED.items():
+        assert not re.search(r"\d", why), (index, why)
+        assert why and why == why.strip()
+
+
 def test_a_new_store_makes_none_of_them(tmp_path):
     MetricStore(tmp_path / "m.sqlite").initialize()
     SlaStore(tmp_path / "s.sqlite").initialize()
@@ -62,7 +70,8 @@ def test_without_apply_it_only_reports_and_with_apply_it_drops(monkeypatch, tmp_
     db = _store(tmp_path)
     monkeypatch.setattr(db_cli, "_active_target", lambda args: (None, _Target(str(db))))
     assert db_cli.main(["retire-index", "--name", "ix_metric_results_importance"]) == 0
-    assert "present - retired: 281 MB" in capsys.readouterr().out and "ix_metric_results_importance" in _indexes(db)
+    assert ("present - retired: on the most written table; the one query on importance" in capsys.readouterr().out
+            and "ix_metric_results_importance" in _indexes(db))
 
     assert db_cli.main(["retire-index", "--name", "ix_metric_results_importance", "--apply"]) == 0
     assert "ix_metric_results_importance: dropped" in capsys.readouterr().out and not _indexes(db)

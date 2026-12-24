@@ -5,15 +5,15 @@ $ErrorActionPreference = 'Stop'
 #
 # One row per running service, the service's own name as the item (stable across display-name
 # changes), the working set of its process TREE as the value: the service's process and every
-# process it started, down the tree. A Dynamics 365 on-premises AOS (2026-12-10) runs
-# its load as Service Fabric children - AXService.exe at 29 GB under FabricHostSvc's 30 MB - so the
-# service's own process alone would miss the whole ERP. The process's own figures stay in the
-# message (process_memory_mb, process_cpu_percent). A child is taken only when it was created after
-# its parent, or a reused parent pid would pull a stranger into the tree. A shared svchost holds
-# several services: each carries the same figures and says how many services share it
-# (services_in_process), so a reader never adds them up as if they were separate.
-# Stopped services are not one row each - a Windows server has a hundred and more, all reading 0 -
-# but the 'services' row names the ones set to start automatically that are not running.
+# process it started, down the tree. A Dynamics 365 on-premises AOS runs its load as Service Fabric
+# children - AXService.exe at 29 GB under FabricHostSvc's 30 MB - so the service's own process
+# alone would miss the whole ERP. The process's own figures stay in the message (process_memory_mb,
+# process_cpu_percent). A child is taken only when it was created after its parent, or a reused
+# parent pid would pull a stranger into the tree. A shared svchost holds several services: each
+# carries the same figures and says how many services share it (services_in_process), so a reader
+# never adds them up as if they were separate. Stopped services are not one row each - a Windows
+# server has a hundred and more, all reading 0 - but the 'services' row names the ones set to start
+# automatically that are not running.
 #
 # CPU% is a 1-second delta of each process's accumulated CPU time over the logical CPU count (the
 # 0-100 Task Manager scale), as OS_PROCESS_TOP_CPU reads it: per-process perf counters failed

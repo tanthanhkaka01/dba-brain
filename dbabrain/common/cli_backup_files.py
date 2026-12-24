@@ -7,7 +7,7 @@ Two commands rather than one because listing and pruning answer to different peo
 safe to run anywhere by anyone; a prune has a verdict in it, and the verdict is the thing worth
 reading before anything is deleted.
 
-**Neither deletes** (0.38.0, 1.329). ``prune-backup-files`` took ``delete: true`` and removed every
+**Neither deletes** (0.38.0). ``prune-backup-files`` took ``delete: true`` and removed every
 obsolete path through the old path-list delete - many files in one command, none held to anything.
 It now answers the plan and refuses the flag: each file is deleted on its own, by
 ``delete-verified-file`` when the catalog recorded it and by ``delete-file`` with ``"force": true``
@@ -173,12 +173,12 @@ def _prune(request: dict) -> int:
         # one set of files by `list` and have a different set judged by `prune`.
         listed = list_backup_files(request)
         # `cleanup_retention` is the one spelling and it is seconds, and the planner takes it as
-        # seconds: converting to whole days here made anything under a day 14 days (review 0.25.0,
-        # B4.4). An absent retention keeps the planner's default. `required=False` because this
+        # seconds: converting to whole days here made anything under a day 14 days.
+        # An absent retention keeps the planner's default. `required=False` because this
         # command is also driven by hand against a directory nobody has configured - and unlike a
         # scheduled entry, "I did not say" cannot be answered by reading the config.
         retention = cleanup_retention.parse(request, context=operation, required=False)
-        # Per file type when the request's cleanup_retention names types (1.231).
+        # Per file type when the request's cleanup_retention names types.
         per_type = cleanup_retention.parse_per_type(request, context=operation, required=False,
                                                     engine=request.get("db_type"))
         plan = plan_retention(

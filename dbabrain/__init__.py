@@ -1,4 +1,4 @@
-"""dbabrain Python helpers for ORD 46."""
+"""DBA Brain: a toolkit for running a database estate - metrics, reports, scheduled SQL, backup and restore."""
 
 __all__ = ["__version__"]
 

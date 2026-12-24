@@ -6,7 +6,7 @@ The SQL Task Runner runs scheduled SQL task workflows against configured targets
 
 ## Package / Files
 
-- `dbabrain/sql_tasks/` - the runner is `runner.py` (the CLI, the scheduler scan, the forced-run gate, and `run_one_sql_task`) over four modules split out of it on 2026-10-03, in import order: `runner_plan.py` (the execution plan, the progress line, the notify rule), `runner_parameters.py` (named, positional and legacy DEFINE values, bound into the SQL), `runner_output.py` (the result formatted, trimmed for the store, written to a file, queued to Telegram) and `runner_execute.py` (the SQL files resolved, the login stated, the text checked, the run bounded by its deadline, a failed connect diagnosed). `runner` re-exports every name; a test replaces a collaborator with `conftest.patch_sql_runner`, which reaches every module that binds it
+- `dbabrain/sql_tasks/` - the runner is `runner.py` (the CLI, the scheduler scan, the forced-run gate, and `run_one_sql_task`) over four modules, in import order: `runner_plan.py` (the execution plan, the progress line, the notify rule), `runner_parameters.py` (named, positional and legacy DEFINE values, bound into the SQL), `runner_output.py` (the result formatted, trimmed for the store, written to a file, queued to Telegram) and `runner_execute.py` (the SQL files resolved, the login stated, the text checked, the run bounded by its deadline, a failed connect diagnosed). `runner` re-exports every name; a test replaces a collaborator with `conftest.patch_sql_runner`, which reaches every module that binds it
 - `data/sql_commands.json`
 - `data/sql_targets.json`
 - `assets/tasks/` — the SQL, and `assets/tasks/python/` for a task fed by a program
@@ -28,10 +28,8 @@ For SQL Server targets, set `database_name` in `data/sql_targets.json` when a ta
 
 **Connect first, ask the server on failure** (0.23.0). Before a run, the target is looked up in
 `db_instances.json` by `server_id` + `db_type` + `instance_name` - what connecting needs, the
-instance compared ignoring case on SQL Server - and nothing else. The record's `database_names` is
-**not** a gate any more: it was a list no code writes, compared case-sensitively, and on 2026-09-24
-it failed `SQL033` every 30 minutes because the target said `APPDB_PROD` and the list `APPDB_Prod` -
-with *Target database not found in database-inventory.json*, a file that was never read. Now:
+instance compared ignoring case on SQL Server - and nothing else: the record's `database_names` is
+**not** a gate.
 
 - an instance the server's record does not have fails naming the ones it has (*`ACME-…-11` has no
   sqlserver instance 'APPINST' in db_instances.json - it has: MSSQLSERVER*); `sql-target-add` refuses
@@ -44,7 +42,7 @@ with *Target database not found in database-inventory.json*, a file that was nev
   database is named - and never by its `service_name`; the Telegram block shows `database_name`
   instead. `lib/sql_task_target.py` is the rule.
 
-**Autocommit tasks.** By default a SQL Server task runs inside one transaction and commits at the end (atomic; a mid-script failure rolls back). Set `"autocommit": true` on the `sql_commands.json` entry to run with the connection in **autocommit mode** — no wrapping transaction, each batch commits on its own. Required for procedures that refuse to run inside an open transaction, e.g. `schedule.usp_Run_V2` raises `must not be called inside an active transaction because RUNNING logs must be committed before SQL execution`. Note two things also apply to such scripts: an EXEC parameter must be a **constant or variable**, never an inline expression (`@p = CAST(DATEADD(...) AS DATE)` fails with *Incorrect syntax near 'DATEADD'* — compute it into a `DECLARE`d variable first); and `GO` batch separators are honored (each batch runs in order).
+**Autocommit tasks.** By default a SQL Server task runs inside one transaction and commits at the end (atomic; a mid-script failure rolls back). Set `"autocommit": true` on the `sql_commands.json` entry to run with the connection in **autocommit mode** — no wrapping transaction, each batch commits on its own. Required for procedures that refuse to run inside an open transaction, e.g. `pay.usp_CloseMonth` raises `must not be called inside an active transaction because RUNNING logs must be committed before SQL execution`. Note two things also apply to such scripts: an EXEC parameter must be a **constant or variable**, never an inline expression (`@p = CAST(DATEADD(...) AS DATE)` fails with *Incorrect syntax near 'DATEADD'* — compute it into a `DECLARE`d variable first); and `GO` batch separators are honored (each batch runs in order).
 
 SQL files live under `assets/tasks/`, and a task fed by a program keeps that program in `assets/tasks/python/` (see `input_type` below). `script_type=array` runs multiple files in the configured order, `script_type=folder` runs discovered `*.sql` files sorted by filename, and execution stops at the first failed file. Folder tasks treat filenames as execution order: schema or table-structure changes that stored procedures depend on must have an earlier prefix such as `001_...`. Before running or approving a folder task, use dry-run output to inspect `file_order=[...]`, not just the file count.
 
@@ -297,7 +295,7 @@ target. A server the task has no target on is refused with the servers it has - 
 ### A forced run costs one typed `yes`
 
 `--force` is *intent* — it says the caller means to skip the schedule. It is not *presence*, so
-since 2026-09-04 the forced path asks, through the same gate as `/spbot_kill_spid`
+the forced path asks, through the same gate as `/spbot_kill_spid`
 (`dbabrain.common.confirm`, operation `run-sql-task` at level 50 in
 [`data/emergency_operations.json`](../data/emergency_operations.example.json)):
 
@@ -359,8 +357,7 @@ works.
 
 ## Parameters
 
-A task may declare parameters, and the script then reads them as ordinary T-SQL variables. Added
-2026-08-12; a task without a `parameters` block behaves exactly as before. On Oracle and PostgreSQL
+A task may declare parameters, and the script then reads them as ordinary T-SQL variables. On Oracle and PostgreSQL
 the script says `:name` instead - see
 [Parameters on Oracle and PostgreSQL](#parameters-on-oracle-and-postgresql-0240).
 
@@ -450,20 +447,15 @@ SELECT * FROM jobs WHERE job_no = '&JOB_NO';
   refuses a parameter no script of the task says**: it would take a value and bind it to nothing.
   A name the command does not declare is refused at run time, as on SQL Server.
 
-Until 0.24.0 an Oracle task with parameters failed at its first run on a direct connection - the
-`DECLARE @name` lines reached Oracle as they were - and a PostgreSQL task could declare none
-(0.23.0 §1.55).
-
 ### A SQL task and a `common` command may answer the same question
 
-`sql_id` 18 (`trace_open_transactions`) returns much the same rows as
-`python -m dbabrain.common.cli trace-session`. Compared side by side on 2026-08-12 against
-192.0.2.115 they agreed exactly: 33 transactions each, same SPIDs, same application users.
+A SQL task that traces open transactions for one application returns much the same rows as
+`python -m dbabrain.common.cli trace-session`.
 
 **Keep both.** They are not two implementations of one thing; they are the same question asked from
 two layers, and the difference is *where estate-specific knowledge is allowed to live*:
 
-| | `common.cli trace-session` | `sql_id` 18 |
+| | `common.cli trace-session` | the SQL task |
 | --- | --- | --- |
 | Belongs to | every estate — a shared capability | **this** estate's SALESDB, named in `data/` |
 | Knows about Dynamics AX | as little as possible | as much as the script wants |
@@ -502,8 +494,7 @@ ORDER BY latest_run DESC;
   run's *process* died and the row was reaped. See *Stale running rows*.
 - A run is `done` at level `warning`, and Telegram says *SQL task done with a warning*: SQL Server
   sent a warning (SQLSTATE class `01`, e.g. 8153 *Null value is eliminated by an aggregate*) that
-  the driver raised. Until 2026-09-24 that failed the run - `SQL033-NIGHTLY-ENGINE` was recorded
-  `error` after its loop had finished and committed. The warning is in the message and in the
+  the driver raised. The warning is in the message and in the
   file's `file_results[].warnings`; **nothing the script did after it could be read**, so an error
   after that point would not show either. A task **without** `autocommit` is rolled back and fails
   there instead, saying why - all-or-nothing cannot be checked past the warning. A task that manages
@@ -531,13 +522,13 @@ otherwise, 100 at most. A failed run carries the first line of its reason, so th
 ### A task another scan finished is not run again
 
 `APP-SQL_TASKS` is `async`: while one scan is held by a slow task, the next scan takes the tasks
-behind it. `ux_sql_runs_claim` stops the two from running one task at the same time. It did not
-stop the first scan from running a task again once the second scan had finished it, because the
-claim holds only while a row is `running`. Each scan therefore records when it read its due list,
+behind it. `ux_sql_runs_claim` stops the two from running one task at the same time, but the claim holds
+only while a row is `running`: a task the second scan has finished is free again when the first gets to it.
+Each scan therefore records when it read its due list,
 and skips a task whose `run_key` has a run started since (`store.sql_run_started_since`, one
 indexed probe per task). The skip is logged as `sql_tasks.runner.task.taken_by_another_scan` and
-counted as skipped, like a refused claim. The backup/restore schedule test found the gap there
-on 2026-09-25 ([03](03_app_command_daemon.md), *A claim covers the work in flight*).
+counted as skipped, like a refused claim ([03](03_app_command_daemon.md), *A claim covers the work in
+flight*).
 
 ### Stale running rows
 
@@ -558,30 +549,20 @@ name): a shared store's other node may still run that task, with a timeout this 
 
 **A row's owner is read with its `host_name` column too (0.27.0)**, as the daemon's start-up reads
 it ([03](03_app_command_daemon.md), *It closes only this node's rows*); the backup/restore sweep does
-the same. A row an older build wrote keeps its `pid` in the metadata and its host only there; read
-without it, that row was judged on age alone here and on its owner at start-up.
+the same.
 
 It reads **every** `running` row (`store.fetch_running_sql_runs`), not the newest one per
-run_key. Until 2026-09-04 it read `fetch_latest_done_or_running_sql_runs_by_run_key`, which is the
-*schedule's* view of a task rather than the list of runs that never ended, and the difference is
-not academic: a worker restart killed sql_id 28 twice that day, each time while the killed row was
-still inside its 950 s timeout, and each time the next cycle started a fresh run. From that moment
-the killed row was never latest again, so it never came back through here — no error row, no
-alert, and two runs that had died sat in `running` for the rest of the day. What the operator saw
-was runs that had *stopped failing*, which is the worse of the two.
+run_key: a run that died while a newer one of its task has started since would otherwise never be
+closed, and never be told.
 
 **A statement that runs out of time says so (0.26.0).** ODBC reports a login timeout and a query
-timeout under one SQLSTATE, `HYT00`, and both used to read *could not reach ... the instance is
-down*. A query timeout (and PostgreSQL's *canceling statement due to statement timeout*, Oracle's
-`ORA-01013`) is now *a statement ran past this target's timeout (Ns)*, the instance answered
+timeout under one SQLSTATE, `HYT00`. A query timeout (and PostgreSQL's *canceling statement due to
+statement timeout*, Oracle's `ORA-01013`) is said as *a statement ran past this target's timeout (Ns)*, the instance answered
 (`lib/sql_task_target.classify_connect_failure`, `statement_timeout`).
 
 **A run cannot outlive twice its timeout (0.26.0).** The target's `timeout` reaches the driver as a
 query timeout, which is per call: it restarts on every batch and every `nextset()`, so a procedure
-answering a stream of small results never trips it. The `run-sql` child was started with no
-deadline of its own, and a `running` row whose pid is alive is never reaped - so on 2026-09-30
-`SQL033`'s third target (timeout 7200 s) ran for 13 hours until its container was stopped. The
-runner now starts each `run-sql` child with a wall-clock deadline of **twice the timeout plus the
+answering a stream of small results never trips it. So the runner starts each `run-sql` child with a wall-clock deadline of **twice the timeout plus the
 connect timeout** (`run_deadline_seconds`), and kills it there; the run fails with *ran past its
 deadline of Ns and was stopped*. Twice, not once, because the timeout bounds the statements and a
 task of several batches may legitimately take longer in total. Killing the child closes its
@@ -591,12 +572,10 @@ connection; the next bullet still applies to what the server does with a stateme
 run that nothing else is looking at. When the task is looked at again - the scheduled scan sweeps
 every task at its start, and `run-sql-id` sweeps the task it is about to run - a run of it still
 `running` past its target's `timeout` is closed: `status=error`, *error by timeout*, with the two
-clock readings and what was done about its process. Until then such a row was held for as long
-as its process was alive, and the row is the claim, so the target did not run again.
+clock readings and what was done about its process.
 
 - **The owner is stopped before the row is closed.** A row closed under a process still working
-  frees the claim for a second copy on top of the first - eight duplicate production runs on
-  2026-09-08 came from exactly that. So the scan that holds the overdue run, and the `run-sql`
+  frees the claim for a second copy on top of the first. So the scan that holds the overdue run, and the `run-sql`
   child under it, are stopped first (`process_liveness.stop_process_and_children`), and only a
   process that still carries the start time its claim recorded (`claim_started`): a pid alone is
   whoever holds the number now.
@@ -620,9 +599,7 @@ Two things this **cannot** do, and both have bitten:
   (18000 s as shipped) — above that the daemon kills the scan first and the reaper only records the aftermath.
 
 It reports what it closes: a target with `alert_on_error.enabled` gets a Telegram message naming the
-run and warning that the SQL may still be executing. Before 2026-09-03 it did not, and sql_id 28 sat
-in `error` for half an hour with no message anywhere while its orphaned session blocked every
-following cycle.
+run and warning that the SQL may still be executing.
 
 The message carries **two** times, because a reap is reported on the next scan and can be hours
 after the fact: the run's own `started at ...`, and a `time:` line for the moment the message was
@@ -684,9 +661,7 @@ Use `python -m dbabrain.telegram.cli groups` to print the whole level -> chat_id
 
 `python -m dbabrain.common.cli add-sql` registers a new single-script SQL task **and enables it**
 without a redeploy. The engine is `dbabrain/common/config_admin.py`; this app does not import it,
-it is one of the command's two callers (the other is the `/spbot_add_sql` conversation). A
-`dbabrain.sql_tasks.config_admin` shim used to offer a second name for the same command and was
-deleted on 2026-08-15.
+it is one of the command's two callers (the other is the `/spbot_add_sql` conversation).
 
 It performs three atomic writes, in dependency order:
 
@@ -729,8 +704,7 @@ sent, and the answer says so under `warnings`. Give a level once a group carries
 **Both forms answer in the standard response envelope** (`success` / `operation` / `message` /
 `error` / `error_kind` / `data` / `metrics`), and invalid input — unknown `db_type`, empty name, bad time window,
 unknown output, a misspelled request key — comes back as `success: false` with the reason in
-`error`, before any file is touched. Until 2026-08-15 a refusal printed `ERROR: …` on **stderr**
-with exit 2 and nothing on stdout, which is why nothing could call this command programmatically.
+`error`, before any file is touched.
 
 ### `sql-command-add` / `sql-target-add` — the shapes `add-sql` cannot say
 
@@ -782,9 +756,7 @@ a scan reads one JSON file and compares timestamps, and the app exits immediatel
 due. An outer interval longer than a task's own rounds that task up to it.
 
 **The innermost one is counted from `sql_runs.started_at`.** A target with `repeat_interval: 300`
-whose task takes 240 seconds runs again about 60 seconds after it finishes, not 300. Until
-2026-09-19 this app measured from `finished_at` — so that same target ran every 540 seconds
-while its config said 300, and it was the only app in the estate that did. The anchor is now
+whose task takes 240 seconds runs again about 60 seconds after it finishes, not 300. The anchor is
 the shared `dbabrain.lib.time_window.run_anchor`; see [`configuration.md` §5](./configuration.md).
 
 ### `list-tasks` — what tasks exist, as JSON
@@ -1067,8 +1039,8 @@ the document via `getFile`, decoding UTF-8/BOM). It then runs
 **`python -m dbabrain.common.cli add-sql`** with the collected values as one JSON object and replies
 with the assigned `sql_id`, `sql_code`, and written path. The write engine lives in `common` (not
 in the `sql_tasks` app) precisely so both this Telegram action and an operator at a shell reach it
-**without one app importing another** — and since 2026-08-15 the bot reaches it the same way the
-operator does, through the CLI, rather than importing the engine (see `docs/13_common.md`).
+**without one app importing another**: the bot runs the same CLI the operator does (see
+`docs/13_common.md`).
 `config_admin` is a pure atomic-write helper (no DB, no execution path). Every *other* cross-app
 interaction (the bot running reports/backup-restore/sre) still goes through that app's CLI as a
 subprocess (see `docs/07_telegram_app.md`). The new `.sql` file lands under the worker's now
@@ -1087,29 +1059,17 @@ read-write `assets/` mount; sync it back to the master with `control worker-pull
 It is deliberately narrower than `KNOWN_DB_TYPES`, which is the config vocabulary for the whole
 estate: a MySQL instance is legitimate there, and metrics collect from it, but no task runs on one.
 
-The set and the runner were related only by a literal until 0.21.0, and the gap had a cost. On
-2026-09-21 three probe tasks were registered with `db_type: "postgresql"`; `sql-command-add`
-accepted them, `check-references` passed them, and nothing said a word until the first came due
-nine hours later and errored `Unsupported db_type: postgresql` — on a soak node, where a wasted run
-costs clock. `sql-command-add` and `add-sql` now both refuse an engine outside the set at
-registration, and widening it is one edit.
+`sql-command-add` and `add-sql` both refuse an engine outside the set at registration, so a task no
+runner takes is never found out when it first comes due.
 
 ### PostgreSQL tasks (0.23.0)
 
-PostgreSQL joined on 2026-09-25, when the operator asked for tasks on all three engines. The task
-itself runs through `run-sql`, which already reached PostgreSQL. What did not work was a
-**script**:
-
-- **A script runs a statement at a time.** pg8000 runs a whole script in one execute and returns
-  one result set per execute. A task of `SELECT pg_sleep(1); INSERT ...; SELECT count(*) ...` came
-  back as one set holding both SELECTs' rows under the last one's column name, with
-  `affected_rows` 0 for the INSERT. `run-sql` now splits a PostgreSQL script on `;`
+- **A script runs a statement at a time.** The driver returns one result set per execute, so `run-sql`
+  splits a PostgreSQL script on `;`
   (`lib.sql_text.split_postgresql_statements`). A `;` inside a string, a quoted name, a comment or a
-  `$$` / `$tag$` body (a function, a `DO` block) is not a split. On the lab the same script came
-  back as two sets and `affected_rows 1`. Each set is stored the way a SQL Server task's are.
+  `$$` / `$tag$` body (a function, a `DO` block) is not a split. Each set is stored the way a SQL Server task's are.
 - **A parameter is `:name` in the script**, bound by name (0.24.0,
-  [Parameters on Oracle and PostgreSQL](#parameters-on-oracle-and-postgresql-0240)). In 0.23.0 a
-  PostgreSQL task could declare none: parameters were T-SQL `DECLARE @name` lines.
+  [Parameters on Oracle and PostgreSQL](#parameters-on-oracle-and-postgresql-0240)).
 - **The whole task is one transaction**, as on the other engines: committed at the end, or run with
   `autocommit: true` for a task that manages its own (`VACUUM`, `CREATE INDEX CONCURRENTLY`).
 - **`timeout` is the server's `statement_timeout`**, set per session by `db_connect`, so a

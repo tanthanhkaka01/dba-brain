@@ -148,7 +148,7 @@ def scan(request: dict[str, Any] | None = None, *, data_dir: str | Path | None =
     searchable = _searchable(secrets)
     # The passphrase is the one secret the store cannot hold, so a search of the store's values
     # never looked for it - and it shipped: a docstring in tests/conftest.py quoted a failure that
-    # printed it, public from v0.4.3 (2026-08-27) until the 0.23.0 release run (2026-09-25).
+    # printed it, public from v0.4.3 until the 0.23.0 release run.
     for spelling in passphrase_spellings(resolved_key):
         searchable.setdefault(spelling, PASSPHRASE_REF)
 

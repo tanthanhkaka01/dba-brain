@@ -1,8 +1,8 @@
 -- Sessions holding locks: the few worth naming, plus one line counting the rest.
 --
--- This used to emit one row per holder. On 192.0.2.115 that is 100+ rows every run - the
--- collector's row cap, hit every time - and on 2026-08-07 it produced a 28-part Telegram report
--- of 76 critical rows in which the session that actually caused the outage was part 18. An alert
+-- This used to emit one row per holder. On a busy ERP server that is 100+ rows every run - the
+-- collector's row cap, hit every time - and once it produced a 28-part Telegram report of 76
+-- critical rows in which the session that actually caused the outage was part 18. An alert
 -- stream that reports normal work at that volume is one nobody reads on the day it matters.
 --
 -- So the output is now two shapes:
@@ -43,30 +43,30 @@ DECLARE @applock_idle_abandoned_seconds int = 60;    -- 1 min idle while somebod
 -- 0. Is the lock manager too large to read whole?
 -- ---------------------------------------------------------------------------
 -- Reading sys.dm_tran_locks costs by the lock: about 11 microseconds each on a busy ERP server
--- (59,000 locks in 0.65 s, 2026-11-23), so 10 million is two minutes and 100 million twenty. The
--- size is read first, from a counter that enumerates nothing, and above the limit the locks are
--- SAMPLED instead of read whole (until 1.1.0 they were not read at all).
+-- (59,000 locks in 0.65 s), so 10 million is two minutes and 100 million twenty. The size is
+-- read first, from a counter that enumerates nothing, and above the limit the locks are SAMPLED
+-- instead of read whole (until 1.1.0 they were not read at all).
 --
 -- * The counter is 'Lock Owner Blocks' - the locks in use now, which is what a scan would have
 --   to walk (measured: 800 on the counter against 798 rows of sys.dm_tran_locks). NOT the size
 --   of the lock manager's memory: that store keeps its pages after the locks are gone - 3,700 MB
---   with 800 locks in use in 2026-10, 30 GB with 14,000 on 2026-11-23 - so a limit in megabytes
---   would have stayed CRITICAL for good.
+--   with 800 locks in use, 30 GB with 14,000 a month later - so a limit in megabytes would have
+--   stayed CRITICAL for good.
 -- * The sample is the first @lock_sample_rows rows. The view gives its rows as it walks the lock
 --   hash: TOP stops it early (TOP 1000 of 59,000 took 0 ms where all of them took 650), and what
 --   comes first is spread over the holders as the whole is - 10,000 of 62,736 locks gave the two
---   largest holders 59.8 % and 34.9 %, the whole 62.4 % and 35.7 % (2026-11-23). The DATABASE
---   locks, one per connection, come first and are not counted. So the cost no longer depends on
---   how many locks there are, and the holders are named by their locks: until 1.1.0 by the log
---   they wrote, which a session that only reads does not write.
+--   largest holders 59.8 % and 34.9 %, the whole 62.4 % and 35.7 %. The DATABASE locks, one per
+--   connection, come first and are not counted. So the cost no longer depends on how many locks
+--   there are, and the holders are named by their locks: until 1.1.0 by the log they wrote,
+--   which a session that only reads does not write.
 -- * A sample that ends before @lock_sample_rows is every lock there is, whatever the counter says:
---   the counter is refreshed periodically and can hold a past peak (2026-10-15: 15.7 M for eight
---   minutes after the job that built them had ended). It is then LOGGING, nothing to act on.
--- * The size alone is not a finding: jobs on this estate build 2 to 20 million locks and end. What
---   is graded is who holds them - a session with @lock_holder_min_share_pct of the sample whose
---   transaction is old, or that somebody waits on. On 2026-11-17 to 11-23 five sessions held 161
---   million locks in transactions open for six days; a limit on the count alone had paged every
---   five minutes since the first evening, and for every short job before it.
+--   the counter is refreshed periodically and can hold a past peak (15.7 M for eight minutes after
+--   the job that built them had ended). It is then LOGGING, nothing to act on.
+-- * The size alone is not a finding: ordinary jobs build 2 to 20 million locks and end. What is
+--   graded is who holds them - a session with @lock_holder_min_share_pct of the sample whose
+--   transaction is old, or that somebody waits on. Once five sessions held 161 million locks in
+--   transactions open for six days; a limit on the count alone had paged every five minutes
+--   since the first evening, and for every short job before it.
 -- * The sample goes into a variable, not a temp table: writing a row per lock into tempdb inside
 --   the statement that reads them is what other sessions queued behind (see the scan below).
 DECLARE @lock_scan_skip_above bigint = 1000000;
@@ -201,7 +201,7 @@ BEGIN
             -- host_name is whatever the client says it is; client_net_address is the address SQL
             -- Server saw the connection come from.
             CAST(cn.client_net_address AS varchar(48)) AS client_ip,
-            -- Where the transaction wrote most. tempdb for the 2026-10-07 session.
+            -- Where the transaction wrote most. tempdb, for one session that filled it.
             (SELECT TOP (1) DB_NAME(dt2.database_id)
              FROM sys.dm_tran_session_transactions st2
              JOIN sys.dm_tran_database_transactions dt2
@@ -353,12 +353,12 @@ IF OBJECT_ID('tempdb..#locks') IS NOT NULL
     DROP TABLE #locks;
 
 -- Grouped as it is read, into a table made before the read. Until 1.1.0 it was SELECT ... INTO, a
--- row per lock: on 192.0.2.115 every time more than a million write locks went through it (1.05 to
--- 1.93 million rows, 24 to 54 s, 2026-10-24 to 11-02, and 2026-10-07) it was slow, and six times it
--- was the head blocker of 13 to 68 sessions, waiting on LATCH_EX - tempdb was being written inside
--- the one statement and transaction that read the locks. With as many locks and 15 of them written
--- it took 9 to 18 s and nobody waited. Grouped, 58,742 locks become 8 rows, and the hash aggregate
--- has read them all before the first is written. MAXDOP 1: one reader walks the lock manager.
+-- row per lock: on a busy ERP server every time more than a million write locks went through it
+-- (1.05 to 1.93 million rows, 24 to 54 s) it was slow, and six times it was the head blocker of 13
+-- to 68 sessions, waiting on LATCH_EX - tempdb was being written inside the one statement and
+-- transaction that read the locks. With as many locks and 15 of them written it took 9 to 18 s and
+-- nobody waited. Grouped, 58,742 locks become 8 rows, and the hash aggregate has read them all
+-- before the first is written. MAXDOP 1: one reader walks the lock manager.
 CREATE TABLE #locks
 (
     request_session_id   int,
@@ -458,8 +458,8 @@ SELECT
     CAST((SELECT COUNT(*) FROM sys.dm_exec_requests br2 WHERE br2.blocking_session_id = s.session_id)
          AS int) AS blocked_sessions,
     -- The last statement the session ran before it went to sleep. Without it a report says a
-    -- session is holding locks and stops there; with it, the 2026-08-07 head blocker reads
-    -- "FROM NUMBERSEQUENCETABLE T1 WITH (UPDLOCK)" and the cause is on the screen.
+    -- session is holding locks and stops there; with it, the head blocker of one outage
+    -- reads "FROM NUMBERSEQUENCETABLE T1 WITH (UPDLOCK)" and the cause is on the screen.
     --
     -- Head AND tail, because an AX SELECT's first 600 characters are its column list: that query
     -- is 732 characters once newlines become spaces, and a head-only cut ended at T1.RECVERSION,

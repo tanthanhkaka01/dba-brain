@@ -29,6 +29,7 @@ def run_bot_workflow(
     retry_count: int = 3,
     send_per_chat: int = 5,
     send_threads: int = 10,
+    question_timeout_seconds: int = 3600,
     pauses_path: str | Path | None = None,
     budget_seconds: float | None = None,
     budget_started_at: float | None = None,
@@ -48,8 +49,8 @@ def run_bot_workflow(
     except TelegramUnreachable as exc:
         # Telegram's gateway or the road to it failed this second. The commands already in the store are still
         # answered and the queue still sent - a send that meets the same road puts its row back - and the
-        # offset stays where it was, so the next pass fetches these updates (2026-11-26: the run used to end
-        # here, an error, and the daemon waited its retry interval before the bot listened again).
+        # offset stays where it was, so the next pass fetches these updates (the run used to end here, an
+        # error, and the daemon waited its retry interval before the bot listened again).
         updates_result = {"unreachable": str(exc), "next_update_offset": None}
     if save_offset is not None:
         # Now, not when the workflow returns. The messages are in the store, so Telegram need not
@@ -61,12 +62,7 @@ def run_bot_workflow(
         sqlite_path=sqlite_path,
         command_prefix=command_prefix,
     )
-    process_result = process_pending_command_messages(
-        sqlite_path=sqlite_path,
-        commands_path=commands_path,
-        config_path=config_path,
-        limit=command_limit,
-    )
+
     def delete_message(chat_id: str, message_id: int) -> None:
         from dbabrain.telegram.api import call_telegram_api
 
@@ -74,12 +70,20 @@ def run_bot_workflow(
                           payload={"chat_id": chat_id, "message_id": message_id}, api_url=api_url,
                           timeout_seconds=10)
 
+    process_result = process_pending_command_messages(
+        delete_message=delete_message,
+        sqlite_path=sqlite_path,
+        commands_path=commands_path,
+        config_path=config_path,
+        limit=command_limit,
+    )
     conversation_result = process_pending_conversation_messages(
         delete_message=delete_message,
         sqlite_path=sqlite_path,
         commands_path=commands_path,
         config_path=config_path,
         limit=command_limit,
+        question_timeout_seconds=question_timeout_seconds,
     )
     background_result = check_cli_background_tasks(sqlite_path=sqlite_path)
     send_result = send_pending_messages(

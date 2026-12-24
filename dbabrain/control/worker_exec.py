@@ -40,7 +40,7 @@ def run_worker_command(*, host: str, user: str, password: str | None, port: int 
 
     quoted = " ".join(shlex.quote(t) for t in cmd)
     if not on_host and secret_key:
-        # The container's configuration no longer holds the passphrase (1.409), so a command in it
+        # The container's configuration no longer holds the passphrase, so a command in it
         # gets the one this run was given - on stdin, in that command's environment only.
         client = ssh_connect(host, user, password, port)
         try:

@@ -43,6 +43,7 @@ import datetime
 import json
 from pathlib import Path
 
+from dbabrain.reports import dated_files
 from dbabrain.reports.inventory_health import build_inventory_health, merged_drives, merged_sql_resources
 from dbabrain.lib.timezone import file_stamp
 from dbabrain.lib import sealed_tree as _sealed
@@ -94,10 +95,9 @@ def build_inventory_workflow(*, sqlite_path, config=None, days=2, date=None,
                 "default location is seeded from data/db_instances.json on the first run - the "
                 "file `dbabrain init` writes and instance registration fills.")
         # The default location is seeded from what this node already knows. It used to raise
-        # instead (2026-09-10), and a node with the workflow switched on then logged `[Errno 2]`
-        # every cycle and published no page - reported 2026-09-11 as a 404 on
-        # /report_dba/database-inventory.html, from a node whose db_instances.json named the one
-        # server it was collecting from.
+        # instead, and a node with the workflow switched on then logged `[Errno 2]` every cycle
+        # and published no page - seen as a 404 on /report_dba/database-inventory.html, from a
+        # node whose db_instances.json named the one server it was collecting from.
         data = seed_inventory(load_inventory())
         if not data["servers"]:
             # Nothing registered either - a fresh install. That is "not configured", not a
@@ -149,13 +149,17 @@ def build_inventory_workflow(*, sqlite_path, config=None, days=2, date=None,
         from dbabrain.reports.inventory_report import build_inventory_report, display_order, on_the_report
         result["index_usage"] = create_index_reports(
             sqlite_path=sqlite_path, days=int(days), output_dir=out_dir,
-            order=display_order(on_the_report(data, reportable_ids)))
+            order=display_order(on_the_report(data, reportable_ids)), when_changed=True)
 
         # sqlite_path also gives the report the metric history behind each server, so every
         # server row links to its own page of charts over the same window.
         result["report"] = build_inventory_report(inventory=inv_path, output_dir=out_dir, date=stamp,
                                                   sqlite_path=sqlite_path, days=int(days),
                                                   reportable_ids=reportable_ids)
+    if config is not None and output_dir is None:
+        # The node's own folder alone - one named by hand is whoever named it's - and after the pages, so that a build
+        # that failed has taken nothing away.
+        result["dated_files"] = dated_files.remove_old(out_dir, config=config)
     return result
 
 

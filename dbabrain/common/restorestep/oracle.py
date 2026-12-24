@@ -27,20 +27,21 @@ and is repeated here rather than rediscovered:
   on 23.26.2. Wrapping both in ``RUN{}`` does not help.
 * **Success is the banner, not the exit code.** RMAN prints error stacks and still exits 0, so a
   duplicate is believed only when it says ``Finished Duplicate Db``.
-* **Scripts travel as base64.** ``sh -c`` -> ``docker exec`` -> ``sh -lc`` is three chances for a
+* **Scripts travel on stdin.** ``sh -c`` -> ``docker exec`` -> ``sh -lc`` is three chances for a
   shell to eat a ``$``, and ``v$database`` became ``v`` more than once while this was written -
-  which reports as ORA-00942 and reads like a broken database rather than a quoting bug.
+  which reports as ORA-00942 and reads like a broken database rather than a quoting bug. They travelled as
+  base64 on the command line, which every login of the host can read, and base64 hides nothing: the script
+  holds the backup's passphrase (rules R53).
 """
 
 from __future__ import annotations
 from dbabrain.common.backupfiles.oracle import _NLS  # noqa: F401 - one definition, see that module
 
-import base64
 import json
 import re
 import shlex
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, NamedTuple
 
 from dbabrain.common.hostcmd import DOCKER, parse_host, run
 from dbabrain.common.restorestep import DIFF, FULL, LOG, RestoreStepError, moment_in_server_clock, stated_seconds
@@ -48,44 +49,59 @@ from dbabrain.lib.timezone import format_display
 
 DUPLICATE = "duplicate"
 RESTORE = "restore"
-#: An export's dump brought back with imp (2.1, G-26) - see :mod:`.oracle_import`.
+#: An export's dump brought back with imp (2.1) - see :mod:`.oracle_import`.
 IMPORT = "import"
 MODES = (DUPLICATE, RESTORE, IMPORT)
 
 _WORK = "/tmp/dbabrain_restore"
 
 
-def _deliver(script: str, path: str) -> str:
-    """Write ``script`` to ``path`` without letting any shell in the chain read its contents."""
-    encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
-    return f"printf %s {shlex.quote(encoded)} | base64 -d > {shlex.quote(path)}"
+class HostScript(NamedTuple):
+    """A command and the text it reads on its stdin - what is on the command line, and what must never be."""
+
+    command: str
+    stdin: str
 
 
-def _rman(script: str, *, auxiliary: bool) -> str:
+def script_file(script: str, name: str, command: str) -> HostScript:
+    """``command`` with ``script`` in ``"$work/<name>"``: a folder made for this one command, that only its login can
+    open, removed when the command ends - done, failed or stopped by a signal.
+
+    A fixed name in ``/tmp`` was left there after the run, readable by every login, and could be somebody else's file
+    before it was this one's."""
+    return HostScript(
+        f"work=$(mktemp -d {shlex.quote(_WORK)}.XXXXXXXXXX) || exit 1; trap 'rm -rf \"$work\"' EXIT; "
+        "trap 'exit 143' HUP INT TERM; "
+        f'(umask 077; cat > "$work/{name}") || exit 1; {command}', script)
+
+
+def _rman(script: str, *, auxiliary: bool) -> HostScript:
     # DUPLICATE ... BACKUP LOCATION restores INTO this instance, so RMAN connects to it as the
     # AUXILIARY; a plain `target /` would be the database being duplicated FROM.
     connect = "auxiliary /" if auxiliary else "target /"
-    path = _WORK + ".rman"
-    # The log is a private file of this step, never `log=/dev/stdout` (2.6.0.1): that opened the session's
+    # The log is a private file of this step, never `log=/dev/stdout`: that opened the session's
     # pipe once more, as RMAN's descriptor 5, and a DUPLICATE restarts the instance inside the session -
     # its 99 background processes inherited it and kept the SSH channel open for hours after RMAN had
-    # ended (restore runs 23605, 23628). RMAN's own 0-2 are off the channel too; the step then prints
-    # the log and ends with RMAN's exit code, and the instance holds a file nobody waits on.
-    return (f"{_deliver(script, path)} && export {_NLS} && "
-            f"(umask 077; log=$(mktemp {shlex.quote(_WORK)}.XXXXXX) || exit 1; "
-            f"rman {connect} cmdfile={shlex.quote(path)} log=\"$log.log\" "
-            f"</dev/null >\"$log.out\" 2>&1; rc=$?; "
-            f"cat \"$log.log\" \"$log.out\" 2>/dev/null; rm -f \"$log\" \"$log.log\" \"$log.out\"; exit $rc)")
+    # ended. RMAN's own 0-2 are off the channel too; the step then prints the log and ends with RMAN's
+    # exit code, and the instance holds a file nobody waits on.
+    return script_file(script, "step.rman",
+                       f'export {_NLS}; rman {connect} cmdfile="$work/step.rman" log="$work/rman.log" '
+                       '</dev/null >"$work/rman.out" 2>&1; rc=$?; '
+                       'cat "$work/rman.log" "$work/rman.out" 2>/dev/null; exit $rc')
 
 
-def _sqlplus(script: str) -> str:
-    path = _WORK + ".sql"
-    return (f"{_deliver(script, path)} && export {_NLS} && "
-            f"sqlplus -s -L / as sysdba @{shlex.quote(path)} 2>&1")
+def _sqlplus(script: str) -> HostScript:
+    return script_file(script, "step.sql",
+                       f'export {_NLS}; sqlplus -s -L / as sysdba @"$work/step.sql" </dev/null 2>&1')
+
+
+def run_step(host: Any, prefix: str, step: HostScript, *, timeout: int) -> dict[str, Any]:
+    """``step`` on the host, its command after ``prefix`` and its script on stdin."""
+    return run(host, prefix + step.command, timeout=timeout, stdin=step.stdin)
 
 
 def environment(request: dict[str, Any]) -> str:
-    """``export ...; `` for the instance the request names, or nothing (2.2.0, 1.592).
+    """``export ...; `` for the instance the request names, or nothing (2.2.0).
 
     Inside a container the image sets ``ORACLE_HOME`` and ``PATH``, and ``sh -lc`` reads the profile. On the host
     itself an SSH command runs in a shell that reads no profile at all: ``sqlplus`` is not found, or - with two
@@ -119,8 +135,19 @@ def _decryption(request: dict[str, Any]) -> str:
     return f"SET DECRYPTION IDENTIFIED BY '{password}';"
 
 
-def build_steps(level: str, request: dict[str, Any], paths: list[str]) -> list[dict[str, str]]:
-    """Every command this step will run, in order. Pure - nothing is executed."""
+def _step(name: str, run_as: HostScript) -> dict[str, Any]:
+    return {"name": name, "run": run_as}
+
+
+def said_script(script: str, request: dict[str, Any]) -> str:
+    """A step's script as a dry run answers it: the line that holds the passphrase is said, not shown."""
+    decryption = _decryption(request)
+    return script.replace(decryption, "# SET DECRYPTION IDENTIFIED BY: encryption_password, not shown") if decryption else script
+
+
+def build_steps(level: str, request: dict[str, Any], paths: list[str]) -> list[dict[str, Any]]:
+    """Every command this step will run, in order: ``{"name", "run"}``, ``run`` a :class:`HostScript`. Pure - nothing
+    is executed."""
     mode = str(request.get("mode") or DUPLICATE).strip().lower()
     if mode not in MODES:
         raise RestoreStepError(f"mode must be one of {', '.join(MODES)}; got {mode!r}.")
@@ -160,15 +187,15 @@ def build_steps(level: str, request: dict[str, Any], paths: list[str]) -> list[d
         # recovery applies a log found there under the expected name, and every gvenzl lab shares
         # the image's DBID and incarnation - so after the Data Guard lab was restored onto this
         # target, ITS arch1_<seq>_<resetlogs>.dbf files would stand in for this source's.
-        steps.append({"name": "nomount", "command": _sqlplus(
+        steps.append(_step("nomount", _sqlplus(
             "WHENEVER SQLERROR CONTINUE\nSHUTDOWN ABORT;\nHOST rm -f $ORACLE_HOME/dbs/arch*.dbf\n"
-            "STARTUP NOMOUNT;\nEXIT;\n")})
+            "STARTUP NOMOUNT;\nEXIT;\n")))
         # BACKUP LOCATION with a trailing slash: without one RMAN reads it as a PREFIX, and
         # `/opt/db_ops/backup/ora_restore_from_249` also matched `.../ora_restore_from_249ha` - the
         # Data Guard lab's staging, whose pieces have the same DBID (every gvenzl lab carries the
         # image's). A newest-point duplicate survived that by luck; a point-in-time one recovered
         # through the other database's logs and asked for a sequence its own never reached
-        # (RMAN-06054, the point-in-time drill, 2026-09-25).
+        # (RMAN-06054, the point-in-time drill).
         #
         # NORESUME: never resume onto datafiles a failed earlier duplicate left - RMAN reuses any
         # with the right DBID ("Using previous duplicated file ... checkpoint SCN 2383489", from
@@ -179,19 +206,19 @@ def build_steps(level: str, request: dict[str, Any], paths: list[str]) -> list[d
                      f"  NORESUME;\n")
         # SET DECRYPTION outside any RUN block: inside one RMAN answers RMAN-03032. SET UNTIL TIME
         # the other way round - outside one it is RMAN-03031, which is how every point-in-time
-        # duplicate failed until 0.23.0 (the point-in-time drill, 2026-09-25): the plain duplicate
-        # never needed a RUN block, so the pair was never in one.
+        # duplicate failed until 0.23.0 (the point-in-time drill): the plain duplicate never
+        # needed a RUN block, so the pair was never in one.
         if until:
             duplicate = (f"RUN {{\n  SET UNTIL TIME \"TO_DATE('{until}', 'YYYY-MM-DD HH24:MI:SS')\";\n"
                          + "".join(f"  {line}\n" for line in duplicate.splitlines()) + "}\n")
         script = f"{_decryption(request)}\n{duplicate}EXIT;\n"
-        steps.append({"name": "duplicate", "command": _rman(script, auxiliary=True)})
+        steps.append(_step("duplicate", _rman(script, auxiliary=True)))
         return steps
 
     # --- mode=restore: in-place recovery of this database from its own backups ---------------
     if level == FULL:
-        steps.append({"name": "mount", "command": _sqlplus(
-            "WHENEVER SQLERROR CONTINUE\nSHUTDOWN ABORT;\nSTARTUP MOUNT;\nEXIT;\n")})
+        steps.append(_step("mount", _sqlplus(
+            "WHENEVER SQLERROR CONTINUE\nSHUTDOWN ABORT;\nSTARTUP MOUNT;\nEXIT;\n")))
 
     lines = [_decryption(request), "RUN {"]
     for path in paths:
@@ -202,14 +229,13 @@ def build_steps(level: str, request: dict[str, Any], paths: list[str]) -> list[d
         lines.append(f"  SET UNTIL TIME \"TO_DATE('{until}', 'YYYY-MM-DD HH24:MI:SS')\";")
     lines.append("  RESTORE DATABASE;" if level == FULL else "  RECOVER DATABASE;")
     lines += ["}", "EXIT;", ""]
-    steps.append({"name": "restore" if level == FULL else "recover",
-                  "command": _rman("\n".join(lines), auxiliary=False)})
+    steps.append(_step("restore" if level == FULL else "recover", _rman("\n".join(lines), auxiliary=False)))
 
     if bool(request.get("with_recovery", False)):
         # RESETLOGS because recovery ended before the end of the redo stream - true of every
         # point-in-time restore and of every restore from a backup set.
-        steps.append({"name": "open", "command": _sqlplus(
-            "WHENEVER SQLERROR EXIT SQL.SQLCODE\nALTER DATABASE OPEN RESETLOGS;\nEXIT;\n")})
+        steps.append(_step("open", _sqlplus(
+            "WHENEVER SQLERROR EXIT SQL.SQLCODE\nALTER DATABASE OPEN RESETLOGS;\nEXIT;\n")))
     return steps
 
 
@@ -225,14 +251,14 @@ def _failed(name: str, output: str, exit_code: int) -> bool:
 
 
 # --------------------------------------------------------------------------- #
-# Why an RMAN step stopped (2.5.0, 2.2.0.6)
+# Why an RMAN step stopped (2.5.0)
 # --------------------------------------------------------------------------- #
-# Run 21724's duplicate (2026-12-16) said the last 800 characters of RMAN's output: cut in the middle of a
-# path, ending in RMAN-00567 ("could not print some error messages"), with no ORA- line. Read whole, the
-# restore and the recovery had finished and `Alter clone database open resetlogs` failed; the cause was in the
-# client trace RMAN named, or in the target's alert log, and nothing read either. A failure now says the
-# command RMAN was running and the ORA- / RMAN- lines that give the cause - from the output, else the trace
-# RMAN names, else the alert log since the step started - and says where it looked when none does.
+# Run 21724's duplicate said the last 800 characters of RMAN's output: cut in the middle of a path, ending in
+# RMAN-00567 ("could not print some error messages"), with no ORA- line. Read whole, the restore and the
+# recovery had finished and `Alter clone database open resetlogs` failed; the cause was in the client trace
+# RMAN named, or in the target's alert log, and nothing read either. A failure now says the command RMAN was
+# running and the ORA- / RMAN- lines that give the cause - from the output, else the trace RMAN names, else
+# the alert log since the step started - and says where it looked when none does.
 
 #: The steps run through ``rman``: theirs is the error stack read here.
 _RMAN_STEPS = frozenset({"duplicate", "restore", "recover"})
@@ -310,11 +336,11 @@ def alert_since(text: str, started: datetime) -> str:
     return "\n".join(kept)
 
 
-def _read(host: Any, command: str, *, timeout: int) -> tuple[str | None, str]:
+def _read(host: Any, command: str, *, timeout: int, stdin: str | None = None) -> tuple[str | None, str]:
     """A file read on the target for the diagnosis: ``(text, "")``, or ``(None, why it could not be)`` - a
     diagnosis that raised would hide the failure it explains."""
     try:
-        result = run(host, command, timeout=timeout)
+        result = run(host, command, timeout=timeout, stdin=stdin)
     except Exception as exc:  # noqa: BLE001 - said in the failure, never in place of it
         return None, f"could not be read - {type(exc).__name__}: {exc}"[:300]
     if result.get("exit_code") != 0:
@@ -329,7 +355,8 @@ def _alert_log(host: Any, prefix: str, *, sid: str, started: datetime | None,
     instance says it writes it (``v$diag_info``), never a path put together here."""
     if started is None:
         return [], "the alert log was not read: when the step started on the host is not known"
-    answer, why = _read(host, prefix + _sqlplus(_DIAG_SQL), timeout=timeout)
+    ask = _sqlplus(_DIAG_SQL)
+    answer, why = _read(host, prefix + ask.command, timeout=timeout, stdin=ask.stdin)
     folder = next((line.strip() for line in (answer or "").splitlines() if line.strip().startswith("/")), "")
     if not folder:
         said = " ".join((answer or why).split())[:200]
@@ -373,17 +400,14 @@ def why_rman_stopped(host: Any, prefix: str, output: str, *, sid: str, timeout: 
     return f"{said} - no line says why: {'; '.join(looked)}. RMAN's output ends: {output[-300:]}"
 
 
-def _state_sql() -> str:
+def _state_sql() -> HostScript:
     from dbabrain.lib import oracle_state
 
-    # Its own file: the step's script is still at _WORK.sql when this runs.
-    path = _WORK + "_state.sql"
-    return (f"{_deliver(oracle_state.SCRIPT, path)} && export {_NLS} && "
-            f"sqlplus -s -L / as sysdba @{shlex.quote(path)} 2>&1")
+    return _sqlplus(oracle_state.SCRIPT)
 
 
 def _state_wrong(name: str, state: dict[str, Any], sid: str) -> str:
-    """What is wrong with the state a step left, ``""`` when it is the state the step must leave (2.2, 1.615).
+    """What is wrong with the state a step left, ``""`` when it is the state the step must leave (2.2).
 
     The instance's own JSON answer decides: a duplicate was done when RMAN printed "Finished Duplicate Db",
     a banner a localised NLS_LANG hides and which says nothing of the database left behind."""
@@ -416,7 +440,7 @@ def _target_holds(host: Any, request: dict[str, Any], *, mode: str, timeout: int
 
     overwrite = request.get("overwrite_existing") is True
     sid = str(request.get("oracle_sid") or "").strip()
-    result = run(host, environment(request) + _sqlplus(target_holds.oracle_script()), timeout=timeout)
+    result = run_step(host, environment(request), _sqlplus(target_holds.oracle_script()), timeout=timeout)
     holds = target_holds.read_oracle(result.get("stdout") or "", sid)
     if not overwrite and not (holds.read and holds.empty):
         raise RestoreStepError(target_holds.refusal("oracle", holds)
@@ -428,16 +452,17 @@ def _target_holds(host: Any, request: dict[str, Any], *, mode: str, timeout: int
 def apply(level: str, request: dict[str, Any], paths: list[str]) -> dict[str, Any]:
     mode = str(request.get("mode") or DUPLICATE).strip().lower()
     if mode == IMPORT:
-        # Not RMAN at all: an export's dump, read by imp into a pluggable database (2.1, G-26).
+        # Not RMAN at all: an export's dump, read by imp into a pluggable database (2.1).
         from dbabrain.common.restorestep.oracle_import import apply_import
 
         return apply_import(level, request, paths)
     steps = build_steps(level, request, paths)
     if request.get("dry_run"):
         return {"db_type": "oracle", "level": level, "mode": mode, "dry_run": True,
-                # Objects like a run's steps (1.616): one array, one item kind.
+                # Objects like a run's steps: one array, one item kind.
                 "steps": [{"step": s["name"]} for s in steps],
-                "scripts": {s["name"]: s["command"] for s in steps}}
+                # What each step's sqlplus or rman is given to read; how it is started is this module's own.
+                "scripts": {s["name"]: said_script(s["run"].stdin, request) for s in steps}}
 
     host = parse_host(request.get("host"))
     if host.runtime != DOCKER and not str(request.get("oracle_home") or "").strip():
@@ -447,12 +472,12 @@ def apply(level: str, request: dict[str, Any], paths: list[str]) -> dict[str, An
     timeout = stated_seconds(request, "timeout_seconds", what="how long RMAN may run")
     # RMAN reads the backup location INSIDE the container. A path copied to the host and served by
     # no volume there is not visible to it: "RMAN-05579: CONTROLFILE backup not found" for a folder
-    # sitting on the host in plain sight (the lab drill, 2026-09-24). The old shell script staged it
+    # sitting on the host in plain sight (the lab drill). The old shell script staged it
     # (stage_into_target); these primitives did not - PostgreSQL learnt the same lesson first, and
     # its staging is the one rule both engines now follow: served by a mount -> nothing to do;
     # otherwise copied in, replacing a previous copy rather than reusing it.
     # Whether this restore may replace the target's database - the entry's word, true or nothing
-    # (0.39.0, 1.362). Until then the step never read it: SHUTDOWN ABORT, then RMAN wrote over
+    # (0.39.0). Until then the step never read it: SHUTDOWN ABORT, then RMAN wrote over
     # whatever the instance held. Asked of the full level only - the one that replaces the datafiles -
     # and before anything is staged or the instance is touched, so a refused restore leaves the
     # target as it was.
@@ -476,7 +501,7 @@ def apply(level: str, request: dict[str, Any], paths: list[str]) -> dict[str, An
     for step in steps:
         rman = step["name"] in _RMAN_STEPS
         # An RMAN step starts by printing the host's clock: the alert log a failure is read from begins there.
-        result = run(host, prefix + (_STARTED_COMMAND if rman else "") + step["command"], timeout=timeout)
+        result = run_step(host, prefix + (_STARTED_COMMAND if rman else ""), step["run"], timeout=timeout)
         output = result["stdout"]
         if _failed(step["name"], without_start(output), result["exit_code"]):
             ran.append({"step": step["name"], "exit_code": result["exit_code"],
@@ -485,7 +510,7 @@ def apply(level: str, request: dict[str, Any], paths: list[str]) -> dict[str, An
                                    + (why_rman_stopped(host, prefix, output, sid=sid, timeout=min(timeout, 300))
                                       if rman else output.strip()[-800:]))
         output = without_start(output)
-        state = oracle_state.read(run(host, prefix + _state_sql(), timeout=min(timeout, 300))["stdout"])
+        state = oracle_state.read(run_step(host, prefix, _state_sql(), timeout=min(timeout, 300))["stdout"])
         ran.append({"step": step["name"], "exit_code": result["exit_code"],
                     "output_tail": output.strip()[-1500:], "state": state})
         wrong = _state_wrong(step["name"], state, sid)

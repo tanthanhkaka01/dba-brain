@@ -10,7 +10,7 @@
 #   (/proc/net/netstat ListenOverflows), in the sample - WARNING on any - and since boot in the message.
 # - tcp_established and tcp_sockets: CurrEstab, and /proc/net/sockstat's in-use / TIME_WAIT /
 #   orphaned sockets - not graded.
-# - conntrack_table (1.544): the netfilter connection-tracking table, nf_conntrack_count of
+# - conntrack_table: the netfilter connection-tracking table, nf_conntrack_count of
 #   nf_conntrack_max. Full, the kernel drops every new connection's first packet ("nf_conntrack:
 #   table full, dropping packet" in dmesg, nothing to the application but timeouts) - a classic of
 #   Docker and NAT hosts, where every container's connection is tracked. WARNING at

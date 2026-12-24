@@ -29,9 +29,11 @@ import datetime as _datetime
 import io
 import re
 import secrets as _secrets
+import struct
 import zipfile
-from typing import Any, Iterator
-from xml.etree import ElementTree as ET
+import zlib
+from typing import Any, Callable, Iterator
+from xml.parsers import expat
 
 
 class XlsxImportError(errors.DbaBrainError, RuntimeError):
@@ -40,7 +42,7 @@ class XlsxImportError(errors.DbaBrainError, RuntimeError):
     kind = errors.KIND_REQUEST
 
 
-# The main SpreadsheetML namespace. Every part uses it, and every reader here strips it rather
+# Every part names its elements in the SpreadsheetML namespace, and every reader here strips it rather
 # than matching on the full name — a workbook written by LibreOffice or by Google Sheets carries
 # the same local names under prefixes that are not worth enumerating.
 _RELS_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -70,6 +72,43 @@ MAX_TEXT_LENGTH = 4000
 #: sized for a Telegram attachment when Telegram attachments were capped at 1 MB, and a normal
 #: operational extract — a year of leave records, a stock file — goes past 100k rows.
 DEFAULT_MAX_ROWS = 1_000_000
+
+#: A sheet's columns, A to XFD. A cell that names one past it is refused: its row is filled with empty cells up to it, and
+#: a workbook of 1 KB with one cell far out took a gigabyte.
+MAX_COLUMNS = 16_384
+
+#: What an empty cell takes: its place in the row's list. A short row is filled up to the header's width, so a wide header
+#: over a million empty rows is a table of a hundred gigabytes out of a file of a few hundred KB.
+CELL_BYTES = struct.calcsize("P")
+
+#: What no workbook reaches and a file made to take the memory does: elements inside one another, different names in one part,
+#: and bytes that belong to one tag. The parser keeps each of the three, at twenty times its size in the file and more.
+_MAX_DEPTH, _MAX_NAMES, _MAX_TAG_BYTES = 256, 20_000, 1024 * 1024
+
+#: How much of a part is unpacked at a time. Small, because the rows in one piece are filled out before the first is looked at.
+_PIECE_BYTES = 8192
+
+
+class ReadBudget:
+    """The megabytes a file may still come to while it is read: a part is taken from them before it is unpacked, a row of
+    the table before it is kept.
+
+    A workbook of 100 KB can unpack to gigabytes, and sending one to the bot takes no more than the right to load a table.
+    The limit is the caller's (``max_unpacked_mb``) and has no default here: how much memory a node can spare is known
+    where its configuration is written.
+    """
+
+    def __init__(self, max_unpacked_mb: int) -> None:
+        self.stated = max_unpacked_mb
+        self._left = max_unpacked_mb * 1024 * 1024
+
+    def take(self, size: int, what: str) -> None:
+        self._left -= size
+        if self._left < 0:
+            raise XlsxImportError(
+                f"The file comes to more than {self.stated} MB when it is read, the most max_unpacked_mb allows: it was passed "
+                f"at {what}. Nothing was loaded. Send the one sheet in a file of its own, or in parts, or state a higher "
+                "max_unpacked_mb.")
 
 
 def _local(tag: str) -> str:
@@ -106,104 +145,193 @@ def column_index(reference: str) -> int:
         if not char.isalpha():
             break
         index = index * 26 + (ord(char.upper()) - ord("A") + 1)
+        if index > MAX_COLUMNS:
+            raise XlsxImportError(f"The sheet names a cell past its last column, XFD: {reference[:20]!r}.")
     return index - 1 if index else 0
 
 
-def _date_style_ids(archive: zipfile.ZipFile) -> set[int]:
+def _walk(archive: zipfile.ZipFile, name: str, budget: ReadBudget, *,
+          start: Callable[[str, dict[str, str], int], None], end: Callable[[str, int], None] | None = None,
+          text: Callable[[str], None] | None = None) -> Iterator[None]:
+    """Read one part and tell the caller of each element as it comes; control is given back after each piece.
+
+    ``start(name, attributes, depth)``, ``end(name, depth)`` and ``text(characters)``; names are local, the root's depth is
+    1. ``KeyError`` when the workbook has no such part. No tree is built: as one, a part takes twenty times its size, and
+    the budget would hold a twentieth of what it says.
+
+    The part's size is what the archive's directory says, which the file's maker wrote. One that holds more is cut there and
+    fails its checksum - because it is read a piece at a time: ``archive.read`` unpacks up to 2 GB and cuts afterwards.
+    """
+    info = archive.getinfo(name)
+    if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+        # The two an office file uses, and the two that unpack no more than they are asked for.
+        raise XlsxImportError(f"{name} is packed in a way no workbook is. Re-save the file as .xlsx.")
+    budget.take(info.file_size, f"its part {name}, {info.file_size / (1024 * 1024):,.1f} MB unpacked")
+    names: dict[str, str] = {}
+    depth = unseen = 0
+
+    def refuse(what: str) -> None:
+        raise XlsxImportError(f"{name} {what}, as no workbook does. Nothing was loaded.")
+
+    def on_start(tag: str, attributes: dict[str, str]) -> None:
+        nonlocal depth, unseen
+        depth += 1
+        unseen = 0
+        if depth > _MAX_DEPTH:
+            refuse(f"holds elements more than {_MAX_DEPTH} deep")
+        start(_local(tag), attributes, depth)
+
+    def on_end(tag: str) -> None:
+        nonlocal depth, unseen
+        unseen = 0
+        if end is not None:
+            end(_local(tag), depth)
+        depth -= 1
+
+    def on_text(characters: str) -> None:
+        nonlocal unseen
+        unseen = 0
+        if text is not None:
+            text(characters)
+
+    parser = expat.ParserCreate(None, "}", names)
+    parser.buffer_text = True
+    parser.StartElementHandler, parser.EndElementHandler, parser.CharacterDataHandler = on_start, on_end, on_text
+    # The entities a document type declares come to a hundred times the part before the parser itself objects.
+    parser.StartDoctypeDeclHandler = lambda *_declared: refuse("declares a document type")
+    with archive.open(info) as stream:
+        while piece := stream.read(_PIECE_BYTES):
+            unseen += len(piece)
+            parser.Parse(piece, False)
+            if unseen > _MAX_TAG_BYTES:
+                refuse("has a tag of more than a megabyte")
+            if len(names) > _MAX_NAMES:
+                refuse(f"uses more than {_MAX_NAMES:,} different names")
+            yield
+        parser.Parse(b"", True)
+    yield
+
+
+def _read_whole(walk: Iterator[None]) -> None:
+    for _piece in walk:
+        pass
+
+
+def _date_style_ids(archive: zipfile.ZipFile, budget: ReadBudget) -> set[int]:
     """Which style indexes format their cell as a date.
 
     Two hops: ``cellXfs`` maps a cell's ``s`` attribute to a ``numFmtId``, and the id is either
     one of Excel's built-ins or defined in ``numFmts``. A workbook with no styles part (rare, but
     a machine-generated one can omit it) simply has no date columns.
     """
-    try:
-        raw = archive.read("xl/styles.xml")
-    except KeyError:
-        return set()
-    try:
-        root = ET.fromstring(raw)
-    except ET.ParseError:
-        return set()
-
     custom: dict[int, str] = {}
-    for node in root.iter():
-        if _local(node.tag) == "numFmt":
-            try:
-                custom[int(node.get("numFmtId", "-1"))] = node.get("formatCode", "")
-            except ValueError:
-                continue
+    formats: list[int | None] = []
+    container = 0  # The depth of the open cellXfs; 0 outside it.
 
-    def is_date_format(fmt_id: int) -> bool:
+    def start(name: str, attributes: dict[str, str], depth: int) -> None:
+        nonlocal container
+        if name == "cellXfs":
+            container = depth
+        elif name == "numFmt":
+            try:
+                custom[int(attributes.get("numFmtId", "-1"))] = attributes.get("formatCode", "")
+            except ValueError:
+                pass
+        elif name == "xf" and container and depth == container + 1:
+            try:
+                formats.append(int(attributes.get("numFmtId", "0")))
+            except ValueError:
+                formats.append(None)
+
+    def end(_name: str, depth: int) -> None:
+        nonlocal container
+        if depth == container:
+            container = 0
+
+    try:
+        _read_whole(_walk(archive, "xl/styles.xml", budget, start=start, end=end))
+    except (KeyError, expat.ExpatError):
+        return set()
+
+    def is_date_format(fmt_id: int | None) -> bool:
         if fmt_id in _BUILTIN_DATE_FORMATS:
             return True
-        code = custom.get(fmt_id)
+        code = custom.get(fmt_id) if fmt_id is not None else None
         if not code:
             return False
         return bool(_DATE_TOKEN.search(_FORMAT_NOISE.sub("", code)))
 
-    date_styles: set[int] = set()
-    for container in root.iter():
-        if _local(container.tag) != "cellXfs":
-            continue
-        for position, xf in enumerate(child for child in container if _local(child.tag) == "xf"):
-            try:
-                if is_date_format(int(xf.get("numFmtId", "0"))):
-                    date_styles.add(position)
-            except ValueError:
-                continue
-    return date_styles
+    dates = {fmt_id for fmt_id in set(formats) if is_date_format(fmt_id)}
+    return {position for position, fmt_id in enumerate(formats) if fmt_id in dates}
 
 
-def _shared_strings(archive: zipfile.ZipFile) -> list[str]:
+def _shared_strings(archive: zipfile.ZipFile, budget: ReadBudget) -> list[str]:
     """The workbook's string pool. Most text cells are a pointer into this rather than a value."""
+    pool: list[str] = []
+    said: list[str] = []
+    in_text = False
+
+    def start(name: str, _attributes: dict[str, str], _depth: int) -> None:
+        nonlocal in_text
+        in_text = name == "t"
+
+    def text(characters: str) -> None:
+        if in_text:
+            said.append(characters)
+
+    def end(name: str, depth: int) -> None:
+        nonlocal in_text
+        in_text = False
+        if name == "si" and depth == 2:
+            # A rich-text cell splits its text across <r><t> runs; concatenating them is what Excel
+            # displays. Ignoring the runs would read a formatted header as empty.
+            pool.append("".join(said))
+            said.clear()
+
     try:
-        raw = archive.read("xl/sharedStrings.xml")
+        _read_whole(_walk(archive, "xl/sharedStrings.xml", budget, start=start, end=end, text=text))
     except KeyError:
         return []
-    try:
-        root = ET.fromstring(raw)
-    except ET.ParseError as exc:
+    except expat.ExpatError as exc:
         raise XlsxImportError(f"sharedStrings.xml is not readable: {exc}") from exc
-    pool: list[str] = []
-    for si in root:
-        if _local(si.tag) != "si":
-            continue
-        # A rich-text cell splits its text across <r><t> runs; concatenating them is what Excel
-        # displays. Ignoring the runs would read a formatted header as empty.
-        pool.append("".join(node.text or "" for node in si.iter() if _local(node.tag) == "t"))
     return pool
 
 
-def _first_sheet_path(archive: zipfile.ZipFile) -> str:
+def _first_sheet_path(archive: zipfile.ZipFile, budget: ReadBudget) -> str:
     """The part path of the first sheet in the workbook's own order.
 
     Zip order is not sheet order, and ``sheet1.xml`` is not reliably the first tab — a workbook
     whose sheets were reordered keeps its original file names. So the answer comes from
     ``workbook.xml`` plus the relationship table, exactly as Excel resolves it.
     """
+    sheets: list[str] = []
+    targets: dict[str, str] = {}
+
+    def a_sheet(name: str, attributes: dict[str, str], _depth: int) -> None:
+        if name == "sheet":
+            sheets.append(attributes.get(f"{_RELS_NS}}}id", ""))
+
+    def a_relationship(_name: str, attributes: dict[str, str], depth: int) -> None:
+        if depth == 2:
+            targets.setdefault(attributes.get("Id", ""), attributes.get("Target", ""))
+
     try:
-        book = ET.fromstring(archive.read("xl/workbook.xml"))
+        _read_whole(_walk(archive, "xl/workbook.xml", budget, start=a_sheet))
     except KeyError as exc:
         raise XlsxImportError("Not an XLSX workbook: xl/workbook.xml is missing.") from exc
-    except ET.ParseError as exc:
+    except expat.ExpatError as exc:
         raise XlsxImportError(f"xl/workbook.xml is not readable: {exc}") from exc
-
-    relationship_id = ""
-    for node in book.iter():
-        if _local(node.tag) == "sheet":
-            relationship_id = node.get(f"{{{_RELS_NS}}}id", "")
-            break
+    relationship_id = sheets[0] if sheets else ""
     if not relationship_id:
         raise XlsxImportError("The workbook declares no sheets.")
 
     try:
-        rels = ET.fromstring(archive.read("xl/_rels/workbook.xml.rels"))
-    except (KeyError, ET.ParseError) as exc:
+        _read_whole(_walk(archive, "xl/_rels/workbook.xml.rels", budget, start=a_relationship))
+    except (KeyError, expat.ExpatError) as exc:
         raise XlsxImportError(f"The workbook's relationship table is unreadable: {exc}") from exc
-    for node in rels:
-        if node.get("Id") == relationship_id:
-            target = node.get("Target", "")
-            return target[1:] if target.startswith("/") else f"xl/{target.lstrip('./')}"
+    if relationship_id in targets:
+        target = targets[relationship_id]
+        return target[1:] if target.startswith("/") else f"xl/{target.lstrip('./')}"
     raise XlsxImportError(f"The workbook names sheet {relationship_id} but no part matches it.")
 
 
@@ -246,33 +374,57 @@ def _cell_text(value: str, cell_type: str, style: str, pool: list[str],
 
 
 def _iter_rows(archive: zipfile.ZipFile, sheet_path: str, pool: list[str],
-               date_styles: set[int]) -> Iterator[list[str]]:
+               date_styles: set[int], budget: ReadBudget) -> Iterator[list[str]]:
     """Stream the sheet's rows, each padded to its own last populated column."""
-    with archive.open(sheet_path) as stream:
-        row: list[str] = []
-        for event, node in ET.iterparse(stream, events=("start", "end")):
-            name = _local(node.tag)
-            if event == "start" and name == "row":
-                row = []
-            elif event == "end" and name == "c":
-                index = column_index(node.get("r", ""))
-                cell_type = node.get("t", "")
-                text = ""
-                for child in node:
-                    child_name = _local(child.tag)
-                    if child_name == "v":
-                        text = child.text or ""
-                    elif child_name == "is":
-                        text = "".join(t.text or "" for t in child.iter()
-                                       if _local(t.tag) == "t")
-                        cell_type = "inlineStr"
-                while len(row) <= index:
-                    row.append("")
-                row[index] = _cell_text(text, cell_type, node.get("s", ""), pool, date_styles)
-                node.clear()
-            elif event == "end" and name == "row":
-                yield row
-                node.clear()
+    ready: list[list[str]] = []
+    row: list[str] = []
+    cell: dict[str, str] = {}
+    cell_depth = 0  # 0 outside a cell.
+    inline = False
+    value = ""
+    said: list[str] | None = None  # What the open <v>, or an inline string's <t>s, say so far.
+    listening = False
+
+    def start(name: str, attributes: dict[str, str], depth: int) -> None:
+        nonlocal row, cell, cell_depth, inline, value, said, listening
+        listening = False
+        if name == "row":
+            row = []
+        elif name == "c":
+            cell, cell_depth, inline, value, said = attributes, depth, False, "", None
+        elif cell_depth and depth == cell_depth + 1 and name in ("v", "is"):
+            said, inline = [], inline or name == "is"
+            listening = name == "v"
+        elif said is not None and name == "t":
+            listening = True
+
+    def text(characters: str) -> None:
+        if listening:
+            said.append(characters)
+
+    def end(name: str, depth: int) -> None:
+        nonlocal cell_depth, value, said, listening
+        listening = False
+        if said is not None and depth == cell_depth + 1 and name in ("v", "is"):
+            value, said = "".join(said), None
+        elif name == "c" and depth == cell_depth:
+            index = column_index(cell.get("r", ""))
+            while len(row) <= index:
+                row.append("")
+            row[index] = _cell_text(value, "inlineStr" if inline else cell.get("t", ""), cell.get("s", ""),
+                                    pool, date_styles)
+            cell_depth = 0
+        elif name == "row":
+            ready.append(row)
+
+    try:
+        for _piece in _walk(archive, sheet_path, budget, start=start, end=end, text=text):
+            yield from ready
+            ready.clear()
+    except KeyError as exc:
+        raise XlsxImportError(f"The workbook names {sheet_path} as its first sheet and does not hold it.") from exc
+    except expat.ExpatError as exc:
+        raise XlsxImportError(f"{sheet_path} is not readable: {exc}") from exc
 
 
 def header_names(raw: list[str]) -> list[str]:
@@ -305,10 +457,11 @@ def header_names(raw: list[str]) -> list[str]:
     return names
 
 
-def read_sheet(payload: Any, *, max_rows: int = DEFAULT_MAX_ROWS) -> dict[str, Any]:
+def read_sheet(payload: Any, *, max_unpacked_mb: int, max_rows: int = DEFAULT_MAX_ROWS) -> dict[str, Any]:
     """Read the first sheet of a workbook.
 
-    ``payload`` is raw bytes or base64 text. Returns::
+    ``payload`` is raw bytes or base64 text; ``max_unpacked_mb`` is what the parts that are read, unpacked, and the table
+    read from them may come to (:class:`ReadBudget`). Returns::
 
         {"columns": ["Order No", "Ship Date", ...],
          "rows": [["AA2608/01902", "2026-08-12", ...], ...],
@@ -326,28 +479,32 @@ def read_sheet(payload: Any, *, max_rows: int = DEFAULT_MAX_ROWS) -> dict[str, A
             "format entirely — re-save it as .xlsx."
         ) from exc
 
-    with archive:
-        sheet_path = _first_sheet_path(archive)
-        pool = _shared_strings(archive)
-        date_styles = _date_style_ids(archive)
-
-        header: list[str] | None = None
-        rows: list[list[str]] = []
-        truncated = False
-        for row in _iter_rows(archive, sheet_path, pool, date_styles):
-            if header is None:
-                # Leading blank rows are common in exported reports; the header is the first row
-                # that says anything at all.
-                if not any(cell.strip() for cell in row):
+    header: list[str] | None = None
+    rows: list[list[str]] = []
+    truncated = False
+    budget = ReadBudget(max_unpacked_mb)
+    try:
+        with archive:
+            sheet_path = _first_sheet_path(archive, budget)
+            pool = _shared_strings(archive, budget)
+            date_styles = _date_style_ids(archive, budget)
+            for row in _iter_rows(archive, sheet_path, pool, date_styles, budget):
+                if header is None:
+                    # Leading blank rows are common in exported reports; the header is the first row
+                    # that says anything at all.
+                    if not any(cell.strip() for cell in row):
+                        continue
+                    header = header_names(row)
                     continue
-                header = header_names(row)
-                continue
-            if len(rows) >= max_rows:
-                truncated = True
-                break
-            while len(row) < len(header):
-                row.append("")
-            rows.append(row[:len(header)])
+                if len(rows) >= max_rows:
+                    truncated = True
+                    break
+                budget.take(CELL_BYTES * len(header), f"row {len(rows) + 1:,} of a table of {len(header):,} columns")
+                while len(row) < len(header):
+                    row.append("")
+                rows.append(row[:len(header)])
+    except (zipfile.BadZipFile, zlib.error, EOFError) as exc:
+        raise XlsxImportError(f"The workbook is damaged: {exc}. Nothing was loaded.") from exc
 
     if header is None:
         raise XlsxImportError("The sheet is empty: no header row to take column names from.")

@@ -1,11 +1,11 @@
-"""How full each backup repository is, and how full it will be (2.1, 1.564).
+"""How full each backup repository is, and how full it will be (2.1).
 
-The operator, 2026-12-11: *put the size of the repository (100.118) on the backup and restore reports, to know how
-much room is left* - then *forecast whether it will still have room after running a while: the growth from the
-stored figures, less what retention deletes, the day it is expected full, enough for the next N days or not*;
-*count the backups retention already deleted (they take no room; the real growth is what comes in less what
-retention removes; an entry that has not run a whole retention cycle still grows until it has)*; and *assume
-many repositories - 20 servers on 4 repositories, 5 on each*.
+The rule: *put the size of the repository (100.118) on the backup and restore reports, to know how much room is
+left* - then *forecast whether it will still have room after running a while: the growth from the stored figures,
+less what retention deletes, the day it is expected full, enough for the next N days or not*; *count the backups
+retention already deleted (they take no room; the real growth is what comes in less what retention removes; an
+entry that has not run a whole retention cycle still grows until it has)*; and *assume many repositories - 20
+servers on 4 repositories, 5 on each*.
 
 A **repository** is a host and the filesystem its entries' ``offload_folder`` lives on: entries that name the same
 ``offload_server_id`` and land on the same mount share it. Its size is what the host's ``OS_DISK_USAGE`` read for

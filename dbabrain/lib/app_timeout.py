@@ -14,11 +14,17 @@ scheduler that is not the daemon, has no such variable - nothing will kill it, s
 from __future__ import annotations
 
 import os
+import time
 from collections.abc import Mapping
 
 #: Set by the daemon on each child it starts, to that command's timeout in seconds. Absent for a
 #: command with no timeout (``timeout: 0``, a long-running service) and outside the daemon.
 APP_TIMEOUT_ENV_VAR = "DBABRAIN_APP_TIMEOUT_SECONDS"
+
+#: When this process started, near enough, on the clock a budget is measured with: an app imports this module with the
+#: rest of itself, before it does anything. The daemon's timeout runs from the spawn, so what an app holds itself to
+#: must too - not from the moment its work begins.
+PROCESS_STARTED = time.monotonic()
 
 
 def timeout_seconds(environ: Mapping[str, str] | None = None) -> int | None:

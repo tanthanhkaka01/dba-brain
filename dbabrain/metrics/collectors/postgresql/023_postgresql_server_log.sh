@@ -38,8 +38,8 @@ container="${DOCKER_CONTAINER:-}"
 window_hours="${PG_LOG_WINDOW_HOURS:-24}"
 critical_recent_minutes="${PG_LOG_CRITICAL_RECENT_MINUTES:-120}"
 # Deadlocks are graded by SQL Server's LOCK_DEADLOCK_RECENT rule over the same window: any WARNING,
-# this many CRITICAL (1.149's port, 2026-10-16). PostgreSQL keeps their history nowhere but here -
-# pg_stat_database.deadlocks is a total since the last reset, which the Workload table differences.
+# this many CRITICAL. PostgreSQL keeps their history nowhere but here - pg_stat_database.deadlocks
+# is a total since the last reset, which the Workload table differences.
 deadlock_critical_count="${PG_LOG_DEADLOCK_CRITICAL:-5}"
 
 case "$deadlock_critical_count" in
@@ -86,7 +86,7 @@ if [ -n "$container" ]; then
     # The container is checked first, then its log is streamed through one grep of every pattern
     # below, so bash only ever loops over the lines that matter. Read whole into a variable and
     # looped in bash, a day of a busy log (log_statement = all writes every statement) would outrun
-    # the metric's 60-second timeout and hold the log in memory to do it (review of 1.165).
+    # the metric's 60-second timeout and hold the log in memory to do it.
     inspect_err=$($DOCKER inspect --format '{{.State.Status}}' "$container" 2>&1)
     if [ $? -ne 0 ]; then
         err_preview=$(printf '%s' "$inspect_err" | head -n 2 | tr '\r\n\t' '   ' | tr -s ' ')
@@ -263,11 +263,11 @@ while IFS= read -r line || [ -n "$line" ]; do
     matched_severity=""
 
     # 1. CRITICAL class patterns (first class that fits). The texts are PostgreSQL's own, checked
-    # against what it writes (review of 1.165, 2026-10-16): a checksum failure on a page read is
-    # "page verification failed, calculated checksum N but expected M" - "checksum verification
-    # failed" is pg_basebackup's - and a TOAST value's missing chunk, a MultiXact past wraparound, and
-    # the two lines every crash-restart writes (the postmaster's "terminating any other active
-    # server processes", the startup's "automatic recovery in progress") were not read at all.
+    # against what it writes: a checksum failure on a page read is "page verification failed,
+    # calculated checksum N but expected M" - "checksum verification failed" is pg_basebackup's - and
+    # a TOAST value's missing chunk, a MultiXact past wraparound, and the two lines every
+    # crash-restart writes (the postmaster's "terminating any other active server processes", the
+    # startup's "automatic recovery in progress") were not read at all.
     if [[ "$line" == *"PANIC:"* ]]; then
         matched_class="panic"
         matched_severity="CRITICAL"
@@ -302,9 +302,9 @@ while IFS= read -r line || [ -n "$line" ]; do
 
     # 2. WARNING class patterns (checked if not matched by CRITICAL)
     if [ -z "$matched_class" ]; then
-        # PostgreSQL's own checkpoint alarm (1.145): logged when checkpoints come closer together
-        # than checkpoint_warning (30 s by default) - max_wal_size too small for the write load.
-        # The engine's default signal for checkpoint pressure, read here instead of a ratio of
+        # PostgreSQL's own checkpoint alarm: logged when checkpoints come closer together than
+        # checkpoint_warning (30 s by default) - max_wal_size too small for the write load. The
+        # engine's default signal for checkpoint pressure, read here instead of a ratio of
         # counters, which needs two collections subtracted.
         if [[ "$line" == *"checkpoints are occurring too frequently"* ]]; then
             matched_class="checkpoint_pressure"

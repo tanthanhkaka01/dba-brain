@@ -1,16 +1,15 @@
 """``cmd_access.method: "wmi"`` - reaching a Windows host through WMI alone (DCOM, port 135).
 
 For a host that answers neither SSH nor WinRM: Windows Server 2003 has no WinRM in its base install,
-no OpenSSH server and no PowerShell, and the Oracle 8i hosts still run it (2026-12-07). What runs
-there and how its output comes back is :mod:`dbabrain.lib.wmi_run`; this module carries it.
+no OpenSSH server and no PowerShell, and the Oracle 8i hosts still run it. What runs there and how
+its output comes back is :mod:`dbabrain.lib.wmi_run`; this module carries it.
 
-**Two backends, one per kind of node** (the operator, 2026-12-07: "Windows uses PowerShell, Ubuntu
-uses impacket"):
+**Two backends, one per kind of node** ("Windows uses PowerShell, Ubuntu uses impacket"):
 
 * **Windows** - one local ``powershell`` per session, driving ``Get-WmiObject`` / ``Invoke-WmiMethod``
   and kept open for the whole session, so a poll is one request on a pipe rather than one process.
   Nothing is installed: the master is a company PC, and its Defender quarantined impacket the
-  moment it was installed there (2026-12-07 15:50).
+  moment it was installed there.
 * **Linux** - ``impacket``'s DCOM/WMI client, the ``wmi`` extra. Linux has no WMI of its own.
 
 A WMI session also answers :meth:`WmiSession.query` - a WQL ``SELECT`` - which is how a host's CPU,
@@ -83,7 +82,7 @@ def _classify(exc: BaseException, access: RemoteAccess, what: str) -> RemoteExec
 #:
 #: One connection per namespace for the whole session, never a cmdlet per request: Get-WmiObject and
 #: Invoke-WmiMethod with -ComputerName open a new DCOM connection each call, and 192.0.2.31 takes
-#: 8.5 s to accept one - a metric run (registry, process, polls) took 31 s there (2026-12-07).
+#: 8.5 s to accept one - a metric run (registry, process, polls) took 31 s there.
 _POWERSHELL_SERVER = r"""
 $ErrorActionPreference = 'Stop'
 $h = $env:DBABRAIN_WMI_HOST

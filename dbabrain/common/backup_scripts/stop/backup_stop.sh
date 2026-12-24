@@ -1,9 +1,8 @@
 #!/bin/bash
-# Stop one running backup on this Linux host (0.34.0, 1.238) - common.cli backup-stop runs it.
+# Stop one running backup on this Linux host (0.34.0) - common.cli backup-stop runs it.
 #
-# Order matters. On a production SQL Server (2026-10-29) the engine session doing the backup was killed first;
-# the script driving it reconnected a second later and backed up the next database, 548 GB, for
-# another hour. So:
+# Order matters. On a production SQL Server the engine session doing the backup was killed first; the script
+# driving it reconnected a second later and backed up the next database, 548 GB, for another hour. So:
 #   1. the run's own process tree on this host - the backup script, under the pid it wrote to
 #      ${TMPDIR:-/tmp}/dbabrain_runs/<tag>.pid - so nothing is left to start the next database;
 #   2. then, for SQL Server, every session the run opened: its sqlcmd named each one
@@ -16,12 +15,12 @@
 # Env: DBABRAIN_RUN_TAG (required), DB_TYPE, and for sqlserver DOCKER_CONTAINER (optional),
 # MSSQL_USER, MSSQL_PASSWORD - the run's own login.
 # Prints one {"stop_step": ...} JSON line per step (output_receipt_stop_step), then {"result": {"status": "ok"}}
-# - STOP<TAB>key=value lines and RESULT=ok until 2.2 (1.624). A refusal is a JSON error result on stderr.
+# - STOP<TAB>key=value lines and RESULT=ok until 2.2. A refusal is a JSON error result on stderr.
 
 set -u
 
-# Compact JSON, one object per line (2.2, 1.620 / 1.624; dbabrain.lib.script_receipt): a text quoted and
-# escaped, a whole number or null, true / false / null.
+# Compact JSON, one object per line (2.2; dbabrain.lib.script_receipt): a text quoted and escaped, a
+# whole number or null, true / false / null.
 json_text() {
     local s="$1"
     s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\t'/\\t}"; s="${s//$'\r'/}"; s="${s//$'\n'/\\n}"
@@ -55,8 +54,20 @@ tree() {
     printf '%s\n' "$1"
 }
 
-run_file="${TMPDIR:-/tmp}/dbabrain_runs/${tag}.pid"
-if [ -f "$run_file" ]; then
+run_dir="${TMPDIR:-/tmp}/dbabrain_runs"
+run_file="${run_dir}/${tag}.pid"
+# A folder that is not this login's own is somebody else's word for which process to end: no pid is read out of it.
+# The run's sessions are ended all the same, and the stop then says it is not whole.
+foreign=""
+if [ -e "$run_dir" ] || [ -L "$run_dir" ]; then
+    { [ -d "$run_dir" ] && [ ! -L "$run_dir" ] && [ -O "$run_dir" ]; } || foreign=1
+fi
+finish() {
+    [ -z "$foreign" ] || die "${run_dir} is not a folder of this login alone, so the run's own process was not looked for: end it by hand, then remove that folder."
+    printf '{"result":{"status":"ok"}}\n'
+    exit 0
+}
+if [ -z "$foreign" ] && [ -f "$run_file" ]; then
     pid="$(tr -dc '0-9' < "$run_file")"
     process_step pid_file "$pid" yes ""
     written="$(stat -c %Y "$run_file" 2>/dev/null || echo 0)"
@@ -95,8 +106,7 @@ if [ "${DB_TYPE:-}" = "sqlserver" ]; then
         # A stopped container holds no session: nothing to end there, and an exec would only fail.
         if [ "$($DOCKER inspect -f '{{.State.Running}}' "$container" 2>/dev/null)" != "true" ]; then
             process_step container_checked "" "" no
-            printf '{"result":{"status":"ok"}}\n'
-            exit 0
+            finish
         fi
         exec_here() { $DOCKER exec -i -e SQLCMDPASSWORD "$container" "$@" < /dev/null; }
         probe_here() { $DOCKER exec "$container" sh -c "$1" >/dev/null 2>&1; }
@@ -111,9 +121,9 @@ if [ "${DB_TYPE:-}" = "sqlserver" ]; then
         fi
     done
     [ -n "$sqlcmd_bin" ] || die "no sqlcmd found to end the run's sessions."
-    # The sessions, asked with sqlcmd's own exit code checked (2.2, 1.615): a login that failed answered
-    # nothing, the second listing came back empty, and the stop said every session was gone while they ran
-    # on. One line per session, read whole: a database name may hold a space.
+    # The sessions, asked with sqlcmd's own exit code checked (2.2): a login that failed answered nothing,
+    # the second listing came back empty, and the stop said every session was gone while they ran on. One
+    # line per session, read whole: a database name may hold a space.
     rows() {
         local out rc
         out="$(exec_here "$sqlcmd_bin" -C -b -h -1 -W -S localhost -U "$mssql_user" -Q "SET NOCOUNT ON;
@@ -140,4 +150,4 @@ WHERE s.host_name = 'dbabrain:${tag}' AND s.session_id <> @@SPID;" 2>&1)"
     done <<< "$listed"
 fi
 
-printf '{"result":{"status":"ok"}}\n'
+finish

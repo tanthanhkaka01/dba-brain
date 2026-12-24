@@ -1,8 +1,7 @@
 """``server-metrics.html``: the verdict: the health areas, the problems grouped by metric, the timeline, the score.
 
-Split out of ``reports/server_report.py`` on 2026-10-03 (Q11,
-``audits/20261002_audit_typed_requests_and_errors.md`` section 5). ``server_report`` re-exports
-every name, so no import changes.
+Split out of ``reports/server_report.py``, which re-exports every name, so no import
+changes.
 """
 
 from __future__ import annotations
@@ -27,8 +26,8 @@ from dbabrain.reports.server_series import (
 
 
 # The health areas - which metric's rows answer which area, in the order the page draws them - are data:
-# ``reports_config.json`` ``health_areas`` (2.5.0.7; ``lib/health_areas.py`` says what each field means). They were a
-# table here, under texts that had been data since 0.39.0 (``page_texts.areas``).
+# ``reports_config.json`` ``health_areas`` (``lib/health_areas.py`` says what each field means). They were a table
+# here, under texts that had been data since 0.39.0 (``page_texts.areas``).
 _HEALTH_AREAS: dict[str, list[dict]] = {}
 
 
@@ -47,8 +46,7 @@ def health_areas(path=None) -> list[dict]:
 #: words differ by operating system or engine. It was a table in this module keyed by the code
 #: alone, so one sentence was shown on every platform: a Linux host with errors in its journal was
 #: told to read the Windows event log, on its own page and in the fleet page's card for a group
-#: holding both (the operator, 2026-11-13: *the VM is Ubuntu - why the Windows event log? fix
-#: what is hard-coded, the texts too*).
+#: holding both.
 GENERIC_ACTION = "Check the metric detail below."
 
 #: The words a group of servers on several platforms is told apart by.
@@ -117,9 +115,9 @@ def series_severity(entry: dict) -> str:
 
 
 def mark_silenced(series: list[dict], metrics_config: dict | None) -> list[dict]:
-    """Each entry whose alert today's ``severity_map`` lowers carries ``silencedTo`` - the level it is told at
-    (2.4.0.3): its status is its grade, and the page marks it *silenced* rather than repainting it. ``metrics_config``
-    is the server's ``db_instances.json`` ``metrics``; none, nothing is marked."""
+    """Each entry whose alert today's ``severity_map`` lowers carries ``silencedTo`` - the level it is told at: its
+    status is its grade, and the page marks it *silenced* rather than repainting it. ``metrics_config`` is the
+    server's ``db_instances.json`` ``metrics``; none, nothing is marked."""
     if not metrics_config:
         return series
     out = []
@@ -234,9 +232,9 @@ def _not_ok_lines(spec: dict, members: list[tuple[int, dict]], *, worst: dict, e
     """What else is not OK in an area, one line per metric: CRITICAL before WARNING, then by name.
 
     A tile has one value, and ``(+3 more not OK)`` beside it named nothing: a full C: would have hidden a failing disk
-    under the same tile. No metric outranks another here (the operator, 2026-12-19: *critical before warning, and among
-    criticals alphabetical is fine*). The tile's own metric is on its value and detail line already, so it has a line
-    only when its finding is to be read whole (``show_message``)."""
+    under the same tile. No metric outranks another here (critical before warning, and among criticals alphabetical).
+    The tile's own metric is on its value and detail line already, so it has a line only when its finding is to be read
+    whole (``show_message``)."""
     direction = -1 if spec.get("lowest_is_worst") else 1
     by_code: dict[str, list[dict]] = {}
     for _priority, entry in members:
@@ -282,7 +280,7 @@ def build_areas(series: list[dict], *, backup: dict | None = None,
     ``workload`` is the Workload block, read for one thing: how many of the host's CPUs the engine
     may use, which the CPU tile states beside its percentage (``capacity``).
 
-    ``damaged``: ``backup_catalog_sections.damaged_breaks`` - the Backup tile is CRITICAL over them (2.4.0.2).
+    ``damaged``: ``backup_catalog_sections.damaged_breaks`` - the Backup tile is CRITICAL over them.
     ``unwatched``: :func:`os_unwatched` - each tile that reads the host's OS says it is not watched.
     """
     stale_codes = {row["code"] for row in (freshness or {}).get("metrics", [])
@@ -339,7 +337,7 @@ def build_areas(series: list[dict], *, backup: dict | None = None,
             no_such_metric = bool(codes) and codes <= sql_codes and not codes & fits_target
             # The value is two words on purpose: it sits beside the tile's title, and a whole
             # sentence there wrapped the title at 1366 px. The sentence is the detail line - and it
-            # names what is missing (the operator, 2026-12-16: *or, missing, say clearly that it is*).
+            # names what is missing.
             areas.append({**base, "status": "UNKNOWN",
                           "value": "no such metric" if no_such_metric else "not collected",
                           "detail": ("this engine has no metric for this area" if no_such_metric
@@ -397,13 +395,13 @@ def build_areas(series: list[dict], *, backup: dict | None = None,
             # missing half of the sentence — "this value crossed the rule printed above it, and
             # somebody decided that is not an alert here".
             "downgradedFrom": series_downgraded(worst),
-            # Its grade is the status; a severity_map tells its alert at this (2.4.0.3, mark_silenced).
+            # Its grade is the status; a severity_map tells its alert at this (mark_silenced).
             "silencedTo": str(worst.get("silencedTo") or ""),
             "notOk": _not_ok_lines(spec, members, worst=worst, engine=_engine_key(db_type)),
         })
     if unwatched:
-        # Each tile that reads the host's OS says it is not watched (2.4.0.2): its value, where one shows, is the
-        # engine's own reading or an old sample - the tile still carries it, and the verdict counts the WARNING.
+        # Each tile that reads the host's OS says it is not watched: its value, where one shows, is the engine's
+        # own reading or an old sample - the tile still carries it, and the verdict counts the WARNING.
         os_codes = {entry["code"] for entry in metric_catalog() if entry["collector_type"] == unwatched["collector"]}
         line = unwatched_said(unwatched)
         reads_os = {spec["key"] for spec in health_areas()
@@ -459,10 +457,10 @@ def _cpu_topology(fields: dict) -> str:
 
     One form for every host, and nothing in it the collector did not write. The tile used to choose
     between ``2 sockets × 16 cores`` and ``3 sockets, 17 cores`` by whether the total divided by the
-    sockets - so two servers' tiles read differently (asked 2026-10-26), and the ``×`` claimed every
-    socket alike, which a virtual machine need not be: the guest behind ``3 sockets, 17 cores``
-    has 8 + 6 + 3. The collectors write each socket's cores from 2026-10-26 (``cores_per_socket``);
-    a row from before has the totals only, and the tile prints the totals only.
+    sockets - so two servers' tiles read differently, and the ``×`` claimed every socket alike,
+    which a virtual machine need not be: the guest behind ``3 sockets, 17 cores`` has 8 + 6 + 3. The
+    collectors write each socket's cores since 0.32.0 (``cores_per_socket``); a row from before has
+    the totals only, and the tile prints the totals only.
     """
     sockets = as_float(fields.get("sockets"))
     cores = as_float(fields.get("cores"))
@@ -475,8 +473,8 @@ def _cpu_topology(fields: dict) -> str:
         if sockets and int(sockets) > 1 and len(per_socket) == int(sockets):
             text += f" ({' + '.join(per_socket)})"
         parts.append(text)
-        # Why 32 logical CPUs sit beside 16 cores (asked 2026-10-30): the OS counts each core's
-        # threads. Said only from the two counts the collector read, and only when they divide.
+        # Why 32 logical CPUs sit beside 16 cores: the OS counts each core's threads. Said only
+        # from the two counts the collector read, and only when they divide.
         logical = as_float(fields.get("logical_cpus"))
         if logical and int(logical) > int(cores) and int(logical) % int(cores) == 0:
             parts.append(f"{int(logical) // int(cores)} threads per core")
@@ -489,8 +487,7 @@ def _cpu_capacity(series: list[dict], workload: dict | None,
 
     ``shown`` is the entry the tile prints. When it is the engine's row on SQL Server on Linux
     (``cpu_basis=sql_process``) the percentage is SQL Server's own share: the host's idle time is
-    not reported there (0.31.0 sheet 1.190), and the note says so rather than let it read as the
-    host's.
+    not reported there (0.31.0), and the note says so rather than let it read as the host's.
     """
     if (shown or {}).get("code") == "DOCKER_CONTAINER_STATS":
         return _container_cpu_capacity(shown)
@@ -506,7 +503,7 @@ def _cpu_capacity(series: list[dict], workload: dict | None,
     # The pair whenever the engine's count is known, equal or not: "32 CPUs" alone did not say
     # whether the engine had been asked how many it may use, beside a "48 / 60" on the next server.
     # Logical CPUs, said so: the cores beside them are physical, and "32 CPUs · 16 cores" read as a
-    # contradiction (asked 2026-10-30).
+    # contradiction.
     text = f"{int(online)} / {total} logical CPUs online / total" if online else f"{total} logical CPUs"
     online = int(online) if online else total
     topology = _cpu_topology(host)
@@ -530,10 +527,10 @@ def _cpu_capacity(series: list[dict], workload: dict | None,
 def _container_cpu_capacity(entry: dict) -> tuple[str, str]:
     """``1.35 of 8 CPUs busy``, and what the 8 is: the container's limit, or the host's count.
 
-    `docker stats` counts in CPUs, so the tile used to print ``319%`` with nothing to divide it by
-    (2026-10-26). The collector reads the denominator - ``--cpus``, a CPU quota, a cpuset, else the
-    daemon's count of the host's CPUs - and names which; a row from before it has none, and the
-    tile says so instead of choosing one.
+    `docker stats` counts in CPUs, so the tile used to print ``319%`` with nothing to divide it by.
+    The collector reads the denominator - ``--cpus``, a CPU quota, a cpuset, else the daemon's
+    count of the host's CPUs - and names which; a row from before it has none, and the tile says so
+    instead of choosing one.
     """
     fields = _message_fields(entry)
     cpus = as_float(fields.get("cpus"))
@@ -600,8 +597,8 @@ def _memory_capacity(series: list[dict]) -> str:
 
     On SQL Server on Linux the engine's view is of its own limit (``memory_scope=sql_server_limit``,
     mssql-conf ``memory.memorylimitmb``), and a server page printed it as the host's RAM - 24 GB
-    on a host of about 64 (2026-10-23, 0.31.0 sheet 1.191). The OS's total still comes first; the
-    engine's is labelled for what it is.
+    on a host of about 64 (0.31.0). The OS's total still comes first; the engine's is labelled for
+    what it is.
     """
     os_mem = _message_fields(_series_entry(series, "OS_MEMORY_USAGE", "memory_usage"))
     sys_mem = _message_fields(_series_entry(series, "SYSTEM_CPU_MEMORY", "system_memory"))
@@ -628,7 +625,7 @@ def _memory_capacity(series: list[dict]) -> str:
         # DOCKER_CONTAINER_STATS separates its fields with spaces, not commas: read the pair itself.
         usage = _CONTAINER_MEMORY.search(str((container or {}).get("message") or ""))
         if usage:
-            # ORD 559: a container with no limit read "used / container limit" over the host's RAM.
+            # A container with no limit read "used / container limit" over the host's RAM.
             basis = _CONTAINER_MEMORY_BASIS.search(str((container or {}).get("message") or ""))
             of_what = _CONTAINER_MEMORY_OF.get(basis.group(1) if basis else "",
                                                "docker's limit (not read whether the container has one)")
@@ -645,7 +642,7 @@ def _memory_capacity(series: list[dict]) -> str:
 
 def _volume_key(item: str) -> str:
     """``C:\\`` and ``C:`` are one volume. A Linux root is ``/`` and not nothing: stripped, the volume that is most of the host
-    was left out of the tile's line, and one named by a folder of it would have stood alone for it (2.7.0.74)."""
+    was left out of the tile's line, and one named by a folder of it would have stood alone for it."""
     text = str(item or "").strip()
     return text.rstrip("\\/").rstrip(":").upper() or text[:1]
 
@@ -673,9 +670,8 @@ def _disk_capacity(worst: dict, members: list[tuple[int, dict]]) -> str:
     seen_at: dict[str, float] = {}
     os_read: list[float] = []
     stopped = page_texts.page_rules()["stale_after_seconds"]["volume"]
-    # The newer reading of a volume wins when the other collector has stopped (audit 2026-11-05,
-    # B5). A container's volume is named by its mount, not by the
-    # item that carries the container's name.
+    # The newer reading of a volume wins when the other collector has stopped. A container's
+    # volume is named by its mount, not by the item that carries the container's name.
     for code in ("OS_DISK_USAGE", "STORAGE_DISK_FREE_SPACE", "DOCKER_CONTAINER_STATS"):
         for _priority, entry in members:
             if entry.get("code") != code:
@@ -719,8 +715,8 @@ def _backup_area_state(backup: dict | None, *, damaged: list[dict] | None = None
     row's.
     """
     if damaged:
-        # A backup its server can no longer read, inside its restore window (2.4.0.2, Q1): CRITICAL whatever the
-        # policy says of the newest backups - they may all be on time while a chain of the past days is broken.
+        # A backup its server can no longer read, inside its restore window: CRITICAL whatever the policy says
+        # of the newest backups - they may all be on time while a chain of the past days is broken.
         summary = (backup or {}).get("summary") or {}
         first = damaged[0]
         said = ("no backup asked" if summary.get("status") == backup_policy.NOT_REQUIRED else
@@ -740,7 +736,7 @@ def _backup_area_state(backup: dict | None, *, damaged: list[dict] | None = None
     return {
         "status": str(summary.get("status") or "UNKNOWN"),
         "value": "not required" if unasked else f"{summary.get('compliant', 0)}/{summary.get('eligible', 0)} compliant",
-        # Where the copies are, on a green tile too (2.7.0.39); a red one is its reason alone.
+        # Where the copies are, on a green tile too; a red one is its reason alone.
         "detail": " · ".join(part for part in (
             str(summary.get("reason") or ""),
             f"{summary['notRequired']} database(s) no backup is asked of" if summary.get("notRequired") and not unasked else "",
@@ -765,11 +761,11 @@ def damaged_said(item: dict) -> str:
 def collection_state(record: dict | None) -> dict:
     """Whether metrics are collected from this server, and if not, since when and why.
 
-    G-14 (2.1): ``server-metrics.html?server=acme-192-0-2-197`` showed only inventory fields and the
-    operator asked why so little - its ``metrics.enabled`` was false, and nothing on the page said so.
-    The reason and the date are what ``metric-toggle`` keeps in ``metrics.off_notes`` (G-15); a record
-    switched off by hand before that has neither, and the page says the switch alone. ``{}`` when
-    everything is collected, so a collecting server's page is exactly as it was.
+    A server's page showed only inventory fields and did not say why so little (until 2.1) - its
+    ``metrics.enabled`` was false, and nothing on the page said so. The reason and the date are what
+    ``metric-toggle`` keeps in ``metrics.off_notes``; a record switched off by hand before that has
+    neither, and the page says the switch alone. ``{}`` when everything is collected, so a collecting
+    server's page is exactly as it was.
     """
     if not isinstance(record, dict):
         return {}
@@ -793,10 +789,10 @@ def collection_state(record: dict | None) -> dict:
 
 
 def os_unwatched(collection: dict | None, *, os_collector: str) -> dict:
-    """Whether this server's OS goes unwatched by a switch (2.4.0.2, Q2 - the operator: *a warning; no more states*):
-    ``{"reason": ..., "since": ..., "why": ...}`` or ``{}``. From :func:`collection_state`: metrics off for the
-    whole server, or ``os_collector`` - the collector type that reads the host - among its ``disabled_collector_types``.
-    A server switched off altogether (``active: false``) is retired, not unwatched."""
+    """Whether this server's OS goes unwatched by a switch (a warning, never a state of its own): ``{"reason": ...,
+    "since": ..., "why": ...}`` or ``{}``. From :func:`collection_state`: metrics off for the whole server, or
+    ``os_collector`` - the collector type that reads the host - among its ``disabled_collector_types``. A server
+    switched off altogether (``active: false``) is retired, not unwatched."""
     if not collection:
         return {}
     if collection.get("off"):
@@ -824,13 +820,13 @@ FINDING_NAMES = 5
 
 def build_findings(*, damaged: list[dict] | None = None, unwatched: dict | None = None, backup: dict | None = None,
                    metrics_config: dict | None = None) -> list[dict]:
-    """The facts the verdict counts that no metric row carries (2.4.0.2): each damaged backup file inside its restore
-    window, CRITICAL; an OS nobody watches, WARNING - neither OK nor a state of its own (Q2). A metric's problem has
-    its row; these come from the backup catalog and the inventory's switches, and until 2.4.0.2 a server
-    read HEALTHY with a broken LOG chain and its OS collector off.
+    """The facts the verdict counts that no metric row carries: each damaged backup file inside its restore window,
+    CRITICAL; an OS nobody watches, WARNING - neither OK nor a state of its own. A metric's problem has its row;
+    these come from the backup catalog and the inventory's switches, and until 2.4 a server read HEALTHY with a
+    broken LOG chain and its OS collector off.
 
-    And the databases outside the backup policy (2.7.0.51), which the Backup tile alone said: a server read WARNING, no
-    critical, over a tile that was CRITICAL. ``count`` is how many things a line stands for."""
+    And the databases outside the backup policy, which the Backup tile alone said: a server read WARNING, no critical,
+    over a tile that was CRITICAL. ``count`` is how many things a line stands for."""
     out = [{"severity": "CRITICAL", "area": "backup", "text": damaged_said(item), "count": 1, "silencedTo": "",
             "fromCatalog": True} for item in damaged or ()]
     out += backup_policy.verdict(backup, metrics_config=metrics_config, most=FINDING_NAMES)
@@ -841,7 +837,7 @@ def build_findings(*, damaged: list[dict] | None = None, unwatched: dict | None 
 
 def all_silenced(found: list[dict]) -> bool:
     """Is every CRITICAL among ``found`` (problem items and findings) one whose alert a ``severity_map`` lowers? The grade
-    stays CRITICAL (2.4.0.3); the page says beside it that nobody is told, or it reads as one nobody has seen."""
+    stays CRITICAL; the page says beside it that nobody is told, or it reads as one nobody has seen."""
     critical = [item for item in found if item["severity"] == "CRITICAL"]
     return bool(critical) and all(item.get("silencedTo") for item in critical)
 
@@ -984,8 +980,8 @@ def build_health(series: list[dict], problems: list[dict], *, now: int,
 
     # Counted per failing item, not per group: grouping is how the page is *read*, but "3
     # databases offline" must not score the same as one.
-    # A standing debt (page_rules.standing_debt, 2.7.0.47) is counted apart: patch age alone held 47 of 77 servers
-    # CRITICAL, and the server that broke this morning stood among them.
+    # A standing debt (page_rules.standing_debt) is counted apart: patch age alone held 47 of 77 servers CRITICAL,
+    # and the server that broke this morning stood among them.
     debt_codes = rule_table.debt_metrics(rules)
     debt = [row for problem in problems if problem["code"] in debt_codes for row in problem["items"]]
     items = [row for problem in problems if problem["code"] not in debt_codes for row in problem["items"]]
@@ -1023,7 +1019,7 @@ def build_health(series: list[dict], problems: list[dict], *, now: int,
         "score": score,
         "critical": critical,
         "warning": warning,
-        # Of them, the ones a severity_map tells lower; and whether that is every critical there is (2.7.0.51).
+        # Of them, the ones a severity_map tells lower; and whether that is every critical there is.
         "criticalSilenced": counted("CRITICAL", silenced=True),
         "warningSilenced": counted("WARNING", silenced=True),
         "silenced": status == "CRITICAL" and all_silenced([*items, *findings]),

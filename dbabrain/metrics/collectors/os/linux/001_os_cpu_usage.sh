@@ -13,10 +13,10 @@ emit() {
 # OS_CPU_USAGE (Linux): % of CPU time busy over a 1-second /proc/stat sample, WARNING 80 / CRITICAL 90.
 # iowait is idle here (2.1.0): a CPU waiting on the disk is free to run anything else, OS_CPU_COUNTERS
 # and the node_exporter rules count it the same way, and OS_DISK_LATENCY grades the disk itself - a
-# host read two different CPU figures until 2.1.0 (audit 20261211, Linux 4.1).
-# Steal is left out of the total as before. The interval between two reads is graded by
-# OS_CPU_BUSY_INTERVAL from OS_CPU_COUNTERS' since-boot totals (a store metric, 2.1.0).
-# OS_PROC_ROOT / OS_PROC_ROOT_AFTER replace /proc for the two reads in the tests; nothing sets them on a host.
+# host read two different CPU figures until 2.1.0. Steal is left out of the total as before. The interval
+# between two reads is graded by OS_CPU_BUSY_INTERVAL from OS_CPU_COUNTERS' since-boot totals (a store metric,
+# 2.1.0). OS_PROC_ROOT / OS_PROC_ROOT_AFTER replace /proc for the two reads in the tests; nothing sets them on
+# a host.
 proc=${OS_PROC_ROOT:-/proc}
 proc_after=${OS_PROC_ROOT_AFTER:-$proc}
 sample_seconds=${OS_SAMPLE_SECONDS:-1}
@@ -42,9 +42,9 @@ status=$(awk -v v="$usage" 'BEGIN { if (v>=90) print "CRITICAL"; else if (v>=80)
 logical=$(grep -c '^processor' "$proc/cpuinfo" 2>/dev/null || echo 0)
 # Counted socket by socket, never multiplied out. This used to take the first socket's "cpu cores"
 # times the number of sockets, and the logical count when that line was missing: a virtual machine
-# can present sockets of different sizes (a Windows guest on the estate has 8 + 6 + 3 cores,
-# 2026-10-26), and the first socket says nothing about the others. A host whose /proc/cpuinfo has
-# no "physical id" at all reports no sockets and no cores rather than one invented socket.
+# can present sockets of different sizes (a Windows guest on the estate has 8 + 6 + 3 cores), and
+# the first socket says nothing about the others. A host whose /proc/cpuinfo has no "physical id"
+# at all reports no sockets and no cores rather than one invented socket.
 topology=$(awk -F': *' '
   /^physical id/ { p = $2; if (!(p in logical_of)) order[++n] = p; logical_of[p]++ }
   /^core id/     { if (!((p SUBSEP $2) in seen)) { seen[p SUBSEP $2] = 1; cores_of[p]++ } }

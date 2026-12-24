@@ -1,5 +1,4 @@
--- PERFORMANCE_WORKLOAD_COUNTERS (PostgreSQL 10+): how much work the cluster has done, raw (1.149's
--- port, 2026-10-16).
+-- PERFORMANCE_WORKLOAD_COUNTERS (PostgreSQL 10+): how much work the cluster has done, raw.
 --
 -- The SQL Server variant (072) says why this metric records totals and never grades them: a counter
 -- read once is an average over the whole uptime, and the report subtracts two collections to get
@@ -20,9 +19,9 @@
 --                                                 the column parses and simply lacks the row
 --   transactions_rolled_back  xact_rollback      the share an application failing shows as
 --   sessions_abandoned / sessions_fatal / sessions_killed (14+, to_jsonb as logins): clients that
---                       dropped without a goodbye, ended by an error, ended by an operator
---                       (audit 2026-12-11, gap 11). Recorded, not graded: a rate needs two
---                       collections, which nothing grades yet.
+--                       dropped without a goodbye, ended by an error, ended by an
+--                       operator. Recorded, not graded: a rate needs two collections,
+--                       which nothing grades yet.
 --   io_reads / io_stall_read_ms   blks_read and blk_read_time - only with track_io_timing on:
 --                                 off, the time column is a flat 0 and the page would print a
 --                                 0 ms read latency it never measured

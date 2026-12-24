@@ -1,8 +1,8 @@
-"""Do the indexes the store's queries rely on exist on the live store, and are they valid? (G-08, 2.1)
+"""Do the indexes the store's queries rely on exist on the live store, and are they valid?
 
-2026-12-08 04:41-04:56Z: the first new metric in weeks (INSTANCE_CLOCK) stopped every metric for 15
-minutes - ``latest_result_times`` scanned all of ``metric_results`` for each pair with no row, because the
-``(target_id, metric_code, collected_at)`` index two docstrings named had never been declared. Nothing
+The first new metric in weeks once stopped every metric for 15 minutes: ``latest_result_times`` scanned all of
+``metric_results`` for each pair with no row, because the ``(target_id, metric_code, collected_at)`` index two
+docstrings named had never been declared. Nothing
 compared what the code declares with what the store has, so a missing index - or one a stopped
 ``CREATE INDEX CONCURRENTLY`` left INVALID, which PostgreSQL keeps and never uses - was found only by its
 cost. ``db.cli check`` now names each.
@@ -24,22 +24,20 @@ _STATEMENT = re.compile(r"CREATE\s+(UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?
                         r"(\((?:[^()]|\([^()]*\))*\))(\s+WHERE\s+[^;\"\n]+)?", re.IGNORECASE)
 
 
-#: Indexes the code once declared and no longer does - ``{index: (table, why)}`` (2.2, ORD 559). The schema's
+#: Indexes the code once declared and no longer does - ``{index: (table, why)}``. The schema's
 #: ``IF NOT EXISTS`` no longer makes them, but a store made before keeps them, and each costs every write to its
-#: table: ``db.cli retire-index`` drops one (CONCURRENTLY on PostgreSQL), ``check`` names one still there. Read
-#: on the worker's store, 2026-12-16: none had been scanned once since the schema was made (03/12).
+#: table: ``db.cli retire-index`` drops one (CONCURRENTLY on PostgreSQL), ``check`` names one still there. The
+#: reason is printed on every store there is, so it says what is true of each: which read cannot use it.
 RETIRED: dict[str, tuple[str, str]] = {
     "ix_metric_results_importance": (
-        "metric_results", "281 MB on the most written table; the one query on importance is "
+        "metric_results", "on the most written table; the one query on importance is "
         "`importance >= ? OR status IN (...)`, an OR no plan reads it for"),
-    # The operator, 2026-12-16: no read uses it (every one that filters the flag bounds collected_at first), and
-    # an indexed column is never a HOT update - the reports marking it rewrote all ten indexes of the table, 0
-    # HOT updates of 8 million.
+    # An indexed column is never a HOT update: with this one, each marking of a reported row rewrote every index.
     "ix_metric_results_daily_report_created": (
-        "metric_results", "295 MB, read once since 2026-10-22; while it stands every marking of a reported row "
-        "rewrites all ten indexes of the table (0 HOT updates of 8 million)"),
-    "ix_sla_results_policy_id": ("sla_results", "63 MB; sla_results is read by sla_run_id only"),
-    "ix_sla_results_status": ("sla_results", "61 MB; sla_results is read by sla_run_id only"),
+        "metric_results", "every read of that flag bounds collected_at first, so none uses it; while it stands, each "
+        "marking of a reported row rewrites every index of the table"),
+    "ix_sla_results_policy_id": ("sla_results", "sla_results is read by sla_run_id only"),
+    "ix_sla_results_status": ("sla_results", "sla_results is read by sla_run_id only"),
 }
 
 
@@ -48,7 +46,7 @@ class IndexNotDeclared(LookupError):
 
 
 def declared_statement(name: str, folder: Path | None = None) -> tuple[str, str]:
-    """``(table, CREATE ... INDEX IF NOT EXISTS ...)`` as the code declares *name* (G-10, 2.1).
+    """``(table, CREATE ... INDEX IF NOT EXISTS ...)`` as the code declares *name* (2.1).
 
     One statement per name: the same index written in two modules is the same text (checked when this was
     written: 112 statements, 89 names, no two texts for one), and two different ones are refused rather
@@ -99,7 +97,7 @@ def declared_indexes(folder: Path | None = None) -> dict[str, str]:
     for path in sorted(folder.glob("*.py")):
         for name, table in _CREATE.findall(path.read_text(encoding="utf-8")):
             declared.setdefault(name.lower(), table.lower())
-    # Built by its own command (archive-index, 2.88.13) under a name held in a constant.
+    # Built by its own command (archive-index) under a name held in a constant.
     declared.setdefault(metric_store.ARCHIVE_HISTORY_INDEX, "metric_results_archive")
     return declared
 

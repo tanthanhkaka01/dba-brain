@@ -1,4 +1,4 @@
-"""Which right a login lacks, read off the error a metric got (G-13, 2.1).
+"""Which right a login lacks, read off the error a metric got (2.1).
 
 100.197 was switched on and seven WARNINGs followed that were all rights its login lacked there - no user in
 one database, no EXECUTE on ``xp_readerrorlog``, no SELECT in ``msdb``, no permission for Query Store - read one

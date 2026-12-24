@@ -10,6 +10,8 @@ including which status counts - or a task would run twice or never.
 
 from __future__ import annotations
 
+import json
+
 from dbabrain.db.store import DbaBrainStore
 from dbabrain.db.store_base import latest_row_per_key_sql
 
@@ -61,6 +63,21 @@ def test_the_newest_sql_run_of_every_key_by_status_matches_the_old_reads(tmp_pat
 
     assert any_status == {"k1": 3, "k2": 6, "k3": 4, "k4": 7}
     assert done_or_running == {"k1": 1, "k2": 5, "k3": 4}, "a key with no done or running row has no entry"
+
+
+def test_a_scan_reads_when_a_task_ran_and_how_it_ended_and_not_its_result(tmp_path):
+    """A row's ``metadata_json`` is the task's whole result - megabytes. Read with the newest row of every task it was
+    31 MB a time, twice a scan, a scan every three seconds: a tenth of a CPU here and as much in the store."""
+    store = _store(tmp_path)
+    with store.connect() as conn:
+        _sql(conn, "k1", "done")
+        conn.execute("UPDATE sql_runs SET started_at = '2026-12-23T09:00:00Z', finished_at = '2026-12-23T09:00:07Z', "
+                     "metadata_json = ?", (json.dumps({"rows": ["x" * 1000] * 50}),))
+        conn.commit()
+
+    for rows in (store.fetch_latest_sql_runs_by_run_key(), store.fetch_latest_done_or_running_sql_runs_by_run_key()):
+        assert dict(rows["k1"]) == {"sql_run_id": 1, "run_key": "k1", "status": "done",
+                                    "started_at": "2026-12-23T09:00:00Z", "finished_at": "2026-12-23T09:00:07Z"}
 
 
 def test_an_empty_table_answers_nothing(tmp_path):

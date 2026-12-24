@@ -36,9 +36,9 @@ from dataclasses import dataclass, field
 #:
 #: ``53000``/``53100``/``53200`` are the store out of disk or memory. Not a restart, but the same
 #: kind of answer: the statement was right and the server could not take it now. On 2026-09-27 a full
-#: disk under the store raised ``53100`` on a write, the daemon let it out and exited, and a PC node
-#: with nothing to restart it lost its soak - while the store came back 62 minutes later, once a
-#: person had freed the disk.
+#: disk under the store raised ``53100`` on a write, the daemon let it out and exited, and a node
+#: with nothing to restart it stayed down - while the store came back 62 minutes later, once a person
+#: had freed the disk.
 TRANSIENT_SQLSTATES: frozenset[str] = frozenset({
     "08000", "08001", "08003", "08004", "08006", "08007", "08P01",
     "57P01", "57P02", "57P03",
@@ -69,9 +69,9 @@ TRANSIENT_PHRASES: tuple[str, ...] = (
     "timeout expired",
     # pg8000's sentence for EVERY socket failure while connecting - refused, timed out, no route -
     # raised `from` the socket error, so the words above sit one link down in `__cause__`, where
-    # this text match never looks. Without it a store connect that timed out read as permanent: on
-    # 2026-10-06 the 0.27.0 soak's daemon exited on one ten-second timeout at hour 1.5 and the node
-    # stood dead for sixteen hours, the store answering again within minutes.
+    # this text match never looks. Without it a store connect that timed out read as permanent: a
+    # daemon once exited on one ten-second timeout and the node stood dead for sixteen hours, the
+    # store answering again within minutes.
     "can't create a connection to host",
 )
 
@@ -104,9 +104,9 @@ def sqlstate(error: BaseException) -> str:
     # CONNECT failure arrives as `PostgresStoreError("Could not connect to …: <driver error>")`,
     # raised `from` the driver's own exception — so the SQLSTATE is one link down and reading only
     # the top gave "". That is not a cosmetic miss: it classified `57P03` as permanent, so the
-    # daemon exited on the first attempt instead of waiting the store out, and on 2026-09-21 a soak
-    # lost 5 h 45 m and the estate 7 h of log backups to exactly that. The chain is bounded by
-    # identity rather than by depth, so a self-referential __context__ cannot loop.
+    # daemon exited on the first attempt instead of waiting the store out, and one estate lost 7 h
+    # of log backups to exactly that. The chain is bounded by identity rather than by depth, so a
+    # self-referential __context__ cannot loop.
     while current is not None and id(current) not in seen:
         seen.append(id(current))
         direct = getattr(current, "sqlstate", None) or getattr(current, "pgcode", None)

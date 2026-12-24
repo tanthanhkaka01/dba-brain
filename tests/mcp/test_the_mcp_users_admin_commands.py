@@ -685,3 +685,40 @@ def test_a_request_is_read_inline_from_a_file_or_from_stdin(node, relay, tmp_pat
     assert C.read_request("-") == ADMIN
     assert run(node, "register", "{not json")[0] == 2
     assert run(node, "register", "[1, 2]")[0] == 2
+
+
+def _raised(node, tool: str, level: int) -> None:
+    """The node's own table of levels, one of them raised - what a new version's table is to a set written before it."""
+    from dbabrain.lib import mcp_rights
+
+    document = json.loads(mcp_rights.shipped_path().read_text(encoding="utf-8"))
+    document.pop("admin_level")
+    document["levels"][tool] = level
+    (node.data / mcp_rights.FILE_NAME).write_text(json.dumps(document), encoding="utf-8")
+
+
+def test_a_level_raised_over_a_user_leaves_the_set_running_and_every_other_change_open(node, relay):
+    registered(node, relay)
+    assert run(node, "user-set", json.dumps(ANA))[0] == 0
+    _raised(node, "run-select", 80)
+
+    code, listed = run(node, "user-list")
+    assert (code, listed["holds"]) == (0, True)
+    assert "own grant names run-select, which needs level 80; the user's level is 50" in listed["why"]
+
+    cam = {**ANA, "user_id": "cam", "grants": [grant(["read-instance"], server_id=["SQL-A"])]}
+    assert run(node, "user-set", json.dumps(cam))[0] == 0, "another user is added"
+    assert run(node, "user-set", json.dumps({**ANA, "note": "left as it is"}))[0] == 0, "and she is changed elsewhere"
+
+
+def test_a_change_adds_nothing_above_the_level_beside_what_was_there(node, relay):
+    registered(node, relay)
+    assert run(node, "user-set", json.dumps(ANA))[0] == 0
+    _raised(node, "run-select", 80)
+    before = R.users_version(node.store)
+
+    code, answer = run(node, "user-set", json.dumps({**ANA, "grants": [*ANA["grants"],
+                                                                      grant(["run-cmd"], server_id=["WIN-HOST"])]}))
+
+    assert (code, answer["written"]) == (1, False) and "names run-cmd, which needs level 80" in answer["error"]
+    nothing_written(node, before)

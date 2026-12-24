@@ -506,7 +506,8 @@ def test_create_table_from_xlsx(server, monkeypatch, capsys, tmp_path):
     sheet = tmp_path / "rows.csv"
     sheet.write_text("region,amount\nnorth,1\nsouth,2\n", encoding="utf-8")
     _holds(_answer(monkeypatch, capsys, "create-table-from-xlsx", {
-        "connection": _SQL, "database_name": "APPDB", "table_name": "sales", "file_path": str(sheet)}),
+        "connection": _SQL, "database_name": "APPDB", "table_name": "sales", "file_path": str(sheet),
+        "max_unpacked_mb": 16}),
         "create-table-from-xlsx")
 
 

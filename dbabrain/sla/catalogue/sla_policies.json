@@ -21,7 +21,7 @@
       "rto_objective_seconds": 7200,
       "restore_drill_max_age_hours": 168,
       "burn_rate_alerts": "page",
-      "note": "A production database a business process stops without. 99.9 % of a calendar month is 43 minutes down (Aurora single-AZ, Azure SQL Hyperscale with no replica); 99.95 % only with an AG / Data Guard / standby and a tested failover. RTO 2 h is the 7,200 s set on 2026-12-11; weekly drills are today's 168 h. A proposal: confirm it for your own estate."
+      "note": "A production database a business process stops without. 99.9 % of a calendar month is 43 minutes down (Aurora single-AZ, Azure SQL Hyperscale with no replica); 99.95 % only with an AG / Data Guard / standby and a tested failover. RTO 2 h is 7,200 s; weekly drills are 168 h. A proposal: confirm it for your own estate."
     },
     "T2": {
       "display_name": "Tier 2 - production standard",
@@ -287,7 +287,7 @@
     {
       "policy_id": "SQLSERVER_IO_LATENCY_24H",
       "display_name": "SQL Server I/O latency SLO",
-      "description": "99 % of the 10-second I/O samples within the latency thresholds over 24h (1.155, 2026-10-15): PERFORMANCE_IO_LATENCY_INTERVAL grades each sample by file type - log writes 20 / 50 ms, data reads 50 / 200 ms - so a good sample is one the metric graded OK. The SLO is the share of good samples, the way Google's SRE book states a latency SLO, rather than a p95 of the values: one policy cannot filter items, and a percentile over log and data rows together would mix two thresholds in one number. Its own policy, not SQLSERVER_PERFORMANCE_24H: up to two rows per database every 300 s would outweigh every other metric there. minimum_sample_count is 100, not the 12 it was written with (review, 2026-10-16): a 1 % budget is under one sample until there are 100, so the first bad sample of a new window read as a breach - INSUFFICIENT_DATA until then, which at two rows per database every 300 s is minutes on a server with several databases.",
+      "description": "99 % of the 10-second I/O samples within the latency thresholds over 24h: PERFORMANCE_IO_LATENCY_INTERVAL grades each sample by file type - log writes 20 / 50 ms, data reads 50 / 200 ms - so a good sample is one the metric graded OK. The SLO is the share of good samples, the way Google's SRE book states a latency SLO, rather than a p95 of the values: one policy cannot filter items, and a percentile over log and data rows together would mix two thresholds in one number. Its own policy, not SQLSERVER_PERFORMANCE_24H: up to two rows per database every 300 s would outweigh every other metric there. minimum_sample_count is 100, not the 12 it was written with (review): a 1 % budget is under one sample until there are 100, so the first bad sample of a new window read as a breach - INSUFFICIENT_DATA until then, which at two rows per database every 300 s is minutes on a server with several databases.",
       "category": "performance",
       "active": true,
       "db_types": [

@@ -1,9 +1,9 @@
 """The runtime store's half of a passphrase change: every envelope it keeps, re-sealed in ONE transaction.
 
 The store keeps four things only the secret store's passphrase opens - the repository's age keys and
-the SQL Server backup certificates (1.0.0, 1.411), since 2.3 the node's registration with dbabrain.dev
+the SQL Server backup certificates (1.0.0), since 2.3 the node's registration with dbabrain.dev
 (``mcp_node_registration``: its node token, account, server record, certificate and signed status -
-:mod:`dbabrain.db.node_certificate`), and since 2.4.0.1 the node's data identity (``mcp_node_data_identity``, the age
+:mod:`dbabrain.db.node_certificate`), and since 2.4 the node's data identity (``mcp_node_data_identity``, the age
 identity its data keys are wrapped to - :mod:`dbabrain.db.data_keys`). All are re-sealed on one connection, so the store is either
 wholly on the new passphrase or wholly on the old one: half of it on each would leave a daemon with one
 passphrase unable to open the other half. Old rows are retired, never rewritten

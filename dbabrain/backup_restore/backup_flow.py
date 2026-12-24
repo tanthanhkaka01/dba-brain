@@ -1,13 +1,11 @@
-"""A backup run from the store: step 0 reads its kind's list, every step is a row of ``run_steps`` (2.5.0, item
-2.2.0.5, S5).
+"""A backup run from the store: step 0 reads its kind's list, every step is a row of ``run_steps`` (2.5.0).
 
-The operator, 2026-12-17: *each backup and each restore has its list of steps, kept in the DB - backup full is one,
-backup diff another, backup log another*. A backup no longer holds its steps in code. Step 0 (:func:`plan`) finds the
-one kind of the store whose match the job holds - its engine, its stated ``level`` and an Oracle entry's method, never
-its name (Q10) - opens the catalog's run, asks each step's plan form (``steps.plan_kind``), names each step from its
-plan and writes one ``run_steps`` row per step: ``done`` for step 0, ``planned`` or ``off`` (with the field that
-switches it off) for the rest. A plan that answers ``refused``, or a step whose function has no run in this version,
-refuses the run at step 0, by name, and nothing runs on the host.
+Each kind of backup - full, diff, log - has its list of steps, kept in the runtime store. A backup no longer holds its
+steps in code. Step 0 (:func:`plan`) finds the one kind of the store whose match the job holds - its engine, its
+stated ``level`` and an Oracle entry's method, never its name - opens the catalog's run, asks each step's plan form
+(``steps.plan_kind``), names each step from its plan and writes one ``run_steps`` row per step: ``done`` for step 0,
+``planned`` or ``off`` (with the field that switches it off) for the rest. A plan that answers ``refused``, or a step
+whose function has no run in this version, refuses the run at step 0, by name, and nothing runs on the host.
 
 Then the workflow runs each row in its order: the rows of the backup itself through the registry
 (:func:`run_process_started`, :func:`run_backup_started`, :func:`run_backup_done` - each one row's work, answering the
@@ -127,8 +125,8 @@ def kind_of(job: Any, catalog: Any) -> tuple[dict[str, Any], dict[str, dict[str,
     """The job's kind and the live steps - refused by name when the job states no level, or matches no kind or two."""
     from dbabrain.backup_restore import backup as B
 
-    # A job that leaves a field deciding its run to a default is refused before anything else (0.39.0, 1.366) - its
-    # level among them: the kind is read from it.
+    # A job that leaves a field deciding its run to a default is refused before anything else (0.39.0) - its level
+    # among them: the kind is read from it.
     B.require_job_stated(job)
     catalog = required_catalog(catalog, label=job.label)
     catalog.initialize()
@@ -268,8 +266,8 @@ def steps_of_run(catalog: Any, run: dict[str, Any], jobs: Any) -> BackupSteps:
 
 def close_orphans(catalog: Any, store: Any, backup_id: str, *, prefixes: tuple[str, ...]) -> list[int]:
     """A step of the entry's runs left ``running`` while no process of the entry runs - its backup jobs and its
-    offload all ended (a container replaced, a process killed): ``failed`` with why, never left running for ever
-    (the plan's UC-239-TC19). ``prefixes``: the job codes of the entry's processes. The runs it closed steps of."""
+    offload all ended (a container replaced, a process killed): ``failed`` with why, never left running for ever.
+    ``prefixes``: the job codes of the entry's processes. The runs it closed steps of."""
     try:
         running = [row for prefix in prefixes for row in store.fetch_running_job_runs(prefix)]
     except Exception:  # noqa: BLE001 - not proven ended is not ended: nothing is closed, the next pass reads again
@@ -299,7 +297,7 @@ def run_process_started(run: BackupRun, row: dict[str, Any]) -> dict[str, Any]:
 def run_backup_started(run: BackupRun, row: dict[str, Any]) -> dict[str, Any]:
     """The backup on its server: said, then the script run and its run written into the catalog's row step 0 opened.
     What it answered is the next row's to judge; this row fails only where nothing ran on the server - the host or
-    its login refused before the script could start (section 5.2, step 2: no file, not recoverable)."""
+    its login refused before the script could start (no file, not recoverable)."""
     item = run.item
     run.tell("BACKUP_START", BM.backup_started(item, row))
     run.outcome = run.run_job(backup_run_id=run.steps.backup_run_id)
@@ -314,18 +312,18 @@ def run_backup_started(run: BackupRun, row: dict[str, Any]) -> dict[str, Any]:
 
 
 class StepNotRecoverable(BackupFlowError):
-    """A step that wrote nothing usable: no later backup carries it on (section 5.2, steps 2 and 3 (a))."""
+    """A step that wrote nothing usable: no later backup carries it on."""
 
     mends_by_rerun = False
 
 
 def done_recoverable(outcome: Any) -> str:
-    """Whether a backup that ended badly at its step 3 can be recovered by a later backup (section 5.2): yes where its
-    files are on disk and only their proof or their record is missing - a hash cut short (b), a catalog that could
-    not be written (c); no where the engine wrote nothing usable (a)."""
+    """Whether a backup that ended badly at its step 3 can be recovered by a later backup: yes where its files are on
+    disk and only their proof or their record is missing - a hash cut short, a catalog that could not be written; no
+    where the engine wrote nothing usable."""
     summary = outcome.catalog_summary
     if summary is None:
-        # Never recorded: carried on only where it wrote files, which its kept receipt names (S6).
+        # Never recorded: carried on only where it wrote files, which its kept receipt names.
         return "yes" if outcome.result.files else FS.NOT_RECOVERABLE
     if summary.get("files") and any(str(name).endswith("(hash_failed)") for name in summary.get("unverified") or []):
         return "yes"
@@ -343,7 +341,8 @@ def run_backup_done(run: BackupRun, row: dict[str, Any]) -> dict[str, Any]:
                             catalog_summary=outcome.catalog_summary, scrub=outcome.scrub, anomalies=outcome.anomalies,
                             markers=outcome.markers, server_metadata=outcome.metadata.get("server_metadata"),
                             chain=run.chain, lockdown=outcome.metadata.get("lockdown"),
-                            chain_broken=outcome.metadata.get("chain_broken")),
+                            chain_broken=outcome.metadata.get("chain_broken"),
+                            left_out=outcome.metadata.get("left_out")),
              metadata=outcome.metadata, level=run.level, message=outcome.message, duration_ms=result.duration_ms,
              error_text=result.error_text, finished_at=outcome.finished_at)
     if result.status != "done":
@@ -359,8 +358,8 @@ def run_backup_done(run: BackupRun, row: dict[str, Any]) -> dict[str, Any]:
 
 class RecoveryFailed(BackupFlowError):
     """A recover step that could not read or carry on what earlier runs left: its row fails, said - and tonight's
-    backup goes on (Q4, the operator: *a recover step stops its recovery and the backup goes on - never held back*).
-    ``said``: its own end already named each run it could not carry on."""
+    backup goes on (a recover step stops its own recovery and never holds the backup back). ``said``: its own end
+    already named each run it could not carry on."""
 
     def __init__(self, text: str, *, said: bool = False) -> None:
         super().__init__(text)
@@ -375,7 +374,7 @@ def run_recover(run: BackupRun, row: dict[str, Any]) -> dict[str, Any]:
     a LOG runs every few minutes, and a run that only waits (its pause, its entry switched off) is in step 1's plan and
     on this row, not in a message each time.
     An earlier run whose recovery failed stays open and fails this row, said; the others are carried on and tonight's
-    backup goes on (Q4)."""
+    backup goes on."""
     item = run.item
     level = row["plan"]["facts"]["level"]
     function = row["function"].upper()
@@ -454,7 +453,7 @@ def run_own_rows(run: BackupRun) -> dict[str, Any] | None:
         try:
             answer = do(run, row)
         except RecoveryFailed as exc:
-            # Its recovery stops; tonight's backup goes on (Q4). Nothing of this row is for a later run: the earlier
+            # Its recovery stops; tonight's backup goes on. Nothing of this row is for a later run: the earlier
             # runs' own rows stay open, and the next recover step reads them itself.
             run.steps.set(row["function"], "failed", ended=True, error_text=" ".join(str(exc).split())[:2000],
                           recoverable=FS.NOT_RECOVERABLE)

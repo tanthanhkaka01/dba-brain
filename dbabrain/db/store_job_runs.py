@@ -29,8 +29,8 @@ class JobRunsMixin:
         running on this host. That is an answer, not a failure: a second restore started 47 minutes
         into the first on 2026-09-14 because the only thing standing between them was a SELECT.
 
-        **A run started under the scheduler lease counts as started only while the lease still names it**
-        (2.7.0.20). ``lease`` is the scheduler's own - held to its node, that number, and a lease that
+        **A run started under the scheduler lease counts as started only while the lease still names it.**
+        ``lease`` is the scheduler's own - held to its node, that number, and a lease that
         has not ended on the store's clock. A process its daemon started under a lease
         (``DBABRAIN_SCHEDULER_LEASE``) is held to the node and the number. The lease is read in the row's
         own transaction - no row is written under a lease already gone - and **read again after the
@@ -52,7 +52,7 @@ class JobRunsMixin:
         running = str(item.status or "").strip().lower() == "running" and claim_key is not None
         metadata = dict(item.metadata or {})
         host_name = item.host_name or socket.gethostname()
-        # A claim of every node (1.383): the index reads the column, so it holds "" for all of them.
+        # A claim of every node: the index reads the column, so it holds "" for all of them.
         column_host = "" if running and item.claim_global else host_name
         if running:
             metadata.update(run_claim.claim_fields(pid=_claim_pid(metadata), host=host_name,
@@ -228,7 +228,7 @@ class JobRunsMixin:
     def fetch_job_runs_started_since(self, job_code_prefix: str, since: str) -> list[sqlite3.Row]:
         """Every row of one job_code prefix started at or after ``since`` (ISO UTC), oldest first, whatever its
         status - what a backup entry's next run reads to find the runs of it that died and what ran beside them
-        (2.2, 1.609). The prefix is matched exactly here: ``_`` is a wildcard to LIKE."""
+        (2.2). The prefix is matched exactly here: ``_`` is a wildcard to LIKE."""
         if not job_code_prefix:
             raise ValueError("fetch_job_runs_started_since needs a job_code prefix.")
         self.initialize()
@@ -241,7 +241,7 @@ class JobRunsMixin:
 
     def fetch_job_run(self, log_id: int) -> sqlite3.Row | None:
         """One run row by its id - a runner about to close its row asks whether someone else did
-        (a backup stopped by the operator, 0.34.0 1.238)."""
+        (a backup stopped by the operator)."""
         self.initialize()
         with self.connect() as conn:
             return conn.execute(
@@ -266,7 +266,7 @@ class JobRunsMixin:
         ``only_if_running`` makes it a compare-and-set: the row is written only while it still
         says RUNNING. A pass that read the row as RUNNING and decides about it later needs it -
         a restore wrote DONE and exited between the stale-run check's read and its write, and the
-        check's TIMEOUT landed on top of the DONE (2026-10-18 and 2026-10-19, 0.31.0 sheet 1.184).
+        check's TIMEOUT landed on top of the DONE (2026-10-18 and 2026-10-19).
         """
         self.initialize()
         metadata_json = json.dumps(metadata or {}, ensure_ascii=False, sort_keys=True)
@@ -382,7 +382,7 @@ class JobRunsMixin:
     def hosts_claimed_by_node(self, node: str, hosts: list[str] | set[str], *,
                               since: str, until: str) -> set[str]:
         """Which of ``hosts`` a run of ``node`` has claimed under between ``since`` and ``until`` -
-        live or archived (2.1.0, 1.506).
+        live or archived (2.1.0).
 
         A restore run made before the catalog recorded its own claim names only its ``node_host``: a
         container's name, gone with the container. Whether that host was THIS node's is read off the
@@ -393,7 +393,7 @@ class JobRunsMixin:
         its index): the container that ran them claimed under its host name then. Reading the whole
         history instead (9.3 M rows, 5.5 GB on the live store) ran on every restore scan and offload
         pass for as long as such a run stayed open - two runs of another node, open since 2026-12-14,
-        kept the worker's disk reading ~230 MB/s and its CPU saturated (ORD 559, 2026-12-16).
+        kept the worker's disk reading ~230 MB/s and its CPU saturated.
         """
         wanted = sorted({str(one).strip() for one in hosts if str(one or "").strip()})
         if not str(node or "").strip() or not wanted or not since or not until:
@@ -402,7 +402,7 @@ class JobRunsMixin:
         marks = ", ".join("?" for _ in wanted)
         found: set[str] = set()
         for table in ("job_runs", "job_runs_history"):
-            # A claim of every node (1.383) writes "" in the column and its host only in the claim.
+            # A claim of every node writes "" in the column and its host only in the claim.
             sql = (f"SELECT DISTINCT json_extract(metadata_json, '$.claim_host') AS host FROM {table} "
                    "WHERE created_at >= ? AND created_at <= ? "
                    f"AND host_name IN ({marks}, '') "
@@ -426,7 +426,7 @@ class JobRunsMixin:
         """Move ``job_runs`` rows older than ``after_seconds`` into ``job_runs_history``.
 
         ``after_seconds`` has no default: it is the node's ``job_runs_archive_after_seconds``
-        (data/store_config.json), read by the daemon (2.3, audit 2026-12-17 F2). 0 or less moves nothing.
+        (data/store_config.json), read by the daemon (2.3). 0 or less moves nothing.
 
         Rows are kept, not deleted — the same trade ``metric_results`` makes. Returns how many
         moved.
@@ -501,7 +501,7 @@ class JobRunsMixin:
         the daemon's sweep does not run the console. So every store upgraded from a build that
         predates the archive has the requests table, the foreign key, and **no** archive — which
         is precisely the state in which :func:`_archive_requests_for_runs` reported "nothing to
-        move" and the delete went on failing. Measured 2026-09-04 on both live stores:
+        move" and the delete went on failing. Measured on both live stores:
         ``app_command_requests`` present, ``app_command_requests_history`` absent, on the
         production PostgreSQL one and on a brand-new SQLite one alike.
 

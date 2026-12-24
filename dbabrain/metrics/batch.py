@@ -6,7 +6,7 @@ and how its answer turns back into rows or the same exception the in-process cod
 target's prepared items go out as one request: one per target per pass, not one per metric, which
 was measured at 43-138 s of interpreter start-up a pass (``tests/tree/test_app_common_imports.py``).
 
-**Since 2.7.0.34 the request goes to a process the pass keeps**, not to one started for it. A pass
+**Since 2.7 the request goes to a process the pass keeps**, not to one started for it. A pass
 was about seventeen batches, most of them one statement, and each paid for an interpreter, this
 tool's imports and a driver before it connected. :func:`keep` opens the pass's processes
 (``transport.standing``); :func:`run` sends each batch to one of them and to nothing else - a
@@ -38,20 +38,59 @@ def keep(workers: BatchWorkers) -> standing.Standing:
     None is started here: the first batch starts the first, and another is started only when a batch
     finds none free (``transport.standing``) - never more than ``workers.processes`` at once, each
     ended after ``workers.max_batches`` batches, each waited for ``workers.leave_seconds`` when it is
-    asked to leave. The pass closes them before it writes its run row.
+    asked to leave. Kept for a process's passes by :class:`Processes`.
     """
     return standing.keep(COMMAND, processes=workers.processes, max_requests=workers.max_batches,
                          leave_seconds=workers.leave_seconds)
 
 
+class Processes:
+    """The ``metric-batch`` processes of one collect process: opened by its first pass that has a batch, handed on
+    from pass to pass, closed when it ends.
+
+    Each pass asks for them by the numbers its node states now. Numbers changed since the pass before
+    close what is there and open others: a process kept under an old number would outlive the edit.
+    """
+
+    def __init__(self) -> None:
+        self._kept: standing.Standing | None = None
+        self._stated: tuple[int, int, int] | None = None
+        self._before: dict[str, Any] = {}
+
+    def for_pass(self, workers: BatchWorkers) -> None:
+        """Have them open for one pass, and count from here what they do in it."""
+        stated = (workers.processes, workers.max_batches, workers.leave_seconds)
+        if self._kept is not None and stated != self._stated:
+            self.close()
+        if self._kept is None:
+            self._kept, self._stated, self._before = keep(workers), stated, {}
+        else:
+            self._before = self._kept.report()
+
+    def report(self) -> dict[str, Any]:
+        """What they did since :meth:`for_pass` - this pass's part of what ``Standing.report`` counts."""
+        if self._kept is None:
+            return {}
+        now, before = self._kept.report(), self._before
+        ended = {why: count - (before.get("ended") or {}).get(why, 0) for why, count in (now.get("ended") or {}).items()}
+        return {**now, "started": now["started"] - before.get("started", 0),
+                "served": now["served"] - before.get("served", 0),
+                "ended": {why: count for why, count in ended.items() if count}}
+
+    def close(self) -> None:
+        kept, self._kept = self._kept, None
+        if kept is not None:
+            kept.close()
+
+
 def said(report: dict[str, Any]) -> str:
-    """What the kept processes did, as one line of the run message - empty when none was started.
+    """What the kept processes did in one pass, as one line of the run message - empty when they did nothing.
 
     It is how the reuse is read on a node: a pass that says ``3 started for 17 batch(es)`` paid three
-    starts where it paid seventeen. A process ended before the pass closed is said with its reason,
-    because each is a start the next batch paid again.
+    starts where it paid seventeen, and ``0 started`` none - the pass before left them. A process ended
+    before the pass closed is said with its reason, because each is a start the next batch paid again.
     """
-    if not report.get("started"):
+    if not report.get("started") and not report.get("served"):
         return ""
     line = f"{COMMAND} processes: {report['started']} started for {report['served']} batch(es) answered"
     ended = report.get("ended") or {}

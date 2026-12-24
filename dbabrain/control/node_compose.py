@@ -1,10 +1,10 @@
-"""A node's compose file, written from what the node states - for two containers on one host (2.7.0.20).
+"""A node's compose file, written from what the node states - for two containers on one host.
 
-The estate's two nodes are two containers on one host (the operator, 2026-12-22). The runtime compose
-file was written for one: it names the container, publishes the console on a host port, mounts the
-host's unlock folder and creates the Docker network with its subnet - and a second file with the same
-four would collide on each of them at ``docker compose up``, or worse, not collide: two daemons on one
-``/run/dbabrain`` take each other's passphrase file and overwrite each other's secret broker.
+The estate's two nodes are two containers on one host. The runtime compose file was written for one:
+it names the container, publishes the console on a host port, mounts the host's unlock folder and
+creates the Docker network with its subnet - and a second file with the same four would collide on
+each of them at ``docker compose up``, or worse, not collide: two daemons on one ``/run/dbabrain``
+take each other's passphrase file and overwrite each other's secret broker.
 
 So each of them is a field of the node's ``worker[]`` entry in ``config.json``, and this module writes
 the node's compose file from the runtime file with exactly those lines changed:
@@ -23,7 +23,7 @@ the node's compose file from the runtime file with exactly those lines changed:
 nodes on one host that state the same container, folder, port or unlock folder are refused before
 any command acts on either (:func:`collisions`).
 
-**One address for people, one set of pages** (the proxy step of 2.7.0.20). A host with two nodes may
+**One address for people, one set of pages** (the proxy step of 2.7). A host with two nodes may
 put a reverse proxy in front of them (``worker_proxy[]``, written by :mod:`dbabrain.control.proxy_compose`),
 and then three more fields are a node's:
 
@@ -409,8 +409,8 @@ def render(template: str, node: Any, *, behind_proxy: bool = False) -> str:
     at, match = _one_line(lines, r"^(\s+name:\s*)\S+\s*$", "network name: lines", start=networks + 1)
     lines[at] = f"{match[1]}{node.network}{ending(at)}"
     if any(re.match(r"^\s+external:\s*true\s*$", line.rstrip("\r\n")) for line in lines[networks + 1:]):
-        # A template that is a node's file already - the estate's worker, sealed, on a network Docker holds
-        # (2026-12-22): it joins its network, and there is no subnet in it to set or take out.
+        # A template that is a node's file already - the estate's worker, sealed, on a network Docker
+        # holds: it joins its network, and there is no subnet in it to set or take out.
         if not node.network_external:
             raise NodeComposeRefused(f"node {node.node_id} states network_external false - its file creates the "
                                      f"network {node.network} - and the compose file it is written from joins a "

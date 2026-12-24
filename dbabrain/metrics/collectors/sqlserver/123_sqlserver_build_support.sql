@@ -1,8 +1,8 @@
 -- SQL_BUILD_SUPPORT (SQL Server, every version): the instance's version past Microsoft's end of
 -- extended support, or below the oldest service pack Microsoft still supports for it.
 --
--- The 2026-12-11 SQL Server audit, gap 10: INSTANCE_STATUS reports the build and nothing compared it.
--- A version out of support gets no security fixes; sp_Blitz check 128 "Unsupported Build", priority 20.
+-- INSTANCE_STATUS reports the build and nothing compared it. A version out of support gets no security
+-- fixes; sp_Blitz check 128 "Unsupported Build", priority 20.
 --
 -- The dates and builds are configuration, not code: each is a DECLARE stated in metric_definitions.json
 -- (sql_settings), so a node corrects or adds one without a new release.

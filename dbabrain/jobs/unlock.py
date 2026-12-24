@@ -1,18 +1,16 @@
-"""A daemon whose passphrase is handed over in a file, read once and removed (1.0.0, item 1.409).
+"""A daemon whose passphrase is handed over in a file, read once and removed (1.0.0).
 
 The worker's daemon used to receive the passphrase as ``DBABRAIN_SECRET_KEY`` in its container's
 environment, and Docker keeps a container's environment in its configuration: ``docker inspect``
 printed it to the ``docker`` group, and the container's ``config.v2.json`` held it in clear on the
-host's disk - through reboots, in every backup or snapshot of the VM (plan
-``audits/20261120_plan_worker_secret_exposure.md``, F1 and F2).
+host's disk - through reboots, in every backup or snapshot of the VM.
 
 So a node can name a file instead - ``DBABRAIN_UNLOCK_FILE``, a path in a ``tmpfs`` - and start
 **locked**: it opens nothing, runs nothing and waits. The master writes the passphrase into that
 file (``control unlock-worker``); the daemon reads it, checks that it opens the secret store,
 **removes the file**, and from then on holds the passphrase in its own memory only. A restart of
 the container or a reboot of the host loses it by design, and the daemon waits again: nothing that
-opens the store is ever at rest on the worker (the operator, 2026-11-20: *after a reboot the master
-unlocks*).
+opens the store is ever at rest on the worker (*after a reboot the master unlocks*).
 
 A state file beside it (``<unlock file>.state``) says which: ``locked`` since when and why (a wrong
 passphrase is refused and said there), or ``unlocked``. It holds no secret. It is how

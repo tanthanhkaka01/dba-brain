@@ -22,9 +22,9 @@ class MetricVariant:
     supported: bool = True
     file: str = ""
     #: A cmd variant for one way into the host: ``wmi`` is a Windows host reached over WMI (Windows
-    #: Server 2003, no PowerShell), whose scripts are VBScript run by cscript (2026-12-07). Empty is
-    #: every other way in. A target reached over WMI runs only ``wmi`` variants, any other target
-    #: never runs them - the two scripts answer the same metric in two languages.
+    #: Server 2003, no PowerShell), whose scripts are VBScript run by cscript. Empty is every other
+    #: way in. A target reached over WMI runs only ``wmi`` variants, any other target never runs
+    #: them - the two scripts answer the same metric in two languages.
     method: str = ""
     min_major_version: int | None = None
     max_major_version: int | None = None
@@ -48,7 +48,7 @@ class MetricVariant:
     #: This variant's own ``sql_settings``, written over the metric's when this variant runs. A
     #: number that belongs to one engine's file is stated here: ``LOCK_TRANSACTION_HOLDERS``'s
     #: lock-scan limits are SQL Server's, and stated for the whole metric they were written into
-    #: its PostgreSQL and Oracle files too, which do not declare them (1.149, 2026-10-15).
+    #: its PostgreSQL and Oracle files too, which do not declare them.
     sql_settings: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -135,13 +135,13 @@ class MetricDefinition:
     # source per target - and a host install is exactly the target a docker metric skipped.
     host_fallback: bool = False
     # Earlier results from dbabrain's own store that this metric's collector is handed, as one JSON value
-    # in DBABRAIN_STORE_READS (2.1.0, plan 20261211_plan_metrics_read_from_the_store.md): every key stated
+    # in DBABRAIN_STORE_READS (2.1.0): every key stated
     # (definitions._parse_store_reads) - whose results, of which target, which items and fields, how many
     # reads, how old, which statuses. None: the metric reads nothing from the store. The collector file
     # compares and grades; the engine only fetches what is declared and hands it over.
     store_reads: dict[str, Any] | None = None
     # Runs first in its target's batch, and a connect it is refused stops the target's later SQL metrics in
-    # that batch (1.457): availability's INSTANCE_STATUS. Batch order, never grading - a flag on the metric
+    # that batch: availability's INSTANCE_STATUS. Batch order, never grading - a flag on the metric
     # instead of its code in the engine.
     gates_the_batch: bool = False
     # The file that grades this metric's rows on this node after its collector answered, with what the node
@@ -191,3 +191,6 @@ class CollectSummary:
     skipped_window_count: int = 0
     # Batches skipped because another pass held the category's file claim lock.
     skipped_claimed_count: int = 0
+    # The longest timeout a metric of the catalog has: what a further pass of the same process must still have
+    # left of its command's timeout (metrics.cli).
+    longest_timeout: int = 0

@@ -48,7 +48,7 @@ $BastionTmpDir = "/tmp/oracle-installer-stage"
 
 $ConnOpts = @(
   "-o", "ConnectTimeout=30",
-  # 1.223: a host key pinned on first use and held to it after (was "no" with /dev/null: any key).
+  # A host key pinned on first use and held to it after (was "no" with /dev/null: any key).
   "-o", "StrictHostKeyChecking=accept-new",
   "-o", "BatchMode=yes"
 )

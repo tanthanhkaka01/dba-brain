@@ -75,7 +75,7 @@ def process_start_marker(pid: int) -> str | None:
     A PID alone is not an identity. Once its process ends the number is handed to the next one -
     soon, in a container whose PIDs start low again after a restart - and the background-task
     poller then saw *another* process "still running", waited out the task's timeout, and killed
-    whatever held the number (review 0.25.0, B1.6). The start time read at launch and again before
+    whatever held the number. The start time read at launch and again before
     trusting or killing the PID tells the two apart: the same PID with a different start time is a
     different process.
     """
@@ -144,9 +144,9 @@ def stop_process_tree(pid: int, *, started: str | None, process=None,
 
     Stopping the head alone left the rest running: the daemon's ``terminate()`` reached ``/bin/sh``
     or ``cmd.exe`` and the app under it kept working after its run was closed as a timeout, with
-    its claim released for a duplicate (review 0.25.0, B2.3); the app's own ``common.cli`` child
-    survived a killed parent the same way (F1.1); and the bot's poller killed a wrapper and not
-    the command it ran (B1.6).
+    its claim released for a duplicate; the app's own ``common.cli`` child
+    survived a killed parent the same way; and the bot's poller killed a wrapper and not
+    the command it ran.
 
     ``started`` is the head's start marker, taken when it was launched (:func:`child_start_marker`,
     or the bot's recorded ``pid_started``). The tree is walked only while ``pid`` still carries it.
@@ -181,7 +181,7 @@ def stop_process_tree(pid: int, *, started: str | None, process=None,
 def stop_process_and_children(pid: int, *, started: str | None, grace_seconds: float = 5.0) -> bool:
     """Stop a process this one did **not** start, with everything under it. ``True`` when it is gone.
 
-    For a run another scan of this node left past its timeout (0.26.0 §1.70): the process to stop is
+    For a run another scan of this node left past its timeout (0.26.0): the process to stop is
     somebody else's child, so it is no group this process leads and :func:`stop_process_tree` cannot
     reach it. It is found the way that function's Windows half finds a tree - by who started whom -
     on both platforms.
@@ -220,7 +220,7 @@ def stop_own_children() -> list[int]:
     """End every process this one started, and theirs - at once, with no grace. The PIDs it ended.
 
     For a process that learns its owner is gone in the middle of its work (a standing
-    ``metric-batch`` whose pass was killed alone, 2.7.0.34): what it started - a collector script,
+    ``metric-batch`` whose pass was killed alone): what it started - a collector script,
     a helper process - would otherwise finish for nobody. The tree is found by who started whom, as
     :func:`stop_process_and_children` finds one; this process itself is not in it. No grace,
     because nobody is left to read what a child would say on its way out. Never raises.

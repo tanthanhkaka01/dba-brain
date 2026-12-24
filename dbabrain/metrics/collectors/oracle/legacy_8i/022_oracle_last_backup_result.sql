@@ -2,7 +2,7 @@
 -- type, in the contract of ../022_oracle_last_backup_result.sql (database=, recovery_model=, backup_type=,
 -- backup_finish_date=, age_minutes=). Why each type is read the way it is, is said there.
 --
--- Until 2.7.0.43 these releases had no variant, so two servers dbabrain exports every night had no backup row at all:
+-- Until 2.7 these releases had no variant, so two servers dbabrain exports every night had no backup row at all:
 -- UNKNOWN on their pages, NO_DATA in the SLA. The views are here - v$backup_datafile and v$backup_set keep RMAN's
 -- record in the control file since 8.0. What 8i has not is the spelling: no WITH (9i), no CROSS / LEFT JOIN (9i), and
 -- a CASE it does not take everywhere, so inline views, (+) and DECODE.

@@ -198,7 +198,8 @@ def test_a_restore_by_hand_closes_its_hosts_ended_run_as_abandoned_with_why(cata
                 node_host=socket.gethostname(), claim_pid=69756, claim_node="", claim_started="134416865695983639")
 
     opened, log_id = cli._claim_restore_by_id(object(), SimpleNamespace(
-        restore_id="LAB_DRILL", server_id="SRC-1", target_server_id="LAB-1", active=False))
+        restore_id="LAB_DRILL", server_id="SRC-1", target_server_id="LAB-1", active=False),
+        config_path="no/restore_config.json")
 
     assert log_id is not None and opened is store
     assert catalog.open_restore_runs() == []
@@ -225,6 +226,7 @@ def test_a_restore_by_hand_leaves_a_live_run_and_another_nodes_run_open(catalog,
     foreign = _run(catalog, node_host="the-worker", claim_pid=7, claim_node="worker-node")
 
     cli._claim_restore_by_id(object(), SimpleNamespace(
-        restore_id="LAB_DRILL", server_id="SRC-1", target_server_id="LAB-1", active=False))
+        restore_id="LAB_DRILL", server_id="SRC-1", target_server_id="LAB-1", active=False),
+        config_path="no/restore_config.json")
 
     assert {row["restore_run_id"] for row in catalog.open_restore_runs()} == {alive, foreign}

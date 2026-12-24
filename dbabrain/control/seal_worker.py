@@ -1,8 +1,8 @@
-"""``control seal-worker``: move a worker's files from clear to its sealed tree, once (2.0.0, item 1.500, S5).
+"""``control seal-worker``: move a worker's files from clear to its sealed tree, once (2.0.0).
 
-The operator, 2026-12-02: *on the worker the json files, the data, the secrets, even the sql, py, metric
-sql files must all be encrypted*. A worker running 2.0.0 can keep them sealed (``docs/03``, *A sealed
-worker*); this is the one step that turns a clear worker into a sealed one. A plan unless ``--apply``:
+The rule: *on the worker the json files, the data, the secrets, even the sql, py, metric sql files must
+all be encrypted*. A worker running 2.0.0 can keep them sealed (``docs/03``, *A sealed worker*); this is
+the one step that turns a clear worker into a sealed one. A plan unless ``--apply``:
 
 1. **Read**: the compose file is the clear layout this rewrites (``lib.sealed_tree.sealed_compose``) and
    the worker has no tree yet; the files to seal are counted.
@@ -12,9 +12,9 @@ worker*); this is the one step that turns a clear worker into a sealed one. A pl
    store, read back - then ``seal-tree``, which seals every clear file and opens each again against its
    SHA-256. The number of sealed files on the host is held to its answer.
 4. **Move the clear tree aside**: ``config.json``, ``data/``, ``assets/``, ``runtime/instance_bundles/`` and
-   ``runtime/evidence/`` to ``archive/clear_<stamp>/`` (0700), each under its own name, with the compose file as it was. **The tool deletes none of it**
-   (the operator's rule): the run ends by printing the one command that does - until it is run, the
-   clear copy is still on the disk, and ``worker-status`` says so.
+   ``runtime/evidence/`` to ``archive/clear_<stamp>/`` (0700), each under its own name, with the compose file as it was.
+   **The tool deletes none of it**: the run ends by printing the one command that does - until it is run, the clear copy
+   is still on the disk, and ``worker-status`` says so.
 5. **Switch** the compose file to the sealed layout, start the container - locked - and unlock it; the
    daemon opens the tree into memory. ``config.json`` must be the link into memory and ``data/`` a tmpfs,
    read back from inside the container.

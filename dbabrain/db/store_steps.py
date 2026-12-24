@@ -1,4 +1,4 @@
-"""What this version's start would refuse in the store, read before anything is stopped (2.5.0.8).
+"""What this version's start would refuse in the store, read before anything is stopped.
 
 The start never changes a stored rule itself: it raises :class:`~dbabrain.db.store_schema.StoreTableNotAsBuilt`, naming the
 operator's step. On 2026-12-19 a deploy switched the container first and met two such steps after: every backup of the

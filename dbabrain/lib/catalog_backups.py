@@ -1,4 +1,4 @@
-"""What a grader reads of dbabrain's backup catalog, and how it writes it into its metric's rows (2.7.0.39).
+"""What a grader reads of dbabrain's backup catalog, and how it writes it into its metric's rows.
 
 A backup metric's SQL reads the server: msdb's history, the paths a backup was written to. Where the copy went
 is known only to dbabrain's catalog, which a metric is handed by ``store_reads`` with ``source: backup_catalog``

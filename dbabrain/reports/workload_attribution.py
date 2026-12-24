@@ -1,10 +1,10 @@
 """Who did the work: the transaction log by database, and the statements behind the plan cache.
 
 The Workload section says *how much* an instance did over an interval — CPU, reads, log flushed,
-what it waited on. Asked on 2026-09-11, from one instance's page: WRITELOG was 36% of its waits and
-the plan cache had run 2.8 million executions in 15 minutes, and the page could not say which
-database wrote the log or which statements did the reading. That is workload *shape* without
-workload *attribution*, and this module is the second half.
+what it waited on. The case, one instance's page: WRITELOG was 36% of its waits and the plan cache
+had run 2.8 million executions in 15 minutes, and the page could not say which database wrote the
+log or which statements did the reading. That is workload *shape* without workload *attribution*,
+and this module is the second half.
 
 Two collectors feed it, both raw cumulative totals like everything else under Workload, one row per
 entity instead of one per counter:

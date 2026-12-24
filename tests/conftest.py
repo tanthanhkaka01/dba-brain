@@ -1148,7 +1148,7 @@ def _metric_batch_runs_in_this_process(monkeypatch):
     except Exception:  # noqa: BLE001 - the package is not in this distribution.
         return
     monkeypatch.setattr(collector, "load_batch_workers",
-                        lambda: BatchWorkers(processes=64, max_batches=200, leave_seconds=5))
+                        lambda: BatchWorkers(processes=64, max_batches=200, leave_seconds=5, process_seconds=60))
 
 
 def answer_metric_items(monkeypatch, answer):
@@ -1487,6 +1487,18 @@ def _a_restore_reads_its_chain_ahead_from_its_planner(request, monkeypatch):
     monkeypatch.setattr(restore_flow, "chain_ahead", from_the_planner)
 
 
+@pytest.fixture(autouse=True)
+def _a_faked_plan_needs_no_facts_of_its_target(monkeypatch):
+    """Before a restore copies anything it reads what its plan will need of the target's record - the SID, the home, the
+    data directory, the port, the login. A test that fakes the planner of its engine plans from none of them and names a
+    target no inventory holds, so there is nothing to read; with the engine's own planner the reading is the real one."""
+    from dbabrain.backup_restore import restore_by_id
+
+    real, planners = restore_by_id.read_what_the_target_states, set(restore_by_id._PLANNERS.values())
+    monkeypatch.setattr(restore_by_id, "read_what_the_target_states",
+                        lambda prep: real(prep) if getattr(prep, "planner", None) in planners else None)
+
+
 def _staged_catalog_rows(job: Any) -> list[dict[str, Any]]:
     """The catalog rows of what a test stages for a SQL Server restore: each file its test's listing answers, with
     its header LSNs as the catalog's ``chain_*`` columns and its end (the header's, read as UTC) as its catalogued
@@ -1757,25 +1769,42 @@ def chain_read_by_position(monkeypatch, include, *, engine: str = "sqlserver", m
     return chosen.paths
 
 
+def shows(text: str | bytes, secret: str) -> bool:
+    """Whether ``text`` gives ``secret`` to whoever reads it: as it stands, or inside base64 wherever it starts, of
+    UTF-8 or of UTF-16 (PowerShell's). Base64 is not encryption: the plain value alone was looked for once, and a
+    passphrase went by on a command line for hours."""
+    import base64
+    import re
+
+    said = text.decode("latin-1") if isinstance(text, bytes) else text
+    if secret in said:
+        return True
+    for token in re.findall(r"[A-Za-z0-9+/_-]{8,}", said):
+        letters = token.replace("-", "+").replace("_", "/")
+        for start in range(4):  # the token may be glued to what stands before it
+            part = letters[start:]
+            part = part[:-1] if len(part) % 4 == 1 else part
+            raw = base64.b64decode(part + "=" * (-len(part) % 4))
+            if any(secret.encode(encoding) in raw for encoding in ("utf-8", "utf-16-le")):
+                return True
+    return False
+
+
 class OracleInstance:
     """An Oracle instance as a restore step sees it (2.2, 1.615): each step's command moves it, and the state
-    question (``lib.oracle_state.SCRIPT``, run from ``_state.sql``) answers its declared JSON - what a real
-    instance says after that step. ``reply(command)`` answers the state question, ``None`` for anything else;
+    question (``lib.oracle_state.SCRIPT``) answers its declared JSON - what a real instance says after that step.
+    ``reply(command, stdin)`` answers the state question, ``None`` for anything else;
     ``stuck`` names a step after which the instance stays where it was (a step that did not do its work)."""
 
     def __init__(self, sid: str = "FREE", *, stuck: str = "") -> None:
         self.sid, self.stuck = sid.upper(), stuck
         self.status, self.open_mode = "OPEN", "READ WRITE"
 
-    def _script(self, command: str) -> str:
-        import base64
-        import re
+    def reply(self, command: str, stdin: str | None = None) -> dict[str, Any] | None:
+        from dbabrain.lib import oracle_state
 
-        found = re.search(r"printf %s '?([A-Za-z0-9+/=]+)'? \| base64 -d", command)
-        return base64.b64decode(found.group(1)).decode("utf-8", "replace") if found else command
-
-    def reply(self, command: str) -> dict[str, Any] | None:
-        if "_state.sql" in command:
+        script = stdin or command
+        if script == oracle_state.SCRIPT:
             lines = [json.dumps({"instance_name": self.sid, "status": self.status})]
             if self.status != "STARTED":
                 lines.append(json.dumps({"name": self.sid, "open_mode": self.open_mode,
@@ -1783,7 +1812,6 @@ class OracleInstance:
             else:
                 lines.append("ORA-01507: database not mounted")
             return {"exit_code": 0, "stdout": "\n".join(lines) + "\n", "stderr": ""}
-        script = self._script(command)
         moves = [("STARTUP NOMOUNT", "nomount", "STARTED", "MOUNTED"), ("STARTUP MOUNT", "mount", "MOUNTED", "MOUNTED"),
                  ("DUPLICATE DATABASE", "duplicate", "OPEN", "READ WRITE"),
                  ("OPEN RESETLOGS", "open", "OPEN", "READ WRITE")]

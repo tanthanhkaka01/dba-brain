@@ -1,18 +1,17 @@
 """This node's registration with dbabrain.dev, kept in one place - and the door of every premium feature (2.3).
 
-The operator, 2026-12-17 (plan ``audits/20261217_plan_mcp_users_levels_grants.md`` 0b, item 10): *the node's key,
-with the admin email, is the key that runs the premium features - backup, restore, the report pages*; *a node not
-registered does not run them at all*. The rule is ``lib.node_registration`` (``certificate_standing``, ``may_run``),
-pure; this module keeps what a node knows and hands it in.
+The node's key, with the admin's email, is what runs the premium features - backup, restore, the report pages; a
+node not registered does not run them at all. The rule is ``lib.node_registration`` (``certificate_standing``,
+``may_run``), pure; this module keeps what a node knows and hands it in.
 
-**One place** (0b.15, the operator 2026-12-17: *don't keep one thing in each place - it is inconsistent*): everything
-the node holds from dbabrain.dev - the node token, the linked account, the server record (dbabrain.dev's signed
-address, ``dbbu1``), the registration certificate (which carries the contact window ``N``, dbabrain.dev's - plan 0b
-item 16) and dbabrain.dev's last signed status - is one row of ``mcp_node_registration`` in the runtime store, beside the node_id (``mcp_node_identity``), sealed with the
-store's passphrase. Until 2.3 the node_id was in the store and the other five were refs of the secret file, which a
-deploy re-made from the master's plaintext source and a ``--merge`` had to carry back; the store is shared by the
-master and the worker, so nothing travels now. Nothing reads the old refs: a node linked before relinks
-(``dbabrain mcp connect --relink``) and registers again.
+**One place** (one thing kept in several disagrees with itself): everything the node holds from dbabrain.dev - the node
+token, the linked account, the server record (dbabrain.dev's signed address, ``dbbu1``), the registration certificate
+(which carries the contact window ``N``, dbabrain.dev's) and dbabrain.dev's last signed status - is one row of
+``mcp_node_registration`` in the runtime store, beside the node_id (``mcp_node_identity``), sealed with the store's
+passphrase. Until 2.3 the node_id was in the store and the other five were refs of the secret file, which a deploy
+re-made from the master's plaintext source and a ``--merge`` had to carry back; the store is shared by the master and
+the worker, so nothing travels now. Nothing reads the old refs: a node linked before relinks (``dbabrain mcp connect
+--relink``) and registers again.
 
 * :func:`held` reads the row (``Held``: '' for what is not held); :func:`hold` writes some of its fields - one
   envelope, written only over the version it read (``state_version``), read back and compared. A passphrase change
@@ -20,8 +19,8 @@ master and the worker, so nothing travels now. Nothing reads the old refs: a nod
 * :func:`server_here` - dbabrain.dev's address for every call the node makes to it: the server record re-verified on
   each read against the token held now; none, or one that fails, names the relink - never a default address.
 * :func:`keep_status` - asks dbabrain.dev (``GET /node/status``) and keeps its signed answer, the proof of contact;
-  the ask states the build this process runs (2.4.0.1, ``lib.build_digest``) and what dbabrain.dev answers of it is
-  recorded (``db.data_keys.record_build_answer``) - recorded only: it decides nothing.
+  the ask states the build this process runs (``lib.build_digest``) and what dbabrain.dev answers of it is recorded
+  (``db.data_keys.record_build_answer``) - recorded only: it decides nothing.
 * :func:`node_standing` / :func:`gate_here` - the gate, read whole on every call.
 
 Never raises from the gate: a store that does not open is a reason, and the reason refuses (fail closed) - a scheduler
@@ -55,10 +54,10 @@ UNIQUE_COLUMNS = ("node_id",)
 #: The envelope's fields - what the node holds from dbabrain.dev. A field this release does not know is refused.
 FIELDS = ("node_token", "account", "server_record", "certificate", "status")
 #: Fields an earlier release wrote into the envelope and this one reads past: ``contact_seconds`` was ``N`` as the
-#: node's admin stated it (``dbabrain mcp contact-set``, removed - plan 0b item 16: ``N`` is dbabrain.dev's, signed
-#: into the certificate). A row sealed with it is still opened - it is sealed, so nobody takes the field out by hand,
-#: and refusing it would stop a registered node until it registered again - and its value is never read: ``N`` comes
-#: from the certificate only. :func:`hold` leaves it out of the row's next write; a passphrase change re-seals the
+#: node's admin stated it (``dbabrain mcp contact-set``, since removed: ``N`` is dbabrain.dev's, signed into the
+#: certificate). A row sealed with it is still opened - it is sealed, so nobody takes the field out by hand, and
+#: refusing it would stop a registered node until it registered again - and its value is never read: ``N`` comes from
+#: the certificate only. :func:`hold` leaves it out of the row's next write; a passphrase change re-seals the
 #: envelope as it is, and retired rows are never rewritten.
 RETIRED_FIELDS = ("contact_seconds",)
 #: How often a write is tried again when another writer changed the row since it was read.
@@ -231,9 +230,9 @@ def keep_status(read: Callable[[], Held], write: Callable[..., Held], *,
     nothing was kept - the proof of the node's last contact (``certificate_standing``). ``read`` / ``write`` are
     :func:`held` / :func:`hold` on a store, or a node's own (``mcp.server.Node.registration`` / ``hold``).
 
-    The ask states the build this process runs (``x-dbabrain-build`` / ``x-dbabrain-version``, 2.4.0.1); a build
-    that cannot be measured is said and nothing is asked - never an ask that states none. dbabrain.dev's answer about
-    it is handed to ``record_build(answer, cert_id=...)`` (``db.data_keys.record_build_answer`` on a store) after the
+    The ask states the build this process runs (``x-dbabrain-build`` / ``x-dbabrain-version``); a build that cannot
+    be measured is said and nothing is asked - never an ask that states none. dbabrain.dev's answer about it is
+    handed to ``record_build(answer, cert_id=...)`` (``db.data_keys.record_build_answer`` on a store) after the
     status is kept, and said in the payload's ``build`` - ``{stated, answer, recorded, why}``: a build answer that
     cannot be recorded never undoes the proof of contact, which is about the certificate, not the build."""
     from dbabrain.lib import build_digest
@@ -272,7 +271,7 @@ def _record_build(answer: Any, stated: Any, record_build: Callable[..., Any], *,
     said: dict[str, Any] = {"stated": {"digest": stated.digest, "version": stated.version}, "answer": answer,
                             "recorded": False, "why": ""}
     if not isinstance(answer, Mapping):
-        said["why"] = "dbabrain.dev's answer says nothing of the build (a Worker before 2.4.0.1)"
+        said["why"] = "dbabrain.dev's answer says nothing of the build (a Worker before 2.4.0)"
         return said
     if answer.get("digest") != stated.digest:
         said["why"] = (f"dbabrain.dev's answer is about build {str(answer.get('digest'))[:12]}..., not this one "
@@ -318,17 +317,25 @@ def open_store(data_dir: str | Path, *, key: str | None = None) -> Any:
     return DbaBrainStore.from_config(load_config(path), key=key)
 
 
+def admin_level() -> int:
+    """The level of an admin: the product's own line, which no node restates. Read from the shipped table alone and
+    nothing else of it: a node's own ``data/mcp_tool_levels.json`` is about the calls of the MCP tools, and one that a
+    new version left a tool short made this certificate *invalid* - no backup, no restore, no report."""
+    from dbabrain.lib.mcp_rights import shipped_admin_level
+
+    return shipped_admin_level()
+
+
 def store_facts(data_dir: str | Path, *, key: str | None = None, store: Any = None) -> dict[str, Any]:
-    """``{held, users, admin_level, data_key_ids}`` - what the node holds from dbabrain.dev, its users, its tool-level
-    table's admin level and the dkids its keyring holds (``db.data_keys``). Raises when they cannot be read -
-    :func:`node_standing` turns that into the reason."""
+    """``{held, users, admin_level, data_key_ids}`` - what the node holds from dbabrain.dev, its users, the product's
+    admin level (:func:`admin_level`) and the dkids its keyring holds (``db.data_keys``). Raises when they cannot be
+    read - :func:`node_standing` turns that into the reason."""
     from dbabrain.db import data_keys, mcp_requests
-    from dbabrain.lib.mcp_rights import load_tool_levels
 
     if store is None:
         store = open_store(data_dir, key=key)
     return {"held": held(store, key=key), "users": mcp_requests.users_and_roles(store)["users"],
-            "admin_level": load_tool_levels(data_dir=Path(data_dir)).admin_level,
+            "admin_level": admin_level(),
             "data_key_ids": data_keys.dkids(store)}
 
 

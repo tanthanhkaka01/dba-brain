@@ -1,8 +1,8 @@
 """What a server's repository folder must hold, and what it holds that it must not (0.37.0).
 
-The operator, 2026-11-10 (translated): *if /mnt/nas/<server_id> has a stray file - one that is not in
-the backup tables - it does not need a critical alert: the backup/restore run fails and says so, to
-the group already set for backup/restore notices*; and *every case must have a test proving it*.
+The rule: *if /mnt/nas/<server_id> has a stray file - one that is not in the backup tables - it does
+not need a critical alert: the backup/restore run fails and says so, to the group already set for
+backup/restore notices*; and *every case must have a test proving it*.
 
 **What is expected** under ``<offload_folder>/<server_id>/``:
 
@@ -66,8 +66,8 @@ def findings(expected: dict[str, int | None], listed: Iterable[dict[str, Any]],
     """``{stray, missing, size_differs, not_a_file}`` - each a list of ``{path, ...}``, sorted.
 
     ``allowed``: files the catalog does not prove and the configuration puts there - a backup entry's
-    sealed instance bundle at its ``server_metadata.repository_path`` (the operator, 2026-11-16, 1.384:
-    a bundle may live anywhere, and the check knows it). Neither stray nor missing when absent."""
+    sealed instance bundle at its ``server_metadata.repository_path`` (a bundle may live anywhere,
+    and the check knows it). Neither stray nor missing when absent."""
     found: dict[str, list[dict[str, Any]]] = {kind: [] for kind in KINDS}
     seen: set[str] = set()
     known = set(allowed)

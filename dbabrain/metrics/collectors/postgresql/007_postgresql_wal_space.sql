@@ -4,17 +4,17 @@
 -- whole cluster, in pg_wal, recycled at checkpoints down to about max_wal_size - so its question
 -- is how many WAL files there are, how large they are together, and whether something is holding
 -- them past what the checkpoints would keep: an archiver that fails, a replication slot nobody
--- reads, wal_keep_size. Until 2026-10-26 this metric had no PostgreSQL variant and a server page
--- for one could not say how much disk its log took.
+-- reads, wal_keep_size. Until 0.32.0 this metric had no PostgreSQL variant and a server page for
+-- one could not say how much disk its log took.
 --
 -- Every figure is read from the server: the files from pg_ls_waldir() (superuser or pg_monitor),
 -- the limits from the settings. WARNING when the WAL is more than twice what the settings keep
 -- (max_wal_size + wal_keep_size) - not a disk percentage, which this login cannot see.
 --
 -- A login without pg_monitor may not run pg_ls_waldir(): it gets an OK row saying the WAL was not
--- read, not an error (ORD 535 FIX-01, 2026-12-14). The call is made inside query_to_xml, from its
--- text, because PostgreSQL checks EXECUTE on every function of a plan when the plan starts - a CASE
--- around a plain call is not enough.
+-- read, not an error. The call is made inside query_to_xml, from its text, because PostgreSQL
+-- checks EXECUTE on every function of a plan when the plan starts - a CASE around a plain call is
+-- not enough.
 SELECT
     'pg_wal' AS metric_item,
     CASE WHEN w.ok THEN TO_CHAR(w.size_mb, 'FM999999990.00') END AS metric_value,

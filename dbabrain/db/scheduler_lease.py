@@ -1,4 +1,4 @@
-"""``DbaBrainStore``'s methods for the scheduler lease: which node schedules, written where both read (2.7.0.20).
+"""``DbaBrainStore``'s methods for the scheduler lease: which node schedules, written where both read.
 
 The rules are :mod:`dbabrain.lib.scheduler_lease`; this is the store's half. A mixin, as the other table
 families are: ``DbaBrainStore`` composes it, and its methods use the store's own ``connect`` and ``initialize``.

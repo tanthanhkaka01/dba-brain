@@ -1,8 +1,8 @@
 """What every generated model (``lib/models.py``) is built on: strict, closed, and failing by name.
 
-The operator, 2026-12-16: *"every input and output a pydantic model built from the shared object JSON - standard,
-no fallback of any kind"*. ``shared_config_objects.json`` stays the one description; ``request_types.render_models``
-renders a class per object into ``lib/models.py``, and this module holds what those classes share:
+The rule: *"every input and output a pydantic model built from the shared object JSON - standard, no fallback of any
+kind"*. ``shared_config_objects.json`` stays the one description; ``request_types.render_models`` renders a class
+per object into ``lib/models.py``, and this module holds what those classes share:
 
 - :class:`Declared`, their base: ``strict`` (``"1"`` is not ``1``, ``"false"`` is not ``False``) and
   ``extra="forbid"`` (a key the object does not declare is an error, never carried along unread).
@@ -43,7 +43,7 @@ class Declared(BaseModel):
 
     #: The object's name in the reference (``input_run_sql``) - set on each generated class.
     object_name: ClassVar[str] = ""
-    #: The reference's ``one_of`` (2.7.0.25): groups of fields of which a record states exactly one - ``run-select``
+    #: The reference's ``one_of``: groups of fields of which a record states exactly one - ``run-select``
     #: takes its statement as ``sql_text`` or as ``sql_file``, never both and never neither. Set on a generated class;
     #: not named ``one_of``, which ``reference_entry`` has as a field of its own.
     exactly_one_of: ClassVar[tuple[tuple[str, ...], ...]] = ()
@@ -172,7 +172,7 @@ _UNION_TAG = re.compile(r"^(?:bool|int|str|float|none|[a-z-]+\[.*\])$")
 
 #: The generated classes' names - a union member that is a model is named by its class. Only these are dropped:
 #: a map's own key in capitals (``types.LOG`` of a backup policy) is a place in the record, and was dropped as a
-#: class name until 2.2 (P4, Q4) - the finding then named ``types`` and not the rule that broke.
+#: class name until 2.2 - the finding then named ``types`` and not the rule that broke.
 _CLASS_NAMES: set[str] = set()
 
 
@@ -260,7 +260,7 @@ def refusal_said(text: Any) -> dict[str, Any] | None:
     ``<Type>: <message>``) - ``{"object", "where", "findings": [{"field", "detail"}]}`` - or ``None`` when the text
     is not one, or names more findings than it shows (``(and N more)``): a refusal read in part is not read.
 
-    Read back from its own words because a run row keeps only those (2.2.0.11): run 21577 restored, verified and
+    Read back from its own words because a run row keeps only those: a run restored, verified and
     deleted its 409 plain files, and its answer was then refused - *not a output_restore_by_id -
     plain_deleted.recorded: Extra inputs are not permitted* - so its row says error."""
     found = _REFUSAL.match(" ".join(str(text or "").split()))

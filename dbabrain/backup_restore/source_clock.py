@@ -1,10 +1,9 @@
-"""The source database's clock, for an Oracle or PostgreSQL point in time (0.40.0, 1.385).
+"""The source database's clock, for an Oracle or PostgreSQL point in time (0.40.0).
 
 Oracle's ``UNTIL TIME`` is read against the times its own archived logs carry, so the moment asked - always
 stated with its offset (``lib.restore.moment.utc_moment_text``) - is turned into the source's clock. Every lab and drill ran on UTC, so the restore took the database's clock to be UTC
 ("every container target here runs on UTC") - from a source on +07 an Oracle restore would have stopped
-seven hours off and said it was done. The operator, 2026-11-16: *build it in 0.40.0* - ask the source
-database its offset, and read the moment by it.
+seven hours off and said it was done. So the source database is asked its offset, and the moment is read by it (0.40.0).
 
 The database is asked, read only (``run-sql``: Oracle ``SYSTIMESTAMP``, PostgreSQL ``now()``), with
 the login the inventory names for it. An Oracle backup that records its RMAN chain records the offset
@@ -24,7 +23,7 @@ ENGINES = ("oracle", "postgresql")
 
 _SQL = {
     "oracle": "SELECT TO_CHAR(SYSTIMESTAMP, 'TZH:TZM') AS utc_offset FROM dual",
-    "postgresql": "SELECT to_char(now(), 'OF') AS utc_offset",
+    "postgresql": "SELECT pg_catalog.to_char(pg_catalog.now(), 'OF') AS utc_offset",
 }
 _OFFSET = re.compile(r"^\s*([+-])(\d{1,2})(?::?(\d{2}))?\s*$")
 

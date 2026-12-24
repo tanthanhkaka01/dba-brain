@@ -346,7 +346,7 @@ def test_an_instance_says_how_many_of_its_databases_have_restore_points(tmp_path
 
     catalog = BackupCatalogStore(tmp_path / "catalog.sqlite")
     catalog.initialize()
-    for database in ("APP", "Tpro_Stag"):
+    for database in ("APP", "Shop_Stag"):
         catalog.record_backup_file(server_id="S1", backup_id="X", engine="sqlserver", file_name=f"{database}_FULL.bak",
                                    file_type="FULL", database_name=database, file_path=f"/b/{database}_FULL.bak",
                                    verdict="ok", size_bytes=10, checksum_after_backup="0" * 64,
@@ -357,7 +357,7 @@ def test_an_instance_says_how_many_of_its_databases_have_restore_points(tmp_path
         {"metric_code": "BACKUP_LAST_RESULT", "metric_item": f"{name} / {kind}", "metric_value": value, "message":
          f"database={name}, recovery_model=SIMPLE, backup_type={kind}, backup_finish_date=NULL{taken}"}
         for name, kind, value, taken in (("APP", "FULL", "5", ", evidence=backup_catalog"),
-                                         ("Tpro_Stag", "FULL", "5", ", evidence=backup_catalog"),
+                                         ("Shop_Stag", "FULL", "5", ", evidence=backup_catalog"),
                                          ("Old", "UNKNOWN", "-1", ""), ("master", "UNKNOWN", "-1", ""),
                                          ("Scratch", "UNKNOWN", "-1", ""))], server_id="S1", policy=policy, now=NOW.replace(tzinfo=None))}
 
