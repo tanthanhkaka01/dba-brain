@@ -98,12 +98,12 @@ two nodes decides nothing - the command is refused, naming them. See
 | `start-daemon [... --key-base64/--key --container --node-role]` | `docker load`, replace the container, start the daemon with `DBABRAIN_NODE_ROLE` (default `worker`), set `restart=unless-stopped`, hand the new daemon its passphrase (`unlock-worker`), verify the version, then **`worker-prune`** (see below). |
 | `deploy [... all of the above ...] [--merge]` | `build-image` → `copy` → `start-daemon` in one shot. **Master → worker**: the master's `data/` and `assets/` overwrite the worker's, so anything registered through the bot since the last deploy is deleted. `--merge` prepends **merge worker secrets** → **merge worker config** → pull `*.sql`, which pulls what the bot created on the worker (SQL tasks/targets, Telegram groups/users, new secret refs) into the master first; a secret ref that differs on both sides then aborts the deploy before anything is built. See [Syncing worker-side config](#syncing-worker-side-config-back-to-the-master). |
 | `deploy-code [--apply] [--rolling \| --node] [--apply-store-steps] [--skip-build] [--image-tar TAR --image-id ID] [--remote-dir --container --platform]` | **Ship the code only** (0.29.0): build `dbabrain:<version>` here (or take one built elsewhere: `--image-tar`, its load held to `--image-id`), send it as a tar, `docker load` it and compare its id, keep the worker's compose file and a tar of `data/`, `assets/` and `config.json` under `runtime/pre_deploy_<version>_<stamp>/`, point the compose file's tool image at it - with the environment names and container paths the 0.29.0 rename moved (`lib.package_rename`) and nothing else - plan `upgrade-config` in the new image **beside the running container** (1.517: a plan that fails puts the compose file back and stops nothing - on 2026-12-09 it ran after the container was removed and left the worker down 2.5 min), read the store's own steps there too (`db store-steps`, 2.5: any left puts the compose file back, stops nothing and ends the command with exit 1; `--apply-store-steps` takes them), stop and remove the running container, apply `upgrade-config` and run `sync-config` in the new image, start, read it back, then remove every other image and that way back (`worker-prune`). The worker's own `data/`, `assets/` and `config.json` are never replaced. **Without `--apply` it reads the worker's compose file and prints the plan; nothing is built.** See [Shipping the code only](#shipping-the-code-only). |
-| `deploy --type <what> [--file-name NAME ...] [--node ID] [--dry-run]` | **Push only what changed** - with two nodes once for each, one after the other. Uploads the named files into the worker's `data/`/`assets/` bind mounts and stops there - no image build, no bundle, no container restart. `--type config` is the catalogued `data/*.json`, `--type config.json` the tool root's own file, `--type assets` (or `assets/tasks`, `assets\tasks`, `data/ssh_keys`) is a directory; `--file-name` narrows it by filename, path or glob and may be repeated. The config-drift gate still runs, scoped to the files being pushed. See [Pushing one file instead of deploying](#pushing-one-file-instead-of-deploying). |
+| `deploy --type <what> [--file-name NAME ...] [--node ID] [--dry-run] [--push-when-not-asked]` | **Push only what changed** - with two nodes once for each, one after the other. Uploads the named files into the worker's `data/`/`assets/` bind mounts and stops there - no image build, no bundle, no container restart. `--type config` is the catalogued `data/*.json`, `--type config.json` the tool root's own file, `--type assets` (or `assets/tasks`, `assets\tasks`, `data/ssh_keys`) is a directory; `--file-name` narrows it by filename, path or glob and may be repeated. The config-drift gate still runs, scoped to the files being pushed, and the node's own reader is asked first whether its version reads each `data/*.json`: refused, nothing is written. See [Pushing one file instead of deploying](#pushing-one-file-instead-of-deploying). |
 | `worker-status [--host --user --key... --container --json --no-metrics]` | Read-only health check: is the daemon container up?, which dbabrain version it runs, and — via the in-container `python -m dbabrain.db.cli node-status` (the shared `db` layer's report since 1.0.0 - it was `jobs.status`, another app's CLI, R42) — every app command on that node (active?, last run time/status, due now?, last error) plus metric freshness per target. If the deployed image predates the status module the command **says so and exits** — it does not fall back to an inline query. The old fallback hard-coded a SQLite path, so against a PostgreSQL node it reported "no data" for a healthy worker; see the note in `dbabrain/control/worker_status.py`. It closes with **container network reservations** — see below. It opens with the daemon's **lock** state (`locked` says how to unlock); the passphrase it gives the in-container status reaches it on stdin - it used to be `--key_base64 <value>` on the host's argv, which `ps` shows every login. |
 | `worker-run [--host --user --key... --container --on-host --sudo] -- <command...>` | Run an **arbitrary command inside the worker container** from the master. The command after `--` is passed through verbatim (each token shell-quoted), so any `python -m dbabrain.<app>.cli ...` can be triggered on the worker without hard-coding. Exit code + stdout/stderr are returned. **`--on-host`** runs it on the worker **host** instead (compose file, `docker pull`, the bind mounts) with the same login; one quoted argument is a shell line. **`--sudo`** runs that under sudo, fed the SSH password. An image upgrade is `worker-run --on-host -- 'cd /opt/dbabrain && docker compose pull && docker compose up -d'`. The line it echoes (`[remote] $ ...`) and the one a failure names are shown with every passphrase hidden - the value after `--key` / `--key-base64` / `--key_base64` and an assigned `DBABRAIN_SECRET_KEY=` / `DBABRAIN_KEY_BASE64=`, quoted values whole (`lib.secret_text.redact_key_arguments`); the line run on the host is unchanged. In the container a command gets the passphrase given to `worker-run` on stdin, in its own environment (1.409: the container's configuration no longer holds it). |
 | `worker-create-db-docker [--host --user --key...] --name --engine --version --mode --replicas --host-port --password-ref [--password-text --overwrite-secret --worker-host --containers-dir --network-subnet --install-docker --no-register --force --dry-run]` | Builds a lab database **on the worker's host**: `common.cli create-db-docker` with the worker's SSH login as `remote`, the login and the database password on stdin (see `docs/10_sre_app.md` for what gets built). The password (`--password-text`, stored only after the build succeeds) and the connection record are written **here, on this node**, with `created_by: dbabrain.control.worker-create-db-docker`; the worker has them after the next deploy. Since 0.24.0 - it used to run `sre.cli create-db-docker` inside the worker container (one app driving another's CLI, rules R42, with the passphrase on that command line), so `--container` and `--pull-config` are accepted and do nothing. The SSH user runs `docker` itself; `--install-docker` prepares a host where it cannot (sudo, with the SSH password). |
 | `pull-node-config --from <node>/data [--merge-secrets --key... --dry-run]` | **Carry back what a LOCAL node created.** The sibling of `worker-pull-data-config` for a node that is an ordinary directory on a PC rather than the worker container - which is what the estate is since it moved off the container. Same merge rules, because it is the same function underneath: union by key with the master winning a shared key, named leaves only for field-merged files, and a secret ref that differs on both sides refuses and writes nothing. `store_config.json` and `telegram_config.json` are never carried back - a node's own store declaration and its `getUpdates` cursor are per-node state, and copying either back breaks the node it came from or the one it lands on. |
-| `worker-pull-data-config [--host --user --key... --from-worker-path --to-master-path --files --all-json --include-secrets --merge-secrets --plaintext-secret-path --overwrite --writeback-config --include-sql --root-config [TO_PATH] --dry-run]` | Copy updated `data/` config files from the worker back to the master over SFTP (the worker's `data/` is bind-mounted on the host at `<remote-dir>/data`). Defaults to just `docker_db_connections.json`; `--all-json` widens to every `*.json` (still excluding the encrypted secret store unless `--include-secrets`). Existing master files are skipped unless `--overwrite`; `--dry-run` prints the plan. `--root-config` (2.1) pulls only the worker's tool-root `config.json` - the pull side of `deploy --type config.json`, opened here on a sealed worker with the passphrase - to `runtime/worker_config.json` or the path given, and refuses the master's own `config.json` as the destination: the two name different stores and paths. |
+| `worker-pull-data-config [--host --user --key... --from-worker-path --to-master-path --files --all-json --include-secrets --merge-secrets --plaintext-secret-path --overwrite --writeback-config --include-sql --root-config [TO_PATH] --dry-run]` | Copy updated `data/` config files from the worker back to the master over SFTP (the worker's `data/` is bind-mounted on the host at `<remote-dir>/data`). Defaults to just `docker_db_connections.json`; `--all-json` widens to every `*.json` (still excluding the encrypted secret store unless `--include-secrets`). Existing master files are skipped unless `--overwrite`; `--dry-run` prints the plan. `--root-config` (2.1) pulls only the worker's tool-root `config.json` - the pull side of `deploy --type config.json`, opened here on a sealed worker with the passphrase - to `runtime/worker_config.json` or the path given, and refuses the master's own `config.json` as the destination: the two name different stores and paths. A file here is replaced once all of the worker's has arrived. |
 | `rotate-passphrase --new-key-base64 <new> [--apply]` | **Change the secret store's passphrase** on the master and every worker node, in one run (it takes no `--node`): the runtime store's age keys, backup certificates, the node's registration and its data identity re-sealed as new rows (the old ones retired, kept), every secret store sealed again, the nodes stopped, started and unlocked with the new one. A plan unless `--apply`. See [Changing the passphrase](#changing-the-passphrase-rotate-passphrase). |
 | `seal-worker --recovery-recipient age1... [--apply] [--remote-dir --container]` | **Seal a clear worker's files at rest, once** (2.0.0): every file sealed and proven in a one-off container, the clear tree moved to `archive/` for the operator to delete, the compose file switched, the container started and unlocked. A plan unless `--apply`. See [A sealed worker, from the master](#a-sealed-worker-from-the-master-seal-worker-200). |
 | `unlock-worker [--force --wait-seconds N --container]` | **Hand the worker's daemon its passphrase** (1.0.0). The worker's daemon starts **locked** after every start, restart and reboot and runs nothing until then; this writes the passphrase into its tmpfs unlock file through `docker exec -i` (a script on stdin, never an argv), waits for the daemon to take it and say `unlocked`, and removes a file it did not take. A daemon already unlocked is left alone unless `--force`. See [The worker starts locked](#the-worker-starts-locked-unlock-worker). |
@@ -622,9 +622,20 @@ state the two nodes are in, and **run again it goes on from what it reads** - a 
 image is not switched twice, a lease already moved is not moved again. It takes no `--node`, and not
 `--apply-store-steps`: a version that takes store steps is deployed with a stop (above).
 
-**What a lease move does to the link to dbabrain.dev**: the service that holds it runs on the lease
-holder only, so it is stopped on the old holder and started on the new one - some seconds without it. An MCP call in that time is refused at
-once and one in flight loses its answer; asked again, it is answered.
+**What a lease move does to the link to dbabrain.dev**: nothing a caller sees but a wait of seconds. The service
+that holds the link runs on the lease holder only, so it moves:
+
+- **The new holder opens its link at once**, beside the old one, where the link's record in `app_commands.json` states
+  `"beside_another_node": true`. Its calls go to it from the moment its accounts are recorded; until then the old link serves.
+- **The old link leaves**: it takes nothing new, answers the calls it holds and closes - within `service_leave_seconds`
+  ([03](03_app_command_daemon.md)). `deploy-code --rolling` waits for it as for any run in flight, before that container is replaced.
+- **A call that finds neither waits at dbabrain.dev** for the next link, up to the seconds dbabrain.dev states (30), and is then
+  sent. Only a call no node was sent waits: nothing runs twice.
+
+Still cut, and told that it may have run: a call that takes longer than `service_leave_seconds`; one in flight on a node that
+dies, or on Windows, where a process cannot be asked to stop. Refused after the wait: a call while no node has a link - a
+holder that dies is replaced only when `lease_seconds` have passed. With `beside_another_node` `false` the new link
+starts after the old one has ended, so a slow call on the old one keeps the others waiting.
 
 The same by hand, the standby first:
 
@@ -729,7 +740,8 @@ not permitted*), and a version with the lease refuses to schedule without them. 
 Going back to a version from before the lease is the reverse: the node's `data/` from before the
 deploy (`runtime/pre_deploy_*/data.tgz`, kept while a switch fails) goes back with the image.
 
-**Not built:** a link to dbabrain.dev with no gap at a lease move (above).
+**The same order for 2.9**: `service_leave_seconds` in `store_config.json`, `store_admin_only` and `notice_tools` in `mcp_tools.json` are
+refused by 2.8, and `"beside_another_node": true` on the link is for two nodes that both know how to leave.
 
 ## Pushing one file instead of deploying
 
@@ -763,13 +775,40 @@ asks - about that file, not about the whole catalogue. It also reclaims ownershi
 `data/`/`assets/` first, because the container writes there as root, and it refreshes the encrypted
 secret store from the plaintext source when that file is in the push.
 
+**The node is asked first whether it can read the files.** A push brings a file and no code, and a reader refuses a whole
+file for one field its version does not know: a file of this version on a node of the one before stops whatever reads it.
+The master cannot see that - by its own models the file is right. So the node's own code is asked, in its container:
+
+- **what is asked** is the reader every app goes through (`lib.config_check.refused`), of every `data/*.json` of the push,
+  about the exact bytes that would land - with `--on-config-drift adopt` those are the store's;
+- **when**: after the drift question is answered and before anything is written. Refused, there is no file on the node, the
+  store is not synced and this master's `data/` is as it was - for every file of the push, not the refused one alone;
+- **what stops it**: a file the node cannot read, or an *active* record it would leave out. An inactive one is said;
+- **how**: the bytes go on stdin and are judged in memory. Nothing is written in the container or on its host, and no value
+  is on a command line. It needs no passphrase inside: a **locked** node answers too;
+- **what to do** when it is refused: the code first (`deploy-code`), then the push again.
+
+```
+ERROR: node <node_id> (dbabrain 2.8.0): webhost_config.json cannot be read: web (webhost_settings) - min_level_read_config: Extra inputs are not permitted
+ERROR: nothing was written: no file of this push, not the store, not this master's data/. This master's own code (dbabrain 2.9.0) reads them: give the node that code first (deploy-code), then push again.
+```
+
+A node that **cannot be asked** - its container stopped or gone, the host silent, a version from before 2.2 - is given
+nothing either, and the reason is said. `--push-when-not-asked` gives it the files all the same, and the output says that
+the node was not asked; it does not open a node that answered no. `--dry-run` asks too when it has a passphrase
+(`--key-base64`) and says the answer; without one it reaches no host and says so.
+
+**A file that a service reads once, when it starts, is written and changes nothing until then.** The manifest names them
+(`read_at_start_by`: `webhost_config.json` the web console, `store_config.json` the daemon, the console and the MCP link,
+`mcp_tools.json` one field of the MCP link), and the push says it of each.
+
 **What it deliberately does not do**, because each would be a larger operation wearing a small
 command's clothes:
 
 | Not done | Why, and what to run instead |
 | --- | --- |
 | build or load an image | a change under `dbabrain/` is code; run the full `deploy`. |
-| restart the container | nothing needs it - the next scheduled run reads the file. A change to `config.json` or to the compose file does: `config.json` is pushed alone with `--type config.json` (2.1.0; sealed on the way on a sealed worker) and is read from the worker's next unlock - a `deploy-code` restarts and unlocks; the compose file is not pushable. |
+| restart the container | almost nothing needs it - the next scheduled run reads the file; what a service reads at its start is said (above). A change to `config.json` or to the compose file does: `config.json` is pushed alone with `--type config.json` (2.1.0; sealed on the way on a sealed worker) and is read from the worker's next unlock - a `deploy-code` restarts and unlocks; the compose file is not pushable. |
 | merge the worker's own config back | that is `deploy --merge`, in the other direction. `--merge` with `--type` is refused rather than half-honoured. |
 | retire a directory the bundle stopped carrying | [`superseded_dirs`](#directories-the-bundle-owns) can only conclude that from a whole bundle. A push says nothing about files it does not name. |
 
@@ -1373,6 +1412,9 @@ somebody has just removed. Nothing reported it; the guard test found it four day
 `in_bundle` marks a file the built bundle is checked for; a bundle missing one is refused rather
 than shipped. `control.deploy` reads that rather than carrying its own list, because one list of
 data files per module is how the four that existed came to disagree.
+
+`read_at_start_by` names the service that reads the file once, when it starts, and what of it. The push says it, from the
+packaged manifest: which service keeps what it read is a fact of the code, and a node's older copy does not hold it.
 
 The merge *rules* — which key identifies a record, which leaves the worker owns — stay in
 `control.worker_data`, beside the code that applies them. The manifest holds only the decision that

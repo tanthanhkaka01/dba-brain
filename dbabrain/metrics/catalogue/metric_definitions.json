@@ -5819,7 +5819,7 @@
           "max_items": 3,
           "include_raw_message": false
         },
-        "action": "See the Linked servers table below: it says, per server, whether to keep, fix or drop it, and which machine the fix belongs on."
+        "action": "See the Linked servers table on the server's own page: it says of each whether to keep, fix or drop it, and which machine the fix belongs on."
       },
       "max_rows": 500
     },
@@ -7605,6 +7605,632 @@
       "note": "Since 2.1: the change report of SECURITY_HOST_ADMINS, which was its change_alert field and the engine's comparison until then - a store metric run on the node right after that read, holding it to the read before (store/inventory_change.py). An account, a key or a setting added or changed is an ERROR row, removed a WARNING, each naming both reads and the rows compared (source_ids); a section unreadable on either read is skipped whole. The first read is the baseline; a failed read is never one."
     },
     {
+      "metric_id": 373,
+      "metric_code": "SECURITY_HOST_LISTENERS",
+      "db_type": "multi",
+      "category": "security",
+      "default_importance": 1,
+      "empty_result_is_ok": false,
+      "active": true,
+      "connection_error_severity": "LOGGING",
+      "execution_error_severity": "LOGGING",
+      "time_window": {
+        "from_year": null,
+        "to_year": null,
+        "from_month": null,
+        "to_month": null,
+        "from_day": null,
+        "to_day": null,
+        "from_hour": null,
+        "to_hour": null,
+        "from_minute": null,
+        "to_minute": null,
+        "repeat_interval": 3600,
+        "timeout": 60
+      },
+      "collector_type": "cmd",
+      "variants": [
+        {
+          "platform": "windows",
+          "name": "windows_powershell",
+          "file": "os/windows/032_security_host_listeners.ps1"
+        },
+        {
+          "platform": "windows",
+          "method": "wmi",
+          "name": "windows_wmi_vbscript",
+          "file": "os/windows_wmi/032_security_host_listeners.vbs"
+        },
+        {
+          "platform": "linux",
+          "name": "linux_bash",
+          "file": "os/linux/032_security_host_listeners.sh"
+        }
+      ],
+      "report_policy": {
+        "label": "Open ports",
+        "chart_summary_only": true,
+        "summary_items": [
+          "listeners"
+        ],
+        "action": "Nothing to do: kept for watching. For a port nobody can explain, look at the program that holds it, then stop it or bind it to this host alone."
+      },
+      "max_rows": 2000,
+      "note": "Every port a host listens on, the addresses it is bound to and the program that holds it, on Linux, Windows and Windows 2003 over WMI, and the ports Docker publishes. OS_TCP_PORT_STATUS asks whether the ports somebody named answer; this lists the ones nobody named. A port of the range the system gives out by itself is named by its program, since its number is another one after each start. Listening is not reachable: a firewall is not read here. Its rows are LOGGING and alert nobody: they are read on the server page (reports_config.json server_tables)."
+    },
+    {
+      "metric_id": 374,
+      "metric_code": "SECURITY_HOST_LISTENERS_CHANGE",
+      "db_type": "multi",
+      "category": "security",
+      "default_importance": 1,
+      "empty_result_is_ok": false,
+      "active": true,
+      "connection_error_severity": "LOGGING",
+      "execution_error_severity": "LOGGING",
+      "time_window": {
+        "from_year": null,
+        "to_year": null,
+        "from_month": null,
+        "to_month": null,
+        "from_day": null,
+        "to_day": null,
+        "from_hour": null,
+        "to_hour": null,
+        "from_minute": null,
+        "to_minute": null,
+        "repeat_interval": 3600,
+        "timeout": 30
+      },
+      "collector_type": "store",
+      "file": "store/inventory_change.py",
+      "store_reads": {
+        "source": "metric_results",
+        "metric_code": "SECURITY_HOST_LISTENERS",
+        "target": "same",
+        "items": null,
+        "fields": [
+          "metric_value",
+          "metric_unit"
+        ],
+        "reads": 2,
+        "max_age_seconds": 2592000,
+        "statuses": [
+          "OK",
+          "LOGGING"
+        ]
+      },
+      "collector_env": {
+        "CHANGE_ADDED_STATUS": "LOGGING",
+        "CHANGE_REMOVED_STATUS": "LOGGING",
+        "CHANGE_CHANGED_STATUS": "LOGGING",
+        "FRESH_READ_SECONDS": 600
+      },
+      "report_policy": {
+        "label": "Open ports changed",
+        "action": "Nothing to do: kept for watching. A port opened or closed, or another program holds it: if nobody can say why, look at the program.",
+        "chart_summary_only": true
+      },
+      "max_rows": 500,
+      "note": "The comparison of the two newest reads of SECURITY_HOST_LISTENERS (store/inventory_change.py). Its rows are LOGGING and alert nobody: they are read on the server page (reports_config.json server_tables)."
+    },
+    {
+      "metric_id": 375,
+      "metric_code": "SECURITY_PRIVILEGED_ACCESS",
+      "db_type": "multi",
+      "category": "security",
+      "default_importance": 1,
+      "empty_result_is_ok": false,
+      "active": true,
+      "connection_error_severity": "LOGGING",
+      "execution_error_severity": "LOGGING",
+      "time_window": {
+        "from_year": null,
+        "to_year": null,
+        "from_month": null,
+        "to_month": null,
+        "from_day": null,
+        "to_day": null,
+        "from_hour": null,
+        "to_hour": null,
+        "from_minute": null,
+        "to_minute": null,
+        "repeat_interval": 3600,
+        "timeout": 60
+      },
+      "collector_type": "sql",
+      "variants": [
+        {
+          "db_type": "sqlserver",
+          "min_major_version": 0,
+          "name": "sqlserver_all",
+          "file": "sqlserver/125_sqlserver_privileged_access.sql"
+        },
+        {
+          "db_type": "oracle",
+          "min_major_version": 12,
+          "name": "oracle_12c_plus",
+          "file": "oracle/132_oracle_privileged_access.sql"
+        },
+        {
+          "db_type": "oracle",
+          "min_major_version": 0,
+          "max_major_version": 11,
+          "name": "oracle_8i_to_11g",
+          "supported": true,
+          "file": "oracle/legacy_8i/132_oracle_privileged_access.sql"
+        },
+        {
+          "db_type": "postgresql",
+          "min_major_version": 10,
+          "name": "postgresql_10_plus",
+          "file": "postgresql/091_postgresql_privileged_access.sql"
+        },
+        {
+          "db_type": "mysql",
+          "name": "mysql_todo",
+          "supported": false,
+          "unsupported_reason": "MySQL and MariaDB keep global privileges in views of their own, version by version: not authored yet."
+        }
+      ],
+      "max_rows": 5000,
+      "report_policy": {
+        "label": "Highest rights",
+        "chart_summary_only": true,
+        "summary_items": [
+          "holders"
+        ],
+        "action": "Nothing to do: kept for watching. For a holder nobody can explain, find who granted it, then revoke it."
+      },
+      "note": "Who holds an instance: the members of the server roles and the permissions that lead to the rest (SQL Server), DBA and its like, the system privileges that lead to it and the password file (Oracle), superuser and the predefined roles that reach the host (PostgreSQL). One row a grant, so that a login made sysadmin is a new row: SECURITY_SERVER_PRINCIPALS keeps the roles in its message, which no comparison reads. The members of a Windows group are not read. No password and no hash. Its rows are LOGGING and alert nobody: they are read on the server page (reports_config.json server_tables)."
+    },
+    {
+      "metric_id": 376,
+      "metric_code": "SECURITY_PRIVILEGED_ACCESS_CHANGE",
+      "db_type": "multi",
+      "category": "security",
+      "default_importance": 1,
+      "empty_result_is_ok": false,
+      "active": true,
+      "connection_error_severity": "LOGGING",
+      "execution_error_severity": "LOGGING",
+      "time_window": {
+        "from_year": null,
+        "to_year": null,
+        "from_month": null,
+        "to_month": null,
+        "from_day": null,
+        "to_day": null,
+        "from_hour": null,
+        "to_hour": null,
+        "from_minute": null,
+        "to_minute": null,
+        "repeat_interval": 3600,
+        "timeout": 30
+      },
+      "collector_type": "store",
+      "file": "store/inventory_change.py",
+      "store_reads": {
+        "source": "metric_results",
+        "metric_code": "SECURITY_PRIVILEGED_ACCESS",
+        "target": "same",
+        "items": null,
+        "fields": [
+          "metric_value",
+          "metric_unit"
+        ],
+        "reads": 2,
+        "max_age_seconds": 2592000,
+        "statuses": [
+          "OK",
+          "LOGGING"
+        ]
+      },
+      "collector_env": {
+        "CHANGE_ADDED_STATUS": "LOGGING",
+        "CHANGE_REMOVED_STATUS": "LOGGING",
+        "CHANGE_CHANGED_STATUS": "LOGGING",
+        "FRESH_READ_SECONDS": 600
+      },
+      "report_policy": {
+        "label": "Highest rights changed",
+        "action": "Nothing to do: kept for watching. Somebody was given a right that leads to the whole instance, or lost one: confirm it with whoever did it.",
+        "chart_summary_only": true
+      },
+      "max_rows": 500,
+      "note": "The comparison of the two newest reads of SECURITY_PRIVILEGED_ACCESS (store/inventory_change.py). Its rows are LOGGING and alert nobody: they are read on the server page (reports_config.json server_tables)."
+    },
+    {
+      "metric_id": 378,
+      "metric_code": "SECURITY_HOST_LOGONS",
+      "db_type": "multi",
+      "category": "security",
+      "default_importance": 1,
+      "empty_result_is_ok": false,
+      "active": true,
+      "connection_error_severity": "LOGGING",
+      "execution_error_severity": "LOGGING",
+      "time_window": {
+        "from_year": null,
+        "to_year": null,
+        "from_month": null,
+        "to_month": null,
+        "from_day": null,
+        "to_day": null,
+        "from_hour": null,
+        "to_hour": null,
+        "from_minute": null,
+        "to_minute": null,
+        "repeat_interval": 3600,
+        "timeout": 90
+      },
+      "collector_type": "cmd",
+      "variants": [
+        {
+          "platform": "windows",
+          "name": "windows_powershell",
+          "file": "os/windows/033_security_host_logons.ps1"
+        },
+        {
+          "platform": "linux",
+          "name": "linux_bash",
+          "file": "os/linux/033_security_host_logons.sh"
+        }
+      ],
+      "collector_env": {
+        "HOST_LOGON_WINDOW_SECONDS": 86400,
+        "HOST_EVENT_WINDOW_SECONDS": 604800,
+        "HOST_LOGON_MAX_EVENTS": 5000
+      },
+      "report_policy": {
+        "label": "Failed logons on the host",
+        "chart_summary_only": true,
+        "summary_items": [
+          "logons"
+        ],
+        "action": "Nothing to do: kept for watching. For an address nobody can explain, find the machine behind it; for an account that fails all day, the program that still has its old password."
+      },
+      "max_rows": 500,
+      "note": "The failed logons on a host in the last day, a row an address: how many, which accounts that exist, why and by which way (Windows event 4625, sshd on Linux); on Windows also the accounts locked out, the logs emptied and the services installed in the last week. A name no account has is counted and never stored: people type their password there. SECURITY_FAILED_LOGINS is the database's own. Its rows are LOGGING and alert nobody: they are read on the server page (reports_config.json server_tables)."
+    },
+    {
+      "metric_id": 379,
+      "metric_code": "SECURITY_HOST_SHARES",
+      "db_type": "multi",
+      "category": "security",
+      "default_importance": 1,
+      "empty_result_is_ok": false,
+      "active": true,
+      "connection_error_severity": "LOGGING",
+      "execution_error_severity": "LOGGING",
+      "time_window": {
+        "from_year": null,
+        "to_year": null,
+        "from_month": null,
+        "to_month": null,
+        "from_day": null,
+        "to_day": null,
+        "from_hour": null,
+        "to_hour": null,
+        "from_minute": null,
+        "to_minute": null,
+        "repeat_interval": 21600,
+        "timeout": 90
+      },
+      "collector_type": "cmd",
+      "variants": [
+        {
+          "platform": "windows",
+          "name": "windows_powershell",
+          "file": "os/windows/034_security_host_shares.ps1"
+        },
+        {
+          "platform": "windows",
+          "method": "wmi",
+          "name": "windows_wmi_vbscript",
+          "file": "os/windows_wmi/034_security_host_shares.vbs"
+        },
+        {
+          "platform": "linux",
+          "name": "linux_bash",
+          "file": "os/linux/034_security_host_shares.sh"
+        }
+      ],
+      "report_policy": {
+        "label": "Shared folders",
+        "chart_summary_only": true,
+        "summary_items": [
+          "shares"
+        ],
+        "action": "Nothing to do: kept for watching. For a folder anyone may write to, give the share to the accounts that need it - a folder of backups first."
+      },
+      "max_rows": 500,
+      "note": "Every folder a host shares - Windows, NFS, Samba - and what anybody on the network may do in it, by the share's rights and the folder's own together, at the folder's root. Its rows are LOGGING and alert nobody: they are read on the server page (reports_config.json server_tables)."
+    },
+    {
+      "metric_id": 380,
+      "metric_code": "SECURITY_HOST_SHARES_CHANGE",
+      "db_type": "multi",
+      "category": "security",
+      "default_importance": 1,
+      "empty_result_is_ok": false,
+      "active": true,
+      "connection_error_severity": "LOGGING",
+      "execution_error_severity": "LOGGING",
+      "time_window": {
+        "from_year": null,
+        "to_year": null,
+        "from_month": null,
+        "to_month": null,
+        "from_day": null,
+        "to_day": null,
+        "from_hour": null,
+        "to_hour": null,
+        "from_minute": null,
+        "to_minute": null,
+        "repeat_interval": 21600,
+        "timeout": 30
+      },
+      "collector_type": "store",
+      "file": "store/inventory_change.py",
+      "store_reads": {
+        "source": "metric_results",
+        "metric_code": "SECURITY_HOST_SHARES",
+        "target": "same",
+        "items": null,
+        "fields": [
+          "metric_value",
+          "metric_unit"
+        ],
+        "reads": 2,
+        "max_age_seconds": 2592000,
+        "statuses": [
+          "OK",
+          "LOGGING"
+        ]
+      },
+      "collector_env": {
+        "CHANGE_ADDED_STATUS": "LOGGING",
+        "CHANGE_REMOVED_STATUS": "LOGGING",
+        "CHANGE_CHANGED_STATUS": "LOGGING",
+        "FRESH_READ_SECONDS": 600
+      },
+      "report_policy": {
+        "label": "Shared folders changed",
+        "action": "Nothing to do: kept for watching. A folder was shared, is no longer, or lets in others than before: confirm it with whoever did it.",
+        "chart_summary_only": true
+      },
+      "max_rows": 500,
+      "note": "The comparison of the two newest reads of SECURITY_HOST_SHARES (store/inventory_change.py). Its rows are LOGGING and alert nobody: they are read on the server page (reports_config.json server_tables)."
+    },
+    {
+      "metric_id": 381,
+      "metric_code": "SECURITY_HOST_DEFENCES",
+      "db_type": "multi",
+      "category": "security",
+      "default_importance": 1,
+      "empty_result_is_ok": false,
+      "active": true,
+      "connection_error_severity": "LOGGING",
+      "execution_error_severity": "LOGGING",
+      "time_window": {
+        "from_year": null,
+        "to_year": null,
+        "from_month": null,
+        "to_month": null,
+        "from_day": null,
+        "to_day": null,
+        "from_hour": null,
+        "to_hour": null,
+        "from_minute": null,
+        "to_minute": null,
+        "repeat_interval": 3600,
+        "timeout": 60
+      },
+      "collector_type": "cmd",
+      "variants": [
+        {
+          "platform": "windows",
+          "name": "windows_powershell",
+          "file": "os/windows/035_security_host_defences.ps1"
+        },
+        {
+          "platform": "linux",
+          "name": "linux_bash",
+          "file": "os/linux/035_security_host_defences.sh"
+        }
+      ],
+      "report_policy": {
+        "label": "Firewall, antivirus and ways in",
+        "chart_summary_only": true,
+        "action": "Nothing to do: kept for watching. For something that is off and nobody decided so, switch it on."
+      },
+      "max_rows": 500,
+      "note": "What guards a host and whether it is on: the firewall of each profile, Defender and the other products HOST_AV_SERVICES names, Remote Desktop's sign-in, SMB 1 and signing on Windows; ufw, firewalld, nftables, the rules loaded, SELinux, AppArmor, auditd and fail2ban on Linux. Its rows are LOGGING and alert nobody: they are read on the server page (reports_config.json server_tables)."
+    },
+    {
+      "metric_id": 382,
+      "metric_code": "SECURITY_HOST_DEFENCES_CHANGE",
+      "db_type": "multi",
+      "category": "security",
+      "default_importance": 1,
+      "empty_result_is_ok": false,
+      "active": true,
+      "connection_error_severity": "LOGGING",
+      "execution_error_severity": "LOGGING",
+      "time_window": {
+        "from_year": null,
+        "to_year": null,
+        "from_month": null,
+        "to_month": null,
+        "from_day": null,
+        "to_day": null,
+        "from_hour": null,
+        "to_hour": null,
+        "from_minute": null,
+        "to_minute": null,
+        "repeat_interval": 3600,
+        "timeout": 30
+      },
+      "collector_type": "store",
+      "file": "store/inventory_change.py",
+      "store_reads": {
+        "source": "metric_results",
+        "metric_code": "SECURITY_HOST_DEFENCES",
+        "target": "same",
+        "items": null,
+        "fields": [
+          "metric_value",
+          "metric_unit"
+        ],
+        "reads": 2,
+        "max_age_seconds": 2592000,
+        "statuses": [
+          "OK",
+          "LOGGING"
+        ]
+      },
+      "collector_env": {
+        "CHANGE_ADDED_STATUS": "LOGGING",
+        "CHANGE_REMOVED_STATUS": "LOGGING",
+        "CHANGE_CHANGED_STATUS": "LOGGING",
+        "FRESH_READ_SECONDS": 600
+      },
+      "report_policy": {
+        "label": "Firewall or antivirus changed",
+        "action": "Nothing to do: kept for watching. Something that guards the host was switched on or off since the read before: confirm it with whoever did it.",
+        "chart_summary_only": true
+      },
+      "max_rows": 500,
+      "note": "The comparison of the two newest reads of SECURITY_HOST_DEFENCES (store/inventory_change.py). Its rows are LOGGING and alert nobody: they are read on the server page (reports_config.json server_tables)."
+    },
+    {
+      "metric_id": 383,
+      "metric_code": "SECURITY_INSTANCE_DEFENCES",
+      "db_type": "multi",
+      "category": "security",
+      "default_importance": 1,
+      "empty_result_is_ok": false,
+      "active": true,
+      "connection_error_severity": "LOGGING",
+      "execution_error_severity": "LOGGING",
+      "time_window": {
+        "from_year": null,
+        "to_year": null,
+        "from_month": null,
+        "to_month": null,
+        "from_day": null,
+        "to_day": null,
+        "from_hour": null,
+        "to_hour": null,
+        "from_minute": null,
+        "to_minute": null,
+        "repeat_interval": 3600,
+        "timeout": 60
+      },
+      "collector_type": "sql",
+      "variants": [
+        {
+          "db_type": "sqlserver",
+          "min_major_version": 0,
+          "name": "sqlserver_all",
+          "file": "sqlserver/126_sqlserver_instance_defences.sql"
+        },
+        {
+          "db_type": "oracle",
+          "min_major_version": 12,
+          "name": "oracle_12c_plus",
+          "file": "oracle/133_oracle_instance_defences.sql"
+        },
+        {
+          "db_type": "oracle",
+          "min_major_version": 0,
+          "max_major_version": 11,
+          "name": "oracle_8i_to_11g",
+          "supported": true,
+          "file": "oracle/legacy_8i/133_oracle_instance_defences.sql"
+        },
+        {
+          "db_type": "postgresql",
+          "min_major_version": 10,
+          "name": "postgresql_10_plus",
+          "file": "postgresql/092_postgresql_instance_defences.sql"
+        },
+        {
+          "db_type": "mysql",
+          "name": "mysql_todo",
+          "supported": false,
+          "unsupported_reason": "MySQL and MariaDB say these in views and variables of their own: not authored yet."
+        }
+      ],
+      "max_rows": 2000,
+      "report_policy": {
+        "label": "How the instance is guarded",
+        "chart_summary_only": true,
+        "summary_items": [
+          "instance"
+        ],
+        "action": "Nothing to do: kept for watching. For a door nobody can explain - a linked server that logs on as sa, a rule that asks for no password - close it, or write down who needs it."
+      },
+      "note": "How an instance is guarded and what it opens. SQL Server: authentication, login auditing, audits, forced encryption, endpoints, linked servers and as whom they log on, proxies, credentials, TRUSTWORTHY and chaining, the services' accounts. Oracle: the parameters that let somebody in or write down who came, database links, directories, packages everybody may run; from 12c the audit policies on and the accounts on a shipped password. PostgreSQL: ssl, how a password is kept, what is logged, the rules of pg_hba.conf, extensions that reach the host. No password, no whole connection string. Its rows are LOGGING and alert nobody: they are read on the server page (reports_config.json server_tables)."
+    },
+    {
+      "metric_id": 384,
+      "metric_code": "SECURITY_INSTANCE_DEFENCES_CHANGE",
+      "db_type": "multi",
+      "category": "security",
+      "default_importance": 1,
+      "empty_result_is_ok": false,
+      "active": true,
+      "connection_error_severity": "LOGGING",
+      "execution_error_severity": "LOGGING",
+      "time_window": {
+        "from_year": null,
+        "to_year": null,
+        "from_month": null,
+        "to_month": null,
+        "from_day": null,
+        "to_day": null,
+        "from_hour": null,
+        "to_hour": null,
+        "from_minute": null,
+        "to_minute": null,
+        "repeat_interval": 3600,
+        "timeout": 30
+      },
+      "collector_type": "store",
+      "file": "store/inventory_change.py",
+      "store_reads": {
+        "source": "metric_results",
+        "metric_code": "SECURITY_INSTANCE_DEFENCES",
+        "target": "same",
+        "items": null,
+        "fields": [
+          "metric_value",
+          "metric_unit"
+        ],
+        "reads": 2,
+        "max_age_seconds": 2592000,
+        "statuses": [
+          "OK",
+          "LOGGING"
+        ]
+      },
+      "collector_env": {
+        "CHANGE_ADDED_STATUS": "LOGGING",
+        "CHANGE_REMOVED_STATUS": "LOGGING",
+        "CHANGE_CHANGED_STATUS": "LOGGING",
+        "FRESH_READ_SECONDS": 600
+      },
+      "report_policy": {
+        "label": "How the instance is guarded, changed",
+        "action": "Nothing to do: kept for watching. A door was opened or closed on the instance since the read before: confirm it with whoever did it.",
+        "chart_summary_only": true
+      },
+      "max_rows": 500,
+      "note": "The comparison of the two newest reads of SECURITY_INSTANCE_DEFENCES (store/inventory_change.py). Its rows are LOGGING and alert nobody: they are read on the server page (reports_config.json server_tables)."
+    },
+    {
       "metric_id": 110,
       "metric_code": "INSTANCE_CLOCK",
       "db_type": "multi",
@@ -7827,6 +8453,9 @@
       ],
       "report_policy": {
         "label": "Service inventory",
+        "summary_items": [
+          "services"
+        ],
         "collapse": {
           "enabled": true,
           "event_code": "MONITORING_CMD_UNAVAILABLE",
@@ -10682,6 +11311,62 @@
       "note": "Since 2.1: the settings SQL_CONFIGURATION reads off their defaults on PostgreSQL (088, one row per setting, secrets read 'hidden') held to the read before by name - store/inventory_change.py, run on the node right after that read. A setting set, changed or back to its default is a WARNING row each (CHANGE_*_STATUS); the summary row (unit summary) is not compared. The first read is the baseline; a failed read is never one."
     },
     {
+      "metric_id": 377,
+      "metric_code": "SQL_CONFIGURATION_CHANGE",
+      "db_type": "sqlserver",
+      "category": "configuration",
+      "default_importance": 1,
+      "empty_result_is_ok": false,
+      "active": true,
+      "connection_error_severity": "LOGGING",
+      "execution_error_severity": "LOGGING",
+      "time_window": {
+        "from_year": null,
+        "to_year": null,
+        "from_month": null,
+        "to_month": null,
+        "from_day": null,
+        "to_day": null,
+        "from_hour": null,
+        "to_hour": null,
+        "from_minute": null,
+        "to_minute": null,
+        "repeat_interval": 72000,
+        "timeout": 30
+      },
+      "collector_type": "store",
+      "file": "store/inventory_change.py",
+      "store_reads": {
+        "source": "metric_results",
+        "metric_code": "SQL_CONFIGURATION",
+        "target": "same",
+        "items": null,
+        "fields": [
+          "metric_value",
+          "metric_unit"
+        ],
+        "reads": 2,
+        "max_age_seconds": 2592000,
+        "statuses": [
+          "OK",
+          "LOGGING"
+        ]
+      },
+      "collector_env": {
+        "CHANGE_ADDED_STATUS": "NONE",
+        "CHANGE_REMOVED_STATUS": "NONE",
+        "CHANGE_CHANGED_STATUS": "LOGGING",
+        "FRESH_READ_SECONDS": 600
+      },
+      "report_policy": {
+        "label": "Instance configuration changed",
+        "action": "Nothing to do: kept for watching. A server setting is another than at the read before - xp_cmdshell among them: confirm it with whoever set it.",
+        "chart_summary_only": true
+      },
+      "max_rows": 500,
+      "note": "The comparison of the two newest reads of SQL_CONFIGURATION on SQL Server (store/inventory_change.py): a value that changed. An option that appears or goes is this tool's list or the engine's version, and is not told. POSTGRES_SETTINGS_CHANGE is PostgreSQL's. Its rows are LOGGING and alert nobody: they are read on the server page (reports_config.json server_tables)."
+    },
+    {
       "metric_id": 358,
       "metric_code": "ORACLE_FILE_READ_LATENCY_INTERVAL",
       "db_type": "oracle",
@@ -11183,6 +11868,78 @@
       },
       "max_rows": 100,
       "note": "Since 2.1: per pg_stat_io row (backend type / object / context), delta read_time / delta reads between two reads of PERFORMANCE_IO_LATENCY (087, 16+), which stores them and no longer grades. No published PostgreSQL number (latency over reads), so the lines dbabrain grades the same disks on elsewhere (OS_DISK_LATENCY_INTERVAL, ORACLE_FILE_READ_LATENCY_INTERVAL, SQLSERVER_DATA_FILE_READ_LATENCY_INTERVAL): WARNING at IO_READ_WARN_MS 20, CRITICAL at IO_READ_CRIT_MS 50, from IO_MIN_READS 100 reads, sustained SUSTAIN_INTERVALS 2; a read pg_stat_io counts may come from the kernel's page cache, so the figure reads lower than the disk. Writes reported, not graded (write() into the kernel cache, by the checkpointer and background writer). track_io_timing off: said, never 0 ms. Refused across a restart or pg_stat_reset_shared (counters_since), a total gone down, a pair over MAX_PAIR_SECONDS, a stale newest read. Each graded row names the rows it was made from (source_ids)."
+    },
+    {
+      "metric_id": 372,
+      "metric_code": "DATABASE_FILE_INVENTORY",
+      "db_type": "multi",
+      "category": "capacity",
+      "default_importance": 1,
+      "active": true,
+      "connection_error_severity": "WARNING",
+      "execution_error_severity": "WARNING",
+      "time_window": {
+        "from_year": null,
+        "to_year": null,
+        "from_month": null,
+        "to_month": null,
+        "from_day": null,
+        "to_day": null,
+        "from_hour": null,
+        "to_hour": null,
+        "from_minute": null,
+        "to_minute": null,
+        "repeat_interval": 21600,
+        "timeout": 120
+      },
+      "collector_type": "sql",
+      "variants": [
+        {
+          "db_type": "sqlserver",
+          "min_major_version": 0,
+          "name": "sqlserver_all",
+          "file": "sqlserver/124_sqlserver_database_files.sql"
+        },
+        {
+          "db_type": "oracle",
+          "min_major_version": 12,
+          "name": "oracle_12c_plus",
+          "file": "oracle/131_oracle_database_files.sql"
+        },
+        {
+          "db_type": "oracle",
+          "min_major_version": 10,
+          "max_major_version": 11,
+          "name": "oracle_10g_11g",
+          "file": "oracle/131_oracle_database_files_11g.sql"
+        },
+        {
+          "db_type": "oracle",
+          "min_major_version": 0,
+          "max_major_version": 9,
+          "name": "oracle_8i_9i_legacy",
+          "supported": true,
+          "file": "oracle/legacy_8i/131_oracle_database_files.sql"
+        },
+        {
+          "db_type": "postgresql",
+          "min_major_version": 10,
+          "name": "postgresql_10_plus",
+          "file": "postgresql/090_postgresql_cluster_files.sql"
+        },
+        {
+          "db_type": "mysql",
+          "name": "mysql_todo",
+          "supported": false,
+          "unsupported_reason": "MySQL and MariaDB name their files in different views of information_schema, release by release: not authored yet."
+        }
+      ],
+      "max_rows": 5000,
+      "report_policy": {
+        "label": "Database files",
+        "chart_summary_only": true
+      },
+      "note": "Every physical file of an instance: where it is, its size, what of it is used, how it grows and how far. A list for the server page, and it grades nothing: whether a filegroup, a tablespace or a log is filling is STORAGE_DATA_FILE_SPACE's, TABLESPACE_FREE_SPACE's and LOG_FILE_SPACE's. Every six hours: files are added and grown by hand or by the day, and each database of the instance is entered once a time. max_rows 5000, not the 500 of the others: a list cut short would say that a file is not there."
     }
   ]
 }

@@ -9,7 +9,7 @@ The Reports App builds manual or scheduled reports from collected metric data an
 
 ## Package / Files
 
-- `dbabrain/reports/` - `server-metrics.html` is built by `server_report.py` (the payload, the page, the publish) over four layers: `server_series.py` (the catalog, the servers' series, freshness - imports nothing else of the page), `server_health.py` (areas, problems, timeline, health), `server_sections.py` (linked servers, volumes, capacity, Query Store, databases, jobs, access) and `server_oracle.py` (tablespaces and the Oracle sections). `server_report` re-exports every name, so `server_report.build_volumes` and the other names below resolve; the catalog's caches are `server_series`'s. `restores_table.py` draws the *Restores* table that `restore.html` and each server's page both show. In the verdict's card, a *Clock* fact beside Critical / Warning / Series (`server_report.build_clock`): the newest INSTANCE_CLOCK offset (SQL) and OS_CLOCK offset (the host's OS) against the reference, each
+- `dbabrain/reports/` - `server-metrics.html` is built by `server_report.py` (the payload, the page, the publish) over four layers: `server_series.py` (the catalog, the servers' series, freshness - imports nothing else of the page), `server_health.py` (areas, problems, timeline, health), `server_sections.py` (linked servers, volumes, capacity, Query Store, databases, jobs, access), `server_files.py` (the physical files), `server_tables.py` (the lists `reports_config.json` names) and `server_oracle.py` (tablespaces and the Oracle sections). `server_report` re-exports every name, so `server_report.build_volumes` and the other names below resolve; the catalog's caches are `server_series`'s. `restores_table.py` draws the *Restores* table that `restore.html` and each server's page both show. In the verdict's card, a *Clock* fact beside Critical / Warning / Series (`server_report.build_clock`): the newest INSTANCE_CLOCK offset (SQL) and OS_CLOCK offset (the host's OS) against the reference, each
 with its uncertainty, the zone, and OS_TIME_SYNC, coloured by the worst of their statuses; the reference, NTP, read time and each collector's words on hover
 - `data/reports_config.json`
 - the runtime store declared in `data/store_config.json` (PostgreSQL or SQLite, whichever it names)
@@ -425,7 +425,8 @@ before it evaluates it - a non-blocking lock on `<runtime_dir>/report_claims/<re
 handle, so a pass that dies releases it. A report another pass holds is skipped by this one
 (`skipped_reason: claimed by another pass`, `report_send_state` left to the holder) and the next is evaluated; the due
 check reads `report_send_state` after the claim is taken, so a report the other pass has just sent is not due again.
-`upgrade-config` (`reports-async`) brings a node's `sync` / 1 entry over; a node that chose another mode keeps it.
+`upgrade-config` offers it to a node whose entry is `sync` / 1, and writes it when the step is named
+(`{"steps": ["reports-async"], "dry_run": false}`); a node that chose another mode keeps it.
 `report_base_url` is the address every page and message links to.
 
 ## Data Flow
@@ -504,7 +505,7 @@ python -m dbabrain.reports.cli inventory-workflow --days 7 --beauty 1
 | Command | What it does |
 | --- | --- |
 | `build-inventory-health [--days N --output-dir --date]` | Build `<stamp>_database-inventory.json` health overlay from `metric_results`. |
-| `inventory-workflow [--days N --output-dir --inventory --date --dry-run --beauty 0\|1]` | Overlay → merge into the canonical `database-inventory.json` → render `<stamp>_database-inventory-summary.md`. `--beauty 1` additionally renders `<stamp>_database-inventory-report.{html,md}` from the merged inventory (KPIs, auto-derived Priority Attention, fleet/backup/config tables, per-server detail). Default `--beauty 0` = summary only (unchanged behavior). |
+| `inventory-workflow [--days N --output-dir --inventory --date --dry-run --beauty 0\|1]` | Overlay → merge into the canonical `database-inventory.json` → render `<stamp>_database-inventory-summary.md`. `--beauty 1` additionally renders `<stamp>_database-inventory-report.{html,md}` from the merged inventory (the page: KPIs, the estate's Priority Attention, one row a server; the Markdown: every finding and every server in full). Default `--beauty 0` = summary only (unchanged behavior). |
 
 **A volume is graded by the collector that read it, from this cycle's figures** (0.36.0). The fleet
 page's drives merge three sources (`lib.inventory_render.merged_drives`): the SQL metric
@@ -579,6 +580,14 @@ injects the computed `SCOPE` / `SERVERS` / `TRIAGE` data the template renders fr
 (Priority Attention) items are **auto-derived from thresholds** (violated backup RPO, low disk,
 low PLE, config drift, xp_cmdshell, un-collected hosts) plus one card per current metric problem
 (see "What 'current' means" below).
+
+**The page is the estate's; what is one server's is on that server's page (2.9).** Of 60 cards 38 were about one to three servers, and
+under the matrix stood each server again - its databases, settings, backups, linked servers. `page_rules.fleet_cards` says what is
+drawn: a critical finding from `critical_from_servers` servers on (1), a warning from `warning_from_servers` (11), a card whose key is in
+`always` (`config_drift`) whatever it is; each names `names_most` servers (8) and counts the others. A line under the cards counts what is
+left to the servers' pages, and the row of the matrix, which opens a server's page, says how bad that server is. The page's data is that row
+(`inventory_report.fleet_row`) and no longer the whole record: 0.4 MB where it was 2.8. Every database's last backups are on `backup.html`. The Markdown beside the page keeps
+every finding and every server.
 
 **What a damaged file breaks is the restore's to say**: `lib.restore.position_chain.damage`, from the catalog
 rows a restore is planned from (`position_rows`), for the plan and for both pages - the window no restore reaches, or why
@@ -941,17 +950,6 @@ is right for a session id and wrong here. Feeding it the charted `series` showed
 across an estate that has 50. The metric is also kept out of the generic status chips, so a
 `REACHABLE` chip does not sit beside a table row that already says REACHABLE / KEEP / 14 procedures.
 
-### Fleet-wide, on `database-inventory.html`
-
-The same table, every instance at once, sitting just above **Server Detail**. Built by
-`inventory_report.build_fleet_linked_servers()`, which calls the *same* `build_linked_servers()`
-the per-server page uses — re-deriving the rules is how two pages start disagreeing about what is
-droppable. Each row carries its `server_id`, and the legend counts the verdicts.
-
-Fleet-wide because the estate asks a question no single server page can: a dead target is usually
-referenced from several instances at once, and the drop list is a piece of work somebody schedules
-once.
-
 **`CREDENTIAL_UNREADABLE` is never a DROP.** It means the test could not be *run* — this instance
 cannot decrypt the stored remote login — not that the target is dead. One service-master-key
 problem on 192.0.2.111 made all 8 of its linked servers unusable at once, and five of them read
@@ -1016,8 +1014,7 @@ of its host's 60 logical CPUs (Standard stops at the lesser of 4 sockets or 24 c
 Oracle SE2 16 threads, Free and Express 2). Taken of 60, the engine saturated read 80%. The
 collectors carry `schedulers_online` beside `cpu_count`, `workload.cpu_facts` turns them into
 `{total, online, label, limit}`, and the header reads **48 of 60 CPUs online** - or **60 CPUs** where
-the engine may use them all - with the reason in the paragraph under it. The fleet page's chips say
-the same, and add **Host CPU**.
+the engine may use them all - with the reason in the paragraph under it.
 
 Oracle and PostgreSQL fill the same table: transactions, logical and physical reads,
 log generated, logins and deadlocks under the rows SQL Server uses, and rows of their own where the
@@ -1246,9 +1243,7 @@ limit switches itself to READ_ONLY and stops recording while `sys.databases.is_q
 still reads 1 — the summary counts that as `on but not capturing`, and the row says
 `storage size limit reached` in place of the raw `readonly_reason=65536`.
 
-The fleet page (`database-inventory.html`) carries the same fact as one badge per database in the
-Databases table, so "which databases on this server capture nothing" is answerable without opening
-the server page. Databases on engines with no Query Store (Oracle, PostgreSQL) show `—`, which is
+The Databases table carries the same fact as one badge a database. Databases on engines with no Query Store (Oracle, PostgreSQL) show `—`, which is
 deliberately distinct from `off`.
 
 ## Latency percentiles — execution distributions across collectors (on `server-metrics.html`)
@@ -1431,8 +1426,7 @@ server's page is unchanged, and a page rebuilt for a past day (`as_of`) carries 
 **The Event log chips take their row's own status**: a `signal:` row of `OS_EVENTLOG_CRITICAL` is graded and shows its
 whole message - what it found, where, what to do (`inventory_health.build_os_health`, `signal` true); a per-log row
 is context with its top ids. Until then every chip was amber *N error events* and a signal row's detail read `top=`,
-which it has none of - the bad blocks were never named. The fleet page's server detail does the same, the finding
-in the chip's title.
+which it has none of - the bad blocks were never named.
 
 **A volume on a failing disk says so**: the Volumes section and the fleet page's Disks graded a volume by how
 full it is and nothing else, so one 14 % used over a disk with hundreds of bad blocks a day was green and last. Both read
@@ -1745,8 +1739,9 @@ report a minute later with the milder rows collected since. Two rules:
   window start, not the newest row fetched; everything *inside* the window still belongs to
   whichever level's report has not run yet.
 
-`create_metrics_reports` (the per-target all-levels report) keeps marking its whole fetch, which
-is correct there: it reports every level in one pass.
+`create_metrics_reports` - the all-levels report a person asks for, `/spbot_report_hourly_metrics` in a chat - marks by the
+first rule alone: the rows its reports told. It reads the newest collection of each metric, so a finding that ended before
+that is in none of its texts and stays unmarked, for the scheduled report of its level to tell.
 
 ## What "this database is online" means
 
@@ -1856,10 +1851,9 @@ overlay (`protection`), so the fleet page and the server page render the same bl
 | Data files | each database's state in the engine's own word, the algorithm, what protects the key, its thumbprint - and, for a thumbprint, whether the certificate vault holds it |
 | Administrators on the host | accounts by group, the sshd / Remote Desktop settings, the keys that open root, which account read it - and each section that could not be read, with its reason |
 
-The server page prints every row in a folded section (open when there is a finding or a change);
-the fleet page prints the counts as chips in the server's detail, and two Priority Attention cards:
-*production instance(s) on an edition not meant for production* (warn) and *data files not
-encrypted at rest on N server(s)* (info).
+The server page prints every row in a folded section (open when there is a finding or a change).
+Two cards of the fleet report come from it - *production instance(s) on an edition not meant for production* (warn) and *data
+files not encrypted at rest on N server(s)* (info) - drawn on the page by `page_rules.fleet_cards`, always in the Markdown.
 
 **It shows what was read and says what was not.** A certificate is *in the vault* only when the
 vault was read and holds that thumbprint; when the vault could not be read the cell says so. A
@@ -1917,6 +1911,54 @@ Three things about this data are easy to get wrong, and each is a test in
   (free space is the column that decides anything), and the **host-level ratio is withheld** rather
   than computed over a partial sum: the header says `N with no size reported` instead of a
   percentage that understates the machine.
+
+## Files - every physical file of the instance (on `server-metrics.html`)
+
+*Volumes* says how full a disk is; this says what lies on it: `reports/server_files.py` (`build_files`) makes one table of the newest
+`DATABASE_FILE_INVENTORY`, a row a file - database, kind, filegroup or tablespace, path, size, used, free, the step it grows by, the
+largest size it may have and how much of that it has reached, state. A heading sorts (the largest first; what has no figure stays
+last), and three filters narrow it by database, kind and group.
+
+- **It grades nothing.** The share of the largest size is a figure; whether it is a finding is told by the metrics that judge a
+  filegroup, a tablespace and a log.
+- **Not read is not zero.** A database the login may not enter keeps its files, with *not read* for what is used, and is named above.
+- **No sum of the kinds**: a redo member and a control file are kept more than once on purpose, and a PostgreSQL tablespace's folder
+  holds the databases listed beside it.
+- **PostgreSQL is told as folders**, and the section says so.
+
+## The lists of a server - the state of its host and of its instance (on `server-metrics.html`, 2.9)
+
+A metric that lists what exists was drawn as a chart an item, the first `page_rules.charts.max_items` of them: 24 of the 114 services of one
+server. Such a list is a table of its own, whole (`reports/server_tables.py`), and which metric has one is `reports_config.json`
+`server_tables`, in the order the page draws them - **a list more is an entry there, with no code**:
+
+| Table | From | What it says |
+| --- | --- | --- |
+| Host: services running | `OS_SERVICE_INVENTORY` | each service, how it starts, its memory and CPU |
+| Host: open ports | `SECURITY_HOST_LISTENERS` | each port, whether the network can reach it, the program that holds it |
+| Host: firewall, antivirus and ways in | `SECURITY_HOST_DEFENCES` | each thing that guards the host, and whether it is on |
+| Host: shared folders | `SECURITY_HOST_SHARES` | each share, and whether anybody on the network may write to it |
+| Host: failed logons and log events | `SECURITY_HOST_LOGONS` | who failed to log on, from where, how often; logs emptied, services installed |
+| Instance: how it is guarded, what it opens | `SECURITY_INSTANCE_DEFENCES` | how somebody gets in, what is written down of it, the ways to the host and to other servers |
+| Instance: who holds the highest rights | `SECURITY_PRIVILEGED_ACCESS` | each grant: the right, its holder, the state of the account |
+| Instance: settings | `SQL_CONFIGURATION` | each setting read, its value in use |
+
+```json
+{"key": "ports", "title": "Open ports", "metrics": ["SECURITY_HOST_LISTENERS"], "changes": ["SECURITY_HOST_LISTENERS_CHANGE"],
+ "sections": ["listen", "dynamic", "published"],
+ "columns": [{"field": "port", "label": "Port", "number": true}, {"field": "program", "label": "Program"}],
+ "remarks": [{"when": {"protocol": ["tcp"], "port": ["23"]}, "text": "Telnet: passwords in the clear."}]}
+```
+
+- **A column** is the row's `item`, `value`, `unit`, `status` or `message`, or a `key=value` of its message. One that no row has is not drawn.
+- **A remark is advice and grades nothing**: said of the rows every field of `when` holds for (a whole word, case aside), which come first. As
+  shipped: the print spooler and remote control programs on a database server, ports of old protocols, `xp_cmdshell` on.
+- **What changed** in the page's span stands under the table, from the metrics in `changes`. Nobody is alerted of it: these metrics are `LOGGING`.
+- **Not read is said**: a section the login could not read, a collection that failed, each with its reason.
+- A heading sorts, a word finds. The metrics of a table are drawn there and no more as status chips.
+
+`lib/server_tables.py` says what each field means and refuses one that is not a field, by name; `upgrade-config` (`report-texts`)
+writes the shipped tables into a file that states none, and an empty list is a page without them.
 
 ## Disk latency and page life expectancy - judged on the last hour of stored rows (both pages)
 
@@ -2141,6 +2183,7 @@ each setting means and refuses one that is not a setting, a missing one or a thr
 | `judged_metrics`, `held` | the metrics read over those windows and how: `gauge` graded by its `warning` / `critical`; `held`, `held_per_collection` by the severity the collector's samples held; `counter` (disk latency) a figure from at least `min_ios` I/Os, graded by the interval metrics and not here; the share of the samples a severity must hold |
 | `engine_cpu_percent`, `cost_threshold_for_parallelism`, `score` | the limits of the database's own CPU, the advised range of one setting, what a finding takes off 100 |
 | `standing_debt` | the metrics whose finding is a debt and not today's work, and the most a verdict takes from one (none as shipped) |
+| `fleet_cards` | which findings are a card of the fleet page, and how many servers one names (2.9) |
 | `read_back_seconds` | how far back the workload, latency, probe, diagnostics and Query Store findings sections read - never more than the page's window |
 | `stale_after_seconds`, `late_after` | when a server's page, its fleet row or a volume is the past; when a metric is late |
 | `meters` | the colour limits of the percentages the page draws itself: Query Store storage, tablespaces, process limits, rollback waits, cache hit ratios, the recovery area, a host on the fleet page, the score |

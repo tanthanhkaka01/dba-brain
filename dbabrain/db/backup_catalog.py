@@ -2591,12 +2591,15 @@ class BackupCatalogStore:
         self.initialize()
         part = file_name.split("/", 1)[1] if "/" in file_name else ""
         clause, extra = ("AND file_name LIKE ? ", (f"%/{part}",)) if part else ("", ())
+        # Written only when there is a run to stop at: `? IS NULL` alone gives PostgreSQL nothing to type the
+        # parameter by, so it refused the whole statement (42P18) and no size was ever compared on such a store.
+        if before_run is not None:
+            clause, extra = clause + "AND (backup_run_id IS NULL OR backup_run_id < ?) ", (*extra, int(before_run))
         with self.connect() as conn:
             return [int(row["size_bytes"]) for row in conn.execute(
                 "SELECT size_bytes FROM backup_files WHERE backup_id = ? AND database_name = ? AND file_type = ? "
-                f"AND size_bytes IS NOT NULL AND (? IS NULL OR backup_run_id IS NULL OR backup_run_id < ?) {clause}"
-                "ORDER BY file_id DESC LIMIT ?",
-                (backup_id, database_name, file_type, before_run, before_run, *extra, int(limit))).fetchall()]
+                f"AND size_bytes IS NOT NULL {clause}ORDER BY file_id DESC LIMIT ?",
+                (backup_id, database_name, file_type, *extra, int(limit))).fetchall()]
 
     def stored_files(self, *, server_id: str, file_names: list[str]) -> dict[str, dict[str, Any]]:
         """The catalog's row for each named file of a server, newest first - what a restore's copy

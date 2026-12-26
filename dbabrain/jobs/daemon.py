@@ -17,14 +17,14 @@ import traceback
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, IO
+from typing import Any, Callable, IO
 
 from dbabrain.lib.json_io import load_json_file
 from dbabrain.lib import secret_broker as secret_broker_client
 from dbabrain.lib import secret_text
 from dbabrain.lib.secret_text import SECRET_KEY_ENV_VAR, resolve_cli_key
 from dbabrain.lib.secret_text import resolve_key as resolve_store_key
-from dbabrain.lib.config import DEFAULT_CONFIG_PATH, DbaBrainConfig, load_config, resolve_config_path
+from dbabrain.lib.config import ARCHIVED_TABLES, DEFAULT_CONFIG_PATH, DbaBrainConfig, load_config, resolve_config_path
 from dbabrain.lib.time_window import (
     DueVerdict,
     TimeWindow,
@@ -36,9 +36,12 @@ from dbabrain.lib.time_window import (
 from dbabrain.lib.timezone import display_now
 from dbabrain import __version__ as dbabrain_version
 from dbabrain.db import DbaBrainStore
+from dbabrain.db.metric_store import MetricStore
+from dbabrain.db.sla_store import SlaStore
 from dbabrain.db.store import RunAlreadyClaimed
 from dbabrain.lib import app_timeout, daemon_state, node_identity, process_liveness, run_claim, store_outage
-from dbabrain.lib.process_liveness import child_start_marker, own_group_kwargs, stop_process_tree
+from dbabrain.lib.process_liveness import (ask_process_to_stop, child_start_marker, own_group_kwargs,
+                                           stop_process_tree)
 from dbabrain.lib import node_role as node_role_rule
 from dbabrain.lib import run_mode as run_mode_lib
 from dbabrain.lib import app_schedule
@@ -59,6 +62,7 @@ from dbabrain.logging_ops import LOG_SCOPE_ENV_VAR, build_log_paths, log_event, 
 from dbabrain.logging_ops.handlers import archive_yesterday_if_missing, ensure_current_log_file
 from dbabrain.logging_ops.runtime_stdout import patch_stdout
 from dbabrain.lib.paths import DEFAULT_DATA_DIR, REPO_ROOT, TOOL_ROOT  # noqa: F401 - one definition, see that module
+from dbabrain.lib.stdout_lines import line_by_line
 
 
 # dbabrain is a standalone repo root; keep REPO_ROOT as an alias so path resolution
@@ -99,6 +103,9 @@ class RunningAppCommand:
     #: longer said which node ran it under which lease could be neither stopped when the lease moves nor
     #: told from the run of a daemon that knows no lease.
     lease_metadata: dict[str, Any] = field(default_factory=dict)
+    #: Why this service was asked to stop, once it was: the lease left this node while it ran. It is leaving -
+    #: it finishes what it holds and ends by itself, or is ended when ``service_leave_seconds`` have passed.
+    asked_to_stop: str = ""
 
     @property
     def request_metadata(self) -> dict[str, Any]:
@@ -169,6 +176,20 @@ JOB_RUNS_SWEEP_MAX_BATCHES = 1
 
 _JOB_RUNS_SWEEP_STATE: dict[str, float] = {"last_swept_at": 0.0, "said_not_configured": 0.0}
 
+# sql_runs the same way, by its own field (``sql_runs_archive_after_seconds``): a node that states none keeps every run
+# there. A smaller batch, because a run carries its result: 1000 a pass is 288,000 a day, ten times what the busiest
+# store here writes.
+SQL_RUNS_SWEEP_BATCH_SIZE = 1000
+SQL_RUNS_SWEEP_MAX_BATCHES = 1
+
+#: Never swept yet, whatever the machine's clock says: monotonic time starts near 0 at a boot.
+_SQL_RUNS_SWEEP_STATE: dict[str, float] = {"last_swept_at": float("-inf"), "said_not_configured": 0.0}
+
+# sla_results and target_health the same way (2.9), each by its own field. 5000 rows a pass is 1.4 million a day.
+RESULTS_SWEEP_BATCH_SIZE = 5000
+_RESULTS_SWEEP_STATE: dict[str, dict[str, float]] = {
+    table: {"last_swept_at": float("-inf"), "said_not_configured": 0.0} for table in ("metric_results", "sla_results", "target_health")}
+
 
 def sweep_job_runs_history(
     *,
@@ -190,37 +211,71 @@ def sweep_job_runs_history(
     daemon that cannot archive is a table that grows, while a daemon that dies is every app
     command on the node not running.
     """
+    return _sweep_history(
+        "job_runs", after_seconds=after_seconds, state=_JOB_RUNS_SWEEP_STATE, logger=logger,
+        interval_seconds=interval_seconds, now=now,
+        move=lambda: store.archive_old_job_runs(after_seconds=after_seconds, batch_size=JOB_RUNS_SWEEP_BATCH_SIZE,
+                                                max_batches=JOB_RUNS_SWEEP_MAX_BATCHES))
+
+
+def sweep_sql_runs_history(
+    *,
+    store: DbaBrainStore,
+    after_seconds: int | None,
+    logger: Any = None,
+    interval_seconds: int = JOB_RUNS_SWEEP_INTERVAL_SECONDS,
+    now: float | None = None,
+) -> int:
+    """:func:`sweep_job_runs_history` for the SQL task runs, on the same terms: at most once per interval, one capped batch,
+    nothing moved and one line said on a node that states no ``sql_runs_archive_after_seconds``, every failure
+    swallowed. What differs is the store's: the newest run of each task stays (``store.archive_old_sql_runs``)."""
+    return _sweep_history(
+        "sql_runs", after_seconds=after_seconds, state=_SQL_RUNS_SWEEP_STATE, logger=logger,
+        interval_seconds=interval_seconds, now=now,
+        move=lambda: store.archive_old_sql_runs(after_seconds=after_seconds, batch_size=SQL_RUNS_SWEEP_BATCH_SIZE,
+                                                max_batches=SQL_RUNS_SWEEP_MAX_BATCHES))
+
+
+def sweep_results_history(*, config: DbaBrainConfig, logger: Any = None,
+                          interval_seconds: int = JOB_RUNS_SWEEP_INTERVAL_SECONDS, now: float | None = None) -> dict[str, int]:
+    """:func:`sweep_job_runs_history` for ``sla_results`` and ``target_health``, on the same terms. How many moved, by table.
+
+    ``metric_results`` is moved by the pass that collects, which runs on a node with no daemon too: here only a node that
+    states no age for it is told so."""
+    ages = {table: getattr(config.store, f"{table}_archive_after_seconds") for table in _RESULTS_SWEEP_STATE}
+    moves: dict[str, Callable[[], int]] = {
+        "sla_results": lambda: SlaStore.from_config(config).archive_old_results(
+            after_seconds=ages["sla_results"], batch_size=RESULTS_SWEEP_BATCH_SIZE, max_batches=1),
+        "target_health": lambda: MetricStore.from_config(config).archive_old_target_health(
+            after_seconds=ages["target_health"], batch_size=RESULTS_SWEEP_BATCH_SIZE, max_batches=1)}
+    return {table: _sweep_history(table, after_seconds=ages[table], state=state, logger=logger, interval_seconds=interval_seconds,
+                                  now=now, move=moves.get(table, int))
+            for table, state in _RESULTS_SWEEP_STATE.items() if table in moves or ages[table] is None}
+
+
+def _sweep_history(table: str, *, after_seconds: int | None, state: dict[str, float], logger: Any, interval_seconds: int,
+                   now: float | None, move: Callable[[], int]) -> int:
+    """One pass over one table of runs: whether it is time, what is said, and that nothing of it reaches the loop."""
+    event = f"app.daemon.{table}_sweep"
     if after_seconds is None:
-        if logger and not _JOB_RUNS_SWEEP_STATE["said_not_configured"]:
-            log_app_event(logger, "app.daemon.job_runs_sweep", status="not_configured",
-                          reason="data/store_config.json states no job_runs_archive_after_seconds: "
-                                 "job_runs rows are not moved to job_runs_history")
-        _JOB_RUNS_SWEEP_STATE["said_not_configured"] = 1.0
+        if logger and not state["said_not_configured"]:
+            log_app_event(logger, event, status="not_configured",
+                          reason=f"data/store_config.json states no {table}_archive_after_seconds: "
+                                 f"{table} rows are not moved to {ARCHIVED_TABLES[table]}")
+        state["said_not_configured"] = 1.0
         return 0
     moment = time.monotonic() if now is None else now
-    if moment - _JOB_RUNS_SWEEP_STATE["last_swept_at"] < interval_seconds:
+    if moment - state["last_swept_at"] < interval_seconds:
         return 0
-    _JOB_RUNS_SWEEP_STATE["last_swept_at"] = moment
+    state["last_swept_at"] = moment
     try:
-        moved = store.archive_old_job_runs(
-            after_seconds=after_seconds,
-            batch_size=JOB_RUNS_SWEEP_BATCH_SIZE,
-            max_batches=JOB_RUNS_SWEEP_MAX_BATCHES,
-        )
+        moved = move()
     except Exception as exc:  # noqa: BLE001 - housekeeping must not stop the scheduler.
         if logger:
-            log_function_error(
-                logger, function_name="app.daemon.job_runs_sweep", error_text=str(exc)
-            )
+            log_function_error(logger, function_name=event, error_text=str(exc))
         return 0
     if moved and logger:
-        log_app_event(
-            logger,
-            "app.daemon.job_runs_sweep",
-            status="done",
-            moved=moved,
-            after_seconds=after_seconds,
-        )
+        log_app_event(logger, event, status="done", moved=moved, after_seconds=after_seconds)
     return moved
 
 
@@ -294,6 +349,7 @@ def wait_out_store_outage(error: Exception, *, waiter: store_outage.OutageWaiter
 
 
 def main(argv: list[str]) -> int:
+    line_by_line()
     args = parse_args(argv)
     forwarded_key_args = build_forwarded_key_args(args)
     ensure_forwarded_secret_key_env(forwarded_key_args)
@@ -428,6 +484,9 @@ def main(argv: list[str]) -> int:
                 if lease.holds():
                     sweep_job_runs_history(store=store, logger=logger,
                                            after_seconds=config.store.job_runs_archive_after_seconds)
+                    sweep_sql_runs_history(store=store, logger=logger,
+                                           after_seconds=config.store.sql_runs_archive_after_seconds)
+                    sweep_results_history(config=config, logger=logger)
                 sweep_output_files(runtime_dir=config.runtime_dir,
                                    retention_days=config.output_retention_days, logger=logger)
                 run_sealed_backstop(logger=logger)
@@ -888,7 +947,7 @@ def keep_the_lease(lease: Any, *, store: DbaBrainStore, logger: Any,
     From the scheduling loop itself, at the top of every pass (the keeper paces itself to
     ``renew_seconds``): a loop that has stalled does not renew, and must not. The stop comes whether or
     not the store answered - a node cut off from the store is exactly the node whose lease the other
-    one takes, and its Telegram poller and its link to dbabrain.dev must be gone by then. What the store
+    one takes, and its link to dbabrain.dev must take nothing new by then. What the store
     raised goes on to the loop, which waits a store outage out.
 
     A daemon that finds its node identity reported by another daemon stops: two machines carry one
@@ -909,6 +968,10 @@ def stop_runs_outside_the_lease(*, lease: Any, store: DbaBrainStore, logger: Any
                                 running_commands: dict[str, RunningAppCommand]) -> int:
     """Stop the runs the keeper says are outside the lease and out of time, and close their rows.
 
+    A service is asked first, and goes on for ``service_leave_seconds`` at most with what it holds: the pass does
+    not wait for it, and its row stays open until it has ended (:func:`collect_running_commands`) - so a deploy
+    that waits for this node's runs waits for its answers too. One that cannot be asked is stopped now.
+
     The process first, its row second: a row closed over a process still working is the duplicate the
     lease exists to prevent. Closed as ``timeout`` for the reason :func:`close_running_on_shutdown`
     gives - the word after which the schedule starts it again, here on the node that holds the lease. A
@@ -916,39 +979,61 @@ def stop_runs_outside_the_lease(*, lease: Any, store: DbaBrainStore, logger: Any
     and closes it; nothing here raises.
     """
     stopped = 0
-    for slot, (running, reason) in lease.runs_to_stop(running_commands).items():
-        command_id = running.app_command.app_command_id
+    to_stop = lease.runs_to_stop(running_commands)
+    for slot, (running, reason) in lease.services_to_ask(running_commands).items():
+        if slot in to_stop:
+            continue   # it is given no time at all: ended below, asked nothing
+        if ask_process_to_stop(running.process.pid, started=getattr(running, "start_marker", None)):
+            running.asked_to_stop = reason
+            log_app_event(logger, "app.daemon.command.asked_to_stop", app_command=running.app_command,
+                          status="running", pid=running.process.pid, reason=reason)
+        else:
+            to_stop[slot] = (running, reason)
+    for slot, (running, reason) in to_stop.items():
         try:
             stop_process_tree(running.process.pid, started=getattr(running, "start_marker", None),
                               process=running.process)
         except Exception:  # noqa: BLE001 - its exit is still collected
             pass
-        try:
-            store.update_job_run(
-                log_id=running.log_id,
-                level="logging",
-                status="timeout",
-                message=(f"App command {command_id} was stopped on this node: {reason}. "
-                         "The node that holds the scheduler lease runs it."),
-                finished_at=utc_now_text(),
-                duration_ms=_elapsed_ms(running, datetime.now(timezone.utc)),
-                error_text=None,
-                metadata=app_command_metadata(running.app_command, pid=running.process.pid,
-                                              outside_the_lease=True, reason=reason,
-                                              **running.request_metadata, **running.lease_metadata),
-            )
-        except Exception as exc:  # noqa: BLE001 - see the docstring
-            log_app_event(logger, "app.daemon.lease.stop_not_recorded", level="warning", status="warning",
-                          app_command_id=command_id, error=str(exc)[:300])
-            continue
-        if running.run_request_id is not None:
-            finish_run_request(store, running.run_request_id, run_status="timeout", logger=logger)
-        close_process_output_files(running)
-        running_commands.pop(slot, None)
-        stopped += 1
-        log_app_event(logger, "app.daemon.command.stopped_outside_lease", app_command=running.app_command,
-                      status="timeout", pid=running.process.pid, reason=reason)
+        stopped += close_run_outside_the_lease(slot, running, reason, store=store, logger=logger,
+                                               running_commands=running_commands)
     return stopped
+
+
+def close_run_outside_the_lease(slot: str, running: RunningAppCommand, reason: str, *, store: DbaBrainStore,
+                                logger: Any, running_commands: dict[str, RunningAppCommand],
+                                left_by_itself: bool = False) -> bool:
+    """The row of a run that ended because the lease left this node - ``timeout``, however its process ended.
+
+    A service that was asked to stop exits 0, and ``done`` is the word after which a command that runs once is
+    never started again: the link to dbabrain.dev would have been left on neither node. ``False``: the store did
+    not take the row, and the next pass tries again."""
+    command_id = running.app_command.app_command_id
+    try:
+        store.update_job_run(
+            log_id=running.log_id,
+            level="logging",
+            status="timeout",
+            message=(f"App command {command_id} was stopped on this node: {reason}. "
+                     "The node that holds the scheduler lease runs it."),
+            finished_at=utc_now_text(),
+            duration_ms=_elapsed_ms(running, datetime.now(timezone.utc)),
+            error_text=None,
+            metadata=app_command_metadata(running.app_command, pid=running.process.pid,
+                                          outside_the_lease=True, reason=reason, left_by_itself=left_by_itself,
+                                          **running.request_metadata, **running.lease_metadata),
+        )
+    except Exception as exc:  # noqa: BLE001 - see the docstring
+        log_app_event(logger, "app.daemon.lease.stop_not_recorded", level="warning", status="warning",
+                      app_command_id=command_id, error=str(exc)[:300])
+        return False
+    if running.run_request_id is not None:
+        finish_run_request(store, running.run_request_id, run_status="timeout", logger=logger)
+    close_process_output_files(running)
+    running_commands.pop(slot, None)
+    log_app_event(logger, "app.daemon.command.stopped_outside_lease", app_command=running.app_command,
+                  status="timeout", pid=running.process.pid, reason=reason, left_by_itself=left_by_itself)
+    return True
 
 
 def _check_node_status(store: Any) -> None:
@@ -1126,6 +1211,10 @@ def collect_running_commands(
         elapsed_ms = _elapsed_ms(running, now)
         process = running.process
         returncode = process.poll()
+        if returncode is not None and getattr(running, "asked_to_stop", ""):
+            close_run_outside_the_lease(app_command_id, running, running.asked_to_stop, store=store, logger=logger,
+                                        running_commands=running_commands, left_by_itself=True)
+            continue
         # Still running: leave it alone unless it overran its timeout. timeout_disabled
         # (timeout == 0) marks a long-running service (e.g. the web host) that must never
         # be timeout-killed — only an actual process exit is acted on.
@@ -1282,8 +1371,12 @@ def start_app_command(
     # The child claims every unit of its work under this lease's number, and the store refuses the claim
     # once the lease has moved (`db.store_job_runs`). Never inherited, for the reason the timeout is not.
     env.pop(scheduler_lease_rule.ENV_VAR, None)
+    # How long a service may go on finishing once it is asked to stop: the number this daemon waits by.
+    env.pop(app_timeout.APP_LEAVE_ENV_VAR, None)
     if lease_token is not None:
         env[scheduler_lease_rule.ENV_VAR] = lease_token.as_env()
+        if app_command.timeout_disabled:
+            env[app_timeout.APP_LEAVE_ENV_VAR] = str(lease.settings.service_leave_seconds)
     if broker_running():
         # The child asks the broker (DBABRAIN_SECRET_SOCKET, inherited): no passphrase in its
         # environment, whatever this daemon was started with (2.0.0).

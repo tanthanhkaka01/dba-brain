@@ -78,8 +78,11 @@ def drop_exempt_list(document: dict[str, Any], _shipped: dict[str, Any] | None) 
                       "let one off, exclude_databases leaves one out"}]
 
 
-def state_metrics(document: dict[str, Any], shipped: dict[str, Any] | None) -> list[dict[str, Any]]:
-    """The three metrics of ``metric_definitions.json`` read what they grade by, as the shipped catalogue states it."""
+def state_metrics(document: dict[str, Any], shipped: dict[str, Any] | None, *, take: bool) -> list[dict[str, Any]]:
+    """The three metrics of ``metric_definitions.json`` read what they grade by, as the shipped catalogue states it.
+
+    A value the node states - an interval, the file types asked for, a variant - is moved to the shipped one only with
+    ``take``; without it that is an offer (``offered``) and nothing is written of it."""
     metrics = document.get("metrics") if isinstance(document, dict) else None
     if not isinstance(metrics, list):
         return []
@@ -89,7 +92,7 @@ def state_metrics(document: dict[str, Any], shipped: dict[str, Any] | None) -> l
         code = str(item.get("metric_code")) if isinstance(item, dict) else ""
         template = templates.get(code)
         if code == POSTGRES and template is not None:
-            changes += _state_postgres(item, template)
+            changes += _state_postgres(item, template, take=take)
         if code not in GRADED or template is None:
             continue
         where = f"metrics[{code}]"
@@ -103,8 +106,8 @@ def state_metrics(document: dict[str, Any], shipped: dict[str, Any] | None) -> l
                 if name not in env:
                     env[name] = copy.deepcopy(value)
                     changes.append({"where": f"{where}.collector_env", "field": name, "value": f"{value} (the shipped value)"})
-        changes += _state_interval(item, template)
-        changes += _state_read_variant(item, template)
+        changes += _state_interval(item, template, take=take)
+        changes += _state_read_variant(item, template, take=take)
         ours = {variant.get("file"): variant.get("sql_settings") for variant in template.get("variants") or []}
         for variant in item.get("variants") or []:
             settings = ours.get(variant.get("file")) if variant.get("file") else None
@@ -113,36 +116,46 @@ def state_metrics(document: dict[str, Any], shipped: dict[str, Any] | None) -> l
                     variant.setdefault("sql_settings", {})[name] = value
                     changes.append({"where": f"{where}.variants[{variant['file']}].sql_settings", "field": name,
                                     "value": f"{value} (the shipped value)"})
-    if changes:
+    if any(not change.get("offered") for change in changes):
         changes += store_reads_upgrade.state_cap(document, shipped)
     return changes
 
 
-def _state_interval(item: dict[str, Any], template: dict[str, Any]) -> list[dict[str, Any]]:
-    """The shipped interval where the node has the earlier shipped one."""
+def _offer(where: str, field: str, *, shipped: Any, stated: Any) -> list[dict[str, Any]]:
+    """A value this version ships and the node states otherwise: said, not written."""
+    return [{"where": where, "field": field, "value": f"{shipped} (the shipped value)", "stated": str(stated), "offered": True}]
+
+
+def _state_interval(item: dict[str, Any], template: dict[str, Any], *, take: bool) -> list[dict[str, Any]]:
+    """The shipped interval where the node has the earlier shipped one: written with ``take``, else offered."""
     code, window = str(item.get("metric_code")), item.get("time_window")
     earlier = SOONER.get(code)
     if earlier is None or not isinstance(window, dict) or window.get("repeat_interval") != earlier:
         return []
+    if not take:
+        return _offer(f"metrics[{code}].time_window", "repeat_interval",
+                      shipped=template["time_window"]["repeat_interval"], stated=earlier)
     window["repeat_interval"] = template["time_window"]["repeat_interval"]
     return [{"where": f"metrics[{code}].time_window", "field": "repeat_interval",
              "value": f"{window['repeat_interval']} (was the earlier shipped {earlier})"}]
 
 
-def _state_read_variant(item: dict[str, Any], template: dict[str, Any]) -> list[dict[str, Any]]:
-    """The shipped variant in the place of the one that said the releases it covers cannot be read."""
+def _state_read_variant(item: dict[str, Any], template: dict[str, Any], *, take: bool) -> list[dict[str, Any]]:
+    """The shipped variant in the place of the one that said the releases it covers cannot be read: with ``take``, else offered."""
     variants = item.get("variants") or []
     shipped = next((one for one in template.get("variants") or [] if one.get("name") == READ_VARIANT), None)
     at = next((index for index, one in enumerate(variants)
                if one.get("name") == UNREAD_VARIANT and one.get("supported") is False), None)
     if shipped is None or at is None:
         return []
+    if not take:
+        return _offer(f"metrics[{item.get('metric_code')}].variants", READ_VARIANT, shipped=shipped["file"], stated=UNREAD_VARIANT)
     variants[at] = copy.deepcopy(shipped)
     return [{"where": f"metrics[{item.get('metric_code')}].variants", "field": READ_VARIANT,
              "value": f"{shipped['file']} (was {UNREAD_VARIANT}: no SQL for these releases)"}]
 
 
-def _state_postgres(item: dict[str, Any], template: dict[str, Any]) -> list[dict[str, Any]]:
+def _state_postgres(item: dict[str, Any], template: dict[str, Any], *, take: bool) -> list[dict[str, Any]]:
     """What the shipped declaration asks of the catalog and the node's does not; its own values are kept."""
     where, reads, changes = f"metrics[{POSTGRES}]", item.get("store_reads"), []
     if not isinstance(reads, dict) or (item.get("grader") or {}).get("file") != template["grader"]["file"]:
@@ -154,8 +167,10 @@ def _state_postgres(item: dict[str, Any], template: dict[str, Any]) -> list[dict
             changes.append({"where": f"{where}.store_reads", "field": name, "value": f"added {', '.join(missing)}"})
     env = item.get("collector_env") or {}
     shipped = template["collector_env"]["CATALOG_FILE_TYPES"]
-    if env.get("CATALOG_FILE_TYPES") == EARLIER_POSTGRES_TYPES:
+    if env.get("CATALOG_FILE_TYPES") == EARLIER_POSTGRES_TYPES and not take:
+        changes += _offer(f"{where}.collector_env", "CATALOG_FILE_TYPES", shipped=shipped, stated=EARLIER_POSTGRES_TYPES)
+    elif env.get("CATALOG_FILE_TYPES") == EARLIER_POSTGRES_TYPES:
         env["CATALOG_FILE_TYPES"] = shipped
         changes.append({"where": f"{where}.collector_env", "field": "CATALOG_FILE_TYPES",
                         "value": f"{shipped} (was the earlier shipped {EARLIER_POSTGRES_TYPES})"})
-    return changes + _state_interval(item, template)
+    return changes + _state_interval(item, template, take=take)

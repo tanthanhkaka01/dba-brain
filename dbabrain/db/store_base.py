@@ -82,7 +82,9 @@ class RunAlreadyClaimed(errors.Refused):
 #:    that goes up each time the holder changes) and ``scheduler_nodes`` (one row per node that runs a daemon: when it
 #:    last reported) - ``dbabrain.db.scheduler_lease``. New tables only, by the same script; an older version beside
 #:    this one reads neither and is not held by the lease (docs/03_app_command_daemon.md, the first upgrade).
-SCHEMA_VERSION = 15
+#: 16: ``sql_runs_history`` - where a SQL task run older than ``sql_runs_archive_after_seconds`` is moved, whole - a new
+#:    table only, by the same script. Nothing moves into it on a node that states no age.
+SCHEMA_VERSION = 16
 
 #: Columns copied verbatim when a job_runs row ages into job_runs_history. Listed rather than
 #: `SELECT *` so a future column added to job_runs fails loudly here instead of silently

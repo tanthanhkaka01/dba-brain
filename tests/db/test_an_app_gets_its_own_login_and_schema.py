@@ -1,6 +1,6 @@
 """Another tool sharing the store's instance gets its own login and its own schema.
 
-The operator, 2026-11-04: daily-assists keeps its journal in the dbabrain PostgreSQL instance,
+The operator, 2026-11-04: another app keeps its journal in the dbabrain PostgreSQL instance,
 database `db_ops`, a schema of its own, and dbabrain may create the user for it. The login must get
 exactly that - CONNECT, its schema, its search_path - and nothing on dbabrain's own schema; an
 existing role's password must not be changed behind whatever already uses it; a superuser is never
@@ -60,19 +60,19 @@ def _store():
 
 def _run(monkeypatch, conn, **kwargs):
     monkeypatch.setattr(P, "connect", lambda *a, **k: conn)
-    options = {"role": "daily_assists", "schema": "daily_assists", "role_password": "s3cr'et", **kwargs}
+    options = {"role": "another_app", "schema": "another_app", "role_password": "s3cr'et", **kwargs}
     return P.create_app_login(_store(), password="x", **options)
 
 
 def test_a_new_login_gets_its_schema_connect_and_search_path_and_nothing_more(monkeypatch):
     conn = _Conn()
     result = _run(monkeypatch, conn)
-    assert conn.ran[0].startswith('CREATE ROLE "daily_assists" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE')
+    assert conn.ran[0].startswith('CREATE ROLE "another_app" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE')
     assert conn.ran[0].endswith("PASSWORD 's3cr''et'"), "the quote in the password is doubled"
     assert conn.ran[1:] == [
-        'CREATE SCHEMA "daily_assists" AUTHORIZATION "daily_assists"',
-        f'GRANT CONNECT ON DATABASE "{_store().database}" TO "daily_assists"',
-        f'ALTER ROLE "daily_assists" IN DATABASE "{_store().database}" SET search_path = "daily_assists"',
+        'CREATE SCHEMA "another_app" AUTHORIZATION "another_app"',
+        f'GRANT CONNECT ON DATABASE "{_store().database}" TO "another_app"',
+        f'ALTER ROLE "another_app" IN DATABASE "{_store().database}" SET search_path = "another_app"',
     ]
     assert not any(f'"{_store().schema}"' in sql and "SCHEMA" in sql for sql in conn.ran), "nothing on the store's schema"
     assert result.role_created and result.schema_created and not result.reaches_store_schema
@@ -95,12 +95,12 @@ def test_an_existing_role_keeps_its_password_unless_asked(monkeypatch):
     conn = _Conn(role=(False, True), schema_there=True)
     result = _run(monkeypatch, conn)
     assert not any("PASSWORD" in sql for sql in conn.ran)
-    assert conn.ran[0] == 'GRANT USAGE, CREATE ON SCHEMA "daily_assists" TO "daily_assists"'
+    assert conn.ran[0] == 'GRANT USAGE, CREATE ON SCHEMA "another_app" TO "another_app"'
     assert not result.role_created and not result.password_set
 
     conn = _Conn(role=(False, True), schema_there=True)
     assert _run(monkeypatch, conn, reset_password=True).password_set
-    assert conn.ran[0].startswith('ALTER ROLE "daily_assists" LOGIN PASSWORD')
+    assert conn.ran[0].startswith('ALTER ROLE "another_app" LOGIN PASSWORD')
 
 
 def test_a_superuser_role_is_never_handed_to_an_app(monkeypatch):
@@ -122,3 +122,25 @@ def test_names_go_through_the_identifier_check(monkeypatch):
 def test_a_standby_is_refused(monkeypatch):
     with pytest.raises(P.PostgresStoreError, match="standby"):
         _run(monkeypatch, _Conn(standby=True))
+
+
+def test_a_store_login_that_may_not_create_roles_is_told_so(monkeypatch):
+    """The server's own words, and nothing made: the schema is not left behind for a login that does not exist."""
+    class Refusing(_Conn):
+        def cursor(self):
+            cursor = super().cursor()
+            run = cursor.execute
+
+            def execute(sql, params=()):
+                if sql.startswith("CREATE ROLE"):
+                    raise RuntimeError("permission denied to create role")
+                run(sql, params)
+
+            cursor.execute = execute
+            return cursor
+
+    conn = Refusing()
+    with pytest.raises(Exception, match="permission denied to create role"):
+        _run(monkeypatch, conn)
+
+    assert conn.ran == []

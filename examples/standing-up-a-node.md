@@ -172,20 +172,20 @@ dbabrain telegram --config config.json group-level --group "Alerts - critical" -
 dbabrain telegram --config config.json route critical
 ```
 
-Two commands exist for the case where that cannot happen yet, and both are new in 0.19.0:
+Two commands exist for the case where that cannot happen yet:
 
 ```powershell
 dbabrain telegram --config config.json group-add --group-id "-1001234567890" --level critical --allow-command 10
-dbabrain telegram --config config.json user-level --user @you --level 100 --pending
+dbabrain telegram --config config.json user-level --user @colleague --level 10 --pending
 ```
 
 - `group-add` registers a chat that has never posted. A group created *for* alerts has nobody
   talking in it, so intake never sees it — the one case that matters is the one that did not work.
-- `--pending` records a level against a username the node has not met. Intake runs only under the
-  daemon, so on a brand-new node your own first command is refused until it has. The first message
-  from that username adopts the level. **Without `--pending` an unknown name is still refused**: it
-  is far more often a typo, and a level left waiting for whoever claims it is a permission granted
-  to nobody in particular.
+- `--pending` has a level wait for somebody who has not written to the bot yet. It gives nothing of
+  itself, because a username can change hands: their first message is told to the admins of the node
+  (level 100), who give the level to the id that wrote. It ends after `pending_level_seconds` of
+  `data/telegram_config.json`. **Without `--pending` an unknown name is refused**: it is far more often a
+  typo. For yourself on a new node it is no use - there is no admin to tell: write to the bot first.
 
 - Intake records every sender at level **0**, so until you run `user-level` the bot answers your own
   commands with *"Permission denied (user_type=0)"*.

@@ -23,6 +23,10 @@ Each target gets its own generated password. Sharing one new value across an est
 weakness a rotation is usually run to remove: with a shared password, a leak anywhere is a leak
 everywhere, and the blast radius of the next incident is the whole estate rather than one host.
 
+**A person says yes to the list first.** A ``match`` picks its logins from the store at the moment it runs, and every one is
+changed at once: whatever else signs in with one of them is refused from then on. So the logins are named, each with its
+server, and nothing is changed before the answer - the gate ``kill-spid`` asks through (:mod:`dbabrain.common.confirm`).
+
 Secrets are never logged, echoed, or returned. Results carry a status and a server name, nothing more.
 """
 
@@ -35,7 +39,8 @@ import string
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from dbabrain.common import db_connect, sql_run
+from dbabrain.common import confirm, db_connect, sql_run
+from dbabrain.common.evidence import GateReport
 
 from dbabrain.lib import data_sources
 from dbabrain.lib.data_sources import request_fill
@@ -49,6 +54,9 @@ PASSWORD_ALPHABET = string.ascii_letters + string.digits + PASSWORD_SYMBOLS
 DEFAULT_PASSWORD_LENGTH = 28
 MIN_PASSWORD_LENGTH = 12
 DEFAULT_TIMEOUT_SECONDS = 10
+
+#: Its name in ``emergency_operations.json``: what a rotation costs to authorize.
+OPERATION = "rotate-password"
 
 # Engines whose change statement is implemented below. Others are reported as unsupported rather
 # than attempted, so a rotation never half-applies against a syntax the module does not know.
@@ -438,10 +446,47 @@ def _rollback(target: dict[str, Any], engine: str, current: str, previous: str,
         db_connect.close_quietly(connection)
 
 
+def _authorize(request: dict[str, Any], selected: list[str], *, data_dir: str | Path | None,
+               key: str | None, echo: Callable[[str], None] | None) -> tuple[GateReport, list[dict[str, Any]]]:
+    """Ask for the yes, on the logins themselves. Returns the gate and one row per ref: what the answer is about.
+
+    No server is reached: the rows are the inventory's. A second answer, on a node whose ladder asks two, is the ref when
+    there is one and ``<n> logins`` when there are several - it has to be read off the list, and a request written when the
+    ``match`` picked three is refused the day it picks five.
+    """
+    rows: list[dict[str, Any]] = []
+    effects: list[str] = []
+    for ref in selected:
+        row: dict[str, Any] = {"password_ref": ref, "status": "SKIPPED"}
+        try:
+            target = resolve_ref_target(ref, data_dir=data_dir, key=key,
+                                        host_overrides=request.get("host_overrides") or {})
+        except PasswordRotationError as exc:
+            row["detail"] = str(exc)
+            effects.append(f"{ref}: skipped, no server to change it on")
+        else:
+            row.update(server_id=target.get("server_id"), db_type=target.get("db_type"), host=target.get("ip"),
+                       port=target.get("port"), username=target.get("username"),
+                       detail="not confirmed - nothing was changed")
+            effects.append(f"{ref}: {target.get('username')} on {target.get('server_id')} gets a new password")
+        rows.append(row)
+    counted = selected[0] if len(selected) == 1 else f"{len(selected)} logins"
+    report = GateReport(OPERATION, target=counted, echo=echo)
+    # This command's job is the configuration, so it reads the node's own ladder itself (rules R09).
+    asked = {**request, "rules": request_fill.operation_rules(OPERATION, data_dir=data_dir)}
+    confirm.authorize_operation(report, asked, operation=OPERATION, target_id=counted, target_label=counted,
+                                extra_effects=effects)
+    return report, rows
+
+
 def rotate(request: dict[str, Any], *, data_dir: str | Path | None = None,
            key: str | None = None,
-           persist: Callable[[str, str], None] | None = None) -> dict[str, Any]:
+           persist: Callable[[str, str], None] | None = None,
+           echo: Callable[[str], None] | None = None) -> dict[str, Any]:
     """Rotate every password_ref a request selects. Returns results with no secret values.
+
+    A real run is confirmed first (:func:`_authorize`); without the yes the answer carries ``error``, the logins it would
+    have changed, and nothing was. A dry run changes nothing and is not asked.
 
     Persisting is the caller's job (:func:`persist_rotated`) so a caller that only wants to test
     reachability, or that stores secrets somewhere else, is not forced through this module's writer.
@@ -463,6 +508,14 @@ def rotate(request: dict[str, Any], *, data_dir: str | Path | None = None,
     explicit = request.get("passwords") or {}
     if not isinstance(explicit, dict):
         raise PasswordRotationError("'passwords' must be a JSON object of {password_ref: value}.")
+
+    authorization: dict[str, Any] = {}
+    if not request.get("dry_run"):
+        gate, rows = _authorize(request, selected, data_dir=data_dir, key=key, echo=echo)
+        authorization = dict(gate.facts["authorization"])
+        if not gate.passed():
+            return {"ok": False, "selected": len(selected), "summary": {"SKIPPED": len(rows)}, "results": rows,
+                    "authorization": authorization, "error": f"not confirmed: {gate.gates[-1].detail}"}
 
     results: list[dict[str, Any]] = []
     stopped = ""
@@ -490,8 +543,11 @@ def rotate(request: dict[str, Any], *, data_dir: str | Path | None = None,
     counts: dict[str, int] = {}
     for item in results:
         counts[item["status"]] = counts.get(item["status"], 0) + 1
-    return {"ok": not counts.get("FAILED"), "selected": len(selected),
-            "summary": counts, "results": results}
+    outcome = {"ok": not counts.get("FAILED"), "selected": len(selected),
+               "summary": counts, "results": results}
+    if authorization:
+        outcome["authorization"] = authorization
+    return outcome
 
 
 def store_writer(*, data_dir: str | Path | None = None, key: str | None = None,

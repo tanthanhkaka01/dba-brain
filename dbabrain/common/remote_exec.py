@@ -201,6 +201,13 @@ class RemoteCommandTimeoutError(RemoteTimeoutError):
     kind = errors.KIND_FAILED
 
 
+#: What ``paramiko`` answers when a channel closed and the server never said how the command ended.
+NO_EXIT_STATUS = -1
+#: Said beside it: a bare ``-1`` reads as the command's own exit code, and it is no word on the command at all.
+NO_EXIT_STATUS_SAID = ("dbabrain: no exit status came - the connection closed under the command, or a signal ended it on the "
+                       "host. Whether it finished is not known; look on the host before running it again.")
+
+
 # --------------------------------------------------------------------------- #
 # Result
 # --------------------------------------------------------------------------- #
@@ -1138,6 +1145,8 @@ class SshSession(RemoteSession):
                 method=self.access.method, host=self.access.host, command=text,
                 duration_seconds=round(time.monotonic() - started, 3)) from exc
         stdout, stderr = bytes(out).decode("utf-8", "replace"), bytes(err).decode("utf-8", "replace")
+        if exit_code == NO_EXIT_STATUS:
+            stderr = f"{stderr.rstrip()}\n{NO_EXIT_STATUS_SAID}".lstrip()
         if timed_out:
             raise RemoteCommandTimeoutError(
                 f"SSH command timed out after {timeout} seconds on {self.access.host}:{self.access.port}.",

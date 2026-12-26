@@ -26,7 +26,8 @@ def _live_sql(path: Path) -> str:
 
 
 def _joining_collectors() -> list[Path]:
-    return sorted(p for p in COLLECTORS.rglob("*.sql") if "dm_exec_connections" in _live_sql(p))
+    # One that joins it, to say of whom a session is: 126 counts the connections that are encrypted and names no session.
+    return sorted(p for p in COLLECTORS.rglob("*.sql") if re.search(r"JOIN\s+sys\.dm_exec_connections", _live_sql(p)))
 
 
 def test_the_2008r2_sleeping_transaction_collector_is_one_of_them():

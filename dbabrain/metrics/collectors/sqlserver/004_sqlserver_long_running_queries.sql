@@ -37,10 +37,13 @@
     WHERE r.session_id <> @@SPID
       AND s.is_user_process = 1
       AND r.total_elapsed_time >= 300000
+      -- sp_server_diagnostics: the health check a failover cluster or an availability group keeps running for as
+      -- long as the instance is up. It sleeps in the first wait and works in the second. With the first alone here it
+      -- was a CRITICAL of 2147483 seconds - the most total_elapsed_time can hold - each time it was read at work.
       AND NOT (
           COALESCE(DB_NAME(r.database_id), 'server') = 'master'
           AND r.command = 'EXECUTE'
-          AND ISNULL(r.wait_type, '') = 'SP_SERVER_DIAGNOSTICS_SLEEP'
+          AND ISNULL(r.wait_type, '') IN ('SP_SERVER_DIAGNOSTICS_SLEEP', 'PREEMPTIVE_SP_SERVER_DIAGNOSTICS')
       )
 ),
 ranked AS
@@ -146,5 +149,5 @@ WHERE NOT EXISTS
 --   AND NOT (
 --       COALESCE(DB_NAME(r.database_id), 'server') = 'master'
 --       AND r.command = 'EXECUTE'
---       AND ISNULL(r.wait_type, '') = 'SP_SERVER_DIAGNOSTICS_SLEEP'
+--       AND ISNULL(r.wait_type, '') IN ('SP_SERVER_DIAGNOSTICS_SLEEP', 'PREEMPTIVE_SP_SERVER_DIAGNOSTICS')
 --   );

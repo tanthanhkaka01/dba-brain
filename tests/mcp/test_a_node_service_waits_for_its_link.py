@@ -22,7 +22,11 @@ from pathlib import Path
 import pytest
 
 from dbabrain.db import node_certificate
+from dbabrain.lib import mcp_tools as M
 from dbabrain.mcp import cli, relay
+
+#: A node's MCP settings as shipped: the command reads them before it links.
+SETTINGS = M.parse_mcp_tools(M.DEFAULTS)
 
 
 class _Node:
@@ -80,8 +84,9 @@ def test_the_service_never_starts_a_link(monkeypatch):
 
 
 def test_a_refused_token_is_set_aside_until_a_new_one_is_stored(capsys):
-    # Each try reads the store twice (its token, then what it connects with): two of the reads are the tries'.
-    node = _Node([_token("old")] * 4 + [_token("new")])
+    # Each try reads the store twice (its token, then what it connects with), and a refused one once more - was this node linked
+    # again itself? Three of the reads are the tries'.
+    node = _Node([_token("old")] * 5 + [_token("new")])
     sleeps: list[int] = []
     tried: list[str] = []
 
@@ -95,6 +100,27 @@ def test_a_refused_token_is_set_aside_until_a_new_one_is_stored(capsys):
     assert tried == ["old", "new"], "the refused token was never tried against the Worker again"
     assert len(sleeps) == 2
     assert "--relink" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("linked_here, told_of", [(False, 1), (True, 0)], ids=["ended by somebody else", "this node linked again"])
+def test_a_token_ended_from_elsewhere_is_said_on_the_nodes_chat(monkeypatch, linked_here, told_of):
+    """Whoever holds the account's dbabrain key, or gets one approval of a code, links another machine in this node's place: its
+    token ends, and the node said so in its own log alone (the review of 2026-12-25)."""
+    from dbabrain.mcp import told
+
+    said: list[str] = []
+    monkeypatch.setattr(told, "_queued", lambda _node, text, kind: said.append(f"{kind}: {text}") or "")
+    monkeypatch.setattr(relay, "linked_again", lambda _node, _token: linked_here)
+    node = _Node([_token("old")] * 4 + [_token("new")])
+
+    def run(token: str) -> None:
+        if token == "old":
+            raise relay.TokenRefused("dbabrain.dev refused this node's token (401)")
+
+    _connect(node, wait_for_link=True, sleep=lambda _s: None, run=run)
+
+    assert len(said) == told_of
+    assert all(text.startswith("failed: ERROR|") and "key-request" in text and "--relink" in text for text in said)
 
 
 def _held(token: str, certificate: str) -> dict[str, str]:
@@ -188,14 +214,14 @@ def test_a_link_that_was_not_made_ends_in_a_sentence(monkeypatch, capfd):
     monkeypatch.setattr(relay, "connect_node", refused)
     users = types.SimpleNamespace(accounts_of=list, redeem_invite=None, pending_invites=list,
                                   accounts_answered=lambda _terms: None)
-    monkeypatch.setattr(cli, "_node", lambda _home: types.SimpleNamespace(users=lambda: users))
+    monkeypatch.setattr(cli, "_node", lambda _home: types.SimpleNamespace(users=lambda: users, settings=SETTINGS))
     assert cli.main(["connect"]) == 1
     err = capfd.readouterr().err
     assert "key_revoked" in err and "Traceback" not in err
 
 
 def test_relink_and_wait_for_link_are_not_asked_together(monkeypatch, capsys):
-    monkeypatch.setattr(cli, "_node", lambda _home: object())
+    monkeypatch.setattr(cli, "_node", lambda _home: types.SimpleNamespace(settings=SETTINGS))
     assert cli.main(["connect", "--relink", "--wait-for-link"]) == 2
     assert "one of them" in capsys.readouterr().err
 

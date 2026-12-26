@@ -80,7 +80,7 @@ def store_query(store_target: Any, sql: str, *, max_rows: int, timeout_seconds: 
         read_only_sql(code, blocked_tables=blocked_tables)
         refuse_unseen_reads(code)
     if reading is not None and not reading.admin:
-        why = refusal(text, _table_names(store_target), reading)
+        why = refusal(text, _table_names(store_target), reading, codes=read.codes)
         if why:
             raise ReadOnlyRefusal(why)
     limit = max(1, int(max_rows))

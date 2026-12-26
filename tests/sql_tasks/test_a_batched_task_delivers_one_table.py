@@ -139,7 +139,7 @@ def _run_batched_task(tmp_path, monkeypatch, *, progress_per_file=None, batches=
     assert runner.run_one_sql_task(
         store=RecordingSqlRunStore(), data_dir=data_dir, telegram_groups={}, command=command,
         target=sql_target(), inventory=inventory, credentials=credentials, secrets={},
-        logger=None) is True
+        logger=None, stored_result_max_bytes=100_000) is True
     return sent
 
 

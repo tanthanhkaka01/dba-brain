@@ -404,14 +404,6 @@ def sql_run_time(row: Any | None) -> datetime | None:
     return run_anchor(row)
 
 
-def scrub_credential(credential: dict[str, Any] | None) -> dict[str, Any] | None:
-    if credential is None:
-        return None
-    clean = dict(credential)
-    clean.pop("password", None)
-    return clean
-
-
 def target_location(target: SqlTarget) -> str:
     """Where this target runs, as a message names it: ``server/instance.database`` on SQL Server."""
     return sql_task_target.location(server_id=target.server_id, db_type=target.db_type,

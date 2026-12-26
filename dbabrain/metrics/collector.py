@@ -485,11 +485,14 @@ def collect_metrics(
     dry_run: bool = False,
     force: bool = False,
     include_windowed: bool = False,
-    archive_days: int = 30,
+    archive_after_seconds: int | None = None,
     test_run: bool = False,
     processes: batch.Processes | None = None,
 ) -> CollectSummary:
     """One collection pass - or, with ``test_run``, a trial of the metrics on ONE named target.
+
+    ``archive_after_seconds``: an age for this pass alone, in the place of the node's own
+    (``metric_results_archive_after_seconds`` of ``store_config.json``).
 
     ``processes``: the ``metric-batch`` processes of a caller that runs pass after pass, which closes them when
     it ends. Without them the pass keeps its own, and closes them before it writes its run row.
@@ -624,13 +627,15 @@ def collect_metrics(
     # rows and nothing half-done. There is no default, and no going back to a process a batch.
     batch_workers = load_batch_workers()
 
-    # Archive first: before collecting, move metric rows older than archive_days into
-    # metric_results_archive so the live table stays small (rows are kept, not deleted).
-    archived_count = 0 if store is None else store.archive_old_results(retention_days=archive_days)
+    # Archive first: before collecting, move metric rows older than the node's age into
+    # metric_results_archive so the live table stays small (rows are kept, not deleted). A node that states
+    # none moves none; its daemon says so.
+    archive_after = config.store.metric_results_archive_after_seconds if archive_after_seconds is None else archive_after_seconds
+    archived_count = 0 if store is None or archive_after is None else store.archive_old_results(after_seconds=archive_after)
     run_id = None if store is None else store.start_run(started_at=started_at, message="Metric collect started.")
     if archived_count:
         tally.messages.append(
-            f"Archived {archived_count} metric row(s) older than {archive_days} days into metric_results_archive."
+            f"Archived {archived_count} metric row(s) older than {archive_after} s into metric_results_archive."
         )
     # A trial prints every row as it comes; one batch at a time keeps one metric's rows together.
     # Never wider than the processes kept: a batch that holds its claim has a process to go to, and

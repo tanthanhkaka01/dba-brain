@@ -76,7 +76,7 @@ def _Output() -> type[Declared]:
         f_format: Literal['none', 'plain', 'xlsx', 'csv', 'txt', 'xml', 'json', ''] | None = Field(default=None, alias='format', description='none = status only. plain = the rows pasted into messages (~30 rows each). The rest = ONE file sent as one Telegram document - the quiet choice for a result longer than a few dozen rows.')
         telegram_chat: StrictStr | None = Field(default=None, description='Which chat receives the rows or the file. Separate from notify: the run log and the deliverable may go to different chats.')
         chat_id: StrictStr | None = Field(default=None, description='One specific chat, for the rare case that needs one. Prefer telegram_chat.')
-        max_rows: Annotated[StrictInt, Field(ge=1, le=5000)] | None = Field(default=None, description='How many rows plain output fetches and pastes. A file format is not limited by it.')
+        max_rows: Annotated[StrictInt, Field(ge=1, le=5000)] | None = Field(default=None, description='How many rows of each result set a plain target fetches. The chat is shown the first 100 of them and told how many there were; a file format is not limited by it.')
     return Output
 
 
@@ -338,6 +338,15 @@ def _SqlTarget() -> type[Declared]:
     return SqlTarget
 
 
+def _SqlStoredResult() -> type[Declared]:
+    class SqlStoredResult(Declared):
+        "How large a result a SQL task run's row in the store keeps."
+
+        object_name = 'sql_stored_result'
+        max_bytes: Annotated[StrictInt, Field(ge=0)] = None
+    return SqlStoredResult
+
+
 def _DbInstance() -> type[Declared]:
     class DbInstance(Declared):
         'One machine or database instance in the inventory: how to reach it, what it is, and what runs against it.'
@@ -441,6 +450,7 @@ def _TelegramCliExecute() -> type[Declared]:
         env_from_parameters: dict[str, Any] | None = None
         emergency_operation: StrictStr | None = None
         completion_probe: dict[str, Any] | None = None
+        store_admin_only: StrictBool = None
         max_unpacked_mb: Annotated[StrictInt, Field(ge=1)] | None = None
     return TelegramCliExecute
 
@@ -574,6 +584,7 @@ def _TelegramUser() -> type[Declared]:
         user_id: StrictStr
         is_bot: StrictBool = None
         user_type: Annotated[StrictInt, Field(ge=0, le=100)] = None
+        level_given_at: Annotated[StrictStr, NOT_BLANK] = None
         first_name: StrictStr | None = None
         last_name: StrictStr | None = None
         username: StrictStr | None = None
@@ -652,6 +663,10 @@ def _StoreConfig() -> type[Declared]:
         postgresql: StorePostgresql | None = None
         certificate_vault: StoreCertificateVault | None = None
         job_runs_archive_after_seconds: Annotated[StrictInt, Field(ge=1)] = None
+        sql_runs_archive_after_seconds: Annotated[StrictInt, Field(ge=1)] = None
+        metric_results_archive_after_seconds: Annotated[StrictInt, Field(ge=1)] = None
+        sla_results_archive_after_seconds: Annotated[StrictInt, Field(ge=1)] = None
+        target_health_archive_after_seconds: Annotated[StrictInt, Field(ge=1)] = None
         scheduler_lease: StoreSchedulerLease = None
         schema_version: Any = Field(default=None)
         notes: Any = Field(default=None)
@@ -708,6 +723,7 @@ def _StoreSchedulerLease() -> type[Declared]:
         lease_seconds: Annotated[StrictInt, Field(ge=1)]
         renew_seconds: Annotated[StrictInt, Field(ge=1)]
         handover_wait_seconds: Annotated[StrictInt, Field(ge=0)]
+        service_leave_seconds: Annotated[StrictInt, Field(ge=0)] = None
     return StoreSchedulerLease
 
 
@@ -727,6 +743,7 @@ def _TelegramSettings() -> type[Declared]:
         send_per_chat: Annotated[StrictInt, Field(ge=1)] = None
         send_threads: Annotated[StrictInt, Field(ge=1)] = None
         question_timeout_seconds: Annotated[StrictInt, Field(ge=60)] = None
+        pending_level_seconds: Annotated[StrictInt, Field(ge=1)] = None
         update_offset: Annotated[StrictInt, Field(ge=0)] | None = None
         groups_file: StrictStr | None = None
         level_chat_map: dict[str, Any] | None = None
@@ -4039,10 +4056,23 @@ def _RegistrationAnswer() -> type[Declared]:
         output: Output | None = None
         replaced: StrictBool | None = None
         replaced_fields: list[ReplacedFieldAnswer] | None = None
+        logins_at_new_address: list[LoginAtNewAddressAnswer] | None = None
         files_written: list[Any] | None = None
         f_next: list[Any] | None = Field(default=None, alias='next')
         warnings: list[Any] | None = None
     return RegistrationAnswer
+
+
+def _LoginAtNewAddressAnswer() -> type[Declared]:
+    class LoginAtNewAddressAnswer(Declared):
+        'A stored password that is now sent to an address it was not sent to before.'
+
+        object_name = 'output_login_at_new_address'
+        password_ref: Annotated[StrictStr, NOT_BLANK]
+        server_id: Annotated[StrictStr, NOT_BLANK]
+        address: Annotated[StrictStr, NOT_BLANK]
+        served_before: StrictStr
+    return LoginAtNewAddressAnswer
 
 
 def _ReplacedFieldAnswer() -> type[Declared]:
@@ -4326,6 +4356,7 @@ def _RunSqlAnswer() -> type[Declared]:
         result_sets: list[Any] | None = None
         result_sets_truncated: StrictBool | None = None
         committed: StrictBool | None = None
+        read_only_by: Literal['engine', 'rollback'] | None = None
         warnings: list[Any] | None = None
         transport: StrictStr | None = None
         via: StrictStr | None = None
@@ -4400,6 +4431,7 @@ def _McpRunSelectDataAnswer() -> type[Declared]:
         row_count: Annotated[StrictInt, Field(ge=0)]
         affected_rows: Annotated[StrictInt, Field(ge=0)]
         committed: StrictBool
+        read_only_by: Literal['engine', 'rollback'] | None = None
         warnings: list[StrictStr] | None = None
         via: StrictStr | None = None
         login: StrictStr | None = None
@@ -6132,6 +6164,7 @@ def _McpManageCredentialRotatePasswordRequest() -> type[Declared]:
 
         object_name = 'input_mcp_manage_credential_rotate_password'
         operation: Literal['rotate-password'] = Field(description='Which operation: manage-credential rotate-password.')
+        confirm: Literal['yes'] | None = Field(default=None, description='The answer "yes", sent once the person has agreed to this operation on this target (with `reason`); without it nothing runs.')
         refs: list[StrictStr] | None = Field(default=None, description='The password references to rotate.')
         match: StrictStr | None = Field(default=None, description='The references whose name matches this regular expression, instead of refs.')
         host_overrides: dict[str, Annotated[StrictStr, NOT_BLANK]] | None = Field(default=None, description="Which node of a cluster to reach, {password reference: address}. Any key: the keys are the estate's own password references.")
@@ -6139,6 +6172,8 @@ def _McpManageCredentialRotatePasswordRequest() -> type[Declared]:
         plaintext_store: StrictStr | None = Field(default=None, description='Where a plaintext copy goes.')
         dry_run: StrictBool | None = Field(default=None, description='Plan only: change nothing.')
         timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='How long to wait.')
+        reason: StrictStr | None = Field(default=None, description='Why, for the evidence.')
+        confirm_target: StrictStr | None = Field(default=None, description="The second answer, where the node's emergency_operations.json asks two for manage-credential rotate-password or does not list it: the ref when the request picks one, `<n> logins` when it picks several.")
     return McpManageCredentialRotatePasswordRequest
 
 
@@ -6351,7 +6386,7 @@ def _McpManageConfigUpgradeRequest() -> type[Declared]:
         operation: Literal['upgrade'] = Field(description='Which operation: upgrade.')
         data_dir: StrictStr | None = Field(default=None, description='Another data/ folder to read.')
         dry_run: StrictBool | None = Field(default=None, description='Plan only: change nothing.')
-        steps: list[StrictStr] | None = Field(default=None, description='Only these steps, by name. An unknown one is refused with the list of them.')
+        steps: list[StrictStr] | None = Field(default=None, description='Only these steps, by name. An unknown one is refused with the list of them. A step named here also takes the shipped value where the node states the one an earlier version shipped; a run that names none keeps it, and answers both under `offers`.')
     return McpManageConfigUpgradeRequest
 
 
@@ -6675,6 +6710,7 @@ def _McpCopySchemaRequest() -> type[Declared]:
         plan: StrictBool | None = Field(default=None, description='true (as when left out) answers what would be done; false does it. mode, when given, decides instead.')
         verify: StrictBool | None = Field(default=None, description='Compare the two sides after the copy; true when left out.')
         keep_definer_rights: StrictBool | None = Field(default=None, description="true keeps a routine or a view that runs with its owner's rights or a user's - EXECUTE AS on SQL Server, a definer on PostgreSQL and MySQL - and a MySQL trigger.")
+        run_source_code: StrictBool | None = Field(default=None, description="true lets the copy run what the source's owner wrote, with the rights of its own login: a function that an index, a check, a generated column, a partition key or a row policy calls, and a trigger that stands on the destination.")
         report_unsupported: StrictBool | None = Field(default=None, description='List what cannot be copied.')
         assert_dest_instance: StrictStr | None = Field(default=None, description='The instance it must be.')
         lock_name: StrictStr | None = Field(default=None, description='The application lock that keeps two copies apart. Left out, it is named after the destination.')
@@ -7019,6 +7055,7 @@ def _SecretCheckAnswer() -> type[Declared]:
         results: list[Any] | None = None
         stored: Annotated[StrictInt, Field(ge=0)] = None
         stranded: list[StrictStr] = None
+        authorization: dict[str, Any] = None
     return SecretCheckAnswer
 
 
@@ -8286,6 +8323,7 @@ def _RunSqlRequest() -> type[Declared]:
         named_params: dict[str, StrictStr | StrictInt | StrictFloat | StrictBool | None] | None = None
         autocommit: StrictBool | None = None
         commit: StrictBool | None = None
+        read_only: StrictBool | None = None
         capture: Literal['first', 'all'] | None = None
         max_rows: Annotated[StrictInt, Field(ge=0)] | None = None
         max_result_sets: Annotated[StrictInt, Field(ge=0)] | None = None
@@ -8391,10 +8429,10 @@ def _InventorySummaryRequest() -> type[Declared]:
         'The inventory to summarise.'
 
         object_name = 'input_inventory_summary'
-        inventory: StrictStr | None = Field(default=None, description='The inventory file.')
-        overlay: StrictStr | None = Field(default=None, description='An overlay on it.')
+        inventory: StrictStr | None = Field(default=None, description="The inventory file. With an overlay it is written, the overlay's health blocks in it.")
+        overlay: StrictStr | None = Field(default=None, description='A dated health overlay, merged into the inventory file first.')
         app_commands: StrictStr | None = Field(default=None, description='The app commands file.')
-        date: StrictStr | None = Field(default=None, description='The day to summarise.')
+        date: StrictStr | None = Field(default=None, description="The stamp the page's file name opens with, YYYYMMDD or YYYYMMDD_HHMMSS; today's when it is left out.")
         output_dir: StrictStr | None = Field(default=None, description='Where the page goes.')
     return InventorySummaryRequest
 
@@ -8426,6 +8464,10 @@ def _RotatePasswordRequest() -> type[Declared]:
         plaintext_store: StrictStr | None = None
         dry_run: StrictBool | None = None
         timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = None
+        confirm: StrictBool | Literal['yes'] | None = None
+        confirm_target: StrictStr | None = None
+        assume_yes: StrictBool | None = None
+        reason: StrictStr | None = None
     return RotatePasswordRequest
 
 
@@ -8522,6 +8564,7 @@ def _CopySchemaRequest() -> type[Declared]:
         plan: StrictBool | None = None
         verify: StrictBool | None = None
         keep_definer_rights: StrictBool | None = None
+        run_source_code: StrictBool | None = None
         report_unsupported: StrictBool | None = None
         assert_dest_instance: StrictStr | None = None
         lock_name: StrictStr | None = None
@@ -8551,6 +8594,7 @@ def _WebhostSettings() -> type[Declared]:
         max_failed_logins_per_ip: Annotated[StrictInt, Field(ge=0)] = None
         proxy_address: StrictStr | None = None
         min_level_view: Annotated[StrictInt, Field(ge=0, le=100)] = None
+        min_level_read_config: Annotated[StrictInt, Field(ge=0, le=100)] = None
         min_level_edit: Annotated[StrictInt, Field(ge=0, le=100)] = None
         min_level_run: Annotated[StrictInt, Field(ge=0, le=100)] = None
         min_level_admin: Annotated[StrictInt, Field(ge=0, le=100)] = None
@@ -8628,6 +8672,7 @@ def _ReportsConfig() -> type[Declared]:
         repository_capacity: dict[str, Any] | None = None
         reports: list[dict[str, Any]]
         health_areas: list[dict[str, Any]] | None = None
+        server_tables: list[dict[str, Any]] | None = None
         page_rules: dict[str, Any] | None = None
         page_texts: dict[str, Any] | None = None
         notes: Any = Field(default=None)
@@ -8906,6 +8951,8 @@ def _McpToolsSettings() -> type[Declared]:
         tools_listed: Literal['callable', 'all']
         notice_level: Annotated[StrictStr, NOT_BLANK]
         local_user_id: Annotated[StrictStr, NOT_BLANK] | None
+        notice_tools: list[StrictStr] = None
+        store_admin_only: StrictBool = None
     return McpToolsSettings
 
 
@@ -9328,6 +9375,7 @@ _FACTORIES: dict[str, tuple[str, Callable[[], type[Declared]], tuple[str, ...]]]
     'integrity': ('Integrity', _Integrity, ()),
     'sql_command': ('SqlCommand', _SqlCommand, ()),
     'sql_target': ('SqlTarget', _SqlTarget, ('time_window', 'notify', 'output', 'sql_access')),
+    'sql_stored_result': ('SqlStoredResult', _SqlStoredResult, ()),
     'db_instance': ('DbInstance', _DbInstance, ('cmd_access', 'sql_access')),
     'dbabrain_node': ('DbabrainNode', _DbabrainNode, ()),
     'telegram_support_command': ('TelegramSupportCommand', _TelegramSupportCommand, ()),
@@ -9565,7 +9613,8 @@ _FACTORIES: dict[str, tuple[str, Callable[[], type[Declared]], tuple[str, ...]]]
     'output_finish_staging': ('FinishStagingAnswer', _FinishStagingAnswer, ()),
     'input_prune_staged_backups': ('PruneStagedBackupsRequest', _PruneStagedBackupsRequest, ()),
     'output_refused_command': ('RefusedCommandAnswer', _RefusedCommandAnswer, ()),
-    'output_registration': ('RegistrationAnswer', _RegistrationAnswer, ('output', 'output_replaced_field')),
+    'output_registration': ('RegistrationAnswer', _RegistrationAnswer, ('output', 'output_replaced_field', 'output_login_at_new_address')),
+    'output_login_at_new_address': ('LoginAtNewAddressAnswer', _LoginAtNewAddressAnswer, ()),
     'output_replaced_field': ('ReplacedFieldAnswer', _ReplacedFieldAnswer, ()),
     'output_config_edit': ('ConfigEditAnswer', _ConfigEditAnswer, ()),
     'output_secret_set': ('SecretSetAnswer', _SecretSetAnswer, ('output_plaintext_source',)),

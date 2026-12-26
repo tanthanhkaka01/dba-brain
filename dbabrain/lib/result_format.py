@@ -136,6 +136,28 @@ def compact_json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, default=str, separators=(",", ":"))
 
 
+#: Characters that draw nothing: zero width, joiners, the marks that turn a line's direction, tags, fillers, variation
+#: selectors, the blank braille cell, delete and the second block of control characters, the two line ends no other line end
+#: is written as, and private-use characters, which mean something in one font and nothing in the next. ``U+FE0F`` is one only
+#: behind another: an ordinary emoji carries one, and a run of them carries a text. Built from numbers - written as
+#: themselves, nobody could read this line.
+_UNSEEN = "".join(
+    f"{chr(first)}-{chr(last)}" for first, last in (
+        (0x7F, 0x9F), (0xAD, 0xAD), (0x34F, 0x34F), (0x61C, 0x61C), (0x115F, 0x1160), (0x17B4, 0x17B5), (0x180B, 0x180F),
+        (0x200B, 0x200F), (0x2028, 0x202E), (0x2060, 0x206F), (0x2800, 0x2800), (0x3164, 0x3164), (0xE000, 0xF8FF),
+        (0xFE00, 0xFE0E), (0xFEFF, 0xFEFF), (0xFFA0, 0xFFA0), (0xFFF0, 0xFFFB), (0x1BCA0, 0x1BCA3), (0x1D173, 0x1D17A),
+        (0xE0000, 0xE0FFF), (0xF0000, 0xFFFFD), (0x100000, 0x10FFFD)))
+_HIDDEN = re.compile(f"[{_UNSEEN}]|(?<=[{_UNSEEN}\uFE0F])\uFE0F")
+
+
+def shown(text: str) -> str:
+    """``text`` with every character that draws nothing written out, ``<U+200B>``.
+
+    A model reads such characters and the person beside it does not: 350 of them after ``SELECT 1`` in another session's
+    SQL were a whole instruction (2.9). Written out and not dropped - a DBA has to know the data holds one."""
+    return _HIDDEN.sub(lambda found: f"<U+{ord(found.group(0)):04X}>", text)
+
+
 class ResultFormatError(errors.RequestError):
     """An unusable format name, or a format that needs an output path and was not given one."""
 

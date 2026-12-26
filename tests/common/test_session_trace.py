@@ -276,3 +276,21 @@ def test_an_oracle_row_is_read_whatever_case_it_answers_in_and_takes_no_sql_serv
                        "tran_age_seconds": 14, "blocked_session_ids": "36"}
     assert len(recorder.requests) == 1, "no USERINFO lookup off SQL Server"
     assert answer["db_type"] == "oracle" and answer["session_count"] == 1
+
+
+def test_a_server_with_no_open_transaction_answers_an_empty_list(monkeypatch):
+    _patch(monkeypatch, _Recorder())
+
+    answer = session_trace.trace_sessions({"connection": CONNECTION, "session_id": 0})
+
+    assert answer["sessions"] == []
+
+
+def test_a_server_that_is_down_is_said_and_not_read_as_no_session(monkeypatch):
+    def down(_request):
+        raise session_trace.sql_run.SqlRunError("Unable to connect: the server is unavailable (192.0.2.10)")
+
+    _patch(monkeypatch, down)
+
+    with pytest.raises(Exception, match="192.0.2.10"):
+        session_trace.trace_sessions({"connection": CONNECTION, "session_id": 0})

@@ -16,8 +16,11 @@ import sys
 from pathlib import Path
 
 from dbabrain.lib.secret_text import encrypt_secret_text_file, resolve_cli_key, resolve_key
+from dbabrain.lib.version import __version__
+from dbabrain.lib.stdout_lines import line_by_line
 from dbabrain.control import deploy as deploy_ops, config_gate
 from dbabrain.control import inventory as inventory_ops
+from dbabrain.control import node_reader
 from dbabrain.control import version as version_ops
 from dbabrain.control import worker_exec as worker_exec_ops
 from dbabrain.control import worker_status as worker_status_ops
@@ -29,6 +32,7 @@ from dbabrain.control._support import (
     default_worker_password_ref,
     default_worker_user,
     resolve_password,
+    ssh_connect,
     web_proxy_address,
     worker_login,
     worker_nodes,
@@ -334,8 +338,67 @@ def _gate_config_records(data_dir: Path, names: list[str] | tuple[str, ...] | No
     return result
 
 
+def _node_name(args, host: str) -> str:
+    """The node a push goes to, as config.json calls it - or its container and its host, where it names none."""
+    node = next((n for n in worker_nodes() if n.host == host and (n.container or DEFAULT_CONTAINER) == args.container), None)
+    return node.node_id if node is not None else f"{args.container} on {host}"
+
+
+def _what_to_do_about_a_refusal(node_version: str, *, adopted: bool) -> str:
+    if adopted:
+        return ("What was asked about is the store's text (--on-config-drift adopt), which this master has not judged: a field "
+                "of a newer version needs the node's code first (deploy-code); a wrong value is corrected on the console.")
+    # `_gate_config_records` has read these very bytes, so what the node does not know is in this master's code.
+    return (f"This master's own code (dbabrain {__version__}) reads them: give the node that code first (deploy-code), then push "
+            "again." + (" Both state one version number: this tree has changed since the node's was built (bump-version)."
+                        if node_version == __version__ else ""))
+
+
+def _gate_what_the_node_reads(args, documents: dict[str, bytes], *, host: str, password: str, adopted: bool) -> None:
+    """Refuse to give a node a file its own code cannot read (``control.node_reader``).
+
+    Called with the bytes that would land and before anything is written - no file on the node, nothing in the store,
+    nothing in this master's ``data/`` - so a refusal leaves the three as they were. A node that cannot be asked gets
+    nothing either: that is not a word that it reads them. ``--push-when-not-asked`` is the operator's own word for a
+    node that is down, and the output says the node was not asked. ``--dry-run`` asks too and stops nothing; with no
+    passphrase to log in with it says that the node was not asked, for asking for one would make the plan wait."""
+    names = ", ".join(sorted(documents))
+    if not host:
+        print("DRY RUN: the node was not asked whether it reads these files - no passphrase to log in to its host with "
+              "(--key-base64). A real push asks it first.", file=sys.stderr)
+        return
+    node = _node_name(args, host)
+    client = ssh_connect(host, args.user, password, args.port)
+    try:
+        answer = node_reader.ask(client, container=args.container, node=node, documents=documents)
+    except node_reader.NodeNotAsked as exc:
+        if args.push_when_not_asked:
+            print(f"NOTE: node {node} was NOT asked whether it reads {names}: {exc}. Given to it all the same "
+                  "(--push-when-not-asked): a file its version cannot read stops whatever reads it.", file=sys.stderr)
+            return
+        print(f"ERROR: node {node} could not be asked whether it reads {names}: {exc}. Nothing was written. Start its "
+              "container and push again - a locked daemon answers too - or say --push-when-not-asked to give the files "
+              "to a node that is down.", file=sys.stderr)
+    else:
+        for line in answer.notes:
+            print(f"NOTE: node {node}: {line}", file=sys.stderr)
+        if answer.ok:
+            said = [f"it reads {', '.join(answer.read)}"] if answer.read else []
+            said += [f"its version has no model to refuse {', '.join(answer.not_held)} by"] if answer.not_held else []
+            print(f"node {node} (dbabrain {answer.version}) was asked: {'; '.join(said)}.")
+            return
+        for line in answer.refused:
+            print(f"ERROR: node {node} (dbabrain {answer.version}): {line}", file=sys.stderr)
+        print("ERROR: nothing was written: no file of this push, not the store, not this master's data/. "
+              + _what_to_do_about_a_refusal(answer.version, adopted=adopted), file=sys.stderr)
+    if args.dry_run:
+        print("DRY RUN: a real push would stop here.", file=sys.stderr)
+        return
+    raise SystemExit(2)
+
+
 def _gate_config_drift(args, *, files: tuple[str, ...] | list[str] = (),
-                       report_only: bool = False) -> None:
+                       report_only: bool = False, before_writing=None) -> None:
     """Stop a deploy that would silently revert what the web console changed.
 
     Skipped only when the store cannot be opened at all — a master with no access to the runtime
@@ -348,7 +411,10 @@ def _gate_config_drift(args, *, files: tuple[str, ...] | list[str] = (),
 
     ``report_only`` is for ``--dry-run``: the drift is printed and nothing is decided. A plan that
     rewrote ``data/`` or the store on its way to changing nothing would be a plan that lies.
+
+    ``before_writing`` is handed the files the answer would rewrite (``config_gate.resolve``) before either side is.
     """
+    let_go = before_writing or (lambda _landing: None)
     try:
         from dbabrain.lib.config import load_config
         from dbabrain.db.config_store import ConfigStore
@@ -359,6 +425,7 @@ def _gate_config_drift(args, *, files: tuple[str, ...] | list[str] = (),
     except Exception as exc:  # noqa: BLE001 - see docstring.
         print(f"NOTE: config drift not checked ({exc}); the deploy will ship data/ as it is.",
               file=sys.stderr)
+        let_go({})
         return
     if report_only:
         drifted = config_gate.attribute(store, config_gate.check(store, files=files))
@@ -366,9 +433,11 @@ def _gate_config_drift(args, *, files: tuple[str, ...] | list[str] = (),
             print(config_gate.describe(drifted), file=sys.stderr)
             print("  --dry-run: not resolved. A real push asks this before it uploads.",
                   file=sys.stderr)
+        let_go(config_gate.landing(store, files=files)
+               if drifted and getattr(args, "on_config_drift", "ask") == "adopt" else {})
         return
     config_gate.resolve(store, decision=getattr(args, "on_config_drift", "ask"),
-                        files=files, actor="deploy-gate")
+                        files=files, actor="deploy-gate", before_writing=before_writing)
 
 
 def _refresh_encrypted_secret_store(*, key: str | None, key_base64: str | None) -> None:
@@ -490,7 +559,8 @@ def _push_command(args) -> int:
     store is shared with the worker and the web console writes to it, so a push of
     ``sql_targets.json`` can revert a console edit exactly as a deploy can. It is asked scoped to
     the files being pushed — a question about files this run does not carry is one it cannot
-    answer.
+    answer. And it has a question of its own: a push brings a file and no code, so the node's own
+    reader is asked first whether it can read it (:func:`_gate_what_the_node_reads`).
     """
     from dbabrain.lib import deploy_selection
     from dbabrain.lib.data_files import DataFileError
@@ -517,8 +587,22 @@ def _push_command(args) -> int:
                     if item.relative.startswith("data/") and item.relative.count("/") == 1]
     if config_names:
         _gate_config_records(DBABRAIN_ROOT / "data", config_names, report_only=args.dry_run)
+    # The host before the drift gate: the node is asked between the gate's answer and what it writes. A plan with no
+    # passphrase reaches no host - resolve_password() would sit waiting for a password it may never be given.
+    host = password = ""
+    if not args.dry_run or (config_names and (args.password or args.key or args.key_base64 or _secret_key_from_env())):
+        host = _resolve_host(args)
+        password = resolve_password(args.password, host=host, user=args.user,
+                                    key_base64=args.key_base64, key=args.key,
+                                    password_ref=worker_login(host)[1] or default_worker_password_ref())
+    asked: dict[str, bytes] = {}
     if config_names:
-        _gate_config_drift(args, files=config_names, report_only=args.dry_run)
+        def ask_the_node(landing: dict[str, bytes]) -> None:
+            asked.update({name: landing[name] if name in landing else (DBABRAIN_ROOT / "data" / name).read_bytes()
+                          for name in config_names})
+            _gate_what_the_node_reads(args, asked, host=host, password=password, adopted=bool(landing))
+
+        _gate_config_drift(args, files=config_names, report_only=args.dry_run, before_writing=ask_the_node)
         if DEFAULT_ENCRYPTED_SECRET.name in config_names and not args.dry_run:
             _refresh_encrypted_secret_store(key=args.key, key_base64=args.key_base64)
         elif DEFAULT_ENCRYPTED_SECRET.name in config_names:
@@ -533,10 +617,13 @@ def _push_command(args) -> int:
         deploy_ops.push_selected(host="", user="", password="", remote_dir=args.remote_dir,
                                  files=selected, dry_run=True)
         return 0
-    host = _resolve_host(args)
-    password = resolve_password(args.password, host=host, user=args.user,
-                                key_base64=args.key_base64, key=args.key,
-                                password_ref=worker_login(host)[1] or default_worker_password_ref())
+    # The secret store is sealed anew above; no version holds a model of it.
+    changed = sorted(name for name, content in asked.items() if name != DEFAULT_ENCRYPTED_SECRET.name
+                     and (DBABRAIN_ROOT / "data" / name).read_bytes() != content)
+    if changed:
+        print(f"ERROR: {', '.join(changed)} changed since the node was asked about it - somebody else is writing this "
+              "master's data/. No file was uploaded; push again.", file=sys.stderr)
+        return 2
     deploy_ops.push_selected(host=host, user=args.user, password=password, port=args.port,
                              remote_dir=args.remote_dir, files=selected, dry_run=False)
     return 0
@@ -701,7 +788,11 @@ def parse_args(argv):
                           "Repeatable. A NAME that matches nothing is an error, never an empty "
                           "push reported as success.")
     dep.add_argument("--dry-run", dest="dry_run", action="store_true",
-                     help="With --type, list what would be uploaded and change nothing.")
+                     help="With --type, list what would be uploaded, ask the node whether it reads the "
+                          "data/*.json among it (with --key-base64), and change nothing.")
+    dep.add_argument("--push-when-not-asked", dest="push_when_not_asked", action="store_true",
+                     help="With --type, push although the node could not be asked whether its version reads the "
+                          "files - its container is stopped or gone. A node that answers no still gets nothing.")
 
     pull = sub.add_parser(
         "pull-node-config",
@@ -992,6 +1083,7 @@ def _export_public_command(args) -> int:
         print("Add each to dbabrain/lib/distribution.py.", file=sys.stderr)
         print("", file=sys.stderr)
 
+    print("reading the tree: what ships, what stays, what is not committed ...")
     try:
         if args.plan_only:
             plan = export_public.build_plan(root, allow_binaries=frozenset(args.allow_binary))
@@ -1037,6 +1129,7 @@ def _export_public_command(args) -> int:
     # Since `control` started shipping in v0.3.2, a reader running this in their own checkout met
     # it as a traceback after a successful copy, which reads as a failed export. It is neither a
     # pass nor a failure: the check did not run, and saying so is the honest report.
+    print("\nreading the copy for a real name (it takes minutes) ...")
     try:
         outcome = export_public.scan_exported_tree(target)
     except export_public.ScanRefused as exc:
@@ -1102,6 +1195,7 @@ def _print_review_tier(outcome: dict) -> None:
 
 
 def main(argv=None) -> int:
+    line_by_line()
     try:
         return _run(parse_args(argv if argv is not None else sys.argv[1:]))
     except config_gate.ConfigDriftAbort as exc:
@@ -1167,8 +1261,8 @@ def _capture_reports_command(args) -> int:
     name = capture_reports.secret_name(args.username)
     password = data_sources.load_secret_text(key=key).get(name) or ""
     if not password:
-        print(f"ERROR: the secret store holds no {name}: add the account with webhost user-add "
-              "(it keeps the readable copy), or read its password back with webhost user-password-show.",
+        print(f"ERROR: the secret store holds no {name}: the copy webhost user-add and user-password keep of a password. "
+              "Set the account's again with webhost user-password.",
               file=sys.stderr)
         return 2
     endpoints = data_sources.webhost_endpoints()
@@ -1302,15 +1396,13 @@ def _run(args) -> int:
         return 0
 
     if args.command == "deploy" and args.push_type:
-        # Before the host and password are resolved, because a --dry-run must not need either:
-        # resolve_password() falls back to an interactive prompt, so a plan run without a key
-        # would sit waiting for a password it is never going to use.
+        # It resolves the host and the password itself: a --dry-run must not need either.
         return _push_command(args)
-    if args.command == "deploy" and (args.dry_run or args.file_names):
+    if args.command == "deploy" and (args.dry_run or args.file_names or args.push_when_not_asked):
         # Both belong to --type. Ignoring them would turn "let me see the plan first" into a
         # full build, upload and container restart, which is the one misreading that costs
         # something.
-        stray = "--dry-run" if args.dry_run else "--file-name"
+        stray = "--dry-run" if args.dry_run else "--file-name" if args.file_names else "--push-when-not-asked"
         print(f"ERROR: {stray} applies to a push; add --type (config, assets, assets/tasks, "
               "data/ssh_keys). A full deploy has no plan mode.", file=sys.stderr)
         return 2

@@ -8,12 +8,21 @@ from typing import Any
 from dbabrain.lib.config import StoreConfig
 from dbabrain.db.sla_results import SlaPolicyResult, SlaValidationSummary, state_key
 from dbabrain.db import backend as backend_mod
+from dbabrain.db import history_move
 from dbabrain.db.backend import StoreTarget
 
 
 #: Bumped when this store's tables or additive migrations change, so
 #: dbabrain.db.backend.remote_schema_is_current can skip the DDL when nothing has.
-SLA_SCHEMA_VERSION = 1
+SLA_SCHEMA_VERSION = 2
+#: Version 2 (2.9): ``sla_results_history``, a new table only.
+
+#: The columns of sla_results, which sla_results_history has with archived_at.
+_SLA_RESULT_COLUMNS = (
+    "sla_result_id, sla_run_id, policy_id, name, target_id, scope, category, status, objective_percent, actual_percent, "
+    "error_budget_percent, budget_consumed_percent, budget_remaining_percent, total_count, good_count, bad_count, no_data, "
+    "window_hours, window_start, window_end, failures_by_status_json, details_json, collected_at"
+)
 
 
 class SlaStore:
@@ -536,24 +545,42 @@ class SlaStore:
             return {state_key(row["policy_id"], row["target_id"]): str(row["status"]) for row in rows}
 
     def fetch_run_results(self, *, sla_run_id: int) -> list[sqlite3.Row]:
+        """What one run answered, from whichever table it is in: a run's results move to the history together or in turn."""
         self.initialize()
+        columns = _SLA_RESULT_COLUMNS.split(", ", 2)[2]
         with self.connect() as conn:
             return list(
                 conn.execute(
-                    """
-                    SELECT policy_id, name, target_id, scope, category, status,
-                           objective_percent, actual_percent, error_budget_percent,
-                           budget_consumed_percent, budget_remaining_percent,
-                           total_count, good_count, bad_count, no_data,
-                           window_hours, window_start, window_end,
-                           failures_by_status_json, details_json, collected_at
-                    FROM sla_results
-                    WHERE sla_run_id = ?
-                    ORDER BY status, policy_id, target_id;
-                    """,
-                    (sla_run_id,),
+                    " UNION ALL ".join(f"SELECT {columns} FROM {table} WHERE sla_run_id = ?"
+                                       for table in ("sla_results", "sla_results_history"))
+                    + " ORDER BY status, policy_id, target_id;",
+                    (sla_run_id, sla_run_id),
                 )
             )
+
+    def archive_old_results(self, *, after_seconds: int, batch_size: int = 5000, max_batches: int | None = None) -> int:
+        """Move ``sla_results`` rows of runs older than ``after_seconds`` into ``sla_results_history``. Returns how many moved.
+
+        ``after_seconds`` has no default: it is the node's ``sla_results_archive_after_seconds``, read by the daemon. The newest
+        run's results never move, whatever their age: the next run is compared with them to say what changed, and against
+        nothing it would say nothing of a fleet that broke meanwhile. Found by run, on the index there is: ``collected_at`` has
+        none.
+        """
+        self.initialize()
+        if int(after_seconds) <= 0:
+            return 0
+        cutoff = history_move.cutoff_before(after_seconds)
+
+        def aged(conn: Any, limit: int) -> list[int]:
+            kept_from = conn.execute(
+                "SELECT COALESCE((SELECT min(sla_run_id) FROM sla_runs WHERE started_at >= ?), "
+                "(SELECT max(sla_run_id) FROM sla_runs)) AS id", (cutoff,)).fetchone()["id"]
+            return [] if kept_from is None else [int(row["sla_result_id"]) for row in conn.execute(
+                "SELECT sla_result_id FROM sla_results WHERE sla_run_id < ? ORDER BY sla_run_id LIMIT ?", (int(kept_from), limit))]
+
+        return history_move.move_in_batches(
+            self.connect, aged, batch_size=batch_size, max_batches=max_batches, table="sla_results",
+            key="sla_result_id", columns=_SLA_RESULT_COLUMNS)
 
     def fetch_sql_runs(self, *, sql_codes: tuple[str, ...], since: str, until: str) -> list[Any]:
         """The finished and running rows of the named SQL tasks started in ``[since, until]`` (2.2, the SLA's
@@ -562,24 +589,30 @@ class SlaStore:
         ``since`` reaches back before the window on purpose: the run that started just before it is the one
         whose verdict holds over the window's first minutes. ``metadata_json`` comes with each row - it says
         whether a run was forced and whether the stale sweep closed it - and is parsed by the caller.
+
+        **A run that has aged into ``sql_runs_history`` is read there**, with the same three facts: how long the store
+        keeps a run whole is the store's setting and how far back an objective looks is the policy's, and neither
+        reads the other's file. Read from ``sql_runs`` alone, a move age shorter than a window would have quietly
+        graded the days that were left. One statement, so a run being moved meanwhile is counted once.
         """
         if not sql_codes:
             return []
         with self.connect() as conn:
-            if not backend_mod.table_exists(conn, "sql_runs"):
+            tables = [table for table in ("sql_runs", "sql_runs_history") if backend_mod.table_exists(conn, table)]
+            if not tables:
                 return []
             placeholders = ", ".join("?" for _ in sql_codes)
             return list(conn.execute(
-                f"""
-                SELECT sql_run_id, sql_code, target_no, server_id, status, started_at, finished_at,
-                       error_text, metadata_json
-                FROM sql_runs
-                WHERE sql_code IN ({placeholders})
-                  AND started_at >= ?
-                  AND started_at <= ?
-                ORDER BY started_at ASC, sql_run_id ASC;
-                """,
-                [*sql_codes, since, until],
+                " UNION ALL ".join(
+                    f"""
+                    SELECT sql_run_id, sql_code, target_no, server_id, status, started_at, finished_at,
+                           error_text, metadata_json
+                    FROM {table}
+                    WHERE sql_code IN ({placeholders})
+                      AND started_at >= ?
+                      AND started_at <= ?
+                    """ for table in tables) + " ORDER BY started_at ASC, sql_run_id ASC;",
+                [*sql_codes, since, until] * len(tables),
             ))
 
     def _metric_results_exists(self) -> bool:
@@ -796,5 +829,37 @@ CREATE TABLE IF NOT EXISTS sla_results
 );
 
 CREATE INDEX IF NOT EXISTS ix_sla_results_run_id ON sla_results(sla_run_id);
+
+-- sla_results older than sla_results_archive_after_seconds, moved whole. The runs stay: both tables name them.
+CREATE TABLE IF NOT EXISTS sla_results_history
+(
+    sla_result_id INTEGER PRIMARY KEY,
+    sla_run_id INTEGER NOT NULL,
+    policy_id VARCHAR(4000) NOT NULL,
+    name VARCHAR(4000),
+    target_id VARCHAR(4000) NOT NULL,
+    scope VARCHAR(4000),
+    category VARCHAR(4000),
+    status VARCHAR(4000) NOT NULL,
+    objective_percent NUMERIC(12,4) NOT NULL,
+    actual_percent NUMERIC(12,4) NOT NULL,
+    error_budget_percent NUMERIC(12,4) NOT NULL,
+    budget_consumed_percent NUMERIC(12,4) NOT NULL,
+    budget_remaining_percent NUMERIC(12,4) NOT NULL,
+    total_count INTEGER NOT NULL,
+    good_count INTEGER NOT NULL,
+    bad_count INTEGER NOT NULL,
+    no_data BOOLEAN NOT NULL,
+    window_hours INTEGER NOT NULL,
+    window_start TIMESTAMPTZ,
+    window_end TIMESTAMPTZ,
+    failures_by_status_json JSON NOT NULL DEFAULT '{}',
+    details_json JSON NOT NULL DEFAULT '{}',
+    collected_at TIMESTAMPTZ NOT NULL,
+    archived_at TIMESTAMPTZ NOT NULL,
+    FOREIGN KEY (sla_run_id) REFERENCES sla_runs (sla_run_id)
+);
+
+CREATE INDEX IF NOT EXISTS ix_sla_results_history_run_id ON sla_results_history(sla_run_id);
 -- ix_sla_results_policy_id and ix_sla_results_status are retired (index_check.RETIRED).
 """

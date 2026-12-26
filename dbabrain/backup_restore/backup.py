@@ -1491,13 +1491,20 @@ def _ransom_markers(item: "BackupJob", *, data_dir: Any, key: str | None,
                               for f in answer.get("files") or [])}
 
 
-def _size_anomalies(catalog: Any, item: "BackupJob", catalog_summary: dict[str, Any] | None) -> list[str]:
-    """Each file this run wrote whose size is far from the same database's and type's history."""
+def _size_anomalies(catalog: Any, item: "BackupJob", catalog_summary: dict[str, Any] | None) -> tuple[list[str], str]:
+    """Each full backup's file of this run whose size is far from the same database's and type's history, and
+    why the sizes could not be compared (empty when they were).
+
+    Only a full is judged: it holds the whole database, so it changes as the database does. A differential's
+    and a log's size is the work done since the one before - on a week of real backups 2,329 of 37,121 files were
+    three times off their median, every one of them ordinary, and a warning said that often is read by nobody."""
     if not catalog_summary or not catalog_summary.get("backup_run_id"):
-        return []
+        return [], ""
     found = []
     try:
         for row in catalog.backup_run_files(int(catalog_summary["backup_run_id"])):
+            if integrity.LEVEL_OF_FILE_TYPE.get(str(row.get("file_type") or "")) != "full":
+                continue
             history = catalog.earlier_sizes(backup_id=item.backup_id, database_name=row.get("database_name") or "",
                                             file_type=row.get("file_type") or "",
                                             before_run=int(catalog_summary["backup_run_id"]),
@@ -1506,9 +1513,9 @@ def _size_anomalies(catalog: Any, item: "BackupJob", catalog_summary: dict[str, 
                                          history_min=item.size_history_min)
             if why:
                 found.append(f"{row.get('file_name')}: {why}")
-    except Exception:  # noqa: BLE001 - a judgement that cannot be made is not a finding
-        return found
-    return found
+    except Exception as exc:  # noqa: BLE001 - not a finding, and said: swallowed, it hid a check that never ran
+        return found, f"{type(exc).__name__}: {exc}"[:300]
+    return found, ""
 
 
 def _load_secrets(
@@ -2170,7 +2177,9 @@ def run_claimed_backup_job(
         message += f" - RANSOM MARKERS in {item.backup_dir}: {', '.join(markers[:5])}"
         message += _engage_lockdown(app_config, metadata, reason=f"ransomware markers in the backup folder of "
                                     f"{item.label}: {', '.join(markers[:3])}", by=f"markers:{item.label}")
-    anomalies = _size_anomalies(catalog, item, catalog_summary)
+    anomalies, sizes_unread = _size_anomalies(catalog, item, catalog_summary)
+    if sizes_unread:
+        message += f" - file sizes not held to their history: {sizes_unread}"
     if anomalies:
         metadata["size_anomalies"] = anomalies[:10]
         if level == "logging":

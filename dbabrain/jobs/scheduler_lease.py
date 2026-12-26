@@ -15,8 +15,9 @@ This is what a daemon does with them, kept out of ``daemon.py`` so the scan ther
   still reporting has a run of a command open, the holder waits for it unless the command states it may run
   beside one (``beside_another_node``).
 * **It says which of this daemon's runs must stop** (:meth:`LeaseKeeper.runs_to_stop`): after the lease is
-  lost, the services at once - two Telegram pollers or two links to dbabrain.dev are a fault the moment they
-  exist - and the rest when ``handover_wait_seconds`` have passed.
+  lost, the services are asked at once (:meth:`LeaseKeeper.services_to_ask`) - two that both take work are a
+  fault the moment they exist - and have ``service_leave_seconds`` to finish what they hold; the rest stop when
+  ``handover_wait_seconds`` have passed.
 * **It closes this node's own runs whose process has ended** while the node stands by: the apps' own
   reapers only run where the apps run, and a run nobody closes holds its unit on the other node for good.
   Another node's run is never closed here - :mod:`dbabrain.lib.run_claim` says why.
@@ -186,7 +187,8 @@ class LeaseKeeper:
         self._registered = True
         self._say("app.daemon.lease.node", status="running", node=self.node, host=self.host,
                   lease_seconds=self.settings.lease_seconds, renew_seconds=self.settings.renew_seconds,
-                  handover_wait_seconds=self.settings.handover_wait_seconds)
+                  handover_wait_seconds=self.settings.handover_wait_seconds,
+                  service_leave_seconds=self.settings.service_leave_seconds)
 
     def stop(self) -> None:
         """A clean stop, said to the store: the lease ends now, so the other node need not wait it out.
@@ -280,7 +282,8 @@ class LeaseKeeper:
                       holder=self.holder_node, holder_host=self.holder_host, lease_number=answer["lease_number"])
             self._push("warning",
                        f"Scheduler lease: this node ({self.node}) no longer schedules - node {self.holder_node} "
-                       f"on {self.holder_host} holds lease {answer['lease_number']}. Its services stop now; its "
+                       f"on {self.holder_host} holds lease {answer['lease_number']}. Its services take nothing new and "
+                       f"stop within {self.settings.service_leave_seconds} s; its "
                        f"runs in flight may finish within {self.settings.handover_wait_seconds} s.")
         else:
             self._say_once("standby", f"{self.holder_node}:{answer['lease_number']}", "app.daemon.lease.standby",
@@ -477,13 +480,34 @@ class LeaseKeeper:
 
         A run is outside the lease when this node does not hold it any more, or holds it again under
         another number - the store refuses every claim made under the old one. A service (no timeout)
-        stops at once: it is the kind of command of which two are a fault. Anything else may finish what
-        it is on until ``handover_wait_seconds`` have passed since it was first found outside.
+        was asked to stop when it was first found outside (:meth:`services_to_ask`) and may answer what it
+        holds for ``service_leave_seconds``. Anything else may finish what it is on until
+        ``handover_wait_seconds`` have passed since then.
         """
+        due: dict[str, tuple[Any, str]] = {}
+        for slot, (running, whose, waited) in self._outside(running_commands).items():
+            if getattr(running.app_command, "timeout_disabled", False):
+                if waited >= self.settings.service_leave_seconds:
+                    due[slot] = (running, whose)
+            elif waited >= self.settings.handover_wait_seconds:
+                due[slot] = (running, f"{whose}; it was given handover_wait_seconds="
+                                      f"{self.settings.handover_wait_seconds} to finish")
+        return due
+
+    def services_to_ask(self, running_commands: dict[str, Any]) -> dict[str, tuple[Any, str]]:
+        """This daemon's services that are outside the lease and were not asked to stop yet, with why.
+
+        Asked, not ended: the link to dbabrain.dev holds people's calls, and until 2.9 a move of the lease cut
+        each one in flight. One that cannot be asked is the caller's to stop at once, as every service was."""
+        return {slot: (running, whose) for slot, (running, whose, _waited) in self._outside(running_commands).items()
+                if getattr(running.app_command, "timeout_disabled", False)
+                and not getattr(running, "asked_to_stop", "")}
+
+    def _outside(self, running_commands: dict[str, Any]) -> dict[str, tuple[Any, str, float]]:
+        """This daemon's runs outside the lease now: each with why, and how long ago it was first found so."""
         now = self._clock()
         holder = self.holds()
-        due: dict[str, tuple[Any, str]] = {}
-        outside: set[str] = set()
+        outside: dict[str, tuple[Any, str, float]] = {}
         for slot, running in running_commands.items():
             command = running.app_command
             if getattr(command, "on_standby", None) is True:
@@ -492,21 +516,22 @@ class LeaseKeeper:
             number = stamp.get(lease_store.LEASE_NUMBER_FIELD)
             if number is None or number == lease_store.OUTSIDE_THE_LEASE:
                 continue   # not started under a lease: nothing the lease says applies to it
-            if holder and number == self.number:
+            # Asked to stop, it is leaving, whatever the lease says since: a holder that lost its own belief for a moment
+            # and has it back must not keep a service that takes nothing any more.
+            asked = getattr(running, "asked_to_stop", "")
+            if holder and number == self.number and not asked:
                 continue
-            outside.add(slot)
             since = self._stale_since.setdefault(slot, now)
-            whose = (f"node {self.holder_node} on {self.holder_host} holds the scheduler lease" if not holder
-                     else f"this node holds the lease under number {self.number}, the run was started under {number}")
-            if getattr(command, "timeout_disabled", False):
-                due[slot] = (running, f"{whose}; a service runs on the lease holder only")
-            elif now - since >= self.settings.handover_wait_seconds:
-                due[slot] = (running, f"{whose}; it was given handover_wait_seconds="
-                                      f"{self.settings.handover_wait_seconds} to finish")
+            whose = asked or (
+                f"node {self.holder_node} on {self.holder_host} holds the scheduler lease" if not holder
+                else f"this node holds the lease under number {self.number}, the run was started under {number}")
+            if getattr(command, "timeout_disabled", False) and not asked:
+                whose += "; a service runs on the lease holder only"
+            outside[slot] = (running, whose, now - since)
         for slot in list(self._stale_since):
             if slot not in outside:
                 self._stale_since.pop(slot, None)
-        return due
+        return outside
 
     # ------------------------------------------------------------------ #
     # Saying a thing once

@@ -20,6 +20,9 @@ see ``spec_builder``). This exists for the directories nothing prunes — a Wind
 second host — and to make the decision inspectable before it happens: ``--dry-run`` lists every
 file with the reason it is going, which the in-script cleanup cannot be asked for.
 
+**It does not delete a file the repository has no proven copy of**, on an entry that goes to one
+(:func:`not_on_the_repository`).
+
 **It does not delete a PostgreSQL backup.** A base backup is a directory and a member of a chain;
 the script drops whole chains and this would remove one directory at a time - and could not: the
 delete it uses takes files only, so until 0.26.0 a PostgreSQL ``--apply`` planned, then failed on
@@ -29,6 +32,7 @@ every path. It reports, and says by name that it will not delete.
 from __future__ import annotations
 
 import socket
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -246,7 +250,7 @@ def run_prune(
                                         data_dir=data_dir)
             request["allow_mass_delete"] = bool(allow_mass_delete)
             result = _prune_one(request, secrets=secrets, catalog=catalog, server_id=item.server_id,
-                                force=bool(force), delete_timeout=int(item.hash_timeout_seconds))
+                                force=bool(force), delete_timeout=int(item.hash_timeout_seconds), offload=item.offload)
         except Exception as exc:  # noqa: BLE001 - one entry must not stop the rest.
             summary["failed"] += 1
             summary["jobs"].append({"job": item.label, "status": "error", "error": str(exc)})
@@ -296,8 +300,8 @@ def run_prune(
     return summary
 
 
-def catalog_facts(catalog: Any, *, server_id: str, paths: list[str]) -> dict[str, dict[str, Any]]:
-    """``{path: {"size_bytes", "sha256"}}`` for the listed paths the backup catalog recorded.
+def catalog_rows(catalog: Any, *, server_id: str, paths: list[str]) -> dict[str, dict[str, Any]]:
+    """``{path: row}`` for the listed paths the backup catalog recorded.
 
     A backup file's name carries its database and a UTC stamp, so the catalog is asked by name
     (``stored_files``) - and a row counts only at the path it was recorded at: ``file_path`` (as the
@@ -309,7 +313,7 @@ def catalog_facts(catalog: Any, *, server_id: str, paths: list[str]) -> dict[str
     # By the name each file is catalogued under - a base backup's file from its directory on.
     names = sorted({integrity.catalog_name(path) for path in paths})
     rows = catalog.stored_files(server_id=server_id, file_names=names)
-    facts: dict[str, dict[str, Any]] = {}
+    found: dict[str, dict[str, Any]] = {}
     for path in paths:
         row = rows.get(integrity.catalog_name(path))
         if not row:
@@ -317,9 +321,41 @@ def catalog_facts(catalog: Any, *, server_id: str, paths: list[str]) -> dict[str
         recorded = [str(row.get(field) or "") for field in ("file_path", "host_path")]
         if not any(place and rules.same_path(place, path) for place in recorded):
             continue
-        facts[path] = {"size_bytes": row.get("size_bytes"), "sha256": row.get("checksum_after_backup"),
-                       "file_id": row.get("file_id")}
-    return facts
+        found[path] = row
+    return found
+
+
+def catalog_facts(rows: Mapping[str, Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+    """``{path: {"size_bytes", "sha256", "file_id"}}``: what each delete is held to, of :func:`catalog_rows`."""
+    return {path: {"size_bytes": row.get("size_bytes"), "sha256": row.get("checksum_after_backup"),
+                   "file_id": row.get("file_id")} for path, row in rows.items()}
+
+
+#: The states of a file whose copy the repository proved: held there, or held and since let go by the repository's own
+#: retention.
+PROVEN_ON_THE_REPOSITORY = ("verified", "expired")
+
+
+def not_on_the_repository(offload: Any, rows: Mapping[str, Mapping[str, Any]]) -> dict[str, str]:
+    """``{path: why}`` - the files of an entry that goes to a repository, and that no copy has reached yet.
+
+    The age window asks nothing of the repository: an offload stuck for longer than the window, and the prune deleted
+    the one copy there was. The backup script's own window is bounded for the same reason
+    (``lib.offload.source_age_cut_before``). Which files go is the offload's own question
+    (``BackupCatalogStore.files_to_offload``): not a certificate, and none written before ``offload_files_since``."""
+    if offload is None or not offload.enabled:
+        return {}
+    waiting: dict[str, str] = {}
+    for path, row in rows.items():
+        written = str(row.get("backup_ended_at") or row.get("created_at") or "")
+        if str(row.get("file_type") or "").upper() in integrity.NEVER_ON_REPOSITORY \
+                or (offload.files_since and written and written < offload.files_since):
+            continue
+        state = row.get("offload_state")
+        if state not in PROVEN_ON_THE_REPOSITORY:
+            said = state if state else "not tried"
+            waiting[path] = f"no verified copy on the repository yet (offload: {said})"
+    return waiting
 
 
 def unsigned_paths(catalog: Any, facts: dict[str, dict[str, Any]]) -> dict[str, str]:
@@ -335,7 +371,7 @@ def unsigned_paths(catalog: Any, facts: dict[str, dict[str, Any]]) -> dict[str, 
 
 @declared(answers="output_backup_prune")
 def _prune_one(request: dict[str, Any], *, secrets: dict[str, str], delete_timeout: int, catalog: Any = None,
-               server_id: str = "", force: bool = False) -> dict[str, Any]:
+               server_id: str = "", force: bool = False, offload: Any = None) -> dict[str, Any]:
     """List, judge, and (when the request says so) delete.
 
     The two halves are deliberately not the same kind of thing. Listing what is on the share and
@@ -376,11 +412,13 @@ def _prune_one(request: dict[str, Any], *, secrets: dict[str, str], delete_timeo
     # entry's own directory is the only place anything may be removed from. An obsolete file the
     # catalog does not know is kept and named - or, forced by hand, deleted one command per file.
     paths = list(plan["obsolete_paths"])
-    facts = catalog_facts(catalog, server_id=server_id, paths=paths)
+    rows = catalog_rows(catalog, server_id=server_id, paths=paths)
+    facts = catalog_facts(rows)
     cleanup = verified_cleanup.delete_files(
         host=request["host"], paths=paths, facts=facts,
-        # A file whose catalog row does not verify is never deleted, not even forced.
-        withheld=unsigned_paths(catalog, facts),
+        # A file whose catalog row does not verify, and one the repository has no proven copy of, are never
+        # deleted, not even forced.
+        withheld={**not_on_the_repository(offload, rows), **unsigned_paths(catalog, facts)},
         must_be_under=str(request["path"]), force=bool(force),
         # Each file's delete hashes it first: the entry's hash_timeout_seconds.
         timeout_seconds=int(delete_timeout))

@@ -93,18 +93,23 @@ Each account carries a **level from 1 to 100** — deliberately the same ladder
 `telegram_users.user_type` uses, so there is one permission scale for the whole tool. What each
 level unlocks is set in `data/webhost_config.json`:
 
-| Setting | Default | Gates |
+| Setting | As shipped | Gates |
 | --- | --- | --- |
 | `min_level_view` | 1 | Every console page, and every report page and data file of this listener while `reports_require_login` is true. |
-| `min_level_edit` | 50 | Changing config records. |
+| `min_level_read_config` | 50 | Reading the configuration; a permission file takes `min_level_admin`. |
+| `min_level_edit` | 100 | Changing the configuration: adding, saving or retiring any record of any file, as every tool of the MCP that changes a configuration file. |
 | `min_level_run` | 50 | Running an app from the console. |
 | `min_level_admin` | 90 | **Reading logs**; and, together with the user's password typed again, any change to what runs or who may run it (below); and **managing accounts** - the Users page (below). |
 | `reports_require_login` | true | The report pages on the same listener need a console session; `false` only behind a proxy that authenticates. |
 | `proxy_address` | *not stated* | The one address a forwarded client address is believed from - the reverse proxy's own (*Behind a reverse proxy*, below). One IP address; no value in the code. |
 
+**The five levels are the file's alone.** They are followed as they are written, a low one too; the code raises none and has none
+of its own. A file that leaves one out is refused by the field's name and the console does not start: `upgrade-config`
+(`console-levels`) writes what the console ran on until then.
+
 **Users - accounts managed in the console**: Administration -> Users, shown to an admin only. Levels are named as roles - **Viewer**
-(from `min_level_view`), **Editor** (from the higher of `min_level_edit` / `min_level_run`), **Admin**
-(from `min_level_admin`), **Owner** (100), `lib.web_auth.roles` - on the same scale, so a raw level
+(from `min_level_view`), **Editor** (reads the configuration and runs apps: from the higher of `min_level_read_config` / `min_level_run`), **Admin**
+(from `min_level_admin`), **Owner** (100: changes the configuration), `lib.web_auth.roles` - on the same scale, so a raw level
 can still be typed. The rules are the handler's, not the form's: every change needs the CSRF token,
 admin level and the actor's own password again; nobody grants a level above their own or changes an
 account above their own; nobody lowers or disables their own account there (another admin does); the
@@ -136,8 +141,10 @@ A file in none of them is asked for like a permission file, and
 the reference, and every field of a server and of a backup to a word on what changing it may do: a `command_text` is a shell line the daemon runs as the worker within a second, an `api_url` is where the
 bot's token goes, and a server's `ip` where its stored login does.
 
-The password is also written to `data/encrypted_secret_text.json` under
-`WEB_CONSOLE_<USERNAME>`, so an operator can look it up instead of resetting it:
+The password is also written to `data/encrypted_secret_text.json`, once the account has it, under
+`WEB_CONSOLE_<USERNAME>` - with eight letters of the name's digest behind it where the name holds anything but a-z, 0-9 and
+`_`, so that no two accounts share one. The account's `password_ref` says which, and it is what is read back:
+an operator can look a password up instead of resetting it:
 
 ```powershell
 python -m dbabrain.webhost.cli user-password-show --username alice --key-base64 <KEY>
@@ -148,7 +155,8 @@ stops being the only one, and anyone with `DBABRAIN_SECRET_KEY` can read the pas
 real reduction and a small one *here* — the same file already holds the postgres superuser and the
 SQL Server DBA logins — and **the login path never consults it**, so it is a note for a person,
 not a second way in. `web_users.password_ref` records where the copy lives, or is empty when there
-is none.
+is none: set with `--no-remember`, or changed in the console by its owner. A copy that is not the account's password now - an
+earlier version gave `a.b` and `a_b` one ref - is not shown: the command holds it to the hash first, and says so.
 
 An account is **disabled, never deleted** (`is_active = 0`), the same rule the config mirror
 follows. The row, its level and its login history stay; the username becomes free to issue to
@@ -404,7 +412,7 @@ Every write is gated twice, and a refusal says which:
 | Gate | What it stops |
 | --- | --- |
 | CSRF token | A form from somewhere else. `SameSite=Lax` already blocks the cross-site POST; this is the second lock. |
-| `min_level_edit` (50) | An account that may look but not change. A viewer sees no edit controls at all — a button that answers 403 is a worse answer than no button. |
+| `min_level_edit` (100) | An account that may look but not change. A viewer sees no edit controls at all — a button that answers 403 is a worse answer than no button. |
 
 The write path itself (`dbabrain/db/config_edit.py`) refuses a record whose key fields do not match
 the record being edited (renaming is a delete and an add), a key that is already live, a literal
@@ -533,8 +541,8 @@ each with `error` saying why. `tests/webhost/test_the_report_pages_carry_the_ass
 | `/dbabrain/api/logs` | GET | yes, admin | One page of a log file, newest first. |
 | `/dbabrain/config/<file>` | GET | yes | One config file's records, by collection. |
 | `/dbabrain/config/<file>/<collection>/<key>` | GET | yes | One record, as editable JSON, with its history. |
-| `/dbabrain/config/<file>/<collection>[/<key>]` | POST | yes, level 50 | Create or update a record. |
-| `/dbabrain/config/<file>/<collection>/<key>/delete` | POST | yes, level 50 | Retire a record. |
+| `/dbabrain/config/<file>/<collection>[/<key>]` | POST | yes, level 100 | Create or update a record. |
+| `/dbabrain/config/<file>/<collection>/<key>/delete` | POST | yes, level 100 | Retire a record. |
 | `/dbabrain/apps/<app_command_id>/run` | POST | yes, level 50 | Queue a run. |
 | `/dbabrain/apps/<app_command_id>/cancel` | POST | yes, level 50 | Cancel a queued run (`request_id`). |
 | `/dbabrain/users` | GET | yes, admin | Accounts: role, state, last sign-in, failed sign-ins, sessions; recent sign-in attempts. |
@@ -719,4 +727,4 @@ still serves the timestamped files directly, but the fixed `database-inventory.h
 | A grid save says "'x' is not a whole number" | A number box was given text. The message names the field's full path (`time_window.repeat_interval`); fix that box. |
 | A field is missing from the grid | The grid shows the fields the record has. To add one, open "Edit as JSON" and save it there. |
 | Clearing a number box set the field to null | Intended: zero is a real interval, so an empty box means "unset" rather than 0. |
-| `user-password-show` says the ref is missing | The account was created with `--no-remember`, or before the copy existed. The password cannot be recovered from the hash; set a new one. |
+| `user-password-show` says no copy was kept | The password was set with `--no-remember`, or changed in the console since. It cannot be recovered from the hash; set a new one. |

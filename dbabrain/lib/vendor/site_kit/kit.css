@@ -1,7 +1,7 @@
-/* Site kit 1.22.0: the shared design of a family of static sites (and, from 1.2.0, of app pages: .k-app; from 1.3.0, of
+/* Site kit 1.22.1: the shared design of a family of static sites (and, from 1.2.0, of app pages: .k-app; from 1.3.0, of
    Bootstrap / Tabler app pages too: bs/, README "Bootstrap and Tabler apps").
    Fonts: Manrope, Space Grotesk, JetBrains Mono, Noto Serif, Nunito (SIL OFL 1.1, fonts/), latin, latin-ext and Vietnamese. Icons: Phosphor (MIT, icons/).
-   Colours (1.22.0): one set of twenty, --k-c1 .. --k-c20 ("Colours" below); LinkPoint's three sets and its labels for colour-blind readers.
+   Colours (1.22.0): one set of twenty, --k-c1 .. --k-c20 ("Colours" below); three more sets and labels for colour-blind readers.
    Works with no framework and under a Content-Security-Policy of 'self': no inline styles needed.
    Light and dark: [data-theme] on <html> (set by kit.js), else the system's choice.
    A site overrides the --k-accent-* variables (and any other --k-* token) in its own stylesheet. */
@@ -103,19 +103,19 @@
 
 /* ---------- Colours (1.22.0) ----------
    One set of twenty for whatever a page tells apart by colour - a chart's series, a calendar's kinds of day, a menu's tiles -
-   each with its light and its dark value. Built from LinkPoint's three sets (below), each colour stepped into the light and
+   each with its light and its dark value. Built from the three sets below, each colour stepped into the light and
    the dark band and the order chosen so the set passes the dataviz checks (validate_palette.js; light on #ffffff and
    #eff1f5, dark on #121218 and #1e1e2e):
    - --k-c1 .. --k-c7: every pair stays apart, for colour-blind readers (protan / deutan Delta E >= 8.9) and for everyone
      else (>= 16.9), and each is >= 3:1 on the page. Any of them may sit beside any other with no label: a calendar's
      days, a map, a scatter of points.
    - --k-c8 .. --k-c20: each stays apart from the ones beside it (adjacent Delta E >= 8.9 / 15.7), not from every other.
-     A page using them names each one where it is drawn (a label, a legend beside it, a tooltip) - as LinkPoint does: its
-     dots wear a letter, a number or a shape (symbols/, README "Colours").
+     A page using them names each one where it is drawn (a label, a legend beside it, a tooltip): a
+     dot wears a letter, a number or a shape (symbols/, README "Colours").
    Assign in this order, never cycled; a series keeps its colour when others are filtered out.
-   [data-k-palette] on any element swaps the twenty for one of LinkPoint's sets, values unchanged: "classic" (Glasbey,
+   [data-k-palette] on any element swaps the twenty for one of three other sets, values unchanged: "classic" (Glasbey,
    colorcet, CC-BY 4.0), "contrast" (Kelly's 22 colours via pals, MIT), "soft" (Tableau 20 via Matplotlib, Matplotlib
-   License; the page never names it "Tableau"). They are the game's: long and bright, made to be read with a label on
+   License; the page never names it "Tableau"). They were made for a game: long and bright, made to be read with a label on
    each colour; they do not pass the checks above as a set. Credits: README "Licences". */
 :root {
     --k-c1: light-dark(#dd1b95, #e4279b);        --k-c2: light-dark(#6500c5, #a781ff);
@@ -599,9 +599,8 @@ a.k-card { display: block; color: var(--k-text); text-decoration: none; }
 @media print { .k-app { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
 
 /* ---------- Side menu in colour, sections that fold, the site frame (1.10.0) ----------
-   The one menu of every site of the family and of ops (the owner, 2026-11-30: "this menu bar is not the same
-   on the different sub-sites ... make it like petweb's, a colourful menu"; "let priv-linkpoint use exactly the same as
-   dbabrain.dev"). The look is petweb's (bs/ 1.6.0-1.9.0) on the kit's own .k-side:
+   The one menu of every site and app on the kit (the owner, 2026-11-30: "this menu bar is not the same
+   on the different sub-sites ... a colourful menu"). The look is bs/'s (1.6.0-1.9.0) on the kit's own .k-side:
    - [data-k-tiles] on the .k-side: a link's first icon sits white on a rounded tile of its colour; data-k-color (orange,
      amber, yellow, lime, green, teal, cyan, blue, indigo, purple, pink, red, slate) on the link or its summary; none: the accent.
    - details.k-side__section > summary.k-side__link: a part of the menu that folds under its own item (tile, name, chevron);
@@ -609,7 +608,7 @@ a.k-card { display: block; color: var(--k-text); text-decoration: none; }
      kit.js remembers it open; the one holding the page shown opens by itself.
    - .k-side__sep: a line setting a part of the menu apart, without a heading.
    1.11.0: a public page has the family's header instead (the owner: "the menu bar should be at the top, horizontal"); the side menu
-   is an app's (ops), under that header. */
+   is an app's, under that header. */
 :root { --k-side-w: 264px; --k-side-folded: 64px; }
 .k-app { --k-side-w: 264px; }
 /* A tile's colour is one of the twenty (1.22.0; until then thirteen of its own, and kit-bs's data-sk-color a second copy of
@@ -645,18 +644,18 @@ a.k-card { display: block; color: var(--k-text); text-decoration: none; }
 .k-side__section .k-side__sub { padding-left: 38px; }
 .k-side__sep { flex: none; height: 1px; margin: 10px 8px; background: var(--k-line); }
 /* 1.11.1: the menu never scrolls sideways - parts one step in made it a pixel wider than its column, and a desktop browser's
-   vertical scrollbar then added a horizontal one (ops, the owner's screenshot of 2026-11-30); a long name ends in an
+   vertical scrollbar then added a horizontal one (the owner's screenshot of 2026-11-30); a long name ends in an
    ellipsis instead. */
 .k-side__nav { overflow-x: hidden; }
 .k-side__link, .k-side__sub, .k-side__group, .k-side__section { min-width: 0; }
 .k-side__sub { overflow: hidden; text-overflow: ellipsis; }
 
 /* ---------- The family's one header, in colour (1.11.0) ----------
-   The same header on every page of every site of the family and on ops (the owner, 2026-11-30: "a public page,
+   The same header on every page of every site of the family and on its apps (the owner, 2026-11-30: "a public page,
    with no login, should have its menu bar at the top, horizontal"; "keep the 3 addresses, one shared menu"). scripts/build.py writes it from
    kit/family/family.json menu: each item on a small tile of its colour (data-k-color), a menu of pages as a dropdown of
    tiles with a line under each, a menu of groups (Guides) as a wide panel of groups; the phone menu lists the same. The item
-   holding the page shown is marked. [data-k-owner]: the owner's item (ops), hidden until the site's function sees
+   holding the page shown is marked. [data-k-owner]: the owner's item, hidden until the site's function sees
    a browser signed in there. .k-subnav: a bar under the header with the page's own links, marked as they are read. */
 .k-nav__tile, .k-menu__tile { display: inline-grid; place-items: center; flex: none; width: 24px; height: 24px; border-radius: 7px; color: #fff;
     background: var(--k-tile, var(--k-accent)); background-image: linear-gradient(160deg, rgb(255 255 255 / .24), rgb(255 255 255 / 0) 55%);
@@ -795,7 +794,7 @@ html:has(.k-subnav) { scroll-padding-top: calc(var(--k-header-h) + 60px); }
 
 /* ---------- App parts (1.16.0): forms, alerts, toasts, stat cards, a bar, an account, a segmented switch ----------
    The owner, 2026-12-08: every page's look is the kit's, and what a page needs that the kit lacks is added here. These were
-   ops's own (pv- classes since its 1.8.0) and move here unchanged in look; petweb's Tabler pages keep bs/. */
+   one app's own (pv- classes) and move here unchanged in look; Tabler pages keep bs/. */
 .k-field { display: grid; gap: 6px; margin-bottom: 16px; }
 .k-label { font: 600 .86rem/1.3 var(--k-font-sans); color: var(--k-ink); }
 .k-input, .k-select { display: block; width: 100%; min-height: 40px; padding: 8px 12px; border: 1px solid var(--k-line-strong); border-radius: var(--k-radius-sm); background: var(--k-surface); color: var(--k-ink); font: 400 .92rem/1.4 var(--k-font-sans); transition: border-color .15s, box-shadow .15s; }
@@ -860,7 +859,7 @@ html:has(.k-subnav) { scroll-padding-top: calc(var(--k-header-h) + 60px); }
 .k-seg__btn { min-width: 36px; height: 30px; padding: 0 8px; border: 0; border-radius: 7px; background: transparent; color: var(--k-muted); font: 600 .76rem/1 var(--k-font-mono); cursor: pointer; }
 .k-seg__btn:hover { color: var(--k-ink); }
 .k-seg__btn.active { background: var(--k-ink); color: var(--k-bg); }
-/* The header's language button (scripts/build.py on a page in a language, ops's header part): an icon button carrying the
+/* The header's language button (scripts/build.py on a page in a language, an app's header part): an icon button carrying the
    other language's short name. Was dbabrain.dev's own until 1.16.0. */
 .k-lang { font: 700 .74rem/1 var(--k-font-mono); letter-spacing: .04em; text-decoration: none; }
 
@@ -890,8 +889,8 @@ html:has(body:not(.k-app-fill) > .k-header ~ .k-app .k-topbar) { scroll-padding-
 /* ---------- An app of tables (1.16.0): the app frame under the family's header, filling the window ----------
    <body class="k-app-fill">: the family's header on top, the k-app under it filling the rest of the window; the side menu and
    the bar no longer reach the window's top. Its body (.k-pages) shows one .k-page at a time (the app's script sets .active),
-   each scrolling inside the frame, so a table (.k-datagrid, AG Grid from kitLoad) fills its page under its .k-toolbar. Was ops's
-   own (pv- classes) until 1.16.0. */
+   each scrolling inside the frame, so a table (.k-datagrid, AG Grid from kitLoad) fills its page under its .k-toolbar. Was one
+   app's own (pv- classes) until 1.16.0. */
 :root { --k-page-gutter: 16px; }
 @media (min-width: 768px) { :root { --k-page-gutter: 24px; } }
 .k-nowrap { white-space: nowrap; }
@@ -901,8 +900,8 @@ body.k-app-fill { overflow: hidden; }
 .k-app-fill .k-side__head { display: none; }
 .k-app-fill .k-header > .k-container { max-width: none; }
 @media (min-width: 992px) { .k-app-fill .k-side { height: 100%; } }
-/* The side menu (z-index 60, above the page for its drawer) hid the left of a header menu's panel dropping over it (ops, the
-   owner 2026-12-04: "text is being cut off"); on a wide screen the menu is no drawer, so the header goes above it. A phone keeps the
+/* The side menu (z-index 60, above the page for its drawer) hid the left of a header menu's panel dropping over it (the
+   owner, 2026-12-04: "text is being cut off"); on a wide screen the menu is no drawer, so the header goes above it. A phone keeps the
    drawer over the header. */
 @media (min-width: 992px) { .k-app-fill .k-header { z-index: 65; } }
 .k-app-fill .k-app__main { min-height: 0; overflow: hidden; }
@@ -936,7 +935,7 @@ body.k-app-fill { overflow: hidden; }
 @media (max-width: 575.98px) {
     /* A phone: one control per line and the page scrolls; the table keeps a usable height. */
     .k-toolbar > * { flex: 1 1 100% !important; width: 100% !important; max-width: none !important; margin-left: 0 !important; }
-    /* A count or a source line wraps here: on one line it pushed the page sideways (ops's resources page, 390 px). */
+    /* A count or a source line wraps here: on one line it pushed the page sideways (390 px). */
     .k-toolbar > .k-count { white-space: normal; }
     .k-page--fill { overflow: auto; }
     .k-page--fill .k-datagrid { flex: 0 0 auto; height: 70dvh; }
@@ -960,12 +959,12 @@ body.k-app-fill { overflow: hidden; }
    "sans" or nothing: Manrope and Space Grotesk. Code stays in the mono, the header's brand in its logo face. scripts/build.py
    writes the attribute from site.json "font" ("serif", or per language: {"vi": "serif"}). */
 html[data-k-font="serif"] { --k-font-sans: 'Noto Serif', Georgia, 'Times New Roman', serif; --k-font-display: 'Noto Serif', Georgia, 'Times New Roman', serif; }
-/* 1.22.0: "nunito" - LinkPoint's face, rounded, for the text and the headings (code stays in the mono). */
+/* 1.22.0: "nunito" - a rounded face, for the text and the headings (code stays in the mono). */
 html[data-k-font="nunito"] { --k-font-sans: 'Nunito', 'Segoe UI', system-ui, sans-serif; --k-font-display: 'Nunito', 'Segoe UI', system-ui, sans-serif; }
 
 /* ---------- The page's neutrals, chosen by the site (1.22.0) ----------
-   <html data-k-surface="catppuccin">: LinkPoint's light and dark, Catppuccin Latte and Mocha (MIT), for the background,
-   surfaces, text and lines - the values game.dbabrain.dev set in its own stylesheet until now. The accent stays the site's.
+   <html data-k-surface="catppuccin">: Catppuccin Latte and Mocha (MIT) for light and dark: the background,
+   surfaces, text and lines. The accent stays the site's.
    Nothing: the kit's greys. */
 html[data-k-surface="catppuccin"] {
     --k-bg: light-dark(#eff1f5, #11111b);

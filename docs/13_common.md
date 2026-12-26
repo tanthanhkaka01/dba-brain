@@ -944,7 +944,7 @@ yet whole - so a copy that died half way is never staged as a backup.
   read with SFTP read-ahead. A Windows source is read by `smbclient` into a FIFO that this process
   reads, so a 500 GB FULL never lands on the worker's disk; on a Windows node the share is its UNC
   path. The password reaches `smbclient` through its `-A` file, never a command line.
-- **Whole or not at all.** Each file is written as `<name>.dbabrain_partial` and renamed over its
+- **Whole or not at all** (`send-file` and `pack-files` too: a full disk keeps no part of the file, nor half an archive). Each file is written as `<name>.dbabrain_partial` and renamed over its
   name (OpenSSH's posix-rename, in one step) only when every byte has arrived. A read shorter than
   the source's size is a failure, not a smaller file, and its partial is removed.
 - **One file's failure is that file's line**, and the rest are still copied. A source or target that
@@ -1693,6 +1693,9 @@ and ORA-00031 (marked, gone when its call returns) is a kill; MySQL runs `KILL C
 never finds the session asking, and the engine's own sessions are refused (PostgreSQL anything but a
 `client backend`, Oracle a `BACKGROUND` session, MySQL `system user` / `event_scheduler`). SQL
 Server's "50 and under is the system's" is its own: a MySQL connection id may be 9.
+`start-job` and `shrink-log` whose connection drops once the statement was sent read the server again on a new one, and answer what it
+shows: the job started, the log's size now - or that it is not known.
+
 `shrink-log` reads the engine from the request before connecting and refuses any but SQL Server in a
 sentence, saying why there is no counterpart: WAL, redo, binary logs. `start-job` serves SQL Server
 (its Agent) and Oracle (its scheduler, below) and refuses the others the same way.
@@ -1835,14 +1838,16 @@ gate failed.
 `operation: "list"` (the default) reads the pending software updates - each with its KB, size
 and whether it asks for a reboot on Windows, each package and version on Linux. `install` is
 priced like `host-restart` (level 100 on the ladder, `confirm`, `reason`, the maintenance
-`window`), and `dry_run: true` lists what it would install.
+`window`), and `dry_run: true` lists what it would install. On `apt` the list is what the host's own package index holds;
+an install refreshes that index first, so it may bring more than the list said.
 
 On **Windows** the Windows Update Agent refuses to install from a network logon
 (`E_ACCESSDENIED` over WinRM), so the install runs as SYSTEM in a one-off scheduled task,
 `dbabrain_wu_install`, which writes one line a step to `C:\Windows\Temp\dbabrain_wu\<run>.log`;
 the command polls it every `policy.poll_seconds` until DONE or `policy.patch_timeout_seconds`,
 reports each update's result as a gate (succeeded OK, with errors WARN, failed / aborted FAIL),
-removes the task and keeps the log. Drivers are left out (`Type='Software'`). A PowerShell 2.0
+removes the task and keeps the log. Past that limit it answers FAIL and names the log: the install may still be running on
+the host. Drivers are left out (`Type='Software'`). A PowerShell 2.0
 host and a WMI-only login are refused. On **Linux** it runs `apt-get upgrade` (or `dnf` /
 `yum upgrade`) through the privileged path (sudo, password on stdin).
 
@@ -1914,6 +1919,7 @@ and the rollback contract, once for every caller.
   "max_rows": 50000,                // optional; the result is truncated past this
   "timeout_seconds": 30,            // optional; the statement's budget - and the connect's, unless:
   "connect_timeout_seconds": 10,    // optional; opening the connection only
+  "read_only": false,               // optional; true = the engine refuses every write (PostgreSQL, MySQL); not beside commit / autocommit
   "commit": false,                  // optional; default false = the batch is rolled back; a COMMIT in the SQL is then refused
   "autocommit": false,              // optional; true = no transaction at all
   "params": [505, "SALESDB"],          // optional; BOUND to the placeholders in the SQL
@@ -2359,7 +2365,11 @@ Three refusals, and they are the reason this is a command rather than a document
 | `platform` written inside `cmd_access` | It belongs on the record. `resolve_cmd_access` copies it into the resolved block, so one inside the raw block is either redundant or a second, disagreeing answer |
 
 A request with no `method` is answered honestly rather than as a success: `cmd_access_written`
-is false and `next` says nothing reaches the host yet.
+is false and `next` says nothing reaches the host yet. A `method` for a `server_id` the inventory does not hold is refused.
+
+**A refusal writes nothing** (2.9), here and in `instance-add`: every check stands before the first write, and the last thing
+that may refuse is the secret store, which a wrong passphrase does not open. Then the secret, `users.json` and the
+inventory are written, in that order.
 
 ### `instance-add` - a registration states its `site` and its `environment` (0.39.0)
 
@@ -2371,6 +2381,12 @@ whose record states no environment is refused (`lib.integrity.production_target_
 and `upgrade-config` writes neither into an existing record. Any other field of an inventory record
 (`db_instance` in the reference: `system`, `note`, `metrics` ...) is passed through to the record. A
 `keep_default` request (below) writes no inventory field, so it carries neither.
+
+### `instance-add` - what a server may be called (2.9)
+
+`server_id` is letters, digits, `.`, `_` and `-`, at most 64 characters; `ip` an address or a host's name; `instance_name`, `server_name` and `service_name` are one line of at most
+128, with no quote, backtick, `<` or `>`. Anything else is refused by the field's name, the text not repeated: `list-targets` answers these
+names to every reader as the node's own words. A record written before is read as it was, and `check-objects` names it.
 
 ### `instance-add` - each engine's own required fields (2.2, rules R59)
 
@@ -2385,6 +2401,13 @@ record with any gap, naming every one at once, before anything is written; a fie
 refused too. Only `cmd_access` of a host is left to `remote-credential-add`, which the answer's `warnings` names.
 An inactive record is written as given and held again when it is switched on. `check-objects` counts the same gaps
 in a file written by hand. The machine's facts are the instance's because a restore reads them there (docs/08).
+
+### A stored password at a new address - `logins_at_new_address` (2.9)
+
+`instance-add` and `remote-credential-add` answer which password stored earlier the node will now send to an address it did not go to
+before: its reference, the server, the address - with the port, the route and whether the certificate is checked - and where it went until now (empty for a secret that served no server). A record with a
+new `ip` and an old `password_ref` is enough for that, and the next metric pass signs in there. Nothing is refused - one login on many servers is
+ordinary - and a password typed in the request itself is not listed. Over MCP the node's own chat is told too ([16](./16_mcp_app.md#what-keeps-it-safe)).
 
 ### A second database login on a server - `instance-add` with `keep_default`
 
@@ -3240,6 +3263,18 @@ login). Then step 3 and the store as always. There is no rollback - the old pass
 so a value the server took is **stored even when the verify fails**, and the result says `FAILED`
 with why. A dry run answers `READY` with *the current password has expired*.
 
+### A person says yes to the list first
+
+A `match` picks its logins from the store at the moment it runs, and each is changed at once: whatever else signs in with one
+of them - an application, a job, a linked server - is refused from then on. So a real run names every login with its server and
+asks for a typed `yes` before the first is changed, through the gate `kill-spid` asks through ([the rules](#the-rules)). Nothing is
+reached before the answer. Without it the command is refused (`error_kind` `refused`), and its `results` are the logins it would
+have changed. `dry_run` is never asked.
+
+What it costs is the row `rotate-password` of the node's `emergency_operations.json`: level 50, one answer, as shipped. A node whose own
+file has no such row asks two; the second is the ref when the request picks one, and `<n> logins` when it picks several - read off
+the list, so a request written when the `match` picked three is refused the day it picks five.
+
 ### The JSON input
 
 ```json
@@ -3256,6 +3291,10 @@ with why. A dry run answers `READY` with *the current password has expired*.
 | `host_overrides` | `{password_ref: ip}` to pin which node of a clustered instance to use |
 | `allow_name_host` | **removed**: a request carrying `true` is refused. A ref no `db_instance` uses is refused too, with what to add - a password is changed only where the inventory says the login lives, never on a host taken from the ref's name. |
 | `timeout_seconds` | connect timeout (default 10) |
+| `confirm` | needed by a real run: `true` is asked at the terminal, `"yes"` is a person's answer carried in the request |
+| `confirm_target` | the second answer, where the node asks two |
+| `assume_yes` | `true` with `confirm`: unattended, and recorded as such |
+| `reason` | why; shown above the question |
 | `plaintext_store` | the plaintext source written beside the encrypted store when it exists (default `secrets/secret_text.json`) |
 
 **Which store it reads**: `--config X` reads `X`'s own `data/`, and an
@@ -3264,8 +3303,8 @@ with why. A dry run answers `READY` with *the current password has expired*.
 `check-secret`, `check-secret-literals` and `check-identifiers`.
 
 Statuses: `SUCCESS` · `READY` (dry run) · `SKIPPED` (not attempted, with the reason) ·
-`FAILED` (attempted, nothing kept). The answer counts the passwords it stored (`stored`). Passwords
-never appear in the output, the logs, or the results.
+`FAILED` (attempted, nothing kept). The answer counts the passwords it stored (`stored`) and says who allowed it
+(`authorization`). Passwords never appear in the output, the logs, or the results.
 
 ### Why every target gets its own password
 
@@ -3287,8 +3326,8 @@ encrypted file is silently reverted the next time anyone deploys.
 # always dry-run first: proves reachability and that the stored password still works
 python -m dbabrain.common.cli rotate-password '{"match": "DBA_USER_DBA", "dry_run": true}' --key-base64 "<b64>"
 
-# then rotate
-python -m dbabrain.common.cli rotate-password '{"match": "DBA_USER_DBA"}' --key-base64 "<b64>"
+# then rotate: it lists the logins and asks for a typed yes
+python -m dbabrain.common.cli rotate-password '{"match": "DBA_USER_DBA", "confirm": true, "reason": "quarterly rotation"}' --key-base64 "<b64>"
 
 ```
 
@@ -3332,7 +3371,9 @@ Three properties, in the order they matter:
    that line: without it a database called `inventory` renames `database-inventory-report.html`, and
    the scrub rewrites the product's own vocabulary. The values left alone are listed in the result as
    `left_as_ordinary_words`, so the judgement can be checked rather than taken.
-3. **It certifies itself, and a failure deletes the output.** `check-identifiers` is run over the
+3. **It certifies itself, and a failure deletes what was written.** The pages are written into `<output>.unfinished` and moved
+   into the output once they are read clean, so a build that is refused or stopped leaves the output as it was; the next
+   build clears what a stopped one left aside. `check-identifiers` is run over the
    written folder, with `unrecognised_addresses` counted as failures too - a report page carries
    addresses the collectors found on the wire that no configuration ever named. Then the names read off the capture are looked
    for in what was written, and beside them every name of a known form that the capture has too, whether or not it was
@@ -3363,6 +3404,9 @@ mapping file, no key. A table that turned the showcase back into the estate woul
 ```bash
 python -m dbabrain.common.cli build-showcase @data/showcase.json
 ```
+
+A build of a hundred pages takes many minutes. It says where it is on stderr, a line at a time and never a page's name;
+the answer alone is on stdout.
 
 Run it **on the node that serves the pages**, after the daily archive has built up the window you
 want - the source is `runtime/reports`, where `report_archive` has been writing one dated copy per
@@ -3526,18 +3570,40 @@ statements and what it will *not* carry, and writes nothing. `"plan": false` app
 | 4 | `change_tracking_tables` | Per table, and **before modules**: a procedure referencing `CHANGETABLE` on a table without tracking fails with **Msg 22105**, mid-deploy |
 | 5 | `indexes` | |
 | 6 | `checks` | |
-| 7 | `data` | `IF NOT EXISTS (SELECT 1 FROM <t>)`, per table in `with_data` |
+| 7 | `data` | Per table in `with_data`, one that has rows already is left alone; a table's rows are one transaction |
 | 8 | `modules` | Re-tried in passes: views over views and functions used by functions resolve at create time, so one ordered pass is not enough. Each pass must reduce the failure count or the loop stops |
 | 9 | `foreign_keys` | **After data**, so load order cannot violate them |
 
-**A run that dies resumes by being run again.** Every phase is written to be re-runnable —
-`IF OBJECT_ID(...) IS NULL`, `IF NOT EXISTS`, `CREATE OR ALTER` — so a run that crashed in phase 4
-needs no repair.
+After phase 8, **what failed before the modules is tried once more**: a table whose default or computed
+column calls a function of the schema cannot be made before that function is, nor what stands on that table. A
+step still failing then is reported once, with its last error. Rows are tried again only for a table made just
+then.
+
+**A run that stops is taken up by running it again.** Every phase is written to be re-runnable —
+`IF OBJECT_ID(...) IS NULL`, `IF NOT EXISTS`, `CREATE OR ALTER` — so nothing is repaired first. What a stopped run leaves:
+
+- **On the destination**, every object made so far, each whole; and of the rows, every table that was finished. The
+  table being loaded is empty again: its rows are one transaction, taken back by the server when the session ends (so
+  a large table needs that much log or undo space). A MySQL table whose engine has no transactions (MyISAM) keeps
+  what was written: empty it before the next run, which passes over a table that has rows. On Oracle an `ALWAYS`
+  identity of that table is left `BY DEFAULT` until the next run has loaded it.
+- **No lock.** It belongs to the session. A session the server has not noticed is gone holds it a while longer: the
+  next run waits `lock_timeout_seconds` and then says so.
+- **Nothing on this node**: the command writes no file. A process that is killed answers nothing; what it did stands on
+  stderr, phase by phase and table by table.
+- **When it was not killed, the answer**: `applied.phases` says how many steps of each phase were done,
+  `applied.data` which tables were loaded, `applied.errors` each step that failed - also when the connection was lost
+  and the two sides can no longer be compared, which is then one of the errors.
+
+A second run alters what is there only where the engine can: SQL Server refuses to alter a function that a check or a
+computed column names, and it is left as it is, said in `applied.phases.modules.notes`. A table that is there is never
+altered, so one made without something (below) stays without it.
 
 **Two guards:**
 
 - **`sp_getapplock` around the whole operation.** The "destination already has rows" check is
-  read-then-write and does not stop a second applier.
+  read-then-write and does not stop a second applier. (Oracle without `EXECUTE` on `DBMS_LOCK` holds no lock, and
+  `destination.warning` says so.)
 - **`assert_dest_instance`.** `DB_NAME()` is not an address — the same database name exists on
   several instances. The request may demand a specific `SERVERPROPERTY('ServerName')` and abort
   otherwise.
@@ -3558,9 +3624,34 @@ administrator, over names and code other people chose:
   trigger, which always runs as its definer, is left out. The plan's `notes` name each one.
   `keep_definer_rights: true` copies them as they are, and the notes say that instead.
 
-A default, a check or an index of the source that calls a function calls it on the destination too, as the
-login of the copy, when rows are written. To copy from a schema whose owner you do not trust, give the destination
-a login that is no administrator.
+**Code of the source that a row would run is not run.** An index, a check, a generated column, a partition key or a row
+policy may call a function of the schema, and a trigger is one. The server runs it when a row is written, an index is
+built or a constraint checked, as whoever asks or as the table's owner - for a copy, its own login. Loading the rows
+first only moves the moment: an index built over them, a check added over them, calls the function for each. So, on
+every engine:
+
+- what can be made without running it is made last and not asked about the rows: **a trigger**, and **a check**, `NOT VALID`
+  on PostgreSQL, `WITH NOCHECK` on SQL Server. From then on it runs as whoever writes. To ask it about the rows copied:
+  `VALIDATE CONSTRAINT`, `WITH CHECK CHECK CONSTRAINT`;
+- what cannot be made, or read, without running it is **left out**;
+- **a table is not loaded when what stands on the destination already would run**: on a second run the triggers and the
+  checks of the first stand there. It is an error that names them, and the rest of the copy goes on.
+
+| Engine | Where a function can be, and whom it runs as | Without `run_source_code` |
+| --- | --- | --- |
+| SQL Server | A check, as the caller: one that calls `xp_cmdshell` does it as a sysadmin. A security policy's filter, as whoever reads or counts. Not a computed column: the copy reads none, and one that is persisted or indexed takes only a function the server found deterministic, which one with a side effect is not. No trigger is copied; one that stands on the destination is its own, and fires | the check last, `WITH NOCHECK`; the rows of a filtered table left out |
+| PostgreSQL | A check, a generated column and a partition key, as the writer; an index and an exclusion constraint, as the table's owner, when built and at every row; a row level security policy, as the reader. **An index, statistics or a partition key also when the table is only read or counted**: a call on constants, and what stands inside a SQL function, is worked out while the statement is planned | the check last, `NOT VALID`; the index and the exclusion constraint left out; the generated column an ordinary one with the source's values; the partitioned table left out with its partitions; the rows left out where reading them would run it |
+| MySQL | Only a trigger, as its definer (`keep_definer_rights` above) | it is made after the rows |
+| Oracle | An index and a trigger, as their owner - the destination's schema, not the login, unless the copy goes into the login's own schema. A virtual column's function made `AUTHID CURRENT_USER`: Oracle's manual does not say whom it runs as. On Oracle 23 it ran as the table's owner; no other version was tried, so it is taken for the writer | in the login's own schema, an index that calls a function left out; the rows of a table with such a virtual column left out |
+
+A default needs no care on any engine: the copy states every value itself, so no server works one out. On PostgreSQL a function is the server's own when
+it is the catalog's, or an extension's that a superuser owns, and is not volatile - a check may call `lo_export`, which
+writes a file.
+
+The plan's `notes` name each one, with the function; the command's one line lists what was left out. **`run_source_code: true`**
+copies them as they are and lets the server run them, and the notes say what runs. It is a separate consent from
+`keep_definer_rights`, which is about whom a routine runs as once the copy is done. To copy from a schema whose owner you
+do not trust, give both sides a login that is no administrator all the same.
 
 **Data moves through the client**, batched `executemany` with `IDENTITY_INSERT` per table. The
 obvious implementation, `INSERT ... SELECT FROM [OtherDb].[schema].[table]`, only works when both
@@ -3583,7 +3674,7 @@ and the SQL Server-only fields (`map_filegroups`, `partition_boundaries`) say th
 source's schema in the path, set inside the statement that renders it, once its own names are bound: the
 catalog then writes that schema's names unqualified, and the destination runs every statement with its own
 schema as `search_path`. `tables`: enum types, standalone and serial sequences (`OWNED BY` after the
-tables), the tables from `pg_attribute` (defaults, collations, identity, stored generated columns,
+tables), the tables from `pg_attribute` (defaults, collations, identity, stored and virtual generated columns,
 `UNLOGGED`, `WITH (...)`), a partitioned table before its partitions (`PARTITION BY`, `PARTITION OF`
 - `partitions` has no separate objects), then primary key, unique and exclusion constraints;
 `indexes` from `pg_get_indexdef`; `checks`; `data` for `with_data` (never through a partitioned
@@ -3609,7 +3700,8 @@ views, procedures and functions with their `DEFINER` left out, because the sourc
 destination (`copy-instance-metadata` carries accounts), and with their caller's rights; triggers with
 `keep_definer_rights`. MySQL's canonical view text names its database on every column: that name becomes
 the destination's; a routine body is as written, and one naming the source database is said.
-Generated columns are left out of the rows; an `AUTO_INCREMENT` moves past the rows by itself.
+Generated columns are left out of the rows - a column with an expression for a default, such as `CURRENT_TIMESTAMP`, is not
+one and keeps its value; an `AUTO_INCREMENT` moves past the rows by itself.
 Events are jobs and are not copied (listed, so none runs twice). The lock is `GET_LOCK`;
 `assert_dest_instance` is matched against `@@hostname`.
 
@@ -3625,11 +3717,12 @@ indexes that no constraint made, synonyms, packages (spec and body), functions, 
 (`FORCE`), triggers (one disabled on the source is disabled after it is made), foreign keys last
 (`REF_CONSTRAINT`). A synonym into the source schema points into the copy; any other text naming the
 source schema is copied as written, and said. After the modules, `DBMS_UTILITY.COMPILE_SCHEMA`
-recompiles what is invalid. Rows skip virtual columns and carry LOB values; an `ALWAYS` identity is
+recompiles what is invalid, and an index that Oracle disabled because a second run made its function again is
+enabled. Rows skip virtual columns and carry LOB values; an `ALWAYS` identity is
 `BY DEFAULT` while they go in, then restarted past them (`START WITH LIMIT VALUE`) and made `ALWAYS`
-again. Object types, materialized views, scheduler jobs and database links are listed, not copied;
+again. Object types, materialized views, scheduler jobs, database links and `DBMS_RLS` policies are listed, not copied;
 grants follow `copy-instance-metadata`. The lock is `DBMS_LOCK` (without `EXECUTE` on it, the copy
-runs unlocked); `assert_dest_instance` is matched against host/instance/container.
+runs unlocked, and says so); `assert_dest_instance` is matched against host/instance/container.
 
 ---
 
@@ -3646,7 +3739,7 @@ It is a thin facade — logic stays in the common modules it fronts.
 | `due-check` | would this `time_window` run now, and if not why not | nothing — it evaluates the request |
 | `check-objects` | does this node's own `data/*.json` obey the reference | that file, and every file it names |
 | `check-references` | which pointer between two config files lands nowhere | `data/config_references.json`, and every file it names |
-| `upgrade-config` | after `pip install --upgrade`: every config migration this version carries, in order, each one idempotent. A plan unless `dry_run: false`; each written file is copied to `runtime/config_upgrade/<stamp>/` first; `steps` runs only the ones named (an unknown name is refused with the list), `data_dir` another root. The 33 steps: `reference-files` (the shipped reference files, replaced when they say something else - compared as documents), `package-rename`, `field-names`, `restore-machine-ids`, `earlier-defaults` (a default the code no longer has is written into the record that had been running on it), `telegram-active`, `inventory-into-reports`, `moved-commands`, `console-apps`, `unread-report-keys`, `retired-alerts`, `one-place`, `backup-level`, `stated-integrity`, `stated-ai-assist`, `retention-per-type`, `stated-mcp-tools` (2.7: `unsigned_tools`, `signed_call_seconds`, `notice_level`), `report-texts`, `menu-descriptions`, `sla-database-scope`, `sla-tiers`, `store-reads`, `metric-inputs`, `reports-async`, `smb-entries`, `instance-facts`, `job-runs-archive`, `notify-warning`, and 2.7's `stated-sql-target-login` (every SQL target states its `credential_name`, written as the instance default it ran with), `scheduler-lease` (the `scheduler_lease` block of `store_config.json`; `on_standby` and `beside_another_node` on every app command), `batch-workers` (`batch_workers`, `batch_worker_max_batches`, `batch_worker_leave_seconds`, `collect_process_seconds` in the metrics' `collection` block), `backup-evidence` (what a backup verdict may rest on, in `backup_policy.json`) and 2.8's `table-file-limit` (`max_unpacked_mb` on the bot command that loads a file into a table). `upgrade-config --help` says what each one writes. What a node states is kept. A record whose two spellings disagree, or a value only the operator can choose, is a conflict: its file is not written, the answer names the record and the exit code is 1. After a write, `check-objects` and `check-references` run and their counts are in the answer | the reference this version ships, and every file it names |
+| `upgrade-config` | after `pip install --upgrade`: every config migration this version carries, in order, each one idempotent. A plan unless `dry_run: false`; each written file is copied to `runtime/config_upgrade/<stamp>/` first; `steps` runs only the ones named (an unknown name is refused with the list), `data_dir` another root. The steps: `reference-files` (the shipped reference files, replaced when they say something else - compared as documents), `package-rename`, `field-names`, `restore-machine-ids`, `earlier-defaults` (a default the code no longer has is written into the record that had been running on it), `telegram-active`, `inventory-into-reports`, `moved-commands`, `console-apps`, `unread-report-keys`, `retired-alerts`, `one-place`, `backup-level`, `stated-integrity`, `stated-ai-assist`, `retention-per-type`, `stated-mcp-tools` (2.7: `unsigned_tools`, `signed_call_seconds`, `notice_level`; 2.9: `store_admin_only`), `report-texts`, `menu-descriptions`, `sla-database-scope`, `sla-tiers`, `store-reads`, `metric-inputs`, `reports-async`, `smb-entries`, `instance-facts`, `job-runs-archive`, `notify-warning`, and 2.7's `stated-sql-target-login` (every SQL target states its `credential_name`, written as the instance default it ran with), `scheduler-lease` (the `scheduler_lease` block of `store_config.json`; `on_standby` and `beside_another_node` on every app command), `batch-workers` (`batch_workers`, `batch_worker_max_batches`, `batch_worker_leave_seconds`, `collect_process_seconds` in the metrics' `collection` block), `backup-evidence` (what a backup verdict may rest on, in `backup_policy.json`) 2.8's `table-file-limit` (`max_unpacked_mb` on the bot command that loads a file into a table) and 2.9's `console-levels` (each of the console's five levels in `webhost_config.json`, at what it ran on), `store-admin-only` (`store_admin_only` on the bot commands that run SQL of the sender's own), `pending-level-limit` (`pending_level_seconds` of `telegram_config.json`, as shipped), `service-leave` (`service_leave_seconds` of the scheduler's lease, at the 5 a daemon went by) `stored-result` (`stored_result.max_bytes` of `sql_targets.json`, at the shipped 131072) and `metric-results-archive` (`metric_results_archive_after_seconds` of `store_config.json`, at the 30 days a collection went by). `upgrade-config --help` says what each one writes. What a node states is kept. Where it states what an earlier version shipped and this one ships another value (`reports-async`, `backup-evidence`), the answer says both under `offers` and writes nothing of it: name the step in `steps` to take the shipped one. A file of `data/` that is no readable JSON stops the run before anything is written, by its name. A record whose two spellings disagree, or a value only the operator can choose, is a conflict: its file is not written, the answer names the record and the exit code is 1. After a write, `check-objects` and `check-references` run and their counts are in the answer | the reference this version ships, and every file it names |
 | `standardize-field-names` | moves `data/*.json` to the standard field names, and `config_catalog.json`'s `label_field` / `key_fields` with them (`file`: only that file of `data/`); a plan unless `dry_run: false` | the reference's `used_in`, and every file it names with its `.example.json` |
 
 `due-check` calls `dbabrain.lib.time_window.explain_due` — **the same function the schedulers call** —
@@ -3769,7 +3862,7 @@ python -m dbabrain.common.cli metric-toggle '<json>'  # config_admin: enable/dis
 python -m dbabrain.common.cli metric-severity '<json>' # config_admin: remap a metric's statuses per server_id;
                                                      #   {"items": [...]} writes a list of remaps at once, all or none;
                                                      #   metric_code "*" is every metric of the server (metrics.severity_map)
-python -m dbabrain.common.cli instance-active '<json>' # config_admin: switch a server_id on/off for every app (active)
+python -m dbabrain.common.cli instance-active '<json>' # config_admin: switch a server_id on/off (active): metrics, reports, SLA. A SQL task and a backup or restore entry go by their own active
 python -m dbabrain.common.cli metric-env '<json>'      # config_admin: a collector script's inputs (metrics.collector_env)
 python -m dbabrain.common.cli trace-session '<json>'  # session_trace: who holds an open transaction
 python -m dbabrain.common.cli list-targets            # target_resolve: the /spbot_list_server_id listing

@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -152,6 +153,21 @@ def _envelope(text: str) -> Any:
         except ValueError:
             continue
     return None
+
+
+def was_stopped(still_running: Sequence[int] = ()) -> str:
+    """How a run ended at its deadline is said: what of it is gone, what of it could not be ended, and what nobody here can
+    end - a statement or a script it started on another host is that host's process, and is not known to be over because
+    this end is."""
+    pids = ", ".join(str(pid) for pid in still_running)
+    here = f"but pid {pids} of it could not be ended on this node" if pids else "with everything under it on this node"
+    return f"was stopped, {here}; what it started on another host may still be running there"
+
+
+def past_deadline(timeout_seconds: int | None, still_running: Sequence[int] = ()) -> str:
+    """The one sentence of a command that ran and was stopped, a one-shot's and a kept process's alike: it reads differently
+    in an alert from one that never started."""
+    return f"ran past its deadline of {timeout_seconds}s and {was_stopped(still_running)}"
 
 
 def quoted(stderr: str, stdout: str) -> str:

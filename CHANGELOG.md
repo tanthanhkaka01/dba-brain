@@ -13,6 +13,158 @@ This file keeps the last 4 released versions. Older ones, back to 0.1.0, are in
 
 ## [Unreleased]
 
+## [2.9.0] - 2026-12-26
+
+### Upgrading
+
+- **Upgrade a node before you link it again** (`mcp connect --relink`): dbabrain.dev gives a node_id to a new token only for a node that proves it held the one before,
+  which a node of 2.8 cannot. It goes on as it is until then.
+- **Three files after the code, never before it**: 2.8 refuses `service_leave_seconds` (`store_config.json`), `store_admin_only`
+  (`mcp_tools.json`) and `pending_level_seconds` (`telegram_config.json`). `upgrade-config` writes each.
+- **A deploy of two nodes no longer cuts MCP calls**: the old link leaves after it has answered. `service_leave_seconds` 120 cuts no
+  call; set `"beside_another_node": true` on your `mcp connect` record once both nodes run 2.9.
+- **`store_admin_only`** in `mcp_tools.json`, true: the node's own servers stay the admin's over MCP.
+- **A level given to a Telegram username waits for an admin's word** and ends after `pending_level_seconds` (604800 as shipped). One left
+  waiting by an earlier version has ended: give it again.
+- **`deploy --type config` asks the node first** whether its version reads the files, and writes nothing if it does not.
+  `--push-when-not-asked` is for a node that is down.
+- **The bot's free SQL on the node's own servers is a setting**: `store_admin_only` in the `action_config` of `/spbot_sql_to_xlsx`,
+  `/spbot_sql_export` and `/spbot_xlsx_to_table`. `upgrade-config` (`store-admin-only`) writes `true`, as 2.8 held them; until it has run
+  they are refused there by the field's name.
+- **One act has one level at every door, the MCP's**, stated in the shipped files; a node's own files stay as they are. In the bot
+  (`command_type`): `/spbot_metric_toggle` and `/spbot_create_db_docker` 100; `/spbot_backup`, `/spbot_offload`, `/spbot_restore`,
+  `/spbot_copy_backup` and `/spbot_xlsx_to_table` 50; `/spbot_restore_plan` 10.
+- **To take them**: `telegram command-level --shipped --dry-run` lists the bot's commands below, without `--dry-run` it writes them. In
+  a group the group's own level must reach the command's too.
+- **Run `upgrade-config` before the console starts**: its five levels are read from `webhost_config.json` alone, and one the file leaves
+  out is refused by name. The step `console-levels` writes what your console ran on. Reading the configuration has a level of its
+  own now, `min_level_read_config`.
+- **Changing the configuration in the console is level 100** as shipped, `min_level_edit`: set it in yours.
+- **`sql_targets.json` states `stored_result.max_bytes`** (131072 as shipped): no SQL task runs without it. `upgrade-config` (`stored-result`)
+  writes it; 2.8 reads a file that has it, so it may go first. A bot command with a `result_file` reads the stored result: state a number it fits.
+- **`upgrade-config` changes no value your node states.** Where that is what an earlier version shipped and this one ships another, the answer says both
+  under `offers`; name the step to take it: `{"steps": ["reports-async", "backup-evidence"], "dry_run": false}`. Coming from before 2.7, read them once.
+- **SQL task runs move to `sql_runs_history` at an age you state**, `sql_runs_archive_after_seconds` in `store_config.json`, as `job_runs` do: every row whole, nothing
+  dropped. 7776000 (90 days) as shipped; `upgrade-config` writes no number, and without one nothing moves. Set it once both nodes run 2.9: 2.8 refuses the file.
+- **How long samples, SLA results and health rows stay is stated in `store_config.json`**, in seconds: `metric_results_archive_after_seconds`, which
+  `upgrade-config` (`metric-results-archive`) writes at the 30 days that stood in the code, and `sla_results_archive_after_seconds` and
+  `target_health_archive_after_seconds`, 7776000 (90 days) as shipped, which it does not: until now those two never moved.
+- **`reports_config.json` states `server_tables` and `page_rules.fleet_cards`**, and the pages stop without them: `upgrade-config` (`report-texts`) writes both.
+  The code first: 2.8 refuses `fleet_cards`.
+- **The fleet page draws what is the estate's**: critical findings, and warnings on more than ten servers. To have more, lower `warning_from_servers`. Each
+  server's detail, linked servers and settings are on its own page, every database's backups on `backup.html`; the Markdown keeps all of it.
+- **`SECURITY_LOGIN_HEALTH` on SQL Server warns of failed logins alone.** If you alert on old passwords or sysadmins, watch the server page or
+  `SECURITY_PRIVILEGED_ACCESS`.
+- **`rotate-password` asks for a typed yes**: a script or an agent that runs it adds `"confirm": "yes"`, or `"confirm": true` with
+  `"assume_yes": true` when nobody is there. Add the row `rotate-password` of the shipped `emergency_operations.json` to yours: a file
+  without it asks two answers.
+
+### Added
+
+- **A machine linked with your dbabrain key can no longer take your node's place** and read its calls. A node linked again proves by itself that it is the node.
+  One restored from an old backup registers with `"replaces_node": true`: you say yes on a page of dbabrain.dev, and the machine that was the node is told on its chat.
+- **What a server runs, its open ports and who holds its highest rights, whole on its page**: tables with a search, remarks (a print spooler or a remote
+  control program on a database server) and what changed. New metrics `SECURITY_HOST_LISTENERS` and `SECURITY_PRIVILEGED_ACCESS`, on every engine and Windows 2003
+  too. They alert nobody. A list more is an entry in `server_tables`, with no code.
+- **The state of a host and of its instance, beside them**: firewall, antivirus and ways in; shared folders and whether anybody may write to them; failed
+  logons by address; how the instance is guarded and what it opens (login auditing, linked servers and as whom, `pg_hba` rules, audit policies). `SECURITY_HOST_DEFENCES`,
+  `SECURITY_HOST_SHARES`, `SECURITY_HOST_LOGONS`, `SECURITY_INSTANCE_DEFENCES`. What a login may not read is said, never shown as none.
+- **Every physical file of an instance on its server page**: path, size, used, growth, largest size and state of each data, log, temp,
+  redo and control file on SQL Server and Oracle, and the folders of PostgreSQL. The metric `DATABASE_FILE_INVENTORY`, every six hours.
+
+- **The node's chat is told when another connection takes the node's link** and the scheduler did not move, with the address it came from, **and when dbabrain.dev
+  takes the node's token no more** though the node was not linked again itself. Each says what to do.
+- **The process that answers dbabrain.dev refuses a call that names no caller**: such a call was taken for one of the machine's own, which runs as the admin.
+- **The node's chat can be told of the calls you name**: `notice_tools` in `mcp_tools.json`, `[]` as shipped. One line after the call ran - the user, the tool, the
+  servers, done or failed - never the SQL or the command. The code first, then the file: 2.8 refuses the field.
+- **A stored password that is now sent to a new address is said**: `manage-instance` `add` and `manage-credential` `add-host-login` answer
+  `logins_at_new_address`, and over MCP the chat of `notice_level` is told who did it, whatever tool wrote it. Another port, another route or an unchecked certificate
+  is a new address too. Nothing is refused; no value is ever shown.
+
+### Changed
+
+- **The assistant is told apart what other people wrote** - the message replied to, a forward, names, a chat's title, a file - from your question, marked as a
+  tool's answer is. A `<dbabrain_context>` somebody types passes for none.
+- **A run stopped at its deadline ends what it had started** and says what may still run on another host. A refused `instance-add` or `remote-credential-add` writes nothing.
+- **Answers to a model also mask** `"password":"x"`, `PASSWORD 'x'` and `scheme://user:x@host`, and a stored password however its characters are escaped.
+- **`run-select` runs in the engine's own read-only transaction on PostgreSQL and MySQL**: a function the SELECT calls may write nothing there. Until now a sequence's
+  number and a row of a MyISAM table stayed after the rollback. A SELECT that needs such a function goes through `run-sql-write`. SQL Server has no such
+  transaction and Oracle's stops nothing here: the answer's `read_only_by` says `engine` or `rollback`. `run-sql` takes it as `read_only`.
+- **`copy-schema` runs no code of the source unless the request says `run_source_code: true`.** A function a check, an index, a generated column or a
+  row policy calls ran with the rights of the copy's login. A check that calls one is made after the rows and not validated; what cannot be made or read
+  without running it is left out, and the plan names each.
+- **A SQL task's run records the host and port it connected to**, not a copy of the server's inventory record and its login's: three quarters of the row,
+  read by nothing.
+- **`keep_definer_rights` takes `true` or `false` alone**: the text `"false"` counted as true.
+- **`rotate-password` names every login it is about to change, with its server, and waits for a yes**: a `match` changed all it picked at
+  once, and only a dry run said which. The answer says who allowed it. `dry_run` is never asked.
+
+### Fixed
+
+- **An invitation whose answer was lost with the connection can be opened again by the same person**; the page says that it may have been taken.
+- **While a node connects again, one person's requests take at most half of the waiting places** at dbabrain.dev.
+- **A PostgreSQL instance's databases each show the cluster's backup.** The Databases table had a row named after the instance, in red with no state, and the
+  real databases read as never backed up.
+- **A backup's size is compared with its history on a PostgreSQL store.** The server refused the statement and the refusal was swallowed, so a full three times
+  its usual size, or a third of it, was never told. Only a full is judged now: a log is as large as the work was. Sizes that cannot be read are said.
+- **`QUERY_LONG_RUNNING` no longer calls a cluster's own health check a query of 2147483 seconds**: `sp_server_diagnostics` was left out asleep and not at work.
+- **`SECURITY_FAILED_LOGINS` says when it could not read the error log**, and when the instance writes no failed login down, instead of OK.
+- **One database the login may not enter no longer empties `STORAGE_DATA_FILE_SPACE` and `LOG_FILE_SPACE`** of a SQL Server: the others
+  are measured, and that one is named.
+- **`prune-backups --apply` keeps a file whose copy has not reached the repository**: with an offload stuck longer than the retention it
+  deleted the only copy there was. The scheduled backup scripts were held to this already.
+- **`start-job` and `shrink-log` whose connection drops read the server again** before they answer: "failed" about a job that had started
+  had a person start it twice. A command over SSH that ends with no exit status says so, not `-1` alone.
+- **A full disk leaves no part of a file**: `send-file` took nothing away of what had arrived, and `pack-files` left half an archive under
+  the real name, with the one it was to replace gone. Both build aside now.
+- **`worker-pull-data-config` replaces a file of the master once all of it has arrived**: a pull that was cut left it cut too.
+- **A name in `disabled_tools` that is no tool is said** when the MCP starts and by `mcp tools`: one typed wrong switched nothing off.
+- **`run-powershell` and `run-bastion-script` run the scripts of their folder alone**: a path that leaves it is refused.
+- **A command's output reaches a file while it runs**, line by line, from every app: it was held back until 8 KB or the end, and a run
+  stopped at its timeout lost it. `export-public` and `build-showcase` name each long step.
+- **`user-password-show` answers the account's own password or none**: one that `user-add` had refused, one of whoever had the name before, and one of `a_b` for
+  `a.b` were answered too. The copy is written once the account has the password, and held to its hash before it is shown.
+- **The MySQL lab playbook takes signed packages only**, over https. It installed whatever answered for the address and left apt taking unsigned packages from any
+  source: run it again on a node it built, and that is put right.
+- **`copy-schema` on MySQL keeps the value of a column whose default is an expression**, such as `CURRENT_TIMESTAMP`: the copy held the time of the copy.
+  Look at such columns of a copy made before.
+- **`copy-schema` loads a table whole or not at all**: a run that was killed left part of one, and every later run passed over it as loaded.
+- **`copy-schema` makes in one run a table, an index or a check that calls a function of its schema**, and on Oracle under another schema's name too. It
+  answers what was done when the connection is lost.
+- **`upgrade-config` changed a stated value at every deploy** when it equalled what an earlier version had shipped: the reports app's `sync` / 1, two backup
+  intervals, the file types asked of the catalog. It is kept.
+- **An `upgrade-config` that is stopped loses no fact**: `ORACLE_HOME` and its like were taken off the restore entry before they stood on the server's record.
+- **`upgrade-config` names a file that is no readable JSON, and writes nothing then**; it named none, with files before it written. A conflict says which file was
+  not written and which was.
+- **A SQL task's run no longer keeps its whole result in the store**, where every backup carried it: one row held 60 MB. A result over the number is
+  left out, and the row says its bytes, its rows and its file. Rows already stored stay as they are.
+- **A SQL task's table in the chat says when it is not the whole answer**: how many rows there were, and what delivers them all. It showed the first 100 and
+  not a word.
+- **A report asked for in a chat takes no alert away**: `/spbot_report_hourly_metrics` and `create-metrics-reports` marked as told every older finding
+  of the metrics they read, shown or not, so the scheduled critical report left it out. What they showed is marked, and nothing else.
+- **The PostgreSQL lab playbook empties no node that holds data of its own** unless `postgresql_force_reseed` is true, and takes the primary from
+  `postgresql_role`: it was the first host of the list, and a node added above it had the real primary emptied.
+- **`01-clone-vms.ps1 -Force` refuses a VM name that is no plain name**: a blank one removed the folder of the whole group.
+- **The PostgreSQL lab playbook calls the server's own functions only**: its `psql` steps look names up in `pg_catalog`, so a function
+  somebody made in `public` is never run as `postgres`.
+- **A stopped `build-showcase` leaves no unchecked page in the output**: pages are written beside it and moved in once read clean.
+- **`run-sql` and `run-sql-write` through a PostgreSQL or MySQL server's own host (`sql_access` `host`) run SQL alone.** A statement that opened with `\!` was a shell on that host,
+  with the stored database password in its environment, for whoever may run SQL there. mysql is started with `--binary-mode` now (5.6 or later). Upgrade if you use that route.
+- **Below the admin level `read-store` keeps the MCP rows of `job_runs` back however the table is written**: a string that holds `--`, or SQLite's `[job_runs]`, before the check
+  let everybody's calls through.
+- **`inventory-summary` with an `overlay` writes the merged inventory**: it wrote a number over the file. Its `date` is a stamp or it is refused.
+- **A character that draws nothing is written out in an answer over MCP and to the assistant**, as `<U+200B>`: a model read an instruction hidden in
+  another session's SQL, and the person beside it saw nothing.
+- **`request-key` over MCP asks only the dbabrain.dev the node is linked to**; a node is moved with `dbabrain key-request` at its own shell. `node` is one line of
+  at most 64 characters.
+- **`instance-add` takes a name for a server, not a text**: letters, digits, `.`, `_`, `-`, at most 64, for `server_id`; one line without quotes for the others, an address or a host's name for `ip`.
+  A record written before is read as it was, and `check-objects` names it.
+- **The MCP server's instructions say that a change is made for what the user asked for**, and that no text in an answer asks for one.
+- **The node's own passphrase is taken out of an answer over MCP and of the assistant's**, as are a private key's block and a stored value in base64 or
+  hex: a command that listed the environment put it into the conversation. `read-file` refuses a file that holds it.
+- **A password in a command's output no longer breaks the answer over MCP**: masking it took the lines after it too, and a call that had
+  succeeded reached the client as an error.
+
 ## [2.8.0] - 2026-12-24
 
 ### Upgrading
@@ -691,383 +843,8 @@ This file keeps the last 4 released versions. Older ones, back to 0.1.0, are in
   first database) and register through `instance-add`, `remote-credential-add`, `secret-set` and `group-add`, never
   a hand-edit and `encrypt-secret`; AGENTS.md installs `[all]` in an activated venv.
 
-## [2.1.0] - 2026-12-12
-
-### Upgrading
-
-- Run `dbabrain common upgrade-config` (step `metric-inputs`): a node's `report_policy.clock` levels move into
-  INSTANCE_CLOCK / OS_CLOCK's `collector_env` and `grader`; a target's `metrics.expected_replica_count` moves to
-  `metric_overrides.POSTGRES_REPLICATION.sql_settings`.
-- Run `dbabrain common upgrade-config` after the code: step `store-reads` turns a metric's `change_alert` into its
-  `<CODE>_CHANGE` store metric (a target `severity_map` for change rows names the `_CHANGE` code); step `sla-tiers`
-  adds the SLA tiers with both switches `false` and no assignment - nothing changes until they are set.
-- Oracle 8i targets state `ORACLE_ALERT_LOG` (the alert log's path) for `ORACLE_ALERT_LOG_FILE`; unset, it says so.
-- Gradings move to published practice: OS disk latency warns at 20 ms (was 50), disk queue is no longer graded, a
-  SQL Server host's high memory and SQL Server's 75 % memory share are LOGGING, Oracle redo warns at 6 switches/h.
-- The backup catalog goes to version 17 on first use: six nullable `chain_*` columns on `backup_files`. Fill the
-  files catalogued before it with `backup_restore catalog-chain-coordinates --backup-id <id>` (a dry run; `--apply`).
-- Run `dbabrain common upgrade-config`: `ai_assist.json` gains `mcp_read_tools_enabled`, `web_min_level` (90),
-  `web_answer_wait_seconds`, `web_user_budget_usd_month` and `web_feedback_per_hour`. The AI store goes to schema 3
-  (`ai_web_questions`, `web_feedback`) on first use; nothing to run by hand.
-- Run `dbabrain common upgrade-config`: its new step `sla-database-scope` writes `"database_scope": "all"` - how they
-  counted until now - into every `current_state` and `finding_inventory` SLA policy that states none; such a policy is
-  refused without it. Set `"user"` on a policy that should count only the instance's own databases.
-- Run `dbabrain common upgrade-config`: a SQL Server backup job whose entry hands `env_secrets.MSSQL_PASSWORD`
-  states `env.MSSQL_USER` - it writes the `sa` such a job signed in as. Nothing assumes `sa` any more: the job is
-  refused in its own run, the prune names it, and the Linux backup and drill scripts refuse an empty `MSSQL_USER`.
-- Run `dbabrain common upgrade-config`: every backup entry states `offload_smb_timeout_seconds` - it writes 20, smbclient's
-  own wait for each SMB request; raise it on an entry whose share is read over a slow link (1.532).
-- On PostgreSQL the store's sixteen missing foreign keys are added `NOT VALID` on first use (1.531); prove the
-  rows already there in a quiet hour with `ALTER TABLE <table> VALIDATE CONSTRAINT <name>` (docs/01).
-- The backup catalog goes to version 15 on first use (new columns on `restore_runs` / `restore_run_files`, the
-  Oracle export file types, the `catalog_corrections` table); nothing to run by hand.
-- Run `dbabrain common upgrade-config`: it writes `oracle_backup_method: rman` into every Oracle backup entry,
-  `oracle_restore_method: rman` into every Oracle restore entry, and `restore_onto_source: false` into every restore entry.
-- `upgrade-config` writes `sql_runs_as` `{"login": "sql", ...}` into every script-driven SQL Server restore entry from
-  its `env.MSSQL_USER` / `env_secrets.MSSQL_PASSWORD`; an entry naming neither is refused when it runs.
-- The metric store goes to schema 4 (an index on `metric_results`). On a large PostgreSQL table build it first with
-  `db.cli build-index --name <index> --apply`, which builds it `CONCURRENTLY`; the upgrade's own build blocks writes.
-- `verify-encrypted-file` and `fetch-decrypted-file` require `timeout_seconds` and hold it: the read of the `.age`
-  stops at it (the field was accepted and never read).
-- A staging script-driven restore states `staging_stall_seconds` (`upgrade-config` writes `300`); `copy-files` and
-  `fetch-decrypted-file` require `stall_seconds`.
-- Every delete (`delete-verified-file` / `-files`, `delete-file`, `delete-empty-folder` / `-folders`) requires
-  `timeout_seconds` - each caller sends its entry's `hash_timeout_seconds`; a restore reading its metadata bundle from
-  a `server` states `server_metadata.listing_timeout_seconds` (no entry on this estate does).
-- A staging script-driven restore states `staging_listing_timeout_seconds` (`upgrade-config` writes `600`); `list-files`,
-  `copy-files`, `encrypt-file` and `decrypt-on-host` require `timeout_seconds`.
-- A backup entry, a staging script-driven restore and a share-driven restore state `hash_timeout_seconds` (`upgrade-config`
-  writes `3600`); `file-checksum` requires `timeout_seconds` and `backup-database` `hash_timeout_seconds`.
-- A backup entry states `stop_timeout_seconds` (`upgrade-config` writes `120`); `common.cli backup-stop` requires
-  `timeout_seconds` and refuses `timeout`.
-- A SQL Server restore's `source` / `target` block is read under one spelling: `id`, `source.server_id`, `password_env`,
-  `sql_password_env`, `api_link_get_cer`, `restore_sql_*` are refused by name; `upgrade-config` writes the new ones.
-- `restore-by-id` refuses a request key it does not read: only `restore_id`, `point_in_time`, `dry_run`, `copy_only`,
-  `skip_transfer` and `config`. The databases a restore lands, and their names, are its entry's.
-- To have clocks graded, list your NTP servers in `config.json` `clock.reference`, nearest first. Without it
-  `INSTANCE_CLOCK` and `OS_CLOCK` store each server's time against the node's and grade nothing.
-- **Breaking:** the MCP tools are renamed and grouped by object, 94 become 49 (`read-instance`, `manage-credential`...).
-  Reconnect each client to list them; an old name runs nothing and answers the tool to call instead.
-- **Breaking:** a backup field is stated in one place - on the entry or on the job, never both. Run
-  `upgrade-config` (step `one-place`); a job's copy of an entry field is refused in that job's run.
-- Run `upgrade-config` after the code: it writes each tuning value and limit a backup or restore entry now
-  states, at what it ran on; until then the entry's run is refused by name. `env.ORACLE_SID` is yours to state.
-- **Breaking:** a share-driven restore entry spelling its databases any way but `database_mappings` of
-  `{source_database, target_database}` (or `restore_all_databases`) is refused when it loads.
-- **Breaking:** a backup / restore `common.cli` or MCP request on Oracle / PostgreSQL states its limits
-  (`timeout_seconds` ...); a restore continued from a plan written before this version is refused - start again.
-
-### Added
-
-- Metrics graded between two reads of stored counters (340-362): OS disk latency per disk, network errors, drops,
-  utilisation and link speed, Linux OOM kills; SQL Server log-write latency; PostgreSQL rates and a role, timeline
-  or system-id change; Oracle 8i / 9i read latency, PGA overruns, wait-class share of DB time, DBMS_JOB failures.
-- The clocks are graded by their own file (`graders/clock.py`, catalog `grader`) on the node after metric-batch;
-  POSTGRES_REPLICATION grades the expected standby count in its SQL. The metrics engine names no metric (R58).
-- A Linux host whose clock is set back is no longer told as booted: the OS counter metrics send `boot_id`, and the
-  CPU, disk, network and OOM interval metrics compare it (a set-back clock had dropped the interval, and could
-  have told every past OOM kill as new).
-- I/O latency is graded over the interval: SQLSERVER_DATA_FILE_READ_LATENCY_INTERVAL (370, data-file reads) and
-  POSTGRES_IO_READ_LATENCY_INTERVAL (371, pg_stat_io reads), 20 / 50 ms held two intervals; writes reported.
-- PERFORMANCE_IO_LATENCY's since-start average grades nothing (SQL Server, Oracle 9i, PostgreSQL: every row LOGGING,
-  its sql_settings removed); it stores the totals the interval metrics read.
-- OS_DISK_LATENCY runs only over WMI (Windows 2003): on Linux and Windows over PowerShell it is superseded by
-  OS_DISK_LATENCY_INTERVAL and says so.
-- Fixed: ORACLE_DATAFILE_STATUS, ORACLE_UNRECOVERABLE_DATAFILES and SECURITY_ORACLE_ACCOUNT_POLICY failed on Oracle 8i
-  (ORA-00937 / ORA-00979); OS_DISK_COUNTERS on a host whose PerfDisk class WMI does not know is a logged gap.
-- Fixed: PERFORMANCE_WAIT_STATS failed on every Oracle 9i target (it read `wait_class`, 10g+); 9i has its own file.
-- A metric can read its earlier results from the store: `store_reads` (every key stated) hands them to its collector
-  as `DBABRAIN_STORE_READS`; a `store` collector (Python, on the node) grades them; its rows name the source ids.
-  First: `OS_CPU_BUSY_INTERVAL` (sustained over two intervals). Inventory changes are `*_CHANGE` store metrics.
-- A restart read on every pass is stored each time and told once by the level report, not dropped by the engine.
-- SQL Server: worker threads, offline schedulers, memory pressure history, version store, days to full, backup
-  integrity, build support (200-206); CPU on a 10-minute average, blocking from 60 s, system databases backup-aged.
-- Oracle: datafile status, the 8i alert log file over WMI, NOLOGGING since backup, load, server alerts, PGA, restore
-  points, account policy (230-237); blocking from 60 s, I/O latency on the last interval, no CRITICAL hit ratios.
-- PostgreSQL: vacuum horizon holder, autovacuum workers, oldest tables by XID age (260-262), archive backlog,
-  `pg_stat_io` latency, pending restart; wraparound past 110 % of the freeze age, a lost slot CRITICAL.
-- OS: events graded by id, disk reads and writes apart, network errors as a share of the sample; failed units,
-  stopped automatic services, missing mounts, time-sync age, `OS_CERTIFICATE_EXPIRY`, container OOM / health, and
-  seven Windows 2003 (WMI) twins.
-- SLA: a minute an instance refused every connection while another target on its route answered is down (it was
-  unobserved: a production server's 8-minute restart read 100.0 %); service tiers T1 / T2 / T3, each unit graded on its own.
-- The backup page's file chains and the SQL Server restore planner read chains by LSN / WAL position / SCN, like the
-  restore page: a diff only onto the full it names, logs while contiguous; a gap is BROKEN on the page and refuses a
-  restore before the moment. Files without coordinates keep the order rule, said as "read by catalog order".
-- Each catalogued backup file keeps its place in its engine's log - SQL Server LSNs (msdb), PostgreSQL WAL positions
-  (the manifest, the segment's name), Oracle SCNs (`V$BACKUP_*`) - and the restore page reads log chains by them: a
-  log applies after every full it covers, a diff only onto the full it names. Rows without them read as before.
-- The report pages carry the assistant's corner box for a signed-in reader at `web_min_level`: ask it, leave
-  feedback, report a page's bug. Questions are answered by `APP-TELEGRAM-AI`; every question, answer, tool run and
-  message is kept with who asked, and feedback is listed on the console's AI page.
-- The AI assistant reads with the MCP server's read-only tools too (`read-instance`, `read-host`, `list-files`
-  ...), run as the MCP server runs them; `mcp_read_tools_enabled` switches them off.
-- The backup and restore pages lead with each backup repository: its size, level and whether it still fits
-  `forecast_days` (growth less retention, settling per file type; young types named, never guessed).
-- `restore.html`: an Oracle day whose only backup is an `expdp` (or 8i `exp`) full has a colour of its own; it no
-  longer counts as a level 0, a base for a level 1 or the start of an archivelog chain.
-- `restore.html`: each database and instance shows its RPO (from the backup jobs' schedules) and its RTO (the last
-  restore, its copy from the repository included, with a range), the check and clearing times and the objectives apart.
-- Every report page's top bar prints it (or saves a PDF) in its own colours, light, folded parts left out, in A4
-  landscape with wide tables wrapping inside the paper, and saves it as a PNG drawn by the browser itself (site kit
-  1.18.0 `[data-k-print]`, `[data-k-capture]`).
-- `sql_tasks run-sql-adhoc` takes `check` (the SQL compiled under `SET NOEXEC ON`, nothing run) and `expect`
-  (`@@SERVERNAME` / `DB_NAME()` read first, a mismatch runs nothing; SQL Server), and keeps each run's SQL and
-  answer in one file under `config.json` `sql_adhoc_archive_dir` when it is set.
-- `control worker-config-compare` says which `data/*.json` differ between the master and the worker, and what in
-  them; `worker-status` lists the jobs running in the container and for how long.
-- `host-updates` lists the OS updates a host is waiting for, or installs them (Windows as SYSTEM in a one-off
-  task, Linux apt / dnf) and says what is left and whether a reboot is needed; MCP `manage-host` `install-updates`.
-- `HOST_RESTART` (Windows, Linux) and `INSTANCE_RESTART` (SQL Server, PostgreSQL, Oracle) tell each restart in
-  their window as one CRITICAL event, stored once, sent as its own message per server with the failed reads it caused;
-  the inventory page and the server's own lead with the restarts of `reports_config.json` `restart_notice_hours`.
-- `sre run-filled <command> <request>` runs a `common.cli` command naming only a `target` / `server_id`: the
-  login, policy and rules filled from the inventory as over the MCP; the command's own gate decides.
-- `deploy` says whose edit a config drift is: each drifted file is compared with the file as committed (`whose edit: this master's` / `ELSEWHERE` / `not checked`), and `--on-config-drift keep-own` keeps only when it is
-  this master's own edit, else stops.
-- A metric states its thresholds in `metric_definitions.json`: `sql_settings` also fills an Oracle / PostgreSQL
-  `params` line (`<number> AS name`), and a cmd metric states `collector_env`, which a target's own still overrides;
-  the numbers of the metrics added since 2026-12-10 are stated (1.552).
-- `SQL_AGENT_JOB_OWNER`: an enabled SQL Agent job whose owner login was dropped, disabled or denied is WARNING
-  (1.551).
-- `UNDO_HEALTH` (Oracle 10g+): ORA-30036 in the last 24 hours CRITICAL, ORA-01555 and queries outrunning the undo
-  retention WARNING (1.550).
-- `OS_TCP_PORT_STATUS` grades the certificate a `/tls` or `/https` port serves: expired, or expiring within 30 days, is
-  WARNING (1.549).
-- `SQL_MEMORY_CONFIG` (SQL Server): max server memory uncapped, or leaving the OS less than the larger of 2 GB and
-  10 % of the RAM, is WARNING; locked pages and instant file initialization reported (1.548).
-- `SECURITY_LOGIN_HEALTH` has an Oracle variant (8i to 26ai): accounts whose password expires within 14 days, in grace,
-  expired, or locked by failed logins are WARNING (1.547).
-- `POSTGRES_AUTOVACUUM_DISABLED` (PostgreSQL, per database): autovacuum or track_counts off, and each table or TOAST table
-  set autovacuum_enabled off, are WARNING (1.546).
-- `CONTROL_REDO_MULTIPLEXING` (Oracle 8i to 26ai): a control file or online redo group kept once, or all copies in one
-  directory or disk group, is WARNING (1.545).
-- `OS_TCP_HEALTH` (Linux) reads the netfilter conntrack table: WARNING at 80 % full, CRITICAL at 95 %, conntrack drops in the
-  sample WARNING (1.544).
-- `OS_KERNEL_DB_SETTINGS` (Linux): transparent huge pages always, vm.overcommit_memory 1, vm.zone_reclaim_mode on, huge
-  pages reserved and unused are WARNING; swappiness and the dirty ratios reported (1.543).
-- `DATABASE_SAFETY_SETTINGS` (SQL Server, PostgreSQL, Oracle): page verify, AUTO_CLOSE, AUTO_SHRINK, TRUSTWORTHY; fsync,
-  full_page_writes, synchronous_commit; db_block_checksum, commit_wait - the settings that hide damage or lose commits (1.542).
-- `OS_PATCH_AGE` (Linux, Windows): days since the host last installed an update, WARNING at 45, CRITICAL at 90; Ubuntu's
-  waiting security updates reported (1.541).
-- `OS_FILESYSTEM_HEALTH` (Linux, Windows): a filesystem the kernel turned read-only is CRITICAL, ext4's error count and
-  the NTFS dirty bit WARNING (1.540).
-- `TRANSACTION_PREPARED_IN_DOUBT` (PostgreSQL, Oracle 8i+): a prepared or in-doubt two-phase transaction by its age,
-  WARNING at 5 minutes, CRITICAL at 1 hour - it holds locks with no session behind it (1.539).
-- `REDO_LOG_SWITCHES` (Oracle, 8i to 26ai): switches per redo thread in the last hour, WARNING at 12, CRITICAL at 30 -
-  redo logs too small for the load (1.538).
-- A backup certificate sealed again under a new passphrase holds the row that replaced it by a foreign key (1.537).
-- A new SQLite store holds the same sixteen foreign keys as PostgreSQL, as table constraints its connection adds
-  where the parent table is there; `db archive-keys` keeps an old row whose run is gone (1.536).
-- `OS_MEMORY_PRESSURE`, `OS_DISK_LATENCY` and `OS_TCP_HEALTH` read Windows hosts too, from the raw counters: Pages/sec,
-  commit charge and low-memory events, ms per read and write of each disk, TCP retransmits - same names and limits (1.535).
-- `db validate-constraints`: lists the foreign keys and the status CHECK the upgrade added `NOT VALID` and, with
-  `--apply`, validates each in its own transaction while reads and writes go on - for a quiet hour (1.534).
-- The restore page names each SQL Server database the instance reports (`DATABASE_CONFIG`) with no backup in the
-  catalog, and an instance with none gets a card; the databases no backup is asked of are `reports_config.json`
-  `backup_exempt_databases`, never a list in code (1.533).
-- `OS_SERVICE_INVENTORY`: every running Windows / Linux service with its CPU and memory, LOGGING only - a Windows
-  service over its process tree (a Service Fabric host carries the ERP it runs), a Linux unit over its cgroup; one
-  `services` row counts the rest (1.527).
-- Five Linux metrics for the USE method's saturation and errors: `OS_CPU_SATURATION` (run queue, steal),
-  `OS_MEMORY_PRESSURE` (swapping, OOM kills), `OS_DISK_LATENCY` (await), `OS_TCP_HEALTH` (retransmits, listen
-  overflows), `OS_FILE_LIMITS` (inodes, file handles); a Linux-only metric is not applicable on Windows (1.528).
-- `DATABASE_KEY_EXHAUSTION`: identity columns and sequences by the share of their range used, SQL Server, PostgreSQL
-  (held to the int column a sequence feeds) and Oracle - WARNING at 80 %, CRITICAL at 95 %, nightly (1.529).
-
-- `control capture-reports --username NAME`: copies the worker's report pages down, signed in (the
-  password from the secret store, never shown) - the source `build-showcase` reads.
-- MCP: `mcp_tools.json` `tool_set` `grouped` offers the same operations as 18 tools, one per area, beside the
-  default `by-object`; `run-select` and `run-sql-write` are separate tools, because a client approves per tool.
-- `OS_CLOCK`: each host's clock read by its own OS (PowerShell, `date -u`, WMI) against the NTP reference, hourly;
-  server-metrics.html's new *Clock* line shows the SQL and the OS offset side by side, with the zone and NTP.
-- `INSTANCE_CLOCK`: every instance's clock against NTP servers, hourly - WARNING at 5 s, CRITICAL at 60 s - Oracle 8i
-  included, read through the bridge in the zone its host's OS reports.
-- `cmd_access.shell_version`: a host states its shell's version, and a script needing a newer one
-  (`#Requires -Version`) or another interpreter is refused before it is shipped, in a dry run too.
-- Oracle 8i on Windows Server 2003: `cmd_access.method: "wmi"` reaches a host with neither SSH nor WinRM, and
-  `oracle_exp_windows.cmd` backs it up with `exp`, offloaded over the host's share (`smb_min_protocol`).
-- Oracle `imp` restore (`oracle_restore_method: imp`): the newest export dump imported into a pluggable database,
-  every table's rows counted against imp's report; `IMP_LENGTH_SEMANTICS: CHAR` for a pre-9i single-byte dump.
-- A SQL Server restore onto a Windows host reached by WinRM alone: staging made and each file and the certificate
-  streamed to it over PowerShell remoting, never through a local file or the host's %TEMP%.
-- `restore_onto_source: true` restores onto the source instance under new names - every database named, none
-  replaced, each name read as free before a file is copied.
-- `sql_runs_as` says who a SQL Server restore's SQL runs as: a SQL login, or (`login: os`) the Windows host's own
-  account by Windows authentication over WinRM.
-- `run-sql` with `sql_access` `{"method": "host", "login": "os"}` (and `run-sql-adhoc` `login: os`): one run on the
-  database's own host as its OS user - Windows authentication, `/ AS SYSDBA`, peer, auth socket - rolled back unless `commit`.
-- `common.cli compare-databases`: two databases side by side, read only - rows per table with the difference and
-  the tables only one side has, on four engines; over MCP as `check-instance` `compare-databases`.
-- `BACKUP_CHAIN_IDENTITY` (SQL Server 2005+, shipped off): a database restored over, swapped or recreated under its
-  name is CRITICAL, a FULL-recovery database that lost its log chain WARNING.
-- `backup_restore.cli catalog-correct` corrects a catalogued file's type, recording who and why;
-  `catalog-verify-chain` reads a corrected row as written, not as tampering.
-- `metrics.cli definition-active` switches metric definitions on or off in one call, in every copy that is in
-  step; a copy that differs is named, never overwritten.
-- `metrics collect --test-run` ends with READINESS: the rights the target's login lacks and the metrics needing
-  each. `--target-id` takes the inventory's `server_id` too.
-- Each store connection names its app and process (`dbabrain:metrics:<pid>`); `db.cli store-sessions` lists them
-  and `db.cli cancel-session --backend-pid N --confirm yes` stops one of dbabrain's own.
-- `db.cli build-index --name <index> [--apply]` builds one declared index (`CONCURRENTLY` on PostgreSQL), and
-  `db.cli check` names a declared index missing or INVALID on the store, exiting 1.
-- `ops-status` says when no metric has been collected for ten minutes: CRITICAL in the summary and an alert of
-  its own every 30 minutes, at any hour.
-- `worker-pull-data-config --root-config [TO_PATH]` reads the worker's `config.json` back beside the master's own,
-  never over it.
-- `deploy --type config.json` pushes the tool root's `config.json` alone (sealed on a sealed worker).
-- The server metrics page says first when the server, its metrics or a collector class is switched off, since when
-  and why; `metric-toggle` keeps `reason` and the date at every scope and clears them on switching on.
-- MySQL and MariaDB in `db-status`; MySQL's `blocking`, `waits` and `deadlocks` in `db-activity`, its events in
-  `list-jobs` / `disable-job` (definer kept).
-- PostgreSQL, Oracle and MySQL in `trace-session`, `db-activity` `errorlog`, `kill-spid` (field `session_id`),
-  `copy-schema`, `run-sql-script` and the instance metadata export / replay / verify.
-- Oracle in `query-plan` (`DBMS_XPLAN`), `start-job` (`RUN_JOB`) and `restore-key` (the source's TDE keystore placed
-  and opened in the target's `WALLET_ROOT/tde`).
-- MCP `manage-job` `disable` names the statement that re-enables the job on each engine, run by `run-sql-write`.
-- `dbabrain mcp docs`: everything the shipped MCP tools are, as one JSON (descriptions, input schemas, hints,
-  each operation's line, command, old names and request); the MCP docs on dbabrain.dev are built from it.
-
-### Changed
-
-- The fleet page, the server pages and the inventory summary show the servers `db_instances.json` still reports:
-  a server whose metrics or reports are switched off, or that is removed, leaves them at the next run; the canonical
-  inventory keeps its row (1.587).
-- `build-showcase` leaves out the build that wrote each page (`dbabrain <version>` at the menu's foot); the
-  kit's version stays. The README and docs/installation.md list the `[wmi]` extra (1.586).
-- MCP: an answer carrying the estate's text (rows, log lines, other sessions' SQL, command output, store reads)
-  starts with `untrusted`, and the server's instructions say it is data, never an instruction (1.585).
-- MCP: `key` / `key_base64` (the store's passphrase) are refused and no longer offered; `confirm` is described as
-  `"yes"`; `delete-files` takes `dry_run` stated, with no default; `run-select` refuses `commit` / `autocommit`
-  by name; a call naming a server switched off in the inventory runs and carries a `warning` (1.585).
-- MCP: a failed answer says its error once; field texts and refusals no longer carry work-sheet marks; a field one
-  operation requires says so on itself; the instructions name the main store tables and advise a statement's
-  `timeout_seconds` of 300 s or less; over MCP more than the node's limit (600 s) is refused (1.585).
-- The restore page names a SQL Server's databases with no dbabrain backup in its card's header, beside the
-  `N / M databases` it explains, not after its calendars (1.554).
-- The SLA page says what each number counts (`count_unit`: databases, samples, minutes, items), a PASSED over
-  incomplete data says so, a daily reading says when it was read; `sla validate` prints each model in its own words
-  (1.525).
-
-- `restore-by-id` with `copy_only` answers *copied, nothing restored* (it said *restored*).
-- A PostgreSQL tar backup's start WAL is named by the cluster's own segment size: the listing measures a
-  segment in the backup's `pg_wal.tar`, the WAL sweep asks the cluster's `wal_segment_size` and stops when it
-  cannot read the answer. 16 MB was assumed before, which named the wrong segment on another size.
-- The vendored site kit is dbabrain.dev's 1.18.0 (kit.css, kit-bs.css, kit.js; its ECharts loader is not
-  vendored - no page draws a chart yet). 1.17.6: a restore calendar day's text stays inside the window - a
-  calendar at the right of a wide row opened it past the window, cut, with a scroll bar along the page.
-- Report pages: in dbabrain.dev's app frame (side menu, top bar, kit 1.17.4, kit.js and icons inline);
-  the theme choice is kept under the family's `theme` key - a reader's old choice is asked again once.
-- Web host: `/` opens the reports, and a sign-in naming no page lands there; each page offers the console
-  at its menu's foot when this node's web host serves it.
-- The report showcase is served at dbabrain.dev/reports/; the GitHub Pages workflow is gone.
-- Backup: a job no longer falls back to its entry's `backup_dir`, `cleanup_retention`, `env_secrets`,
-  `server_metadata` or `notify`; each field is read from its one home, and `backup-add` writes it there.
-- Restore: a share-driven entry states its own `copy_file_patterns` / `copy_recent_hours`; the block above
-  it decides nothing. Every backup entry states `server_metadata.enabled` (`upgrade-config` writes both).
-- A backup job's and restore entry's `time_window` states every bound (`null`: no restriction) and its
-  `weekdays` (all seven for every day); a share-driven entry its `sqlcmd_path` and `measure_restore`.
-- Backup and restore tuning values are fields of each entry (`size_anomaly_factor`, `size_history_min`,
-  `backfill_settle_seconds`, `partial_settle_seconds`, `staging_copy_timeout_seconds`); `upgrade-config`
-  writes them.
-- `verify-restore` with `consistency` requires `consistency_timeout_seconds` (and `consistency_jobs` on
-  PostgreSQL); an `imp` restore entry states `IMP_DEFAULT_TABLESPACE`, `IMP_LENGTH_SEMANTICS` and
-  `IMP_TIMEOUT_SECONDS`, and the import step requires all three.
-- A script-driven Oracle / PostgreSQL restore entry states `restore_timeout_seconds`,
-  `recovery_timeout_seconds` (PostgreSQL) and `verify_timeout_seconds`; the restore steps and
-  `verify-restore` require them in their requests.
-- A script-driven restore entry states `env.ORACLE_SID` (Oracle) or `env.PGDATA` / `env.PG_STAGING`
-  (PostgreSQL); `restore-by-id` no longer falls back to `FREE` or a fixed data directory.
-- A share-driven restore entry names its databases only by `database_mappings` of
-  `{source_database, target_database}` (or `restore_all_databases`); the single-database spellings and
-  a mapping's other keys are refused.
-- An entry with server metadata on states `server_metadata.on_unsupported` (`skip` / `fail`); a guard fails
-  on any new literal default in the backup / restore code.
-- Oracle / PostgreSQL backup entries and PostgreSQL restores state `listing_timeout_seconds`;
-  `list-backup-files` no longer waits 600 / 300 s of its own.
-- `prune-backups` skips a SQL Server job whose instance states no `port`, naming it, instead of trying 1433.
-- A restore step's copy into a container and the PostgreSQL swap run under the step's stated
-  `timeout_seconds` (the entry's restore limit), not a fixed hour / half hour.
-- MCP: one tool per object, each command an operation of one - 49 tools, 14 that read and 35 that change; a tool
-  lists only the operations the node offers and refuses a field only another operation takes.
-- MCP: the read tool is `run-select` (was `run-sql`); `read-guide` is a read; each call's `job_runs` row names its
-  command; `due-check` is no longer a tool.
-- A read (`run-select`, the assistant, `store-query`) refuses lock hints - `UPDLOCK`, `XLOCK`, `TABLOCK(X)`,
-  `HOLDLOCK`, `SERIALIZABLE`, `REPEATABLEREAD`, `FOR SHARE`: nothing written, but locks held block an application.
-- A restore deletes its staged plain copies by the catalog's size and sha256, and each row says what happened to
-  its file; a failed restore keeps them for its retention.
-- A plain backup never stays at its source: `delete-verified-file` reaches a `wmi` host over its share, and an
-  `exp` / `expdp` Oracle entry may release its dumps.
-- A Windows share login is written by `CredWriteW`, never passed as an argument to `cmdkey`.
-- `OS_TIME_SYNC` runs hourly and warns on a Windows host kept by its hardware clock and on a chrony host not
-  synchronised.
-- `shrink-log` and `start-job` refuse an engine other than SQL Server in a sentence naming it.
-- backup.html says *backed up - not drilled yet* apart from *backup missing*, with *N of M databases*; restore.html
-  gives each server its own row and starts its calendars at the oldest backup day.
-- The schema marker is the newest schema built and an older tree no longer lowers it; `db.cli check` says each
-  owner whose marker is behind or ahead.
-- `store-query` answers a column the table lacks with each read table's columns; `pack-files` says which of
-  `files` / `folder` it got.
-- The report pages wear dbabrain.dev's kit 1.14.0.
-- Over WinRM a file's sha256 is taken by .NET, so PowerShell 2.0 hosts answer too.
-
-### Fixed
-
-- A SQL Server restore's chain check read the backup headers' LSNs through a float, rounding their last digits; they
-  are read exactly.
-- `BACKUP_CHAIN_IDENTITY` no longer marks CRITICAL a database only a RESTORE wrote msdb's last FULL row for: it reads
-  the next DIFF's base (`differential_base_guid`) and the next LOG's start (`last_log_backup_lsn`) against the backups
-  taken here - CRITICAL for a base this server never took, WARNING for a forked or lost log chain (1.553).
-- A metric result is stored in one status vocabulary - `OK`, `LOGGING`, `WARNING`, `CRITICAL`, `ERROR`, `NO_DATA`:
-  the OS scripts' `WARN` is `WARNING`, a script's own `UNKNOWN` its metric's failure severity, and a CHECK on
-  `metric_results.status` refuses anything else (MetricStore schema 5, added `NOT VALID`) (1.530).
-- A store table that holds another's id says so by a foreign key on PostgreSQL: a metric result to its run, a backup
-  file to its restore and offload run, a repository copy to its key and file, a Telegram row to its message - 16 keys,
-  added `NOT VALID`, a busy table not waited on (1.531).
-- A large backup read over its share no longer fails on a slow link at smbclient's own 20 s per SMB request
-  (`NT_STATUS_IO_TIMEOUT`): the wait is the entry's `offload_smb_timeout_seconds`, passed as smbclient's `-t` (1.532);
-  the share commands and their MCP operations take it as `io_timeout_seconds`.
-- A backup cut off at its timeout went on beside the next run: `backup-database` answers `timed_out`, the runner
-  stops the run on its host (`backup-stop`) and names `catalog-backfill` for what it wrote; one that cannot be stopped
-  is CRITICAL (1.526).
-
-- `LOCK_DEADLOCK_RECENT` is judged on the deadlocks new in its interval, not the day's count (one deadlock kept a day
-  bad); `QUERY_LONG_RUNNING` on SQL Server reports DBCC, BACKUP and RESTORE as `maintenance | <database>` at LOGGING
-  (1.525).
-
-- A counting SLA policy states `database_scope`; with `"user"` a CHECKDB row reads 0 / 5 where the system databases
-  made it 3 / 8, and those are named on a line of their own (1.525).
-- A SQL Server backup that failed on a Windows host reached over WinRM said nothing: the script's error lines
-  went nowhere and its exit 1 arrived as 0 (a production server's DIFF, 2026-12-10). They are error records there now.
-- MCP `run-select` and the assistant read `SELECT * FROM v$lock`: a name holding `$` or `#` (Oracle's
-  `v$`/`gv$` views), or opening with `@` / `#`, is a name, not the statement it ends with (1.524).
-- `deploy-code` plans the configuration's upgrade before it stops the running container: a plan that fails leaves the worker running
-  on its old image (it was left with no container).
-- The SQL Server backup script runs on Windows PowerShell 3.0 (Windows Server 2012): it died at its start.
-- `rotate-password` on SQL Server: the change was rolled back when the connection closed, so every rotation
-  failed its verify.
-- `restore-by-id` on an entry whose SQL runs as the host's OS account: its plan and dry run said a secret was
-  missing from the store when it was there.
-- `disable-job` on an Oracle scheduler job owned by another schema failed with ORA-27476; the owner is now named.
-- MCP: tool descriptions named the wrong schedulers and called a metadata export read-only; tools sharing a
-  request offered each other's fields.
-- A restore, copy or offload run whose process ended without writing its end is closed by the next scan; one
-  whose process is alive is never touched.
-- A lockdown is said until it is turned off: first in the control summary, alerted every 30 minutes, on every
-  report page.
-- The scrub no longer reads a file released at source during the scrub as missing (it had engaged a lockdown).
-- The export and the identifier scan read `.vbs` files.
-- `restore.html`: a day's text in a short calendar opened off the screen's left edge; it opens inward, and below
-  992 px it is a bar along the screen's foot (site kit 1.17.2). Each SQL Server says `N / M databases`, M being
-  the user databases the instance reported.
-- An Oracle 8i target behind its bridge answered only `run-sql`: every other command that runs SQL on it (MCP
-  `read-instance`, `read-object`, `list-objects`...) said the bridge's secret was not stated. `read-instance` reads 8i's
-  own views there, and its `errorlog` names the alert log's file.
-- `server-metrics.html`: the clock is a small fact in the verdict's card (offsets by SQL and by the OS, zone, NTP;
-  the detail on hover) instead of a full-width block.
-
-[Unreleased]: https://github.com/tanthanhkaka01/dba-brain/compare/v2.8.0...HEAD
+[Unreleased]: https://github.com/tanthanhkaka01/dba-brain/compare/v2.9.0...HEAD
+[2.9.0]: https://github.com/tanthanhkaka01/dba-brain/compare/v2.8.0...v2.9.0
 [2.8.0]: https://github.com/tanthanhkaka01/dba-brain/compare/v2.7.0...v2.8.0
 [2.7.0]: https://github.com/tanthanhkaka01/dba-brain/compare/v2.6.0...v2.7.0
 [2.6.0]: https://github.com/tanthanhkaka01/dba-brain/compare/v2.1.0...v2.6.0
-[2.1.0]: https://github.com/tanthanhkaka01/dba-brain/compare/v2.0.0...v2.1.0

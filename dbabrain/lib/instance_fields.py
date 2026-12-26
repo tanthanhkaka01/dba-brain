@@ -22,6 +22,7 @@ Pure: no file, no import from ``dbabrain`` but ``lib``.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 #: The key whose value picks the column. ``postgres`` and an empty db_type are spellings of the two below.
@@ -214,6 +215,31 @@ def sentence(server_id: str, found: list[dict[str, str]]) -> str:
 #: ``upgrade-config`` (step ``instance-facts``) moves it onto the instance.
 ENTRY_ENV_FACTS = {"ORACLE_HOME": "oracle_home", "ORACLE_SID": "instance_name", "PGDATA": "pg_data_dir",
                    "PG_BIN_DIR": "pg_bin_dir", "PGPORT": "port"}
+
+
+#: What a server may be called. ``list-targets`` answers these names as the node's own words, unmarked, and every
+#: conversation starts there: a whole sentence taken for a ``server_id`` was read as one of them (2.9).
+_SERVER_ID = re.compile(r"[A-Za-z0-9._-]{1,64}")
+NAMES_HELD = ("instance_name", "server_name", "service_name")
+#: ``ip`` holds an address or a host's name, and the listing answers it beside them.
+_ADDRESS = re.compile(r"[A-Za-z0-9.:_%-]{1,253}")
+_NAME_MOST = 128
+_NOT_IN_A_NAME = frozenset("<>\"'`")
+
+
+def misnamed(record: dict[str, Any]) -> list[tuple[str, str]]:
+    """``(field, what it may be)`` of each name in ``record`` that is no name. Asked where a record is written and by
+    ``check-objects``; a reader does not refuse for it, or a node would lose the server at an upgrade."""
+    found = []
+    if not _SERVER_ID.fullmatch(str(record.get("server_id") or "")):
+        found.append(("server_id", "letters, digits, '.', '_' and '-', at most 64"))
+    if str(record.get("ip") or "") and not _ADDRESS.fullmatch(str(record["ip"])):
+        found.append(("ip", "an address or a host's name: letters, digits, '.', ':', '_', '-' and '%', at most 253"))
+    for name in NAMES_HELD:
+        value = str(record.get(name) or "")
+        if len(value) > _NAME_MOST or (value and not value.isprintable()) or _NOT_IN_A_NAME & set(value):
+            found.append((name, f"one line of at most {_NAME_MOST} characters, with no quote, backtick, '<' or '>'"))
+    return found
 
 
 def entry_env_facts(entry: dict[str, Any]) -> list[str]:

@@ -244,6 +244,30 @@ def test_a_credential_without_a_method_says_that_nothing_reaches_the_host_yet(tm
     assert any("nothing reaches this host yet" in line for line in outcome["next"])
 
 
+@pytest.mark.parametrize("stated, key, why", [
+    ({"server_id": "ACME-NOT-THERE"}, KEY, "Register the machine with instance-add first"),
+    ({"shell": "half \ud800"}, KEY, "half of a character"),
+    ({}, "another passphrase", "could not be opened"),
+])
+def test_an_os_login_that_is_refused_leaves_every_file_as_it_was(tmp_path, stated, key, why):
+    """The secret was stored first and the login after it, and only then was the machine looked for: the refusal of a
+    method for one that is not registered left a password in the store, under a name in users.json that nothing uses."""
+    instance_admin.add_instance(
+        machine({"server_id": "ACME-HOST-9", "ip": "192.0.2.69", "site": "ACME", "environment": "lab", "db_type": "host",
+                 "platform": "windows"}), data_dir=tmp_path)
+    remote_credential_admin.add_remote_credential(
+        {"server_id": "ACME-HOST-9", "username": "first", "password": "x"}, data_dir=tmp_path, key=KEY)
+    before = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
+
+    with pytest.raises(instance_admin.InstanceAdminError, match=why) as refused:
+        remote_credential_admin.add_remote_credential(
+            {"server_id": "ACME-HOST-9", "username": "admin", "password": "s3cr3t", "host": "192.0.2.69", "method": "winrm",
+             "platform": "windows", **stated}, data_dir=tmp_path, key=key)
+
+    assert "Nothing was written" in str(refused.value)
+    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == before
+
+
 def test_a_password_with_no_passphrase_writes_nothing_at_all(tmp_path):
     instance_admin.add_instance(machine({"server_id": "ACME-HOST-10", "ip": "192.0.2.69", "site": "ACME", "environment": "lab",
                                  "db_type": "host"}), data_dir=tmp_path)

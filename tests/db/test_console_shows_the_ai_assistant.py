@@ -1,7 +1,7 @@
 """The console shows what the AI assistant was asked, what it answered and what it cost (0.35.0, 1.266).
 
 0.34.0 kept every question, message, API call and tool run in five store tables, readable only with
-``telegram.cli ai-usage`` and ``ai-show``; the operator asked for petweb's admin page in the console
+``telegram.cli ai-usage`` and ``ai-show``; the operator asked for an admin's page of it in the console
 (D-AI8). These hold what that page must be:
 
 * an admin's page, like *Users* - the transcripts are what people asked, in their words, and what the
@@ -28,7 +28,7 @@ from urllib.parse import urlencode
 
 import pytest
 
-from conftest import write_catalogued_data
+from conftest import console_settings, write_catalogued_data
 
 from dbabrain.db import config_sync
 from dbabrain.db.ai_assist_store import AiAssistStore
@@ -36,7 +36,7 @@ from dbabrain.db.config_store import ConfigStore
 from dbabrain.db.web_auth_store import WebAuthStore
 from dbabrain.lib import ai_assist as ai_assist_rules
 from dbabrain.lib import web_auth
-from dbabrain.webhost.app import Request, WebApp, WebSettings
+from dbabrain.webhost.app import Request, WebApp
 
 PASSWORD = "console-password-1"
 NOW = datetime(2026, 11, 2, 9, 0, tzinfo=timezone.utc)
@@ -103,7 +103,7 @@ def _console(tmp_path: Path, template, *, with_ai: bool = True) -> WebApp:
     shutil.copytree(template[1], data)
     return WebApp(auth_store=WebAuthStore(store_path), config_store=ConfigStore(store_path),
                   ai_store=AiAssistStore(store_path) if with_ai else None, data_dir=data,
-                  log_dir=tmp_path, settings=WebSettings(), now=lambda: NOW)
+                  log_dir=tmp_path, settings=console_settings(), now=lambda: NOW)
 
 
 #: The sign-in form's token as its page gives one, and the cookie that comes with it (2.7.0.79).

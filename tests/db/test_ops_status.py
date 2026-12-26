@@ -394,3 +394,18 @@ def test_a_store_nothing_has_written_to_answers_instead_of_failing(tmp_path):
     store = DbaBrainStore(str(tmp_path / "fresh.sqlite"))   # never initialized: no table at all
     status = ops.build_ops_status(store=store, data_dir=data_dir, now=NOW)
     assert status["scheduler_not_started"] is True and status["overdue"] == []
+
+
+def test_node_status_with_the_store_away_says_so_and_shows_no_node_as_idle(monkeypatch, capsys):
+    """Every node is read from the store: with none to read, a table of apps that never ran is the wrong answer."""
+    from dbabrain.db import cli, node_status
+
+    def away(**_kwargs):
+        raise RuntimeError("could not connect to 192.0.2.115:5433: Connection refused")
+
+    monkeypatch.setattr(node_status, "build_status", away)
+
+    assert cli.main(["node-status"]) == 1
+
+    said = capsys.readouterr()
+    assert "192.0.2.115:5433" in said.out + said.err and "never" not in said.out

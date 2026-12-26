@@ -7,6 +7,10 @@ never one someone typed. Only the token's SHA-256 is kept, so reading the store 
 And a live tie ends only when a new invite of that user is redeemed, or by an explicit untie: making a second
 invite, letting one end, revoking one, or a redemption that is refused leaves the tie exactly as it was - a user
 in the middle of a call must not lose their email because somebody else's link went stale.
+
+The node's yes travels to dbabrain.dev, and the connection can close under it. The email is then tied here and routed
+nowhere, and until 2.9 the person who opened the link again was refused as if somebody had used it. So the same email is
+told yes again - as long as that yes is still true, and nobody else ever.
 """
 
 from __future__ import annotations
@@ -73,6 +77,78 @@ def test_an_invite_ties_once(store):
     with pytest.raises(M.McpInviteRefused) as refused:
         _redeem(store, "first", "someone@example.com")
     assert refused.value.reason == "redeemed" and _tie(store)[0] == "lan@example.com"
+
+
+def _written(store):
+    """Everything a redemption could write: the invites, the ties, the changes."""
+    with store.connect() as conn:
+        return [[dict(row) for row in conn.execute(f"SELECT * FROM {table} ORDER BY 1").fetchall()]
+                for table in ("mcp_user_invites", "mcp_user_accounts", "mcp_user_changes")]
+
+
+def test_whoever_redeemed_an_invite_is_told_the_same_yes_again_and_nothing_is_written(store):
+    _invite(store, "first")
+    first = _redeem(store, "first", "lan@example.com")
+    before = _written(store)
+
+    assert _redeem(store, "first", " LAN@example.com ", now="2026-12-17T10:00:00Z") == first
+
+    assert _written(store) == before
+
+
+def test_the_yes_is_said_again_to_an_admin_whose_invite_confirmed_their_tie(store):
+    M.tie_account(store, "minh", "minh@example.com", by="admin", now=MADE)
+    _invite(store, "admins", user_id="minh")
+    ask = {"token_sha256": _token("admins"), "account": "minh@example.com", "keep_tie": True}
+    first = M.invite_redeem(store, now="2026-12-17T09:00:00Z", **ask)
+    before = _written(store)
+
+    assert M.invite_redeem(store, now="2026-12-17T09:05:00Z", **ask) == first
+    assert _written(store) == before
+
+
+def _switched_off(store):
+    M.user_upsert(store, {**_user("lan"), "active": False}, by="admin")
+
+
+def _removed_and_brought_back(store):
+    M.user_remove(store, "lan", by="admin")
+    M.user_upsert(store, _user("lan"), by="admin")
+    M.tie_account(store, "lan", "lan@example.com", by="admin")
+
+
+def _redeemed_another(store):
+    _invite(store, "second")
+    _redeem(store, "second", "lan@example.com")
+
+
+@pytest.mark.parametrize("ended, reason", [
+    (lambda store: M.account_untie(store, "lan", by="admin"), "redeemed"),
+    (_redeemed_another, "redeemed"),
+    (lambda store: M.user_remove(store, "lan", by="admin"), "redeemed"),
+    (_removed_and_brought_back, "redeemed"),
+    (_switched_off, "user_off"),
+], ids=["the tie was ended", "the email was tied again by another invite", "the user was removed",
+        "the user was removed, brought back and tied to the same email", "the user was switched off"])
+def test_the_yes_is_not_said_again_once_what_it_said_has_ended(store, ended, reason):
+    _invite(store, "first")
+    _redeem(store, "first", "lan@example.com")
+    ended(store)
+    before = _written(store)
+
+    with pytest.raises(M.McpInviteRefused) as refused:
+        _redeem(store, "first", "lan@example.com", now="2026-12-17T10:00:00Z")
+
+    assert refused.value.reason == reason and _written(store) == before
+    assert _token("first") not in [invite["token_sha256"] for invite in M.taken_invites(store)]
+
+
+def test_the_yes_is_not_said_again_past_the_invites_end(store):
+    _invite(store, "first")
+    _redeem(store, "first", "lan@example.com")
+    with pytest.raises(M.McpInviteRefused) as refused:
+        _redeem(store, "first", "lan@example.com", now=ENDS)
+    assert refused.value.reason == "expired" and _tie(store)[0] == "lan@example.com"
 
 
 @pytest.mark.parametrize("make, reason", [

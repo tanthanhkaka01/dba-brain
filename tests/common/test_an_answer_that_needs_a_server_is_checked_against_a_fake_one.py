@@ -930,6 +930,20 @@ def test_rotate_password(monkeypatch, capsys, server, tmp_path):
     _holds(body, "rotate-password")
     assert [item["status"] for item in body["data"]["results"]] == ["READY"]
 
+    # Without the yes: refused as a safety rule refuses, naming the login, its password as it was.
+    body = _answer(monkeypatch, capsys, "rotate-password", {"refs": ["LAB_DBA"], "plaintext_store": ""})
+    assert body["success"] is False and body["error_kind"] == "refused" and "not confirmed" in body["error"]
+    assert [(item["server_id"], item["username"]) for item in body["data"]["results"]] == [("LAB", "dba")]
+    assert set(body["data"]) <= _described()["rotate-password"]
+    assert secret_text.load_secret_text(data)["LAB_DBA"] == "the current password"
+
+    # With it: changed, stored, and who allowed it said beside.
+    body = _answer(monkeypatch, capsys, "rotate-password",
+                   {"refs": ["LAB_DBA"], "plaintext_store": "", "confirm": "yes", "reason": "the test's reason"})
+    _holds(body, "rotate-password")
+    assert body["data"]["stored"] == 1 and body["data"]["authorization"]["by"] == "request"
+    assert secret_text.load_secret_text(data)["LAB_DBA"] != "the current password"
+
 
 # --------------------------------------------------------------------------- #
 # 0.37.0: a backup encrypted with age at the repository, proven, and decrypted for a restore

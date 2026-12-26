@@ -37,8 +37,10 @@ is refused rather than run with the values missing, as the 8i bridge refuses it.
 **The SQL never reaches the client as the client's own commands.** psql runs ``\\!``, sqlplus ``HOST``
 (and any line opening with ``#`` inside a statement), mysql ``system`` - a shell on the host, from a
 request that asked to run SQL. So psql gets each statement in its own ``-c``, which it sends to the
-server whole and never reads for meta-commands; sqlplus's and mysql's text is read first, and a
-statement the client would take as its own command is refused (:func:`check_client_text`).
+server whole - unless its first character is a backslash, and such a statement is refused; mysql is
+started with ``--binary-mode``, in which it takes no command of its own from a pipe but ``delimiter`` and
+``charset``; and sqlplus's and mysql's text is read first, a statement the client would take as its own
+command refused (:func:`check_client_text`).
 ``client_path`` must name the engine's client.
 
 **No password is a word on a command line.** psql's and mysql's travel in ``PGPASSWORD`` /
@@ -57,6 +59,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from dbabrain.lib import errors, pg_names
+from dbabrain.lib.read_only_sql import READ_ONLY_TRANSACTION
 
 #: How the SQL signs in: as the host's operating-system user, or with the connection's database login.
 LOGINS = ("os", "database")
@@ -159,9 +162,10 @@ def _leading_comments_out(text: str) -> str:
             return rest
 
 
-def _outside_quotes(text: str, quotes: str = "'\"`", *, escapes: bool = True) -> str:
+def _outside_quotes(text: str, quotes: str = "'\"`", *, escapes: bool = True, as_the_client: bool = False) -> str:
     """``text`` with every quoted string and comment blanked - what a client reads as its own syntax. ``escapes``: a
-    backslash in a string takes the next character with it (MySQL as shipped; not under NO_BACKSLASH_ESCAPES)."""
+    backslash in a string takes the next character with it (MySQL as shipped; not under NO_BACKSLASH_ESCAPES).
+    ``as_the_client``: comments as the mysql client knows them - ``--`` only before a blank, and ``/*!`` / ``/*+`` are none."""
     kept: list[str] = []
     i, size = 0, len(text)
     while i < size:
@@ -180,12 +184,13 @@ def _outside_quotes(text: str, quotes: str = "'\"`", *, escapes: bool = True) ->
                 end += 1
             kept.append(" " * (min(end, size - 1) - i + 1))
             i = end + 1
-        elif text.startswith("--", i) or char == "#" and quotes.endswith("`"):
+        elif (text.startswith("--", i) and not (as_the_client and text[i + 2:i + 3].strip())
+              or char == "#" and quotes.endswith("`")):
             end = text.find("\n", i)
             end = size if end < 0 else end
             kept.append(" " * (end - i))
             i = end
-        elif text.startswith("/*", i):
+        elif text.startswith("/*", i) and not (as_the_client and text[i + 2:i + 3] in ("!", "+")):
             end = text.find("*/", i + 2)
             end = size if end < 0 else end + 2
             kept.append(" " * (end - i))
@@ -212,11 +217,24 @@ def check_client_text(engine: str, part: str) -> None:
                     f"through the host, sqlplus would read a line {stripped[:20]!r} inside the statement as its own "
                     "(a lone / or . ends it; # runs a SQL*Plus command). Write the statement without it.")
         return
+    if engine == "postgresql":
+        # psql takes a -c for its own command when the first character is a backslash, and for SQL whatever else is in it:
+        # `\\! id` was a shell on the server's host for whoever may run SQL there, the stored password in its environment.
+        if part.lstrip().startswith("\\"):
+            raise HostSqlError("through the host, psql would read a statement that opens with a backslash as its own command "
+                               "(\\! runs a shell), not SQL: write the statement without it.")
+        return
     if engine == "mysql":
+        if "\\" in part and any(mark in part for mark in ("--", "#", "/*")):
+            # Where a comment begins is not one thing: `1--\\! id` and `/*! \\! id */` are comments to one reader and the
+            # client's command to the other, and a quote in the one hides a backslash from the other.
+            raise HostSqlError("through the host, a statement for the mysql client holds a backslash or what may open a comment "
+                               "(--, #, /*), not both: the client may read the backslash as its own command (\\! runs a "
+                               "shell). Take the comment out, or the backslash.")
         # Read both ways: the client asks the server how it takes a backslash, and a statement before this one may have
         # changed that (SET sql_mode = 'NO_BACKSLASH_ESCAPES') - what one reading takes for a string the other runs.
-        for escapes in (True, False):
-            bare = _outside_quotes(part, escapes=escapes)
+        for escapes, as_the_client in ((True, False), (False, False), (True, True), (False, True)):
+            bare = _outside_quotes(part, escapes=escapes, as_the_client=as_the_client)
             if "\\" in bare:
                 raise HostSqlError("through the host, the mysql client may read a backslash outside a string as its own "
                                    "command (\\! runs a shell): write the statement without it, and a quote inside a "
@@ -276,7 +294,7 @@ def statements(sql: str, engine: str) -> list[str]:
 # Building the run
 # --------------------------------------------------------------------------- #
 def plan(*, sql: str, resolved: dict[str, Any], access: dict[str, Any] | None, database: str = "",
-         commit: bool = False, autocommit: bool = False, timeout_seconds: int = 30,
+         commit: bool = False, autocommit: bool = False, read_only: bool = False, timeout_seconds: int = 30,
          max_rows: int = 50000, login_names: bool = False) -> HostRun:
     """The run for one request: refused here, before anything starts, when it cannot be done."""
     engine = str(resolved.get("db_type") or "").strip().lower()
@@ -321,7 +339,7 @@ def plan(*, sql: str, resolved: dict[str, Any], access: dict[str, Any] | None, d
         # SQL of dbabrain's own: its bare names are the server's (db_connect.connect_engine says why).
         env = {**env, "PGOPTIONS": pg_names.PGOPTIONS}
     if engine == "postgresql":
-        commands = _psql_commands(parts, commit=commit, autocommit=autocommit)
+        commands = _psql_commands(parts, commit=commit, autocommit=autocommit, read_only=read_only)
         if sum(len(item) for item in commands) > PSQL_TEXT_LIMIT[via]:
             raise HostSqlError(
                 f"the SQL is longer than psql takes on a command line over {via} ({PSQL_TEXT_LIMIT[via]} "
@@ -329,7 +347,7 @@ def plan(*, sql: str, resolved: dict[str, Any], access: dict[str, Any] | None, d
         words, script = [*words, *commands], ""
     else:
         script = _script(engine, parts, resolved, options, database=database, commit=commit,
-                         autocommit=autocommit)
+                         autocommit=autocommit, read_only=read_only)
     variable = PASSWORD_ENVS.get(engine)
     secret = {variable: password} if variable and options["login"] == "database" else {}
     if via == "winrm":
@@ -382,7 +400,8 @@ def _client(engine: str, resolved: dict[str, Any], options: dict[str, str], *,
         return [*words, "-d", libpq_database(name)], {}
     if engine == "mysql":
         name = database or str(resolved.get("database_name") or "")
-        words = [path, "--xml", "--default-character-set=utf8mb4"]
+        # --binary-mode: read from a pipe, the client then takes no command of its own but `delimiter` and `charset`.
+        words = [path, "--binary-mode", "--xml", "--default-character-set=utf8mb4"]
         if by_password:
             words += ["-h", "127.0.0.1", *(["-P", port] if port else []), "--protocol=TCP", "-u", username]
         return [*words, *([f"--database={name}"] if name else [])], {}
@@ -408,25 +427,29 @@ def _oracle_connect(resolved: dict[str, Any], options: dict[str, str]) -> str:
             + (f" AS {role}" if role else ""))
 
 
-def _psql_commands(parts: list[str], *, commit: bool, autocommit: bool) -> list[str]:
+def _psql_commands(parts: list[str], *, commit: bool, autocommit: bool, read_only: bool = False) -> list[str]:
     """psql's ``-c`` words: a marker before each statement, in one transaction.
 
     A ``-c`` holding SQL is sent to the server as one request - psql reads no meta-command in it,
-    which is why the statements travel this way and not on stdin."""
+    which is why the statements travel this way and not on stdin. One that **opens** with a backslash is a
+    meta-command, as the marker's is: :func:`check_client_text` refuses a statement that does."""
     words: list[str] = [] if autocommit else ["-c", "BEGIN"]
+    if read_only:
+        words += ["-c", READ_ONLY_TRANSACTION["postgresql"]]
     for part in parts:
         words += ["-c", f"\\echo {SET_MARK}", "-c", part.rstrip().rstrip(";")]
     return [*words, "-c", "COMMIT" if commit or autocommit else "ROLLBACK"]
 
 
 def _script(engine: str, parts: list[str], resolved: dict[str, Any], options: dict[str, str], *,
-            database: str, commit: bool, autocommit: bool) -> str:
+            database: str, commit: bool, autocommit: bool, read_only: bool = False) -> str:
     """What sqlplus or mysql reads on stdin: the statements, in one transaction."""
     end = "COMMIT" if commit or autocommit else "ROLLBACK"
     if engine == "mysql":
         # --xml prints one document per result set, so no marker is needed between them.
         body = "".join(f"{part.rstrip().rstrip(';')};\n" for part in parts)
-        return ("SET autocommit = 1;\n" if autocommit else "SET autocommit = 0;\n") + body + f"{end};\n"
+        opens = f"{READ_ONLY_TRANSACTION[engine]};\n" if read_only else ""
+        return ("SET autocommit = 1;\n" if autocommit else "SET autocommit = 0;\n") + opens + body + f"{end};\n"
     lines = [
         "WHENEVER OSERROR EXIT FAILURE",
         "WHENEVER SQLERROR EXIT FAILURE ROLLBACK",
@@ -522,13 +545,13 @@ def _exit_code(stdout: str, fallback: Any) -> tuple[Any, str]:
 
 
 def run(*, sql: str, resolved: dict[str, Any], access: dict[str, Any] | None, database: str = "",
-        commit: bool = False, autocommit: bool = False, timeout_seconds: int = 30, max_rows: int = 50000,
+        commit: bool = False, autocommit: bool = False, read_only: bool = False, timeout_seconds: int = 30, max_rows: int = 50000,
         capture_all: bool = False, max_result_sets: int = 20, login_names: bool = False) -> dict[str, Any]:
     """Run on the host and answer ``result_sets``, ``affected_rows``, ``committed``, ``via``, ``login``,
     ``client`` and (SQL Server) ``login_name``. A failed run raises with the client's own words."""
     started = time.monotonic()
     host_run = plan(sql=sql, resolved=resolved, access=access, database=database, commit=commit,
-                    autocommit=autocommit, timeout_seconds=timeout_seconds, max_rows=max_rows,
+                    autocommit=autocommit, read_only=read_only, timeout_seconds=timeout_seconds, max_rows=max_rows,
                     login_names=login_names)
     outcome = execute(host_run, timeout_seconds=timeout_seconds)
     if outcome["timed_out"]:

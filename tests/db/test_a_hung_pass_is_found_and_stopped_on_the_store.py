@@ -22,7 +22,7 @@ def test_the_name_reads_back_and_a_prefix_match_still_finds_every_session():
     named = S.parse_session_name("dbabrain:metrics:2646429", "dbabrain")
     assert named == {"ours": True, "app": "metrics", "process_pid": 2646429}
     assert S.parse_session_name("dbabrain", "dbabrain") == {"ours": True, "app": "", "process_pid": None}
-    assert S.parse_session_name("daily-assists", "dbabrain")["ours"] is False
+    assert S.parse_session_name("another-app", "dbabrain")["ours"] is False
 
 
 class _Rows:
@@ -44,7 +44,7 @@ class _Conn:
         self.activity = {
             11: {"pid": 11, "application_name": "dbabrain:metrics:500", "state": "active",
                  "query": "UPDATE metric_results SET ..."},
-            12: {"pid": 12, "application_name": "daily-assists", "state": "idle", "query": "COMMIT"},
+            12: {"pid": 12, "application_name": "another-app", "state": "idle", "query": "COMMIT"},
         }
 
     def execute(self, sql, params=()):

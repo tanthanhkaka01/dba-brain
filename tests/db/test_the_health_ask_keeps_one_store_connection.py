@@ -37,7 +37,8 @@ import pytest
 from dbabrain.db import DbaBrainStore, scheduler_commands
 from dbabrain.lib import scheduler_lease as rule
 
-SETTINGS = rule.LeaseSettings(lease_seconds=60, renew_seconds=10, handover_wait_seconds=1800)
+SETTINGS = rule.LeaseSettings(lease_seconds=60, renew_seconds=10, handover_wait_seconds=1800,
+                              service_leave_seconds=120)
 
 
 class _Socket:

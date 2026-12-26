@@ -4,7 +4,8 @@ The operator, 2026-12-17: *a user may be tied by an invite* - the person signs i
 ties it; *an unknown email never registers itself*. The relay takes three answers from the node (``mcp.users``): the
 accounts dbabrain.dev may route here, the invites still open, and the redemption of one. Each must come from the
 users the store holds **as a whole set that holds**: a set that breaks a rule routes nobody (T08), an admin is never
-tied by an invite (T21: its invite opens only for the email it is tied to already), an invite ties once, and every tie is said on the operator's Telegram. And the relay does not
+tied by an invite (T21: its invite opens only for the email it is tied to already), an invite ties once, and every tie is said on the operator's Telegram. The
+yes to an invite can be lost with the connection, so it is said again to the person who had it. And the relay does not
 start while the node's linked account is not an admin of the set (plan 3.1) - say why, never fall back.
 """
 
@@ -18,6 +19,8 @@ import pytest
 
 from dbabrain.db import mcp_requests as R
 from dbabrain.lib.mcp_users import McpUsersError
+
+from dbabrain.mcp import users as U
 
 from tests.mcp.test_a_relayed_call_runs_as_its_user import INVENTORY, Node, OWNER, grant, user
 
@@ -83,10 +86,40 @@ def test_an_invite_ties_the_email_its_opener_signed_in_with_once(node):
     assert answer == {"ok": True, "why": "", "user": "lan", "tunnel_key_seconds": 1209600,
                       "allowed_apps": ["claude.ai", "Claude Code"]}
     assert R.live_tie_of_account(node.store, "lan.person@example.org")["user_id"] == "lan"
-    assert users.pending_invites() == []
+    assert [(item["token_sha256"], item["taken"]) for item in users.pending_invites()] == [(digest, True)]
     again = users.redeem_invite(digest, "someone.else@example.org", {})
     assert again["ok"] is False and "redeemed already" in again["why"]
     assert any("lan is now tied to lan.person@example.org" in text for text in node.telegram())
+
+
+def test_whoever_took_an_invite_is_told_yes_again_with_the_terms_of_now_and_telegram_hears_it_once(node, monkeypatch):
+    users = node.node.users()
+    digest = _invite(node, "lan")
+    first = users.redeem_invite(digest, "lan@example.org", {})
+    tie, told = R.live_binding(node.store, "lan"), node.telegram()
+    R.user_upsert(node.store, user("lan", 50, grants=[grant(["read-store"], server_id=["0"])], seconds=86400), by="test")
+    version = R.users_version(node.store)
+    # Nothing changes, so nothing has to be said: a chat taken away since then refuses no yes.
+    monkeypatch.setattr(U, "_operator_chat", lambda level: ("", "no chat"))
+
+    again = users.redeem_invite(digest, " LAN@example.org", {})
+
+    assert first["ok"] is True and again == {"ok": True, "why": "", "user": "lan", "tunnel_key_seconds": 86400,
+                                             "allowed_apps": ["claude.ai"]}
+    assert (R.live_binding(node.store, "lan"), R.users_version(node.store), node.telegram()) == (tie, version, told)
+
+
+def test_an_invite_taken_is_answered_no_more_once_its_user_is_switched_off_or_removed(node):
+    users = node.node.users()
+    digest = _invite(node, "lan")
+    assert users.redeem_invite(digest, "lan@example.org", {})["ok"] is True
+
+    R.user_upsert(node.store, user("lan", 50, active=False), by="test")
+    refused = users.redeem_invite(digest, "lan@example.org", {})
+    assert refused["ok"] is False and "switched off" in refused["why"] and users.pending_invites() == []
+    R.user_remove(node.store, "lan", by="test")
+    refused = users.redeem_invite(digest, "lan@example.org", {})
+    assert refused["ok"] is False and "no user of this node" in refused["why"] and users.pending_invites() == []
 
 
 def test_an_admins_invite_opened_by_another_email_is_refused_and_stays_open(node):
@@ -113,9 +146,9 @@ def test_an_admins_invite_opened_by_its_own_email_keeps_the_tie_and_is_used_once
 
     assert answer["ok"] is True and answer["user"] == "boss" and answer["tunnel_key_seconds"] == 1209600
     assert R.live_binding(node.store, "boss") == before, "the same tie, not one made again: its keys live on"
-    assert users.pending_invites() == []
-    assert "redeemed already" in users.redeem_invite(admin_invite, OWNER, {})["why"]
-    assert any("admin boss opened invite" in text and "tie is unchanged" in text for text in node.telegram())
+    assert [item["taken"] for item in users.pending_invites()] == [True], "not open any more"
+    assert users.redeem_invite(admin_invite, OWNER, {}) == answer, "said again: dbabrain.dev may not have heard it"
+    assert len([text for text in node.telegram() if "admin boss opened invite" in text and "tie is unchanged" in text]) == 1
 
 
 def test_an_invite_made_for_one_email_is_refused_to_another_and_still_stated(node):

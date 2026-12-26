@@ -14,9 +14,10 @@ anybody noticing, each held here on a temporary SQLite store with a clock the te
 - **A holder that cannot reach the store stops believing before anybody can take its lease.** By its
   own monotonic clock, a whole renewal early; the wall clock (set back a minute a day on the worker)
   is never asked.
-- **Services stop the moment the lease is gone**, the store answering or not: two Telegram pollers are
-  a 409 and a lost update, two links to dbabrain.dev are one registration used twice. Anything else in
-  flight may finish, up to `handover_wait_seconds`.
+- **Services are asked to stop the moment the lease is gone**, the store answering or not: they take nothing
+  new and have `service_leave_seconds` to finish what they hold
+  (test_a_service_leaves_before_it_is_ended.py). Anything else in flight may finish, up to
+  `handover_wait_seconds`.
 - **A start the store refuses is not a run.** The child was spawned before its row could be written;
   when the row is refused, the child is the duplicate and it is stopped.
 - **Two daemons, one identity.** Two containers on one host that mount one `runtime/` folder read one
@@ -46,7 +47,8 @@ from dbabrain.lib import errors, run_claim
 from dbabrain.lib import scheduler_lease as rule
 from dbabrain.lib.config import DbaBrainConfig
 
-SETTINGS = rule.LeaseSettings(lease_seconds=60, renew_seconds=10, handover_wait_seconds=1800)
+SETTINGS = rule.LeaseSettings(lease_seconds=60, renew_seconds=10, handover_wait_seconds=1800,
+                              service_leave_seconds=120)
 T0 = "2026-12-22T03:00:00Z"
 
 
@@ -208,7 +210,7 @@ def test_a_holder_whose_wall_clock_stepped_is_not_fooled(world):
     assert level == "warning" and "node-b" in text
 
 
-def test_a_service_outside_the_lease_stops_at_once_and_other_runs_get_the_stated_wait(world):
+def test_a_service_outside_the_lease_is_asked_at_once_and_each_kind_of_run_gets_its_stated_wait(world):
     holder, standby = _two(world)
     running = {
         "telegram": SimpleNamespace(app_command=COMMANDS[2], lease_metadata=holder.stamp_for(COMMANDS[2], holder.token())),
@@ -221,10 +223,16 @@ def test_a_service_outside_the_lease_stops_at_once_and_other_runs_get_the_stated
     standby.tick()
     holder.tick()
 
-    at_once = holder.runs_to_stop(running)
+    assert holder.runs_to_stop(running) == {}, "nothing is ended the moment the lease has gone"
+    at_once = holder.services_to_ask(running)
     assert set(at_once) == {"telegram"} and "a service runs on the lease holder only" in at_once["telegram"][1]
 
-    world.pass_time(1799)
+    world.pass_time(119)
+    assert holder.runs_to_stop(running) == {}
+    world.pass_time(1)
+    assert set(holder.runs_to_stop(running)) == {"telegram"}, "its service_leave_seconds are over"
+
+    world.pass_time(1679)
     assert set(holder.runs_to_stop(running)) == {"telegram"}, "the backup pass still has a second of its wait"
     world.pass_time(1)
     late = holder.runs_to_stop(running)
@@ -232,14 +240,14 @@ def test_a_service_outside_the_lease_stops_at_once_and_other_runs_get_the_stated
     assert "console" not in late, "the console is every node's: the lease never stops it"
 
 
-def test_a_service_is_stopped_though_the_store_does_not_answer(world, monkeypatch):
-    """Cut off from the store is exactly when the other node takes the lease: the poller must be gone by then."""
+def test_a_service_is_asked_to_stop_though_the_store_does_not_answer(world, monkeypatch):
+    """Cut off from the store is exactly when the other node takes the lease: it must take nothing new by then."""
     holder, _standby = _two(world)
     running = {"telegram": SimpleNamespace(app_command=COMMANDS[2], log_id=1,
                                            lease_metadata=holder.stamp_for(COMMANDS[2], holder.token()))}
-    stopped = []
+    asked = []
     monkeypatch.setattr(daemon, "stop_runs_outside_the_lease",
-                        lambda **kwargs: stopped.append(sorted(kwargs["lease"].runs_to_stop(kwargs["running_commands"]))))
+                        lambda **kwargs: asked.append(sorted(kwargs["lease"].services_to_ask(kwargs["running_commands"]))))
     monkeypatch.setattr(world.store, "scheduler_node_report",
                         lambda **_kwargs: (_ for _ in ()).throw(ConnectionError("the store is unreachable")))
 
@@ -247,7 +255,7 @@ def test_a_service_is_stopped_though_the_store_does_not_answer(world, monkeypatc
     with pytest.raises(ConnectionError):
         daemon.keep_the_lease(holder, store=world.store, logger=None, running_commands=running)
 
-    assert stopped == [["telegram"]]
+    assert asked == [["telegram"]]
 
 
 def test_runs_started_under_an_earlier_lease_of_this_node_are_outside_the_one_it_holds_now(world):
@@ -260,7 +268,7 @@ def test_runs_started_under_an_earlier_lease_of_this_node_are_outside_the_one_it
     holder.tick()                     # node-b went silent in turn: node-a holds lease 3
 
     assert holder.holds() and holder.number == 3
-    due = holder.runs_to_stop({"telegram": SimpleNamespace(app_command=COMMANDS[2], lease_metadata=old)})
+    due = holder.services_to_ask({"telegram": SimpleNamespace(app_command=COMMANDS[2], lease_metadata=old)})
     assert "started under 1" in due["telegram"][1]
 
 

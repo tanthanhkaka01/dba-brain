@@ -8,6 +8,7 @@
         "That rule exists because the pull used to be a directory listing. `worker-pull-data-config --all-json` once copied back two files the master had deliberately deleted - metric_groups.json and notify_levels.json, config nothing reads - because the worker still had them and the sweep took whatever it found. A deletion that the next sweep undoes is not a deletion.",
         "'transfer' is written from the MASTER's point of view: push = the master owns it outright and the worker only receives it; merge = the worker appends records and deploy unions them first; field_merge = the worker edits named leaves in place; secret_merge = the encrypted store, master is the source of truth; pull = the worker produces it and the master takes it back; local = it never leaves this machine.",
         "'in_bundle' marks a file the deploy bundle is checked for. A bundle missing one of these is refused rather than shipped.",
+        "'read_at_start_by' names the service that reads a file once, when it starts: what a push of it changes holds from that service's next start, and the push says so. A file without it is read by the next run of whatever reads it.",
         "*.example.json is not listed. An example is derived from the name of the file it is an example of, ships in place of it in the public tree, and never travels to a worker.",
         "This file is itself catalogued in config_catalog.json, so the console can show it and a config bundle carries it. Adding a data/*.json without adding it here fails tests/test_data_files_manifest.py, which is the point."
     ],
@@ -250,6 +251,7 @@
             "kind": "config",
             "transfer": "push",
             "in_bundle": true,
+            "read_at_start_by": "the daemon, the web console and the MCP link: where the store is and the scheduler lease (every other command reads it as it starts)",
             "description": "Which database dbabrain itself stores its runtime data in."
         },
         {
@@ -274,6 +276,7 @@
             "kind": "config",
             "transfer": "push",
             "in_bundle": true,
+            "read_at_start_by": "the MCP link: pass_clock_slack_seconds (everything else is read at each request)",
             "description": "What Claude may reach through MCP: the switch, each tool that is off, the answer cap, timeouts and the store tables kept out."
         },
         {
@@ -314,6 +317,7 @@
             "kind": "config",
             "transfer": "push",
             "in_bundle": false,
+            "read_at_start_by": "the web console: every field of web (the apps blocks are read from the store at each page view)",
             "description": "Login/session rules and the app blocks the dashboard draws."
         }
     ]

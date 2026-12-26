@@ -33,8 +33,19 @@ SERVER = {
                       {"name": "syspolicy_purge_history", "command": "EXEC msdb.dbo.sp_purge_jobhistory"}]},
     "linkedServers": [{"name": "LNK_Bonus2", "sample": "PAYROLL_Prod.usp_CancelBooking_ByCustomer | PAYROLL_Prod.vwOpenBonus"},
                       {"name": "NIGHTHOUSE", "sample": ""}, {"name": "192.0.2.77", "sample": ""}, {"name": "192.0.2.77_nightclose", "sample": ""}],
+    "tables": [{"key": "services", "rows": [{"cells": {"item": "Bonus_Mailer", "display_name": "Bonus_Mailer"}}, {"cells": {"item": "RpcSs", "display_name": "Remote Procedure Call"}}],
+                "changes": []},
+               {"key": "shares", "rows": [{"cells": {"share": "BONUS-Scans", "path": "D:\\Bonus_Scans", "through_the_share": "NIGHT-FS01\\bonus.copy write; Everyone read",
+                                                     "anyone_in_the_folder": "BUILTIN\\Users read"}}], "changes": []},
+               {"key": "logons", "rows": [{"cells": {"source": "192.0.2.9", "account": "CORP\\bonus_batch (12)", "names_no_account_has": 3}}]},
+               {"key": "highest_rights", "rows": [{"cells": {"right": "sysadmin", "holder": "bonus_dba"}}],
+                "changes": [{"item": "server_role:sysadmin:CORP\\bonus_left", "kind": "removed"}, {"item": "listen:tcp:4444", "kind": "added"}]}],
     "accounts": [{"sid": "S-1-5-21-1111111111-2222222222-3333333333-500", "account": "administrator"}, {"sid": "S-1-5-32-544", "account": "a group"}],
     "topSegments": [{"segment": "PAY.CT_BONUS_LINE", "tablespace": "PAY_TS"}], "files": [{"file": "D:\\ORADATA\\PAY_TS02.DBF"}],
+    "listed": {"physicalFiles": [{"kind": "data", "database": "PAYROLL_Prod", "group": "BONUS_ARCHIVE_FG", "name": "Bonus_Archive_dat",
+                                  "path": "E:\\BonusData_01\\Bonus_Archive_2.ndf"},
+                                 {"kind": "data", "database": "PAYROLL_Prod", "group": "PRIMARY", "name": "Export", "path": "E:\\Data\\Export.mdf"},
+                                 {"kind": "undo", "group": "SYSTEM", "path": "/u01/oradata/system01.dbf"}]},
     "series": [{"code": "DATABASE_CONSTRAINT_HEALTH", "item": "PAYROLL_Prod\\RosterBonus.FK_RosterBonus_Rule", "message": "not trusted"},
                {"code": "MAINTENANCE_INDEX_FRAGMENTATION", "item": "PAYROLL_Prod\\pay.RosterBonus.IX_RosterBonus_Stamp", "message": "ok"},
                {"code": "MAINTENANCE_INDEX_FRAGMENTATION", "item": "PAYROLL_Prod\\pay.RosterBonus.RosterBonus_ByStamp", "message": "ok"},
@@ -100,9 +111,18 @@ def build(tmp_path, monkeypatch):
     ("t18181BONUSAPP01_217120_9C9829C415F84E4396287C1BDF9359A9", "table"),
     ("0123456789ABCDEF0123456789ABCDEF01234567", "thumbprint"), ("1111111111-2222222222-3333333333", "domain sid"),
     ("PAYROLL_77R2", "database"), ("bonus_reader", "credential"),
+    ("Bonus_Mailer", "windows service"), ("bonus.copy", "credential"), ("bonus_batch", "credential"), ("NIGHT-FS01", "host"), ("bonus_left", "credential"),
+    ("Bonus_Archive_dat", "database"), ("Bonus_Archive_2", "database"), ("BonusData_01", "folder"), ("BONUS_ARCHIVE_FG", "tablespace"),
 ])
 def test_a_name_is_learned_where_the_pages_have_it(name, kind):
     assert _learned().kinds[name] == kind
+
+
+def test_who_holds_a_right_is_learned_from_the_field_that_names_them():
+    from dbabrain.common import showcase
+
+    found = showcase._terms_from_json_fields(json.dumps(SERVER))
+    assert found["bonus_dba"] == "credential"
 
 
 @pytest.mark.parametrize("name", ["sp_executesql", "sp_purge_jobhistory", "sp_who2", "syspolicy_purge_history", "NOLOCK", "SELECT"])
@@ -114,6 +134,12 @@ def test_the_engines_own_names_are_nobodys(name):
 @pytest.mark.parametrize("name", ["LCK_M_U", "PAYROLL_backup_2026_12_22_122002_01", "arch_PAY_20261114_05f0uv0f_5_1_1", "Netlogon", "CryptSvc", "192.0.2.77", "a group", "S-1-5-32-544"])
 def test_what_an_engine_a_job_or_windows_calls_its_own_is_nobodys_and_an_address_is_the_inventorys(name):
     assert name not in _learned().kinds
+
+
+def test_a_filegroup_or_a_file_of_the_engines_own_name_stays_a_word():
+    """*PRIMARY* is every SQL Server's filegroup and a replica's role on the same page; *Export* is in the page's prose."""
+    learned = _learned(own=showcase.product_names()).kinds
+    assert not {"PRIMARY", "SYSTEM", "Export"} & set(learned)
 
 
 def test_a_name_the_product_prints_itself_is_not_learned():

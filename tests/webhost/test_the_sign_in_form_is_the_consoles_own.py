@@ -12,10 +12,12 @@ from urllib.parse import urlencode
 
 import pytest
 
+from conftest import console_settings
+
 from dbabrain.db.web_auth_store import WebAuthStore
 from dbabrain.lib import web_auth
 from dbabrain.webhost import app as app_module
-from dbabrain.webhost.app import Request, WebApp, WebSettings
+from dbabrain.webhost.app import Request, WebApp
 
 PASSWORD = "correct-horse-battery"
 COOKIE = "dbabrain_session_login"
@@ -27,7 +29,7 @@ def console(tmp_path, monkeypatch) -> WebApp:
     monkeypatch.setattr(app_module.time, "sleep", lambda _seconds: None)
     auth = WebAuthStore(tmp_path / "store.sqlite")
     auth.create_user(username="ana", password=PASSWORD, level=50, actor="test")
-    return WebApp(auth_store=auth, config_store=None, settings=WebSettings())
+    return WebApp(auth_store=auth, config_store=None, settings=console_settings())
 
 
 def opened(console: WebApp, cookie: str = "") -> tuple[str, str, str]:
@@ -98,6 +100,6 @@ def test_a_cookie_that_is_no_token_is_not_written_into_the_page(console):
 
 def test_either_node_behind_the_proxy_answers_the_others_form(console, tmp_path):
     token, cookie, _header = opened(console)
-    other = WebApp(auth_store=WebAuthStore(tmp_path / "store.sqlite"), config_store=None, settings=WebSettings())
+    other = WebApp(auth_store=WebAuthStore(tmp_path / "store.sqlite"), config_store=None, settings=console_settings())
 
     assert posted(other, {"csrf": token}, cookie).status == 303

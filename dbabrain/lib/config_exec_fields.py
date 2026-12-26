@@ -1,6 +1,6 @@
 """Which console-editable config decides what runs, who may run it, or where a stored secret goes.
 
-A console account at `min_level_edit` (default 50) could rewrite `app_commands.command_text`, and
+A console account at `min_level_edit` (then 50) could rewrite `app_commands.command_text`, and
 the daemon ran it with `shell=True` within a second, as the worker - which holds the passphrase to
 every credential in the estate. Combined with an XSS or a look-alike login,
 that was code execution for anyone able to name a database on a monitored server.

@@ -460,14 +460,13 @@ def export_file(store: ConfigStore, spec: SourceSpec, *,
     """
     root = _data_dir(data_dir)
     path = root / spec.file
-    items = _items_in_store(store, spec)
-    if not items:
+    text = _rebuilt_text(store, spec, path)
+    if text is None:
         # Nothing mirrored for this file. Writing "{}" over a real config would be catastrophic
         # and is never what an empty result means — it means the sync has not run for this file.
         return {"file": spec.file, "status": "skipped", "written": False,
                 "error": f"{spec.file} has no rows in the store; run sync-config first."}
 
-    text = dump_json_text(rebuild_payload(spec, items), indent=_indent_for(path))
     existing = path.read_text(encoding="utf-8-sig") if path.is_file() else None
     if existing == text:
         return {"file": spec.file, "status": "unchanged", "written": False, "error": ""}
@@ -476,6 +475,21 @@ def export_file(store: ConfigStore, spec: SourceSpec, *,
                 "detail": _describe_drift(spec, existing, text)}
     atomic_write_text(path, text)
     return {"file": spec.file, "status": "written", "written": True, "error": ""}
+
+
+def _rebuilt_text(store: ConfigStore, spec: SourceSpec, path: Path) -> str | None:
+    """The text of one file as the store holds it, at the indent it has on disk; ``None`` when the store has no row of it."""
+    items = _items_in_store(store, spec)
+    return dump_json_text(rebuild_payload(spec, items), indent=_indent_for(path)) if items else None
+
+
+def texts_to_write(store: ConfigStore, *, data_dir: str | Path | None = None,
+                   files: tuple[str, ...] | list[str] = ()) -> dict[str, str]:
+    """``{file: the text}`` of every file :func:`export` would write now, nothing written: a push asks the node about
+    the bytes that will land, and with *adopt* those are the store's, not the file's as it stands."""
+    names = [item["file"] for item in drift(store, data_dir=data_dir, files=files)]
+    root = _data_dir(data_dir)
+    return {name: _rebuilt_text(store, spec_for(name, data_dir=data_dir), root / name) or "" for name in names}
 
 
 def _items_in_store(store: ConfigStore, spec: SourceSpec) -> list[ConfigItem]:

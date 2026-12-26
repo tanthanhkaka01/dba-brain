@@ -393,6 +393,8 @@ def _over_mcp(node, name, arguments):
     from dbabrain.mcp.relay import LocalMcp
 
     local = LocalMcp(node)
+    # Asked as this machine's own client, for the words alone: the relay's process refuses a call that names no caller.
+    node.frames_alone = False
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                        "params": {"name": name, "arguments": arguments}})
 

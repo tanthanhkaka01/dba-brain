@@ -9,6 +9,7 @@ from typing import Any
 
 from dbabrain.lib.telegram_route import telegram_groups
 from dbabrain.lib.config import DEFAULT_CONFIG_PATH, DbaBrainConfig, load_config, resolve_config_path
+from dbabrain.lib.stdout_lines import line_by_line
 from dbabrain.logging_ops import log_command_failure, log_function_call, log_function_error, setup_app_logger
 from dbabrain.logging_ops.runtime_stdout import patch_stdout
 from dbabrain.reports.metrics_reports import (
@@ -332,6 +333,7 @@ def call_report_function(
 
 
 def main(argv: list[str]) -> int:
+    line_by_line()
     args = parse_args(argv)
     logger = None
     try:

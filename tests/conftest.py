@@ -345,7 +345,8 @@ def write_catalogued_data(data: Path) -> Path:
     write("webhost_config.json", {"schema_version": 1, "web": {
         "mount": "dbabrain", "cookie_name": "dbabrain_session", "session_days": 7,
         "cookie_secure": False, "cookie_samesite": "Lax", "max_failed_logins": 5,
-        "lockout_minutes": 10, "min_level_view": 1, "min_level_edit": 50, "min_level_run": 50,
+        "lockout_minutes": 10, "min_level_view": 1, "min_level_read_config": 50, "min_level_edit": 100, "min_level_run": 50,
+        "min_level_admin": 90,
     }, "apps": [
         {
                 "app_code": "db",
@@ -2092,3 +2093,11 @@ def run_rows(catalog, restore_id: str = "APP_TO_LAB") -> list[dict[str, Any]]:
         run_id = conn.execute("SELECT MAX(restore_run_id) AS id FROM restore_runs WHERE restore_id = ?",
                               (restore_id,)).fetchone()["id"]
         return FS.run_steps_of(conn, restore_run_id=int(run_id))
+
+
+def console_settings(**stated):
+    """The console's settings as the shipped ``webhost_config.json`` states them, with ``stated`` over them."""
+    from dbabrain.webhost.app import WebSettings
+
+    shipped = Path(__file__).resolve().parents[1] / "dbabrain" / "webhost" / "catalogue" / "webhost_config.json"
+    return WebSettings.from_payload({"web": {**json.loads(shipped.read_text(encoding="utf-8"))["web"], **stated}})

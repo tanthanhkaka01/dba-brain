@@ -14,7 +14,8 @@ one-shot held by being one process a request:
   that reached a process is never given to another: whatever happens next is that request's answer.
 * **A request's failure costs that request.** Past its deadline, on a process that ended, or on an
   answer that cannot be read, the caller gets the one-shot's sentence, the process and everything it
-  started is ended (``lib.process_liveness``), and the next caller that finds none free starts another.
+  started is ended (``lib.process_liveness.stop_started``, as a one-shot is), and the next caller that
+  finds none free starts another.
 * **Nothing is carried over.** The process says after every answer whether it may be given another
   (``common.cli_standing`` knows why not); one that has served ``max_requests`` is ended whatever it
   says, so what a leak can cost has a bound that is stated, not hoped for.
@@ -48,7 +49,8 @@ from typing import Any
 
 from dbabrain.lib import errors, process_liveness, standing_form
 from dbabrain.lib.common_cli import (
-    DEFAULT_MODULE, Answer, CommonCliError, build_standing_command, data_or_raise, decode, quoted, read_answer)
+    DEFAULT_MODULE, Answer, CommonCliError, build_standing_command, data_or_raise, decode, past_deadline, quoted,
+    read_answer)
 from dbabrain.transport.process import execute, reap
 
 #: Why a process was ended before its owner closed - the keys of :meth:`Standing.report`'s ``ended``.
@@ -77,9 +79,6 @@ class _Kept:
         self.process = process
         self.leave_seconds = leave_seconds
         self.pid = int(process.pid)
-        # Read now, while the process is certainly this one's child: it is what lets the whole tree
-        # under it be ended later, and never somebody else's process that got the number since.
-        self.marker = process_liveness.child_start_marker(self.pid)
         self.served = 0
         self._asks: queue.SimpleQueue[bytes | None] = queue.SimpleQueue()
         self._said: queue.SimpleQueue[tuple[bytes, bytes]] = queue.SimpleQueue()
@@ -153,18 +152,9 @@ class _Kept:
         except (OSError, ValueError):
             pass
 
-    def end(self) -> None:
-        """End the process and everything it started, now."""
-        if self.process.poll() is None:
-            process_liveness.stop_process_and_children(self.pid, started=self.marker,
-                                                       grace_seconds=self.leave_seconds)
-        if self.process.poll() is None:
-            # No marker could be read, so no tree was walked: the head at least, through its own handle.
-            try:
-                self.process.kill()
-            except OSError:
-                pass
-        reap(self.process, self.leave_seconds)
+    def end(self) -> list[int]:
+        """End the process and everything it started, now. The pids that could not be ended."""
+        return process_liveness.stop_started(self.process, grace_seconds=self.leave_seconds)
 
     def bury(self) -> None:
         """Close the pipes of a process that has ended. A pipe a thread is still reading - a
@@ -229,8 +219,9 @@ class Standing:
         kept, began = self._take(timeout_seconds)
         said = kept.ask(payload, _left(timeout_seconds, began))
         if said is None:
-            self._end(kept, ENDED_DEADLINE)
-            raise CommonCliError(f"{self.command} {_past(timeout_seconds)}", kind=errors.KIND_INTERNAL)
+            still_running = self._end(kept, ENDED_DEADLINE)
+            raise CommonCliError(f"{self.command} {past_deadline(timeout_seconds, still_running)}",
+                                 kind=errors.KIND_INTERNAL)
         answer_line, state_line = said
         try:
             answer = self._read(kept, answer_line)
@@ -312,8 +303,9 @@ class Standing:
             self._started += 1
         said = kept.said(_left(timeout_seconds, began))
         if said is None:
-            self._end(kept, ENDED_DEADLINE)
-            raise CommonCliError(f"{self.command} {_past(timeout_seconds)}", kind=errors.KIND_INTERNAL)
+            still_running = self._end(kept, ENDED_DEADLINE)
+            raise CommonCliError(f"{self.command} {past_deadline(timeout_seconds, still_running)}",
+                                 kind=errors.KIND_INTERNAL)
         hello = decode(said[0])
         if standing_form.read_state(hello) is not None:
             return kept
@@ -337,11 +329,12 @@ class Standing:
             self._detail[why] = detail
         self._condition.notify_all()
 
-    def _end(self, kept: _Kept, why: str, *, detail: str = "") -> None:
-        kept.end()
+    def _end(self, kept: _Kept, why: str, *, detail: str = "") -> list[int]:
+        still_running = kept.end()
         kept.bury()
         with self._condition:
             self._forget(kept, why, detail)
+        return still_running
 
     def _retire(self, kept: _Kept) -> None:
         """A healthy process that has served its number: asked to leave, ended if it does not."""
@@ -387,12 +380,6 @@ class Standing:
 
 def _left(timeout_seconds: int | None, began: float) -> float | None:
     return None if timeout_seconds is None else max(0.0, timeout_seconds - (time.monotonic() - began))
-
-
-def _past(timeout_seconds: int | None) -> str:
-    # The one-shot's words (transport.process.execute): a reader of an alert tells the two apart by
-    # nothing, because nothing differs for them.
-    return f"ran past its deadline of {timeout_seconds}s and was stopped"
 
 
 # --------------------------------------------------------------------------- one owner per command

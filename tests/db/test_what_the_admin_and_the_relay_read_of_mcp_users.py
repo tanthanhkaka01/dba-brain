@@ -57,6 +57,18 @@ def test_open_invites_are_the_ones_nobody_redeemed_or_revoked(store):
         (kept, "lan", _digest("token-kept"))]
 
 
+def test_the_invites_taken_are_apart_from_the_open_ones_and_gone_with_the_tie_they_made(store):
+    _invite(store, "lan", "token-kept")
+    taken = _invite(store, "mai", "token-redeemed")
+    M.invite_redeem(store, token_sha256=_digest("token-redeemed"), account="mai@example.com",
+                    now="2026-12-17T08:30:00Z")
+
+    [found] = M.taken_invites(store)
+    assert (found["invite_id"], found["user_id"], found["token_sha256"]) == (taken, "mai", _digest("token-redeemed"))
+    M.account_untie(store, "mai", by="test")
+    assert M.taken_invites(store) == []
+
+
 def test_an_invite_is_found_by_its_tokens_hash_and_never_by_the_token(store):
     invite_id = _invite(store, "lan", "token-a")
 

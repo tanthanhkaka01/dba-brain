@@ -18,19 +18,22 @@
         "metric_results_all",
         "metric_results_archive",
         "metric_runs",
-        "target_health"
+        "target_health",
+        "target_health_history"
       ]
     },
     {
       "group": "sql_tasks",
       "tables": [
-        "sql_runs"
+        "sql_runs",
+        "sql_runs_history"
       ]
     },
     {
       "group": "sla",
       "tables": [
         "sla_results",
+        "sla_results_history",
         "sla_runs"
       ]
     },
@@ -96,5 +99,7 @@
   "service_skid": null,
   "tools_listed": "callable",
   "notice_level": "critical",
-  "local_user_id": null
+  "notice_tools": [],
+  "local_user_id": null,
+  "store_admin_only": true
 }

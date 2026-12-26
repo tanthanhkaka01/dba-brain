@@ -273,7 +273,7 @@ Logs: `logs/` (`logs/errors.log` holds only errors) - read after the questions a
 | `shrink-log`, `kill-spid`, `start-job`, `disable-job` | EMERGENCY operations; they ask for confirmation, and `authorize` exists for a caller that performs the step itself |
 | `host-restart`, `host-service` | restarts a machine or its services |
 | `host-updates` (`install`) | installs the OS updates a machine waits for; may restart services, may need a reboot |
-| `rotate-password` | changes passwords on the server **and** in the store |
+| `rotate-password` | changes passwords on the server **and** in the store, every login its `match` names at once; it lists them and asks for confirmation (`dry_run` first) |
 | `delete-file`, `delete-files`, `prune-backup-files`, `delete-verified-file`, `delete-empty-folder` | deletes backups |
 | `sqlserver-apply-cu` | patches SQL Server |
 | `dbabrain encrypt-secret` | **replaces** the secret store with `secrets/secret_text.json` |

@@ -11,7 +11,7 @@ from typing import Any, Iterable
 from dbabrain.lib import event_policy, health_model, metric_status
 from dbabrain.lib.config import StoreConfig
 from dbabrain.db import backend as backend_mod
-from dbabrain.db import store_keys
+from dbabrain.db import history_move, store_keys
 from dbabrain.db.backend import StoreTarget, dict_rows
 from dbabrain.db.store import utc_now_text
 from dbabrain.db.metric_results import MetricResult
@@ -19,10 +19,11 @@ from dbabrain.db.metric_results import MetricResult
 
 #: Bumped when this store's tables or additive migrations change, so
 #: dbabrain.db.backend.remote_schema_is_current can skip the DDL when nothing has.
-METRIC_SCHEMA_VERSION = 6
+METRIC_SCHEMA_VERSION = 7
 #: Version 5 (2.1.0): metric_results.status held to dbabrain.lib.metric_status.RESULT_STATUSES by a
 #: CHECK - see hold_results_to_the_stored_statuses.
 #: Version 6 (2.1.0): the metric tables' foreign keys to metric_runs - dbabrain.db.store_keys.
+#: Version 7 (2.9): ``target_health_history``, a new table only.
 STATUS_CHECK = "ck_metric_results_status"
 
 
@@ -180,8 +181,9 @@ class MetricStore:
         }
 
     def fetch_health_metrics(self, *, codes: list[str], days: int,
-                             as_of: str | None = None) -> list[dict]:
-        """Rows behind the inventory health overlay: selected metric codes over a day window.
+                             as_of: str | None = None, units: Iterable[str] = ()) -> list[dict]:
+        """Rows behind the inventory health overlay: selected metric codes over a day window; ``units`` narrows them to those
+        of these ``metric_unit``s - a comparison of two reads stores a row each hour to say that nothing changed.
 
         ``as_of`` closes the window at a past moment, so a report can be rebuilt for the day it
         describes instead of always ending at "now".
@@ -189,7 +191,7 @@ class MetricStore:
         if not codes:
             return []
         placeholders = ",".join("?" for _ in codes)
-        ceiling = as_of_text(as_of)
+        ceiling, wanted = as_of_text(as_of), tuple(units)
         with self.connect() as conn:
             return dict_rows(conn.execute(
                 "SELECT ip, server_id, db_name, metric_code, metric_item, metric_value, "
@@ -197,8 +199,9 @@ class MetricStore:
                 "FROM metric_results "
                 f"WHERE metric_code IN ({placeholders}) AND collected_at >= ? "
                 + ("AND collected_at <= ? " if ceiling else "")
+                + (f"AND metric_unit IN ({_marks(wanted)}) " if wanted else "")
                 + "ORDER BY collected_at ASC",
-                (*codes, cutoff_text(days, as_of=as_of), *( (ceiling,) if ceiling else () )),
+                (*codes, cutoff_text(days, as_of=as_of), *( (ceiling,) if ceiling else () ), *wanted),
             ))
 
     def fetch_newest_collections(self, *, codes: list[str], days: int, as_of: str | None = None,
@@ -502,41 +505,40 @@ class MetricStore:
                 if series is not None:
                     series.update(metric_unit=row["metric_unit"], message=row["message"], error_type=row["error_type"])
 
-    def archive_old_results(self, *, retention_days: int = 30) -> int:
-        """Move metric_results rows older than ``retention_days`` into
-        ``metric_results_archive`` (kept, not deleted) and remove them from the live
-        table. Returns the number of rows archived. The copy + delete run in one
-        transaction so a row is never lost or duplicated."""
+    def archive_old_results(self, *, after_seconds: int, batch_size: int = 20000, max_batches: int | None = 1) -> int:
+        """Move ``metric_results`` rows older than ``after_seconds`` into ``metric_results_archive`` (kept, not deleted).
+        Returns how many moved.
+
+        ``after_seconds`` has no default: it is the node's ``metric_results_archive_after_seconds``
+        (data/store_config.json). 0 or less moves nothing. One batch a call: every pass that collects makes one, before
+        it collects, and what aged since the last is a few hundred rows - but a node that states a shorter age has months
+        to move, and in one transaction that is tens of millions of rows under the table every pass writes to.
+        """
         self.initialize()
-        # The cutoff and the archive stamp are computed in Python and bound as parameters.
-        #
-        # This used to inline SQLite's three-argument strftime('%Y-...','now','-N days'). PostgreSQL
-        # has no such function, and the dialect translator only rewrites the two-argument UTC-now
-        # form, so on a PostgreSQL store every metrics run died with
-        # "function strftime(unknown, unknown, unknown) does not exist" - which is what broke the
-        # metrics and SLA app commands immediately after the cutover. Teaching the translator a
-        # second strftime shape would work; not generating engine-specific SQL in the first place is
-        # better, and reads more plainly besides.
-        days = max(int(retention_days), 0)
-        cutoff = cutoff_text(days)
-        archived_at = utc_now_text()
-        with self.connect() as conn:
-            count = conn.execute(
-                "SELECT COUNT(*) FROM metric_results WHERE collected_at < ?", (cutoff,)
-            ).fetchone()[0]
-            if count:
-                # Two metric batches archive at once: the second's rows are the first's, and the key
-                # (2.0.0) would fail its whole collection - skipped instead, as the keyless archive
-                # took them twice (9232 ids on the estate). No conflict target: a store whose
-                # archive has no key yet inserts as before, on SQLite and PostgreSQL alike.
-                conn.execute(
-                    f"INSERT INTO metric_results_archive ({_ARCHIVE_COLUMNS}, archived_at) "
-                    f"SELECT {_ARCHIVE_COLUMNS}, ? "
-                    f"FROM metric_results WHERE collected_at < ? ON CONFLICT DO NOTHING",
-                    (archived_at, cutoff),
-                )
-                conn.execute("DELETE FROM metric_results WHERE collected_at < ?", (cutoff,))
-        return int(count)
+        if int(after_seconds) <= 0:
+            return 0
+        cutoff = history_move.cutoff_before(after_seconds)
+        return history_move.move_in_batches(
+            self.connect, lambda conn, limit: [int(row["result_id"]) for row in conn.execute(
+                "SELECT result_id FROM metric_results WHERE collected_at < ? ORDER BY collected_at LIMIT ?", (cutoff, limit))],
+            batch_size=batch_size, max_batches=max_batches, table="metric_results", key="result_id",
+            columns=_ARCHIVE_COLUMNS)
+
+    def archive_old_target_health(self, *, after_seconds: int, batch_size: int = 5000, max_batches: int | None = None) -> int:
+        """Move ``target_health`` rows older than ``after_seconds`` into ``target_health_history``. Returns how many moved.
+
+        ``after_seconds`` has no default: it is the node's ``target_health_archive_after_seconds``, read by the daemon. Only
+        the row of the run being written is ever read back here, so any aged row may move.
+        """
+        self.initialize()
+        if int(after_seconds) <= 0:
+            return 0
+        cutoff = history_move.cutoff_before(after_seconds)
+        return history_move.move_in_batches(
+            self.connect, lambda conn, limit: [int(row["target_health_id"]) for row in conn.execute(
+                "SELECT target_health_id FROM target_health WHERE collected_at < ? ORDER BY collected_at LIMIT ?", (cutoff, limit))],
+            batch_size=batch_size, max_batches=max_batches, table="target_health", key="target_health_id",
+            columns=_TARGET_HEALTH_COLUMNS)
 
     def start_run(self, *, started_at: str, status: str = "RUNNING", message: str = "") -> int:
         self.initialize()
@@ -1270,6 +1272,12 @@ def _sqlite_float(value: Any) -> float | None:
     return float(value)
 
 
+#: The columns of target_health, which target_health_history has with archived_at.
+_TARGET_HEALTH_COLUMNS = (
+    "target_health_id, run_id, target_id, server_id, ip, db_type, db_name, status, score, error_count, warning_count, "
+    "critical_count, no_data_count, ok_count, message, collected_at"
+)
+
 # Columns shared by metric_results and metric_results_archive (archive adds archived_at).
 _ARCHIVE_COLUMNS = (
     "result_id, run_id, target_id, server_id, ip, db_type, db_name, metric_code, "
@@ -1524,6 +1532,30 @@ CREATE TABLE IF NOT EXISTS target_health
 CREATE UNIQUE INDEX IF NOT EXISTS ux_target_health_run_target ON target_health(run_id, target_id);
 CREATE INDEX IF NOT EXISTS ix_target_health_status ON target_health(status);
 CREATE INDEX IF NOT EXISTS ix_target_health_collected_at ON target_health(collected_at);
+
+-- target_health older than target_health_archive_after_seconds, moved whole.
+CREATE TABLE IF NOT EXISTS target_health_history
+(
+    target_health_id INTEGER PRIMARY KEY,
+    run_id INTEGER NOT NULL,
+    target_id VARCHAR(4000),
+    server_id VARCHAR(4000),
+    ip VARCHAR(4000),
+    db_type VARCHAR(4000),
+    db_name VARCHAR(4000),
+    status VARCHAR(4000) NOT NULL,
+    score INTEGER NOT NULL,
+    error_count INTEGER NOT NULL,
+    warning_count INTEGER NOT NULL,
+    critical_count INTEGER NOT NULL,
+    no_data_count INTEGER NOT NULL,
+    ok_count INTEGER NOT NULL,
+    message TEXT,
+    collected_at TIMESTAMPTZ NOT NULL,
+    archived_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS ix_target_health_history_collected_at ON target_health_history(collected_at);
 """
 
 

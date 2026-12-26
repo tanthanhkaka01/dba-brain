@@ -1,9 +1,9 @@
-/* Site kit 1.22.0 - kit-bs: the kit on app pages built with Bootstrap 5.3 / Tabler 1.x (README "Bootstrap and Tabler apps").
+/* Site kit 1.22.1 - kit-bs: the kit on app pages built with Bootstrap 5.3 / Tabler 1.x (README "Bootstrap and Tabler apps").
    Load, in this order: ../kit.css, tabler.min.css, bootstrap-icons.min.css, kit-bs.css, then the app's own few rules;
    ../kit.js and kit-bs.js in <head> (no defer), bootstrap.bundle.min.js at the end of <body>.
    1. Tabler's tokens follow the kit's (type, colours light and dark, corners, shadows): every Bootstrap / Tabler
       component takes the kit's look with no change to the page's markup.
-   2. The app frame for such pages (the "Shell Kit", sk- classes, from petweb 4.38.0 where it began): a side menu that
+   2. The app frame for such pages (the "Shell Kit", sk- classes): a side menu that
       folds to its icons and is a drawer on narrow screens, a top bar, page head, filter bar, stat cards, tables usable
       on a phone, floating buttons, "what's new". It looks like the kit's own .k-app frame.
    3. App building blocks (1.15.0); 4. store blocks (1.20.0; the category bar 1.21.0): a shop's catalogue, cart and floating contact buttons.
@@ -148,8 +148,8 @@ html { scroll-padding-top: calc(var(--sk-topbar-height) + .5rem); }
 /* ---------- Colour tiles behind the menu's icons (1.6.0) ----------
    <aside … data-sk-sidebar data-sk-icon-tiles>, and on each menu item (the <li class="nav-item">) data-sk-color=
    orange | amber | yellow | lime | green | teal | cyan | blue | indigo | purple | pink | red | slate: its icon sits
-   white on a rounded square of that colour, as app launchers show them, so a long menu is read by colour first (petweb
-   4.101.0; the owner, 26/11/2026: "add colourful icons like that, it looks better"). An item with no colour takes the accent.
+   white on a rounded square of that colour, as app launchers show them, so a long menu is read by colour first (the
+   owner, 26/11/2026: "add colourful icons like that, it looks better"). An item with no colour takes the accent.
    The same in light and dark; folded, the tiles are the menu.
    1.7.0: any icon font sits on the tile (Bootstrap Icons, Tabler Icons' .ti, Font Awesome, an <svg>), and data-sk-color
    works on any element, so .sk-tile below repeats a menu item's colour in the page (a card's head, the home page).
@@ -334,7 +334,7 @@ html { scroll-padding-top: calc(var(--sk-topbar-height) + .5rem); }
 .sk-version-notice a, .sk-version-notice button { color: inherit; font-weight: 600; }
 @media print { .sk-version-notice { display: none !important; } }
 
-/* ---------- 3. App building blocks (1.15.0, from petweb) ----------
+/* ---------- 3. App building blocks (1.15.0) ----------
    What sheet-like apps had built for themselves, made the kit's so every app page takes it from here.
    Their twins for pages without Tabler are kit.css's (1.16.0): .k-page (.sk-view), .k-toolbar (.sk-toolbar-bar),
    .k-fill (.sk-fill), .k-cell-btn (.sk-row-btn, .sk-cell-input). */
@@ -499,7 +499,7 @@ html.sk-embed [data-sk-sidebar], html.sk-embed .sk-topbar, html.sk-embed .sk-fab
 html.sk-embed .sk-shell > .page-wrapper { margin-left: 0 !important; }
 
 /* ---------- 4. Store blocks (1.20.0) ----------
-   A shop's catalogue on a Bootstrap / Tabler page (the owner, 16/12/2026, moving pomy.vn - petweb's shop/ - onto the kit:
+   A shop's catalogue on a Bootstrap / Tabler page (the owner, 16/12/2026, moving a shop onto the kit:
    "if the kit lacks something, fix it and raise the kit's version"). Plain markup, no script: the page draws the cards.
    .sk-products            a grid of cards: 2 a row on a phone, 3 from 576 px, --sk-products-cols (5) from 992 px;
                            .sk-products-row shows one row only (the first 4 below 992 px), for a home page's shelf
@@ -514,7 +514,7 @@ html.sk-embed .sk-shell > .page-wrapper { margin-left: 0 !important; }
    .sk-count-dot           a count on an icon button (the button position-relative): the cart's items
    .sk-fab-stack > .sk-fab-round   round floating buttons, one above the other, bottom right (call, chat); colour by
                            Tabler's btn-* (btn-blue, btn-green)
-   .sk-fitbar              (1.21.0) a bar of links that never cuts a link in two (the owner, 16/12/2026, on pomy.vn: the
+   .sk-fitbar              (1.21.0) a bar of links that never cuts a link in two (the owner, 16/12/2026: the
                            last category showed "Dụng c…"; "add a vertical menu that drops down"; "a dynamic design, so it
                            can be reused"): drawn by skKit.fitbar(el, {label, icon, lead, links}) (kit-bs.js) into the
                            .container of <nav class="sk-fitbar">: a menu of every link, one under the other, then the links

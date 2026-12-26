@@ -37,7 +37,8 @@ from dbabrain.db.backup_catalog import BackupCatalogStore
 from dbabrain.db.job_runs import JobRun
 from dbabrain.lib import scheduler_lease as rule
 
-SETTINGS = rule.LeaseSettings(lease_seconds=60, renew_seconds=10, handover_wait_seconds=1800)
+SETTINGS = rule.LeaseSettings(lease_seconds=60, renew_seconds=10, handover_wait_seconds=1800,
+                              service_leave_seconds=120)
 
 
 def _at(store, moment: str) -> None:
@@ -437,7 +438,8 @@ def test_a_command_run_against_a_sqlite_store_answers_the_envelope(tmp_path, cap
     (root / "runtime").mkdir()
     (root / "data" / "store_config.json").write_text(json.dumps({
         "backend": "sqlite", "sqlite": {"path": str(root / "runtime" / "dbabrain.sqlite")},
-        "scheduler_lease": {"lease_seconds": 60, "renew_seconds": 10, "handover_wait_seconds": 1800}}),
+        "scheduler_lease": {"lease_seconds": 60, "renew_seconds": 10, "handover_wait_seconds": 1800,
+                            "service_leave_seconds": 120}}),
         encoding="utf-8")
     config_file = root / "config.json"
     # The store is named outright: this test must never fall back to the tool root's own declaration.

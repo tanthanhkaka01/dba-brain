@@ -69,7 +69,7 @@ def test_a_task_whose_sql_file_is_missing_is_recorded_as_failed(tmp_path, monkey
     ok = runner.run_one_sql_task(
         store=store, data_dir=tmp_path / "data", telegram_groups={},
         command=sql_command(script_files=("sql/removed.sql",)), target=sql_target(),
-        inventory=inventory, credentials=credentials, secrets={}, logger=None)
+        inventory=inventory, credentials=credentials, secrets={}, logger=None, stored_result_max_bytes=100_000)
 
     assert ok is False
     assert len(store.inserted) == 1, "the run is recorded, so its retry_interval applies"
@@ -86,6 +86,7 @@ def test_one_task_that_raises_does_not_stop_the_scan(tmp_path, monkeypatch):
         (sql_command(sql_id=2, sql_code="TWO"), sql_target(sql_id=2))
     for name in ("load_sql_commands", "load_sql_targets"):
         patch_sql_runner(monkeypatch, name, lambda *_a, **_k: {})
+    patch_sql_runner(monkeypatch, "load_stored_result_max_bytes", lambda _path: 100_000)
     monkeypatch.setattr(runner.data_sources, "load_secret_text", lambda *_a, **_k: {})
     monkeypatch.setattr(runner.data_sources, "load_inventory", lambda *_a, **_k: [])
     monkeypatch.setattr(runner.data_sources, "load_all_credentials", lambda *_a, **_k: {})

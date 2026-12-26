@@ -216,8 +216,9 @@ def test_the_fleet_pages_posture_table_lists_every_engine(request, fixture, name
     table = page.split("Backup & Recovery Posture")[1].split("\n---\n")[0]
     assert IP in table and "Compliant · 1 DB" in table, table
     script = (PACKAGE_DIR / "reports" / "templates" / "inventory_report.html").read_text(encoding="utf-8")
-    rows = script.split('document.querySelector("#backup tbody")')[1].split("map(")[0]
-    assert "sqlserver" not in rows and "s.dbType" in rows, f"the page itself leaves {name} out"
+    # The page itself: one Backup cell a row of the matrix, whatever the engine, and the Backups page for each database.
+    assert "s.backup.cov" in script and 'href="backup.html"' in script, f"the page leaves {name} out"
+    assert inventory_report.fleet_row(models[0])["backup"] == {"cov": models[0]["backup"]["cov"], "status": "OK"}
 
 
 def test_the_kind_of_evidence_is_in_the_verdict(oracle):

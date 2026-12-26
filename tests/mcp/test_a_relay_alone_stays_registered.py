@@ -118,13 +118,15 @@ def test_the_scheduler_and_the_relay_ask_by_one_number():
 # the relay itself, past the window
 # --------------------------------------------------------------------------- #
 class _Clock:
-    """A day in a second: each look is a quarter of an hour later while the relay runs."""
+    """A day in a second: each look is a quarter of an hour later while the relay runs - but not while dbabrain.dev is being
+    asked. That ask runs on a thread of its own, and on a loaded machine the made-up hours passed before it had begun."""
 
     def __init__(self) -> None:
-        self.now = START
+        self.now, self.asking = START, False
 
     def __call__(self) -> float:
-        self.now += QUARTER / 10
+        if not self.asking:
+            self.now += QUARTER / 10
         return self.now
 
 
@@ -181,6 +183,22 @@ def _run(monkeypatch, node, *, get, past: float) -> tuple[dict, _Clock]:
     monkeypatch.setattr(relay, "accepts", lambda _node, _account: True)
     monkeypatch.setattr(relay.frame_pass, "check_pass", lambda *_a, **_k: {"user": ADMIN, "id": "f-1", "iat": int(clock.now)})
     monkeypatch.setattr(nc, "_get", get(clock))
+    due, keep = relay.contact_due, relay.keep_status
+
+    def due_held(*given, **named):
+        # From the moment an ask is due, on the loop's side of the thread, to its end.
+        every = due(*given, **named)
+        clock.asking = bool(every)
+        return every
+
+    def keep_held(*given, **named):
+        try:
+            return keep(*given, **named)
+        finally:
+            clock.asking = False
+
+    monkeypatch.setattr(relay, "contact_due", due_held)
+    monkeypatch.setattr(relay, "keep_status", keep_held)
     # A frame's own check reads the wall clock: here the relay's.
     checked_at = relay.registration_of
     monkeypatch.setattr(relay, "registration_of", lambda n, **k: checked_at(n, **{**k, "now": clock.now}))

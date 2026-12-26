@@ -22,6 +22,7 @@ with no socket and no browser. What is being held down here:
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import re
@@ -32,14 +33,14 @@ from pathlib import Path
 
 import pytest
 
-from conftest import write_catalogued_data, shipped_config
+from conftest import console_settings, write_catalogued_data, shipped_config
 
 from dbabrain.db import config_sync
 from dbabrain.db.config_store import ConfigStore
 from dbabrain.db.run_requests import RunRequestStore
 from dbabrain.db.web_auth_store import WebAuthStore
 from dbabrain.lib import web_auth
-from dbabrain.webhost.app import Request, WebApp, WebSettings, _schedule_text
+from dbabrain.webhost.app import Request, WebApp, _schedule_text
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PASSWORD = "console-password-1"
@@ -113,7 +114,7 @@ def console(tmp_path: Path, _template) -> WebApp:
     os.utime(logs / "telegram.log", (now, now))
     return WebApp(auth_store=WebAuthStore(store_path), config_store=ConfigStore(store_path),
                   ops_store=None, request_store=RunRequestStore(store_path),
-                  data_dir=data, log_dir=logs, settings=WebSettings())
+                  data_dir=data, log_dir=logs, settings=console_settings())
 
 
 def csrf_of(console: WebApp, cookie: str) -> str:
@@ -215,7 +216,8 @@ def test_the_login_cookie_survives_closing_the_browser(console: WebApp) -> None:
     header = next(value for name, value in response.headers if name == "Set-Cookie")
     assert "Max-Age=" in header, "a cookie with no Max-Age is discarded when the browser closes"
     max_age = int(header.split("Max-Age=")[1].split(";")[0])
-    assert 89 * 86400 < max_age <= 90 * 86400
+    days = console.settings.session_days
+    assert (days - 1) * 86400 < max_age <= days * 86400
     assert "HttpOnly" in header, "the token must be unreachable from any script on the page"
     assert "SameSite=Lax" in header
 
@@ -312,7 +314,7 @@ def _fresh_console(tmp_path: Path, data_copy: Path) -> WebApp:
     store_path = tmp_path / "fresh.sqlite"
     config = ConfigStore(store_path)
     config_sync.sync(config, data_dir=data_copy, actor="test")
-    return WebApp(auth_store=WebAuthStore(store_path), config_store=config, data_dir=data_copy)
+    return WebApp(auth_store=WebAuthStore(store_path), config_store=config, data_dir=data_copy, settings=console_settings())
 
 
 def test_an_empty_store_gets_admin_admin_and_says_so(tmp_path: Path, data_copy: Path) -> None:
@@ -535,7 +537,7 @@ def test_a_config_value_containing_markup_is_escaped_on_the_page(tmp_path: Path,
     config_sync.sync(config, data_dir=data, actor="test")
     auth = WebAuthStore(store_path)
     auth.create_user(username="thanh", password=PASSWORD, level=100)
-    app = WebApp(auth_store=auth, config_store=config, data_dir=data)
+    app = WebApp(auth_store=auth, config_store=config, data_dir=data, settings=console_settings())
 
     cookie = sign_in(app)
     # The tampered summary is on the first app's own page, which is where a summary is shown.
@@ -717,7 +719,7 @@ def test_a_viewer_reads_no_configuration_and_changes_none(console: WebApp) -> No
         "/dbabrain/config/telegram_users.json/telegram_users",
         {"csrf": csrf_of(console, cookie), "payload": json.dumps(NEW_USER)}, cookie=cookie))
     assert response.status == 403
-    assert b"needs level 50" in response.body
+    assert b"needs level 100" in response.body
     assert users_on_disk(console) == before
 
 
@@ -834,7 +836,7 @@ def test_the_dashboard_still_renders_without_a_run_queue(tmp_path: Path, _templa
     store_path = tmp_path / "no-queue.sqlite"
     shutil.copy(template_store, store_path)
     app = WebApp(auth_store=WebAuthStore(store_path), config_store=ConfigStore(store_path),
-                 request_store=None, data_dir=data, settings=WebSettings())
+                 request_store=None, data_dir=data, settings=console_settings())
     cookie = sign_in(app)
     assert b"may not run apps" in app.handle(get("/dbabrain/", cookie=cookie)).body
     assert b"Run now" not in app.handle(get("/dbabrain/app/metrics", cookie=cookie)).body
@@ -860,6 +862,11 @@ def test_serve_hands_the_console_every_store_it_needs(estate, monkeypatch) -> No
         return 0
 
     monkeypatch.setattr(cli, "serve", fake_serve)
+    # The console's own file as this version ships it: `serve` refuses to start without one, and a public checkout has none.
+    data = estate.root / "console_data"
+    data.mkdir()
+    (data / "webhost_config.json").write_bytes(shipped_config("webhost_config.json").read_bytes())
+    monkeypatch.setattr("dbabrain.lib.paths.DEFAULT_DATA_DIR", data)
     args = cli.parse_args(["serve", "--port", "0"])
     # A config of this test's own, not the machine's. Building a store only resolves a target and
     # opens no connection, so this exercises exactly what a deploy runs while needing no estate —
@@ -1114,7 +1121,7 @@ def test_a_node_with_no_logs_says_so(tmp_path: Path, _template) -> None:
     store_path = tmp_path / "nolog.sqlite"
     shutil.copy(template_store, store_path)
     app = WebApp(auth_store=WebAuthStore(store_path), config_store=ConfigStore(store_path),
-                 data_dir=data, log_dir=tmp_path / "empty-logs", settings=WebSettings())
+                 data_dir=data, log_dir=tmp_path / "empty-logs", settings=console_settings())
     cookie = sign_in(app)
     html = app.handle(get("/dbabrain/app/logging_ops", cookie=cookie)).body.decode()
     assert "No log files under" in html
@@ -1255,7 +1262,7 @@ def test_a_wrong_password_is_refused_too(console: WebApp) -> None:
 ], ids=["a stored secret sent to a host", "backups deleted after a minute", "which server is the node's own"])
 def test_an_edit_account_changes_nothing_that_decides_inside_a_file_kept_as_one_record(console, file_name, change, asked):
     """These files are one record to the console. The fields that decide stand deep in it, and only the outermost was
-    compared: an account of level 50 saved each of these with nothing asked."""
+    compared: an account of level 50 saved each of these with nothing asked. Held on a node that states 50 for an edit."""
     from dbabrain.db.config_store import DOCUMENT_COLLECTION, DOCUMENT_KEY
 
     path = console.data_dir / file_name
@@ -1276,6 +1283,7 @@ def test_an_edit_account_changes_nothing_that_decides_inside_a_file_kept_as_one_
     config_sync.sync(console.config, data_dir=console.data_dir, actor="test")
     record = json.loads(console.config.get_item(source_file=file_name, collection=DOCUMENT_COLLECTION,
                                                 item_key=DOCUMENT_KEY)["item_json"])
+    console.settings = dataclasses.replace(console.settings, min_level_edit=50)
     console.auth.create_user(username="editor", password=PASSWORD, level=50)
     cookie = sign_in(console, "editor")
     url = f"/dbabrain/config/{file_name}/{DOCUMENT_COLLECTION}/{DOCUMENT_KEY}"
@@ -1321,6 +1329,7 @@ def test_a_record_of_a_permission_file_is_not_retired_without_the_password(conso
 
 
 def test_an_edit_account_does_not_reach_a_permission_file_with_its_own_password(console: WebApp) -> None:
+    console.settings = dataclasses.replace(console.settings, min_level_edit=50)  # a node that states less than is shipped
     console.auth.create_user(username="editor", password=PASSWORD, level=50, actor="test")
     cookie = sign_in(console, "editor")
     before = users_on_disk(console)

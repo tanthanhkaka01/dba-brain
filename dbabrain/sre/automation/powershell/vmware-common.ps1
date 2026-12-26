@@ -804,12 +804,30 @@ function Start-VmInventory {
   return $StartFailures
 }
 
+function Assert-VmFolderName {
+  # A VM's folder is its name under the group's folder, and -Force removes it. A blank name is the group's folder itself, with
+  # every VM of the group in it, and ".." the root with the templates.
+  param(
+    [Parameter(Mandatory = $true)]
+    [object[]]$Inventory
+  )
+
+  foreach ($Vm in $Inventory) {
+    if ([string]$Vm.Name -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._-]*\z') {
+      throw "The inventory names a VM '$($Vm.Name)' under '$($Vm.RootPath)': a VM's name is letters, digits, '.', '_' and '-', and starts with a letter or a digit. Nothing was removed or cloned."
+    }
+  }
+}
+
 function Clone-VmInventory {
   param(
     [Parameter(Mandatory = $true)]
     [object[]]$Inventory,
     [switch]$Force
   )
+
+  # Every name before the first folder: a wrong one further down the list stops the run while nothing is gone.
+  Assert-VmFolderName -Inventory $Inventory
 
   foreach ($Vm in $Inventory) {
     $NodeDir = Join-Path $Vm.RootPath $Vm.Name

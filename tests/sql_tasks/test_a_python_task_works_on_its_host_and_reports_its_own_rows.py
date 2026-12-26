@@ -139,7 +139,7 @@ def _run(tmp_path, monkeypatch, *, rows_as_result=True, host_connection=True):
     ok = runner.run_one_sql_task(
         store=store, data_dir=data_dir, telegram_groups={}, command=command,
         target=sql_target(output_format="txt"), inventory=inventory, credentials=credentials,
-        secrets={}, logger=None)
+        secrets={}, logger=None, stored_result_max_bytes=100_000)
     return ok, handed, executed, store, tmp_path / "runtime" / "output" / "sql_tasks"
 
 

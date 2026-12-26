@@ -835,3 +835,23 @@ def test_the_log_line_drops_the_table_once_the_requester_has_it(monkeypatch):
 
     assert messages[0]["chat_id"] == "-100111"
     assert "SPID" not in messages[0]["text"]
+
+
+def test_a_bridge_that_refuses_the_secret_is_the_bridges_refusal(monkeypatch):
+    """The bridge answers 401 and why. Said as the database's, it sent a person to the 8i login, which was right."""
+    import io
+
+    def refused(request, timeout):
+        raise oracle_bridge.urllib.error.HTTPError(request.full_url, 401, "Unauthorized", {}, io.BytesIO(
+            b'{"error": "token refused: wrong secret or a clock more than two minutes off"}'))
+
+    monkeypatch.setattr(oracle_bridge.urllib.request, "urlopen", refused)
+
+    with pytest.raises(oracle_bridge.LegacyOracleError) as said:
+        oracle_bridge.run_query(
+            sql="select 1 from dual", secrets={"TOK": "another"}, now=0.0,
+            sql_access={"method": "api", "bridge_url": "http://127.0.0.1:8765/query", "secret_ref": "TOK"},
+            credential={"username": "sys", "password": "x"}, host="192.0.2.236", service_name="LEGACYDB")
+
+    assert "Oracle bridge at http://127.0.0.1:8765/query refused" in str(said.value) and "wrong secret" in str(said.value)
+    assert "did not answer" not in str(said.value)

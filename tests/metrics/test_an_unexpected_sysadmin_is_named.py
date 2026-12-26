@@ -64,7 +64,9 @@ def test_no_estate_login_is_named_in_the_shipped_file():
     assert "tanthanh" not in SQL.read_text(encoding="utf-8").lower()
 
 
-def test_each_unexpected_member_is_a_logging_row_and_the_summary_carries_the_warning():
+def test_each_unexpected_member_is_a_logging_row_counted_in_the_summary():
+    """Since 2.9.0.18 it warns of nobody: a named DBA is a sysadmin for years. SECURITY_PRIVILEGED_ACCESS lists who holds the role and
+    SECURITY_PRIVILEGED_ACCESS_CHANGE each change of it."""
     code = _code()
     assert "SELECT 'SYSADMIN', m.name" in code
-    assert "CAST(CASE WHEN EXISTS (SELECT 1 FROM #login) THEN 'WARNING' ELSE 'OK' END AS varchar(16))" in code
+    assert "N', sysadmin=' + CASE WHEN @sysadmin_checked = 1" in code

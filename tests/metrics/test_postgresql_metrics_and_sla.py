@@ -10,7 +10,7 @@ from dbabrain.metrics.storage import MetricStore
 from dbabrain.sla.compliance import validate_sla_policies
 from dbabrain.sla.models import SlaPolicy
 from dbabrain.sla.policies import parse_sla_policy
-from dbabrain.lib.paths import resolve_tool_path
+from dbabrain.lib.paths import builtin_asset_root, resolve_tool_path
 from conftest import metric_run
 from conftest import shipped_config
 from conftest import whole
@@ -84,7 +84,8 @@ def test_target_threshold_override_is_data_driven():
 
 
 def test_postgresql_sql_is_read_only_bounded_and_secret_free():
-    root = resolve_tool_path("assets/metrics/postgresql")
+    # The package's own folder: an estate with one file of its own under assets/metrics/postgresql has that folder too.
+    root = builtin_asset_root("metrics") / "postgresql"
     files = sorted(root.glob("*.sql"))
     assert len(files) >= 15
     text = "\n".join(path.read_text(encoding="utf-8").lower() for path in files)

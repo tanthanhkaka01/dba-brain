@@ -179,7 +179,7 @@ def two_ends(monkeypatch):
 def test_on_postgresql_a_plan_reads_every_bare_name_from_the_catalog(two_ends):
     _, source, dest = two_ends("postgresql", PG_ANSWERS)
     assert source[0] == "SET search_path = pg_catalog"
-    assert not [sql for sql in source[1:] if sql.lstrip().upper().startswith("SET ")]
+    assert [sql for sql in source[1:] if sql.lstrip().upper().startswith("SET ")] == ["SET constraint_exclusion = off"]
     assert dest == []
 
 

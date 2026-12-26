@@ -358,8 +358,8 @@ def test_every_wmi_variant_is_a_windows_vbscript_that_ships():
     variants = [variant for metric in _shipped_metrics().values() for variant in metric.variants
                 if variant.method and not variant.file.startswith("oracle/")]
     # 2026-12-09: OS_CLOCK reads a 2003 host's clock over WMI too; 2.1.0 (audit 20261211 Windows gap 5):
-    # time sync, network, event signals, memory pressure, disk latency, filesystem health, restarts.
-    assert len(variants) == 15
+    # time sync, network, event signals, memory pressure, disk latency, filesystem health, restarts. 2.9: the open ports, the shares.
+    assert len(variants) == 17
     for variant in variants:
         assert (variant.method, variant.platform) == ("wmi", "windows")
         assert variant.file.startswith("os/windows_wmi/") and variant.file.endswith(".vbs")

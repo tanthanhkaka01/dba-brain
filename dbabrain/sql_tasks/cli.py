@@ -14,10 +14,12 @@ from __future__ import annotations
 
 import sys
 
+from dbabrain.lib.stdout_lines import line_by_line
 from dbabrain.sql_tasks import runner
 
 
 def main(argv: list[str] | None = None) -> int:
+    line_by_line()
     return runner.main(list(sys.argv[1:] if argv is None else argv))
 
 

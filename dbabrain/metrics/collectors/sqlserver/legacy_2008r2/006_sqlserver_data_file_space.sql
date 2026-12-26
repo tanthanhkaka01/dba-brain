@@ -122,7 +122,20 @@ CROSS APPLY
 FROM sys.databases AS d
 WHERE d.database_id > 4
   AND d.state = 0
-  AND d.is_read_only = 0;
+  AND d.is_read_only = 0
+  AND HAS_DBACCESS(d.name) = 1;
+
+-- One USE of a database the login may not enter raises error 916 and ends the batch: the metric was empty for every
+-- database of the instance. Such a database is left out of the batch and named by a row of its own, with no figure.
+INSERT INTO #metrics (metric_item, metric_value, metric_unit, status, message)
+SELECT
+    CAST(d.name COLLATE DATABASE_DEFAULT AS varchar(256)), NULL, 'pct', 'LOGGING',
+    'database=' + CAST(d.name COLLATE DATABASE_DEFAULT AS varchar(256)) + ', not_read=the login may not enter this database'
+FROM sys.databases AS d
+WHERE d.database_id > 4
+  AND d.state = 0
+  AND d.is_read_only = 0
+  AND ISNULL(HAS_DBACCESS(d.name), 0) = 0;
 
 EXEC sys.sp_executesql @sql, N'@fg_warning_pct int, @fg_critical_pct int',
     @fg_warning_pct = @fg_warning_pct, @fg_critical_pct = @fg_critical_pct;

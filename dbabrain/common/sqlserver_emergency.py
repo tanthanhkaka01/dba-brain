@@ -141,6 +141,20 @@ def _rows(cursor, sql_text: str) -> list[list[Any]]:
     return rows
 
 
+def _read_again(request: dict[str, Any], sql_text: str, *, database: str) -> tuple[list[list[Any]], str]:
+    """``(rows, "")`` of a read on a connection of its own, or ``([], why it could not be read)``.
+
+    For a statement that was sent and answered with an error: a connection lost under it says nothing of whether it
+    ran, and "failed" about a job that did start has a person start it again.
+    """
+    try:
+        _resolved, connection = _connect(request, database=database)
+        with _closing(connection):
+            return _rows(connection.cursor(), sql_text), ""
+    except Exception as exc:  # noqa: BLE001 - what could not be read is said; the first error is the answer.
+        return [], str(exc)
+
+
 def _authorize(
     report: GateReport,
     request: dict[str, Any],
@@ -194,6 +208,7 @@ def shrink_log(
 
     resolved, connection = _connect(request, database=database)
     target_id = str(resolved.get("server_id") or request.get("target"))
+    size_sql = ""  # stated once the shrink is about to be sent
     report = GateReport("shrink-log", target=f"{target_id}/{database}", echo=echo)
     report.note("target", {"server_id": target_id, "ip": resolved.get("ip"),
                            "database": database, "size_mb": size_mb})
@@ -248,11 +263,12 @@ def shrink_log(
                               extra_effects=[f"{name}: {size:,.0f} MB -> {size_mb:,} MB"]):
                 return _finish(report, request)
 
-            cursor.execute(f"DBCC SHRINKFILE ({_quote(name)}, {size_mb});")
-            after = _rows(cursor, f"""
+            size_sql = f"""
                 SELECT f.size / 128.0, FILEPROPERTY(f.name, 'SpaceUsed') / 128.0
                 FROM sys.database_files AS f WHERE f.name = {_literal(name)};
-            """)
+            """
+            cursor.execute(f"DBCC SHRINKFILE ({_quote(name)}, {size_mb});")
+            after = _rows(cursor, size_sql)
             new_size = float(after[0][0] or 0) if after else 0.0
             report.note("after", {"size_mb": round(new_size, 1)})
             report.add("shrink", OK if new_size < size else WARN,
@@ -262,8 +278,18 @@ def shrink_log(
     except EmergencyError:
         raise
     except Exception as exc:  # noqa: BLE001 - an operator message, not a trace.
-        report.add("shrink", FAIL, f"failed: {exc}")
+        report.add("shrink", FAIL, f"failed: {exc}" + (_size_now(request, report, size_sql, database, size) if size_sql else ""))
     return _finish(report, request)
+
+
+def _size_now(request: dict[str, Any], report: GateReport, size_sql: str, database: str, before: float) -> str:
+    """What the log is after a shrink that answered with an error, read on a connection of its own."""
+    rows, why = _read_again(request, size_sql, database=database)
+    if not rows:
+        return f" - and the log's size could not be read again ({why or 'no row'}): whether it shrank is not known."
+    now = float(rows[0][0] or 0)
+    report.note("after", {"size_mb": round(now, 1)})
+    return f" - read again since, the log is {now:,.0f} MB (it was {before:,.0f} MB)."
 
 
 # --------------------------------------------------------------------------- #
@@ -495,12 +521,8 @@ def start_job(
 
     resolved, connection = _connect(request, database="msdb")
     target_id = str(resolved.get("server_id") or request.get("target"))
-    report = GateReport("start-job", target=f"{target_id}/{job}", echo=echo)
-    report.note("target", {"server_id": target_id, "ip": resolved.get("ip"), "job_name": job})
-    try:
-        with _closing(connection):
-            cursor = connection.cursor()
-            found = _rows(cursor, f"""
+    sent = False
+    state_sql = f"""
                 SELECT j.enabled,
                        CONVERT(varchar(19), ja.start_execution_date, 120),
                        CASE WHEN ja.start_execution_date IS NOT NULL
@@ -514,7 +536,13 @@ def start_job(
                     ORDER BY a.start_execution_date DESC
                 ) AS ja
                 WHERE j.name = {_literal(job)};
-            """)
+            """
+    report = GateReport("start-job", target=f"{target_id}/{job}", echo=echo)
+    report.note("target", {"server_id": target_id, "ip": resolved.get("ip"), "job_name": job})
+    try:
+        with _closing(connection):
+            cursor = connection.cursor()
+            found = _rows(cursor, state_sql)
             if not found:
                 report.add("job", FAIL,
                            f"no Agent job named {job!r} on {target_id}. Nothing was started.")
@@ -548,6 +576,7 @@ def start_job(
                               extra_effects=[f"{job!r} starts immediately on {target_id}"]):
                 return _finish(report, request)
 
+            sent = True
             cursor.execute(f"EXEC msdb.dbo.sp_start_job @job_name = {_literal(job)};")
             report.add("start", OK,
                        f"{job!r} handed to SQL Server Agent. This reports the START only — check "
@@ -555,5 +584,17 @@ def start_job(
     except EmergencyError:
         raise
     except Exception as exc:  # noqa: BLE001
-        report.add("start", FAIL, f"failed: {exc}")
+        if not sent:
+            report.add("start", FAIL, f"failed: {exc}")
+            return _finish(report, request)
+        rows, why = _read_again(request, state_sql, database="msdb")
+        if not rows:
+            report.add("start", FAIL, f"failed: {exc} - and the job could not be read again ({why or 'no row'}): whether "
+                                      "it started is not known. Read its activity before starting it again.")
+        elif rows[0][1] and rows[0][1] != started_at:
+            report.add("start", OK, f"{job!r} started at {rows[0][1]}, read again after the answer was lost ({exc}). This "
+                                    "reports the START only — check the job history for its outcome.", blocking=False)
+        else:
+            report.add("start", FAIL, f"failed: {exc} - read again since, {job!r} has not started (last run "
+                                      f"{rows[0][1] or 'never'}).")
     return _finish(report, request)

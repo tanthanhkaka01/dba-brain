@@ -88,6 +88,13 @@
             "key"
           ],
           "label_field": "key"
+        },
+        {
+          "collection": "server_tables",
+          "key_fields": [
+            "key"
+          ],
+          "label_field": "key"
         }
       ]
     },

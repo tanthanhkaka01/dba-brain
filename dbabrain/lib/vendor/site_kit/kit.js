@@ -1,4 +1,4 @@
-// Site kit 1.22.0: the shared behaviour of a family of static sites (and, from 1.2.0, of app pages: the k-app frame).
+// Site kit 1.22.1: the shared behaviour of a family of static sites (and, from 1.2.0, of app pages: the k-app frame).
 // Load it in <head> WITHOUT defer or async: it sets the light/dark theme before the page paints,
 // then wires the page up once the document is parsed. Its own network request (1.14.0) is the site's version file,
 // on a page the build marked <html data-k-build data-k-version-source>; the only other one it can cause is a
@@ -23,7 +23,7 @@
     root.setAttribute('data-theme', LOCK || stored() || system());
     // The kit's own version (independent of the page's): on <html data-kit-version>, and written into every element
     // marked data-k-kit-version (e.g. the app frame's menu foot), so a page always shows which kit it runs on.
-    const KIT_VERSION = '1.22.0';
+    const KIT_VERSION = '1.22.1';
     root.setAttribute('data-kit-version', KIT_VERSION);
     // The app frame's side menu folded to its icons (k-app, 1.2.0): set before the page paints.
     try { if (localStorage.getItem('k-side') === 'folded') root.setAttribute('data-k-side', 'folded'); } catch (e) { /* not kept */ }
@@ -42,7 +42,7 @@
     root.setAttribute('data-k-sprite', SPRITE);
 
     // 1.16.0: the libraries an app page loads only when it needs them, served from kit/lib/ beside this file (the owner,
-    // 2026-12-08: every page on the kit; nothing from another host - ops and petweb took them from cdn.jsdelivr.net before).
+    // 2026-12-08: every page on the kit; nothing from another host - two apps took them from cdn.jsdelivr.net before).
     // kitLoad(name) resolves once the library's global is set: 'ag-grid' (agGrid and AG_GRID_LOCALE_VN), 'xlsx' (XLSX),
     // 'gridstack' (GridStack and its stylesheet), 'echarts' (echarts; 1.17.5). A site built here takes kit/lib/ with "kit_lib": true in its site.json;
     // scripts/build.py fills LIB_STAMPS with each file's content stamp, as SPRITE_STAMP.
@@ -76,7 +76,7 @@
         }
         return loading[name];
     };
-    // AG Grid's Quartz theme on the kit's tokens, so a table follows light and dark with the page (ops 1.8.0's, made common).
+    // AG Grid's Quartz theme on the kit's tokens, so a table follows light and dark with the page (one app's, made common).
     // After kitLoad('ag-grid'); params override any default. AG Grid writes its styles in <style> elements: the page's CSP
     // needs style-src 'unsafe-inline'.
     window.kitGridTheme = (params) => window.agGrid.themeQuartz.withParams(Object.assign({
@@ -95,7 +95,7 @@
         spacing: 5,
         wrapperBorderRadius: 'var(--k-radius-sm)',
     }, params || {}));
-    // 1.17.5: charts (petweb's reports; the owner, 2026-12-09: "report templates that are good-looking, clear, easy to
+    // 1.17.5: charts (the owner, 2026-12-09: "report templates that are good-looking, clear, easy to
     // read"). After kitLoad('echarts') (Apache ECharts 5.6.0, lib/echarts/), kitChart(el, option) draws option in the
     // kit's look and returns the chart: SVG (sharp in print), the series in the kit's colours in their fixed order, text,
     // axes, grid and tooltip on the kit's tokens. It draws again when the theme changes and follows the element's size; a
@@ -618,9 +618,9 @@
         mark();
     };
 
-    // A newer build on the server (1.14.0, kit-bs 1.13.0's rule from petweb, the owner 2026-12-04: "static files must carry a version
-    // like petweb's, so the newest file is fetched by itself"). Every file a page names carries its content's stamp, so a page loaded afresh never
-    // mixes versions; this is for the page already open - an app left open for days (ops) or a guide in a back tab.
+    // A newer build on the server (1.14.0, kit-bs 1.13.0's rule; the owner, 2026-12-04: "static files must carry a version,
+    // so the newest file is fetched by itself"). Every file a page names carries its content's stamp, so a page loaded afresh never
+    // mixes versions; this is for the page already open - an app left open for days or a guide in a back tab.
     // scripts/build.py marks every page <html data-k-build="<hash of the whole build>" data-k-version-source="/kit/site-version.json">
     // and writes that file ({site, version, build}, never cached). Asked when the tab comes back and every 15 minutes while
     // shown; a newer build shows a notice with a reload link, reloads a hidden tab once, and reloads an app at its next

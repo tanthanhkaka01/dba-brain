@@ -76,6 +76,9 @@ BACKUP_TYPES = ("FULL", "DIFF", "LOG")
 #: previously hard-coded the one code, which is why Oracle and PostgreSQL servers showed
 #: "No metrics" in the Backup column while their backups ran nightly.
 BACKUP_LAST_RESULT_CODES = ("BACKUP_LAST_RESULT", "POSTGRES_BACKUP_LAST_RESULT")
+
+#: Of those, the ones whose backup is of the whole cluster: ``database=`` names the instance there, never a database of it.
+WHOLE_CLUSTER_BACKUP_CODES = ("POSTGRES_BACKUP_LAST_RESULT",)
 TYPE_ALIASES = {
     "D": "FULL", "DATABASE": "FULL", "FULL": "FULL",
     "I": "DIFF", "DIFF": "DIFF", "DIFFERENTIAL": "DIFF",

@@ -411,3 +411,27 @@ def test_key_request_with_no_console_refuses_before_dbabrain_dev_is_asked(node, 
     said = json.loads(capsys.readouterr().out)
     assert code != 0 and asked == []
     assert "run it on a terminal" in said["error"] and "10 minutes" in said["error"]
+
+
+def test_a_request_stopped_while_it_waits_stores_nothing_and_can_be_made_again(node):
+    fake = FakeDev(Signer(), approve_after=3)
+
+    def stopped(_seconds):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        admin.request_key(node, http=fake, sleep=stopped, say=lambda _t: None, public_keys=fake.signer.keys, now=NOW, server=SERVER)
+    assert secret_text.load_secret_text(node, key=PASSPHRASE).get(dk.KEY_REF) is None
+
+    assert _request(node, fake)["state"] == "active"
+
+
+@pytest.mark.parametrize("name", ["n" * 65, "lab-node\nand a second line", "lab\u200bnode"])
+def test_a_machines_name_that_is_a_text_is_refused_before_anything_is_asked(node, name):
+    """It is sent out of the network and shown to the person who approves (2.9, ORD 572, DBB-06)."""
+    fake = FakeDev(Signer())
+
+    with pytest.raises(errors.RequestError, match="at most 64 characters"):
+        _request(node, fake, node=name)
+
+    assert fake.asked == []

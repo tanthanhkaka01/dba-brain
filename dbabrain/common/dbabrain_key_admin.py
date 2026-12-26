@@ -89,6 +89,11 @@ def _held(data_dir: Path, key: str) -> str:
     return str(_secret_text.load_secret_text(data_dir, key=key).get(dk.KEY_REF) or "")
 
 
+#: How long a machine's name may be in the request: a host's name is 63 at most, and the field is shown to people and
+#: sent out of the network, so it is no place for a text.
+NODE_NAME_MOST = 64
+
+
 def request_key(
     data_dir: str | Path,
     *,
@@ -108,11 +113,15 @@ def request_key(
     except ValueError as exc:
         raise errors.RequestError(f"key-request states dbabrain.dev's address as \"server\", an https origin "
                                   f"(https://host) - {exc}; nothing was asked") from None
+    name = str(node or socket.gethostname()).strip()
+    if len(name) > NODE_NAME_MOST or not name.isprintable():
+        raise errors.RequestError(f"key-request: \"node\" names this machine in one line of at most {NODE_NAME_MOST} characters; "
+                                  "nothing was asked")
     data_dir = Path(data_dir)
     key = _passphrase()
     earlier = _held(data_dir, key)  # 1. the store opens (a wrong passphrase raises here)
     status, start = http("POST", f"{server}/node/link/start",
-                         body={"purpose": "key", "node": node or socket.gethostname()})
+                         body={"purpose": "key", "node": name})
     if status != 200 or not start.get("device_code"):
         raise errors.Unreachable(f"{server} did not start a sign-in ({status}): {start.get('error') or start}")
     say(f"\nOpen {start['verification_uri']}\nsign in with your email, and approve the code  {start['user_code']}\n")

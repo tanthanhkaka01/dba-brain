@@ -27,7 +27,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from dbabrain.lib import errors, process_liveness
 from dbabrain.lib import mcp_tools as M
+from dbabrain.lib.common_cli import was_stopped
 from dbabrain.lib.mcp_calls import McpToolError
 from dbabrain.lib.restore.moment import MomentError, utc_moment_text
 
@@ -98,22 +100,45 @@ def argv_for(command: str, request: dict[str, Any], *, config_path: Path) -> lis
     return argv
 
 
+class _Stopped(errors.DbaBrainError):
+    """The command ran past its time and was ended. ``still_running``: the pids of it that could not be."""
+
+    def __init__(self, still_running: list[int]) -> None:
+        super().__init__(was_stopped(still_running))
+
+
+def _waited_for(argv: list[str], *, timeout: int, **how: Any) -> subprocess.CompletedProcess[str]:
+    """What the command answered, or :class:`_Stopped` once ``timeout`` passed.
+
+    ``subprocess.run`` ends the command alone at its timeout. A plan reads its hosts through processes of its own, and those
+    lived on past the answer that said the plan was stopped."""
+    process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **how)
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise _Stopped(process_liveness.stop_and_collect(process)) from None
+    except BaseException:
+        process_liveness.stop_and_collect(process)
+        raise
+    return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
+
+
 def run(command: str, request: dict[str, Any], *, tool_root: Path, config_path: Path, timeout_seconds: int,
         asked_by: str = "", start: Callable[..., Any] = subprocess.Popen,
-        wait: Callable[..., Any] = subprocess.run, now: Callable[[], datetime] | None = None) -> tuple[dict[str, Any], bool]:
+        wait: Callable[..., Any] = _waited_for, now: Callable[[], datetime] | None = None) -> tuple[dict[str, Any], bool]:
     """Run the entry's plan and answer it, or start the restore and answer how to follow it. ``(answer, ok)``."""
     argv = argv_for(command, request, config_path=config_path)
     restore_id = argv[argv.index("--restore-id") + 1]
     env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
     if "--dry-run" in argv:
         try:
-            done = wait(argv, cwd=str(tool_root), env=env, capture_output=True, text=True, encoding="utf-8",
-                        errors="replace", timeout=timeout_seconds)
-        except subprocess.TimeoutExpired:
+            done = wait(argv, cwd=str(tool_root), env=env, text=True, encoding="utf-8", errors="replace",
+                        timeout=timeout_seconds)
+        except _Stopped as stopped:
             return M.marked_untrusted(M.RESTORE_ENTRY_PLAN, {
                 "success": False, "operation": command, "restore_id": restore_id,
-                "error": f"the plan did not finish in {timeout_seconds} s (the node's MCP limit) and was stopped; "
-                         "nothing was copied or restored."}), False
+                "error": f"the plan did not finish in {timeout_seconds} s (the node's MCP limit) and "
+                         f"{stopped}. A plan only reads: nothing was copied or restored."}), False
         ok = done.returncode == 0
         # The plan names what the hosts and the engine answered: files, databases, a driver's error.
         return M.marked_untrusted(M.RESTORE_ENTRY_PLAN, {

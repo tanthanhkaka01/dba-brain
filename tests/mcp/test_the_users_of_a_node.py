@@ -33,7 +33,8 @@ LEVELS = R.parse_tool_levels(json.loads(R.shipped_path().read_text(encoding="utf
 OPERATIONS = M.operation_commands(load_json_file(PACKAGE / "common" / "catalogue" / "emergency_operations.json"))
 
 SETTINGS = U.RelaySettings(security_level="account", tunnel_key_seconds=1209600, invite_seconds=86400, certificate_warn_days=3, pass_clock_slack_seconds=300,
-                           local_user_id=None, unsigned_tools=("run-select",), signed_call_seconds=120, notice_level="critical")
+                           local_user_id=None, unsigned_tools=("run-select",), signed_call_seconds=120, notice_level="critical",
+                           notice_tools=(), store_admin_only=True)
 
 INVENTORY = {
     "db_instances": [
@@ -321,14 +322,34 @@ def test_the_local_user_is_an_admin_of_the_file():
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("tool", ["run-cmd", "build-showcase", "copy-files", "read-host"])
 @pytest.mark.parametrize("server", ["0", "NODE-HOST", "STORE"])
-def test_below_admin_only_what_reads_is_granted_on_the_node_or_its_host(tool, server):
+def test_a_grant_of_what_does_not_only_read_there_is_named_and_gives_nothing(tool, server):
+    """Named, not a broken set: a node that stated store_admin_only false, gave such a grant and states true again would
+    answer nobody, its admin neither. The change that adds one is refused (test_the_mcp_users_admin_commands.py)."""
     level = 80 if tool == "run-cmd" else 50
-    document = users_file([ADMIN, user("ana", level, grants=[grant([tool], server_id=[server])])])
+    users = parse(users_file([ADMIN, user("ana", level, grants=[grant([tool], server_id=[server])])]))
     if tool == "read-host":
         # read-host's ports (probe-host) and facts only read: it is granted there.
-        assert parse(document).user_by_id("ana").grants
+        assert users.beyond_level == ()
         return
-    refused(document, "does not only read", "the host it runs on or its store")
+    (named,) = users.beyond_level
+    assert (named.user_id, named.origin, named.tool.split(":")[0]) == ("ana", "own grant", tool)
+    assert "does not only read" in named.said and "the host it runs on or its store" in named.said
+    assert "store_admin_only of mcp_tools.json is true" in named.said
+
+
+def test_a_role_that_names_what_is_the_admins_there_is_named_whoever_holds_it():
+    role = {"role_id": "store_writer", "note": "x", "grants": [grant(["run-sql-write"], server_id=["STORE"])]}
+    users = parse(users_file([ADMIN], roles=[role]))
+
+    assert [(one.user_id, one.origin, one.tool) for one in users.beyond_level] == [("", "role store_writer", "run-sql-write")]
+
+
+@pytest.mark.parametrize("server", ["0", "NODE-HOST", "STORE"])
+def test_a_node_that_states_false_lets_such_a_grant_stand(server):
+    users = parse(users_file([ADMIN, user("ana", 80, grants=[grant(["run-cmd", "run-sql-write"], server_id=[server])])],
+                             store_admin_only=False))
+
+    assert users.beyond_level == () and users.store_admin_only is False
 
 
 def test_reads_on_the_node_and_its_host_load():
@@ -341,8 +362,9 @@ def test_reads_on_the_node_and_its_host_load():
 
 def test_below_admin_the_store_is_read_and_never_written():
     # T29: run-sql-write on the store's own database would write the users and their grants.
-    refused(users_file([ADMIN, user("ana", 50, grants=[grant(["run-sql-write"], server_id=["STORE"])])]),
-            "run-sql-write does not only read", "its store")
+    written = parse(users_file([ADMIN, user("ana", 50, grants=[grant(["run-sql-write"], server_id=["STORE"])])]))
+    assert A.decide(written, written.user_by_id("ana"), tool="run-sql-write", operation="", server_ids=["STORE"],
+                    inventory_document=INVENTORY, levels=LEVELS, app="claude.ai").verdict == A.REFUSED_NODE_HOST
     users = parse(users_file([ADMIN, user("ana", 50, grants=[grant(["read-instance"], server_id=["STORE"]),
                                                              grant(["run-sql-write"], db_type=["postgresql"])])]))
     # A selector over every PostgreSQL reaches the other ones - never the store.
@@ -415,6 +437,18 @@ def test_mcp_tools_json_states_whose_chat_hears_a_change_of_the_users():
             U.parse_relay_settings(_mcp_tools(notice_level=wrong))
     assert U.parse_relay_settings(_mcp_tools()).notice_level == "critical", "as shipped: where it was said before"
     assert U.parse_relay_settings(_mcp_tools(notice_level=" MCP ")).notice_level == "mcp"
+
+
+def test_mcp_tools_json_says_whether_the_nodes_own_servers_are_the_admins():
+    """Left out, the file still loads - what it decides is refused by its name where it decides; a word is no answer."""
+    document = _mcp_tools()
+    assert U.parse_relay_settings(document).store_admin_only is True, "as shipped"
+    del document["store_admin_only"]
+    assert U.parse_relay_settings(document).store_admin_only is None
+    assert U.parse_relay_settings(_mcp_tools(store_admin_only=False)).store_admin_only is False
+    for wrong in ("no", 0, None):
+        with pytest.raises(U.McpUsersError, match="store_admin_only"):
+            U.parse_relay_settings(_mcp_tools(store_admin_only=wrong))
 
 
 def test_mcp_tools_json_states_where_a_keys_code_may_go_each_a_bare_host():

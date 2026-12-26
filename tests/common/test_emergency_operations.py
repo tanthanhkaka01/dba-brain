@@ -344,3 +344,96 @@ def test_the_telegram_clearance_matches_the_operation_level():
             f"{operation}: telegram command_type={entry['command_type']} but the operation is "
             f"level {rules['level']}"
         )
+
+
+# ---------------------------------------------------------------------------
+# A statement that was sent, and whose answer was lost
+# ---------------------------------------------------------------------------
+class _LostUnder(_Cursor):
+    """A cursor whose connection goes away under the statement that holds ``word``."""
+
+    def __init__(self, ran, word):
+        super().__init__(ran)
+        self.word = word
+
+    def execute(self, sql):
+        super().execute(sql)
+        if self.word in sql:
+            raise RuntimeError("Communication link failure")
+
+
+def _lost(monkeypatch, word, looks, *, reconnects=True):
+    """The first connection is lost under ``word``; ``looks`` are the rows read, in turn, over every connection."""
+    ran, opened = [], []
+
+    def connect(request, database=""):
+        opened.append(database)
+        if len(opened) > 1 and not reconnects:
+            raise RuntimeError("the server does not answer")
+        connection = _Connection(ran)
+        connection.cursor = lambda: _LostUnder(ran, word)
+        return {"server_id": TARGET, "db_type": "sqlserver"}, connection
+
+    answers = iter(looks)
+    monkeypatch.setattr(sqlserver_emergency, "_connect", connect)
+    monkeypatch.setattr(sqlserver_emergency, "_rows", lambda cursor, sql: next(answers))
+    monkeypatch.setattr(sqlserver_emergency, "_authorize", lambda *a, **k: True)
+    return ran, opened
+
+
+_LOG = [["app_log", 53000.0, 254.0, "L:\\app_log.ldf", "NOTHING", "FULL"]]
+
+
+def test_a_shrink_whose_connection_is_lost_says_what_the_log_is_now(monkeypatch):
+    ran, opened = _lost(monkeypatch, "SHRINKFILE", [_LOG, [[1024.0, 254.0]]])
+
+    report = sqlserver_emergency.shrink_log({**_on("sqlserver"), "database_name": "app", "size_mb": 1024})
+
+    assert report["ok"] is False and opened == ["app", "app"]
+    assert "Communication link failure" in report["gates"][-1]["detail"]
+    assert "the log is 1,024 MB (it was 53,000 MB)" in report["gates"][-1]["detail"]
+    assert report["facts"]["after"] == {"size_mb": 1024.0} and len(ran) == 1
+
+
+def test_a_shrink_whose_server_does_not_answer_again_says_it_is_not_known(monkeypatch):
+    _lost(monkeypatch, "SHRINKFILE", [_LOG], reconnects=False)
+
+    report = sqlserver_emergency.shrink_log({**_on("sqlserver"), "database_name": "app", "size_mb": 1024})
+
+    assert report["ok"] is False and "whether it shrank is not known" in report["gates"][-1]["detail"]
+
+
+_BEFORE = [[1, "2026-12-23 22:00:00", 0, "2026-12-23 22:10:00"]]
+
+
+def test_a_job_that_did_start_under_a_lost_connection_is_not_called_failed(monkeypatch):
+    """"Failed" about a job that is running has a person start it again the moment it ends."""
+    ran, _opened = _lost(monkeypatch, "sp_start_job", [_BEFORE, [[1, "2026-12-24 09:00:01", 1, None]]])
+
+    report = sqlserver_emergency.start_job({**_on("sqlserver"), "job_name": "Nightly backup"})
+
+    assert report["ok"] is True and "started at 2026-12-24 09:00:01" in report["gates"][-1]["detail"]
+    assert "Communication link failure" in report["gates"][-1]["detail"] and len(ran) == 1
+
+
+@pytest.mark.parametrize(("looks", "reconnects", "said"), [
+    ([_BEFORE, _BEFORE], True, "has not started (last run 2026-12-23 22:00:00)"),
+    ([_BEFORE], False, "whether it started is not known"),
+])
+def test_a_job_not_seen_to_start_is_a_failure_that_says_what_was_read(monkeypatch, looks, reconnects, said):
+    _lost(monkeypatch, "sp_start_job", looks, reconnects=reconnects)
+
+    report = sqlserver_emergency.start_job({**_on("sqlserver"), "job_name": "Nightly backup"})
+
+    assert report["ok"] is False and said in report["gates"][-1]["detail"]
+
+
+def test_a_log_that_cannot_shrink_says_what_the_server_waits_for(monkeypatch):
+    _lost(monkeypatch, "nothing is lost here", [
+        [["app_log", 53000.0, 52000.0, "L:\\app_log.ldf", "REPLICATION", "FULL"]], [[53000.0, 52000.0]]])
+
+    report = sqlserver_emergency.shrink_log({**_on("sqlserver"), "database_name": "app", "size_mb": 1024})
+
+    said = {gate["name"]: gate for gate in report["gates"]}
+    assert "log_reuse_wait=REPLICATION" in said["log-file"]["detail"]
+    assert said["shrink"]["status"] == "WARN" and "unchanged — the log is still active" in said["shrink"]["detail"]

@@ -73,6 +73,11 @@ COPY_SCHEMA_USAGE = (
     "                       On the destination that is the login that runs the copy, so by default\n"
     "                       each runs with its caller's rights and a MySQL trigger, which has no\n"
     "                       such form, is left out; the plan names each one\n"
+    "  run_source_code      true lets the copy run what the source's owner wrote, with the rights of\n"
+    "                       its login: a function an index, a check, a generated column or a policy\n"
+    "                       calls, a trigger that stands on the destination. By default it runs none:\n"
+    "                       a check is made after the rows and not asked about them, what cannot be\n"
+    "                       made or read without running it is left out; the plan names each one\n"
     "  skip_nonempty_tables leave a with_data table alone if it already has rows (default: true)\n"
     "  create_schema        CREATE SCHEMA on the destination if absent (default: true)\n"
     "  verify               compare source and destination afterwards (default: true)\n"
@@ -189,6 +194,10 @@ def _copy_schema(request: dict[str, Any], *, show_sql: bool, quiet: bool) -> int
         mismatches = (data.get("verification") or {}).get("mismatches") or []
         if mismatches:
             message += f" Verification differs on: {', '.join(str(item) for item in mismatches)}."
+
+    left_out = schema_copy.left_out_of(plan.get("notes") or [])
+    if left_out:
+        message += f" LEFT OUT, the plan's notes say why: {', '.join(left_out)}."
 
     # Named in the headline rather than left in `data`, because it is the half of the answer an
     # operator has to act on by hand and the half that is silent everywhere else.

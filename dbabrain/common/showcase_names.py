@@ -130,7 +130,11 @@ FIELDS: dict[tuple[str, str], str] = {
     ("", "sample"): "in_database", ("", "tablespace"): "tablespace", ("tablespaces", "name"): "tablespace",
     ("linkedServers", "name"): "host", ("", "container"): "label", ("files", "server"): "label", ("files", "host"): "label",
     ("lastRestore", "source"): "label", ("databaseUsers", "name"): "login", ("databases", "owners"): "login", ("files", "file"): "datafile",
+    ("physicalFiles", "name"): "file_name", ("physicalFiles", "path"): "file_name", ("physicalFiles", "group"): "tablespace",
 }
+
+#: The kinds of right SECURITY_PRIVILEGED_ACCESS lists, as its items begin.
+_RIGHTS = frozenset({"server_role", "server_permission", "impersonate", "role", "sys_privilege", "password_file", "attribute", "member"})
 
 #: A metric's ``item`` that names an object, by the metric's code. Every other code's item is a measurement, a disk, a service.
 ITEMS: dict[str, str] = {
@@ -392,6 +396,23 @@ class _Reader:
         if shown and shown.group(1).strip() == name and _NAME_RE.fullmatch(name) and (is_compound(name) or name.isupper()):
             self.add(name, "windows service")
 
+    def accounts(self, said: str) -> None:
+        """``CORP\\j.doe write; SRV\\svc_copy (12)``: each account of a list, and the domain or machine it is of."""
+        for domain, name in re.findall(r"([A-Za-z0-9_.-]+)\\([^;|\\]+?)(?= (?:write|read|nothing|\(\d+\))|\s*(?:;|$))", said):
+            if domain.upper() not in ("BUILTIN", "NT AUTHORITY", "NT SERVICE"):
+                name = name.strip()
+                if is_compound(name) or re.search(r"[.\d]", name):  # j.doe, svc2: a plain word is let be, as everywhere here
+                    self.add(name, "credential")
+                if is_compound(domain):
+                    self.add(domain, "host")
+
+    def holder(self, item: str) -> None:
+        """The last name of a change to who holds a right, ``<kind of right>:<right>:<holder>``. Those who hold one now stand in a
+        field of their own."""
+        kind, _, rest = item.partition(":")
+        if kind in _RIGHTS:
+            self._login(rest.partition(":")[2].rpartition("\\")[2], 0)
+
     def _login(self, value: str, _width: int) -> None:
         if is_compound(value) and re.fullmatch(r"[A-Za-z0-9_.$-]+", value):
             self.add(value, "credential")
@@ -404,6 +425,13 @@ class _Reader:
 
     def _datafile(self, value: str, _width: int) -> None:
         self._datafiles.append(re.split(r"[\\/]", value)[-1].rpartition(".")[0])
+
+    def _file_name(self, value: str, _width: int) -> None:
+        """A database's file is named after it as often as not, by whoever made it: ``SALES_ARCHIVE_2.ndf``, and so is a folder
+        it lies in. A plain word is left, as a database's is."""
+        *folders, name = re.split(r"[\\/]+", value)
+        self._database(name.partition(".")[0], 0)
+        self._folders += [one for one in folders if _NAME_RE.fullmatch(one) and is_compound(one) and not _DATED_RE.search(one)]
 
     def _routine(self, value: str, _width: int) -> None:
         self._named(value.rstrip("_").split("."), _kind_by_form(value.split(".")[-1]) or "procedure")
@@ -582,6 +610,14 @@ def learn(sources: Iterable[tuple[bool, str]], *, own: frozenset[str]) -> Names:
                 if key == "":
                     if code == _SERVICES:
                         reader.service(str(value.get("item") or ""), str(value.get("message") or ""))
+                    elif "display_name" in value:  # a row of the page's own table of services
+                        reader.service(str(value.get("item") or ""), f"display_name={value['display_name']}, ")
+                    elif "through_the_share" in value or "names_no_account_has" in value:  # a shared folder, a failed logon
+                        reader.accounts(" ; ".join(str(value.get(name) or "") for name in ("through_the_share", "anyone_in_the_folder", "account")))
+                        reader.read("file_name", str(value.get("path") or ""))
+                        reader.read("label", str(value.get("share") or ""))
+                    elif above == "changes":  # server_role:sysadmin:<login>: who was given a right, and may hold it no more
+                        reader.holder(str(value.get("item") or ""))
                     continue
                 how = FIELDS.get((above, key)) or FIELDS.get(("", key))
                 if how:

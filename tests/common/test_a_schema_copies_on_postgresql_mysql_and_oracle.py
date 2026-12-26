@@ -424,6 +424,18 @@ def test_an_oracle_plan_reads_dbms_metadata_without_schema_and_puts_foreign_keys
                                "identity": {"ID": "ALWAYS"}}
 
 
+@pytest.mark.parametrize(("written", "copied"), [
+    ('CREATE INDEX "I" ON "ORDERS" ("SHOP"."MARK"("ID"))', 'CREATE INDEX "I" ON "ORDERS" ("SHOP_COPY"."MARK"("ID"))'),
+    ('"V" NUMBER GENERATED ALWAYS AS ("SHOP"."PKG"."F"("ID")) VIRTUAL', '"V" NUMBER GENERATED ALWAYS AS ("SHOP_COPY"."PKG"."F"("ID")) VIRTUAL'),
+    # Not the schema's own: a text, another schema, a package that has its name.
+    ("\"N\" VARCHAR2(30) DEFAULT 'it''s \"SHOP\".x'", "\"N\" VARCHAR2(30) DEFAULT 'it''s \"SHOP\".x'"),
+    ('("OTHER"."SHOP"."F"("ID"))', '("OTHER"."SHOP"."F"("ID"))')])
+def test_an_oracle_definition_calls_the_functions_of_the_schema_it_is_copied_into(written, copied):
+    """``EMIT_SCHEMA`` off leaves the schema in an expression: under another name, on a server without the source's schema, the
+    index and the virtual column were refused (ORA-00942, ORA-60535 on Oracle 23); beside it, they called the source's."""
+    assert E.Oracle().on_dest(written, "SHOP", "SHOP_COPY") == copied
+
+
 def test_an_oracle_synonym_into_the_source_schema_points_into_the_copy_and_other_text_is_said(oracle_catalog):
     notes: list[str] = []
     steps = E.Oracle().plan(_Recorder(), _ora_request(), ["ORDERS"],

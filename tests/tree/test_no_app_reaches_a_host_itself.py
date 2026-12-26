@@ -39,6 +39,8 @@ NOT_A_HOST_REACH: dict[str, tuple[int, str]] = {
     "telegram/detached_exit.py": (1, "the bot's detached runner: runs the configured command it is given"),
     "sre/cli.py": (1, "sre re-launching its own CLI for a step"),
     "sql_tasks/python_source.py": (1, "a SQL task's input: the operator's own Python script"),
+    "mcp/entry_restore.py": (1, "the plan of a restore entry asked over MCP: this node's own backup_restore CLI, waited for "
+                                "and ended with what it started"),
     "control/export_public.py": (2, "git over the maintainers' own tree, while exporting it"),
     "control/config_gate.py": (1, "git show HEAD over this master's own data/, to say whose edit a "
                                   "config drift is (1.555)"),

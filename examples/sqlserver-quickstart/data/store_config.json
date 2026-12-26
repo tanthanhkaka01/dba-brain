@@ -12,7 +12,8 @@
   "scheduler_lease": {
     "lease_seconds": 60,
     "renew_seconds": 10,
-    "handover_wait_seconds": 1800
+    "handover_wait_seconds": 1800,
+    "service_leave_seconds": 120
   },
 
   "sqlite": {

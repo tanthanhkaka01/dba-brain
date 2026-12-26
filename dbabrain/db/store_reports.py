@@ -466,22 +466,22 @@ class ReportsMixin:
         metric_codes: set[str],
         target_ids: set[str],
         collected_at_lte: str,
-        collected_at_gte: str | None = None,
+        collected_at_gte: str,
     ) -> int:
-        """Mark the unreported rows of ``metric_codes`` x ``target_ids`` collected up to ``collected_at_lte``.
+        """Mark the unreported rows of ``metric_codes`` x ``target_ids`` collected between the two moments.
 
-        ``collected_at_gte`` bounds it below. Unbounded, it read every unmarked row the store holds - 8.9 million
+        Both are needed. Without the lower one it read every unmarked row the store holds - 8.9 million
         over 30 days on the worker, most of them of codes no report takes, so never marked and read again - and
-        the warning and critical reports ran it every three minutes, ~50 s each.
+        the warning and critical reports ran it every three minutes, ~50 s each. It is the sweep of what fell out of a
+        report's window, never the way to say what a report told: that is by ``result_id``.
         """
         self.initialize()
         clean_metric_codes = sorted({str(metric_code).strip() for metric_code in metric_codes if str(metric_code).strip()})
         clean_target_ids = sorted({str(target_id).strip() for target_id in target_ids if str(target_id).strip()})
         cutoff = str(collected_at_lte or "").strip()
-        if not clean_metric_codes or not clean_target_ids or not cutoff:
-            return 0
         lower = str(collected_at_gte or "").strip()
-        lower_sql = "\n                  AND collected_at >= ?" if lower else ""
+        if not clean_metric_codes or not clean_target_ids or not cutoff or not lower:
+            return 0
 
         metric_placeholders = ", ".join("?" for _ in clean_metric_codes)
         target_placeholders = ", ".join("?" for _ in clean_target_ids)
@@ -493,9 +493,10 @@ class ReportsMixin:
                 WHERE daily_report_created = FALSE
                   AND metric_code IN ({metric_placeholders})
                   AND target_id IN ({target_placeholders})
-                  AND collected_at <= ?{lower_sql};
+                  AND collected_at <= ?
+                  AND collected_at >= ?;
                 """,
-                [*clean_metric_codes, *clean_target_ids, cutoff, *([lower] if lower else [])],
+                [*clean_metric_codes, *clean_target_ids, cutoff, lower],
             )
             return int(cursor.rowcount)
 

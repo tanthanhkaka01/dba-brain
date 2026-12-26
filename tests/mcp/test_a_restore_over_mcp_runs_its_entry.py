@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 
 import pytest
@@ -20,6 +21,7 @@ from dbabrain.lib import mcp_tools as M
 from dbabrain.lib import shared_objects
 from dbabrain.lib.data_sources import request_fill
 from dbabrain.lib.mcp_calls import McpToolError
+from dbabrain.lib.process_liveness import is_pid_alive
 from dbabrain.mcp import entry_restore
 
 
@@ -212,14 +214,28 @@ def test_a_step_called_by_its_old_operation_is_answered_with_entry(tmp_path, mon
     assert started["start"] == [] and started["wait"] == [] and started["common"] == []
 
 
-def test_a_plan_that_outlasts_the_call_is_stopped_and_says_nothing_was_restored(tmp_path):
-    def wait(argv, **kwargs):
-        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+def test_a_plan_that_outlasts_the_call_is_stopped_with_what_it_started_and_says_so(tmp_path, monkeypatch):
+    """A plan reads its hosts through processes of its own. ``subprocess.run`` ended the plan alone: its ``ssh`` lived on,
+    and the answer said the plan was stopped."""
+    pid_file = tmp_path / "asks_a_host.pid"
+    asks_a_host = f"import os, time; open({str(pid_file)!r}, 'w').write(str(os.getpid())); time.sleep(120)"
+    plan = f"import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', {asks_a_host!r}]); time.sleep(120)"
+    monkeypatch.setattr(entry_restore, "_command", lambda: {
+        "command_argv": ["{python}", "-c", plan.replace("{", "{{").replace("}", "}}"), "--restore-id", "{restore_id}"],
+        "conditional_args": [{"parameter": "dry_run", "argv": ["--dry-run"]},
+                             {"parameter": "point_in_time", "argv": ["--point-in-time", "{point_in_time}"]}]})
 
     answer, ok = entry_restore.run(M.RESTORE_ENTRY_PLAN, {"restore_id": "R1"}, tool_root=tmp_path,
-                                   config_path=tmp_path / "config.json", timeout_seconds=5, wait=wait,
+                                   config_path=tmp_path / "config.json", timeout_seconds=4,
                                    now=lambda: datetime(2026, 12, 14, tzinfo=timezone.utc))
-    assert ok is False and "nothing was copied or restored" in answer["error"]
+
+    assert ok is False and next(iter(answer)) == M.UNTRUSTED_FIELD
+    assert "did not finish in 4 s" in answer["error"] and "nothing was copied or restored" in answer["error"]
+    assert "what it started on another host may still be running there" in answer["error"]
+    left_by = time.monotonic() + 15
+    while is_pid_alive(int(pid_file.read_text())) and time.monotonic() < left_by:
+        time.sleep(0.1)
+    assert not is_pid_alive(int(pid_file.read_text())), "what the plan had started outlived it"
 
 
 def test_a_moment_that_does_not_say_its_clock_starts_nothing(tmp_path, monkeypatch, started):

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import copy
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -30,7 +31,8 @@ REFERENCE = shared_objects.load(PACKAGE / "common" / "catalogue")
 LEVELS = R.parse_tool_levels(json.loads(R.shipped_path().read_text(encoding="utf-8")))
 OPERATIONS = M.operation_commands(load_json_file(PACKAGE / "common" / "catalogue" / "emergency_operations.json"))
 SETTINGS = U.RelaySettings(security_level="account", tunnel_key_seconds=1209600, invite_seconds=86400, certificate_warn_days=3, pass_clock_slack_seconds=300,
-                           local_user_id=None, unsigned_tools=("run-select",), signed_call_seconds=120, notice_level="critical")
+                           local_user_id=None, unsigned_tools=("run-select",), signed_call_seconds=120, notice_level="critical",
+                           notice_tools=(), store_admin_only=True)
 APP = "claude.ai"
 
 INVENTORY = {
@@ -66,9 +68,10 @@ CMD_ROLE = {"role_id": "cmd_every_os", "note": "any command on every OS; reads t
     grant(["read-store", "list-targets"], server_id=["0"])]}
 
 
-def node_users(*extra: dict) -> U.McpUsers:
+def node_users(*extra: dict, store_admin_only: bool | None = True) -> U.McpUsers:
     return U.parse_mcp_users({"roles": [SQL_ROLE, CMD_ROLE], "users": [user("boss", 100), *extra]},
-                             settings=SETTINGS, inventory_document=INVENTORY, levels=LEVELS, reference=REFERENCE,
+                             settings=replace(SETTINGS, store_admin_only=store_admin_only),
+                             inventory_document=INVENTORY, levels=LEVELS, reference=REFERENCE,
                              operations=OPERATIONS)
 
 
@@ -180,8 +183,10 @@ def test_read_config_reference_is_admin_only():
 
 
 def test_a_level_80_tool_on_the_nodes_own_host_is_admin_only():
-    with pytest.raises(U.McpUsersError, match="run-cmd does not only read"):
-        node_users(user("root", 80, grants=[grant(["run-cmd"], server_id=["NODE-HOST"])]))
+    named = node_users(user("root", 80, grants=[grant(["run-cmd"], server_id=["NODE-HOST"])]))
+    said = A.decide(named, named.user_by_id("root"), tool="run-cmd", operation="", server_ids=["NODE-HOST"],
+                    inventory_document=INVENTORY, levels=LEVELS, app=APP)
+    assert said.verdict == A.REFUSED_NODE_HOST, "a grant that names it gives nothing there"
     assert decide("cmd", "run-cmd", "", ["NODE-HOST"]).verdict == A.REFUSED_NODE_HOST
 
 
@@ -205,6 +210,53 @@ def test_a_refusal_on_the_nodes_own_servers_says_which_one_it_is_and_why_the_too
     assert on_host.detail == (
         "cmd: run-cmd on NODE-HOST refused - it is the host this node runs on; below the admin level only tools that "
         "only read run there, and run-cmd is not one.")
+
+
+# --------------------------------------------------------------------------- #
+# store_admin_only of mcp_tools.json (2.9): the rule above is the node's to state
+# --------------------------------------------------------------------------- #
+def _on_the_nodes_own(user_id: str, tool: str, servers: list[str], stated: bool | None) -> A.Verdict:
+    """`opened` names the store and the host by id; `sql` and `cmd` hold the same tools by a field alone."""
+    users = node_users(user("opened", 80, grants=[grant(["run-sql-write", "run-cmd"], server_id=["STORE", "NODE-HOST"])]),
+                       user("low", 50, grants=[grant(["run-cmd", "run-sql-write"], server_id=["NODE-HOST", "STORE"])]),
+                       user("sql", 50, roles=["sql_every_sqlserver"], grants=[grant(["run-sql-write"], db_type=["postgresql"])]),
+                       user("cmd", 80, roles=["cmd_every_os"]), store_admin_only=stated)
+    return A.decide(users, users.user_by_id(user_id), tool=tool, operation="", server_ids=servers,
+                    inventory_document=INVENTORY, levels=LEVELS, app=APP)
+
+
+@pytest.mark.parametrize("tool, server", [("run-sql-write", "STORE"), ("run-cmd", "NODE-HOST")])
+def test_a_node_that_states_false_lets_a_grant_by_server_id_decide_there(tool, server):
+    assert _on_the_nodes_own("opened", tool, [server], False).verdict == A.ALLOWED
+    assert _on_the_nodes_own("opened", tool, [server], True).verdict == A.REFUSED_NODE_HOST
+
+
+def test_false_lifts_no_level_and_lets_no_grant_by_a_field_reach_there():
+    assert _on_the_nodes_own("low", "run-cmd", ["NODE-HOST"], False).verdict == A.REFUSED_LEVEL
+    assert _on_the_nodes_own("low", "run-sql-write", ["STORE"], False).verdict == A.ALLOWED, "level 50 writes the store"
+    assert _on_the_nodes_own("sql", "run-sql-write", ["STORE"], False).verdict == A.REFUSED_GRANT
+    assert _on_the_nodes_own("cmd", "run-cmd", ["NODE-HOST"], False).verdict == A.REFUSED_GRANT
+
+
+def test_a_node_that_does_not_say_refuses_what_changes_there_by_the_fields_name_and_nothing_else():
+    refused = _on_the_nodes_own("opened", "run-sql-write", ["STORE"], None)
+
+    assert refused.verdict == A.REFUSED_NODE_HOST
+    assert "mcp_tools.json does not state store_admin_only, true or false" in refused.detail
+    assert "stated-mcp-tools" in refused.detail, "and what writes it"
+    for who, tool, server in (("sql", "run-sql-write", "SQL-A"), ("cmd", "run-cmd", "WIN-HOST"), ("boss", "run-sql-write", "STORE"),
+                              ("sql", "read-store", "0")):
+        users = node_users(user("sql", 50, roles=["sql_every_sqlserver"]), user("cmd", 80, roles=["cmd_every_os"]), store_admin_only=None)
+        assert A.decide(users, users.user_by_id(who), tool=tool, operation="query" if tool == "read-store" else "",
+                        server_ids=[server], inventory_document=INVENTORY, levels=LEVELS, app=APP).allowed, (who, tool)
+
+
+@pytest.mark.parametrize("path", ["dbabrain/mcp/catalogue/mcp_tools.json", "data/mcp_tools.example.json", "data/mcp_tools.json"])
+def test_every_file_of_this_tree_states_that_they_are_the_admins(path):
+    file = Path(U.__file__).resolve().parents[2] / path
+    if not file.is_file():
+        pytest.skip("this checkout does not hold it")
+    assert json.loads(file.read_text(encoding="utf-8"))["store_admin_only"] is True
 
 
 def test_a_refusal_names_nothing_beyond_the_call():

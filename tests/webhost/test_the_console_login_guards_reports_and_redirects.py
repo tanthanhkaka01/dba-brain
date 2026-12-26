@@ -15,7 +15,9 @@ from http.server import ThreadingHTTPServer
 
 import pytest
 
-from dbabrain.webhost.app import WebApp, WebSettings, safe_next
+from conftest import console_settings
+
+from dbabrain.webhost.app import WebApp, safe_next
 from dbabrain.webhost.server import make_handler
 
 
@@ -31,8 +33,8 @@ def test_a_path_on_this_site_is_kept(good):
 
 
 def test_reports_require_a_login_by_default_and_it_can_be_switched_off():
-    assert WebSettings.from_payload({}).reports_require_login is True
-    assert WebSettings.from_payload({"web": {"reports_require_login": False}}).reports_require_login is False
+    assert console_settings().reports_require_login is True
+    assert console_settings(reports_require_login=False).reports_require_login is False
 
 
 class _Console:
@@ -40,7 +42,7 @@ class _Console:
 
     def __init__(self, *, require=True, session=None, needs=1):
         self._app = WebApp(auth_store=None, config_store=None,
-                           settings=WebSettings(reports_require_login=require, min_level_view=needs))
+                           settings=console_settings(reports_require_login=require, min_level_view=needs))
         self.settings, self.report_refusal = self._app.settings, self._app.report_refusal
         self._session = session
 

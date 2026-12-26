@@ -447,7 +447,7 @@ def test_the_runner_hands_over_the_login_it_resolved_and_only_when_asked(tmp_pat
     assert runner.run_one_sql_task(
         store=RecordingSqlRunStore(), data_dir=data_dir, telegram_groups={}, command=command,
         target=target, inventory=inventory, credentials=credentials, secrets={},
-        logger=None) is True
+        logger=None, stored_result_max_bytes=100_000) is True
 
     if asks:
         assert handed[0]["server_id"] == target.server_id

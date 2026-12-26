@@ -59,8 +59,8 @@ def test_rotate_password_answers_its_count_and_its_rows_as_declared(monkeypatch)
     monkeypatch.setattr(rot.data_sources, "load_secret_text", lambda *a, **k: {"A_DBA": "x", "B_DBA": "y"})
     monkeypatch.setattr(rot, "resolve_ref_target", lambda ref, **k: _target(password_ref=ref))
     monkeypatch.setattr(rot.sql_run, "connect_target", lambda t, **k: _Connection([]))
-    result = rot.strip_secrets(rot.rotate({"match": "_DBA"}))
+    result = rot.strip_secrets(rot.rotate({"match": "_DBA", "confirm": "yes"}))
 
-    assert result["selected"] == 2
+    assert result["selected"] == 2 and result["authorization"]["authorized"] is True
     assert _problems("output_secret_check", {**result, "stored": 2, "stranded": []}) == []
     assert _problems("output_secret_check", {**result, "selected": ["A_DBA", "B_DBA"]}), "a list is not its count"

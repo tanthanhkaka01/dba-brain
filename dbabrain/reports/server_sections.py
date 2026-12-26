@@ -670,7 +670,7 @@ def _security_rows(security: dict) -> list:
     sec = security or {}
     if not sec.get("collected"):
         return []
-    rows = [["Failed logins (24 h)", _num(sec.get("failed24h"))]]
+    rows = [["Failed logins (24 h)", sec.get("failed24hUnread") or _num(sec.get("failed24h"))]]
     principals = sec.get("principals") or []
     if principals:
         rows.append(["Failed logins by login", ", ".join(

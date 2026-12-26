@@ -166,6 +166,7 @@ from dbabrain.lib import sql_task_target
 from dbabrain.lib.coerce import json_safe
 from dbabrain.lib.driver_warnings import read_next_set
 from dbabrain.lib.pg_one_statement import execute_one_statement
+from dbabrain.lib.read_only_sql import READ_ONLY_TRANSACTION, read_only_by
 from dbabrain.lib.sql_reading import commits
 from dbabrain.lib.target_profile import SOURCE_REQUEST, TargetProfile, ToolChoice
 # Re-exported: the row/timeout limits, the sqlplus DEFINE handling and SqlRunError moved to
@@ -207,6 +208,8 @@ class SqlRunRequest:
     connect_timeout_seconds: int = 0
     commit: bool = False
     autocommit: bool = False
+    #: The engine is asked to take no write at all - ``lib.read_only_sql.READ_ONLY_TRANSACTION``.
+    read_only: bool = False
     params: list[Any] = field(default_factory=list)
     prelude: str = ""
     #: Lower-case name -> value, bound where an Oracle or PostgreSQL statement says ``:name``.
@@ -288,6 +291,11 @@ class SqlRunRequest:
             raise SqlRunError("named_params binds :name placeholders; params and prelude bind "
                               "positional ones. Pass one or the other.")
 
+        commit, autocommit = bool(payload.get("commit", False)), bool(payload.get("autocommit", False))
+        read_only = bool(payload.get("read_only", False))
+        if read_only and (commit or autocommit):
+            raise SqlRunError("read_only is a run that changes nothing, and commit / autocommit keep what it changed: "
+                              "state one or the other. Nothing was run.")
         return cls(
             target=target,
             sql=sql,
@@ -300,8 +308,9 @@ class SqlRunRequest:
                 payload.get("connect_timeout_seconds"), 0, "connect_timeout_seconds",
                 allow_zero=True,
             ),
-            commit=bool(payload.get("commit", False)),
-            autocommit=bool(payload.get("autocommit", False)),
+            commit=commit,
+            autocommit=autocommit,
+            read_only=read_only,
             params=params,
             prelude=prelude,
             named_params=named_params,
@@ -414,6 +423,11 @@ def run_sql(request: Any, *, login_names: bool = False) -> dict[str, Any]:
     warnings: list[str] = []
     try:
         cursor = conn.cursor()
+        opens = READ_ONLY_TRANSACTION.get(engine, "") if parsed.read_only else ""
+        if opens:
+            # The rollback below gives back what the transaction wrote; this has the engine refuse the write, a function's
+            # that the statement calls too. An engine that does not take it fails the run - it is never left out quietly.
+            cursor.execute(opens)
         result_sets, affected_rows, sets_truncated = execute_capture(
             cursor, parsed.sql, max_rows=parsed.max_rows,
             db_type=str(resolved.get("db_type") or "sqlserver"),
@@ -508,6 +522,7 @@ def run_sql(request: Any, *, login_names: bool = False) -> dict[str, Any]:
         "result_sets": result_sets,
         "result_sets_truncated": sets_truncated,
         "committed": committed,
+        **read_only_by(parsed.read_only, engine),
         # Driver warnings that ended the reading of a batch. Empty on almost every run; when not,
         # the run succeeded but nothing after the warning was seen (lib/driver_warnings.py).
         "warnings": warnings,
@@ -607,6 +622,8 @@ def _run_legacy_oracle(parsed: SqlRunRequest, resolved: dict[str, Any], *, login
                          "row_count": len(rows), "truncated": truncated}],
         "result_sets_truncated": False,
         "committed": False,
+        # The bridge opens no read-only transaction: it rolls back, and that is what is said.
+        **read_only_by(parsed.read_only, ""),
         # Which legacy transport answered, and which Oracle it actually was: on a target this old
         # the version is the first thing a reader wants confirmed.
         "transport": result["transport"],
@@ -626,8 +643,8 @@ def _run_on_host(parsed: SqlRunRequest, resolved: dict[str, Any], *, login_names
     try:
         answer = sql_on_host.run(
             sql=parsed.sql, resolved=resolved, access=parsed.access, database=parsed.database,
-            commit=parsed.commit, autocommit=parsed.autocommit, timeout_seconds=parsed.timeout_seconds,
-            max_rows=parsed.max_rows, capture_all=parsed.capture == CAPTURE_ALL,
+            commit=parsed.commit, autocommit=parsed.autocommit, read_only=parsed.read_only,
+            timeout_seconds=parsed.timeout_seconds, max_rows=parsed.max_rows, capture_all=parsed.capture == CAPTURE_ALL,
             max_result_sets=parsed.max_result_sets, login_names=login_names)
     except sql_on_host.HostSqlError as exc:
         raise SqlRunError(f"{resolved['server_id']}: {exc}") from exc
@@ -652,6 +669,7 @@ def _run_on_host(parsed: SqlRunRequest, resolved: dict[str, Any], *, login_names
         "result_sets": sets,
         "result_sets_truncated": answer["result_sets_truncated"],
         "committed": committed,
+        **read_only_by(parsed.read_only, str(resolved.get("db_type") or "")),
         "warnings": [],
         "transport": "host",
         "via": answer["via"],

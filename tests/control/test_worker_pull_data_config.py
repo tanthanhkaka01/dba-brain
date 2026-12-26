@@ -216,3 +216,35 @@ def test_an_existing_copy_is_kept_without_overwrite(monkeypatch, tmp_path):
     out.write_text("old", encoding="utf-8")
     worker_data.pull_root_config(host="h", user="u", password="p", to_path=out)
     assert out.read_text(encoding="utf-8") == "old"
+
+
+def test_a_pull_that_is_cut_leaves_the_masters_file_as_it_was(patched, tmp_path, monkeypatch):
+    """The bytes went straight onto the master's own file: half of the worker's was all that was left of it."""
+    mine = tmp_path / "docker_db_connections.json"
+    mine.write_text('{"docker_db_connections": ["the master\'s"]}', encoding="utf-8")
+
+    def cut(_remote, local):
+        with open(local, "w", encoding="utf-8") as half:
+            half.write('{"docker_db')
+        raise EOFError("the connection was closed")
+
+    monkeypatch.setattr(patched, "get", cut)
+    with pytest.raises(EOFError):
+        _pull(tmp_path)
+
+    assert mine.read_text(encoding="utf-8") == '{"docker_db_connections": ["the master\'s"]}'
+    assert [path.name for path in tmp_path.iterdir()] == ["docker_db_connections.json"]
+
+
+def test_a_worker_that_is_down_changes_nothing_here(tmp_path, monkeypatch):
+    mine = tmp_path / "docker_db_connections.json"
+    mine.write_text("KEEP", encoding="utf-8")
+
+    def down(*_args, **_kwargs):
+        raise SystemExit("SSH to the worker timed out")
+
+    monkeypatch.setattr(worker_data, "worker_connect", down)
+    with pytest.raises(SystemExit, match="timed out"):
+        _pull(tmp_path, all_json=True)
+
+    assert mine.read_text(encoding="utf-8") == "KEEP" and len(list(tmp_path.iterdir())) == 1

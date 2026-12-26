@@ -37,12 +37,13 @@ node that holds it schedules, any other node on the same store **stands by** and
 when the holder stops or goes silent. One node alone takes the lease on its first pass and
 schedules exactly as it did before - nothing else about a single-node estate changes.
 
-**The three numbers are the node's own, in `data/store_config.json`** - none lives in the code, and
-a daemon whose node states no block refuses to start, naming it (`upgrade-config`, step
-`scheduler-lease`, writes it into a node from before 2.7):
+**Its numbers are the node's own, in `data/store_config.json`** - none lives in the code, and
+a daemon whose node states no block, or leaves one of them out, refuses to start, naming it (`upgrade-config`, step
+`scheduler-lease`, writes the block into a node from before 2.7; step `service-leave` writes the fourth
+number into a block from before 2.9):
 
 ```json
-"scheduler_lease": {"lease_seconds": 60, "renew_seconds": 10, "handover_wait_seconds": 1800}
+"scheduler_lease": {"lease_seconds": 60, "renew_seconds": 10, "handover_wait_seconds": 1800, "service_leave_seconds": 120}
 ```
 
 | Field | Decides |
@@ -50,8 +51,9 @@ a daemon whose node states no block refuses to start, naming it (`upgrade-config
 | `lease_seconds` | how long a granted lease lasts **on the store's clock** - and so how long the estate has no scheduler after the holder dies. Also the one age a node's last report may have before the node counts as not reporting: for a standby to be handed the lease, for a silent node's command to stop being waited for, and for a daemon at its start to take over from an earlier daemon of its own node that died without a word |
 | `renew_seconds` | how often every daemon reports: the holder renews, a standby asks. `lease_seconds` is at least three times it - one lost renewal changes nothing, and a holder that loses two in a row stops by its own clock before the store lets the lease go |
 | `handover_wait_seconds` | how long a node that no longer holds the lease lets its runs in flight finish before it cuts them |
+| `service_leave_seconds` | the same for its services: how long one that was asked to stop may go on answering what it holds. 120 is as long as dbabrain.dev waits for an answer, so no call is cut; `upgrade-config` writes 5 into a block that leaves it out, what the daemon gave until 2.9 |
 
-Both nodes of an estate state the same three: a node reads its own, and two nodes that disagree
+Both nodes of an estate state the same four: a node reads its own, and two nodes that disagree
 judge each other by different numbers.
 
 **How it holds, and where such a design usually fails:**
@@ -81,10 +83,14 @@ judge each other by different numbers.
   stands by: `run_claim.ended_verdict`, its own pid proven gone), or by a person's word:
   `db.cli scheduler-node-gone` (docs/01). The lease holder says once, on Telegram, which runs of a
   silent node are open and that command.
-- **Services stop with the lease, the store answering or not.** A command with `timeout: 0` that
-  runs on the holder only - the Telegram poller, the link to dbabrain.dev - is stopped the moment
+- **Services leave with the lease, the store answering or not.** A command with `timeout: 0` that
+  runs on the holder only - the link to dbabrain.dev - is asked to stop (SIGTERM, to the program alone) the moment
   this node's own view of the lease ends, also when the store does not answer: cut off from the
-  store is exactly when the other node takes over. Anything else in flight may finish, for
+  store is exactly when the other node takes over. It takes nothing new, finishes what it holds and
+  ends; past `service_leave_seconds` (which it is handed in `DBABRAIN_APP_LEAVE_SECONDS`) the daemon ends it with
+  all it started. The daemon's passes go on meanwhile, and its row stays open until it has ended. On Windows a process
+  cannot be asked: it is ended at once. A daemon that stops itself gives it the five seconds every process has, and ends
+  what it started with it. Anything else in flight may finish, for
   `handover_wait_seconds`; then it is stopped and its row closed as `timeout`, the word after which
   the schedule starts it again - on the node that holds the lease.
 
@@ -107,7 +113,8 @@ daemon says which field, once, in the log and on Telegram).
 | `APP-TELEGRAM` | false | false | one poller of the bot: Telegram answers a second with 409 |
 | `APP-TELEGRAM-AI` | false | false | one answer to a question |
 | `APP-SLA-VALIDATE`, `APP-CONTROL` | false | false | one pass at a time is what `sync` promised on one node |
-| a command the node made itself (e.g. a scheduled `mcp connect`: one link to dbabrain.dev for the one registration the nodes share) | false | false | written by `upgrade-config`; the placement that cannot start anything twice - the node may change it |
+| the link to dbabrain.dev, a node's own record (`mcp connect --wait-for-link`) | false | **true** | the new link takes the calls over and the old one only answers what it holds ([11](11_control_app.md)). `false` works too: the new node then waits for the old link's end, and calls wait or are refused meanwhile |
+| a command the node made itself | false | false | written by `upgrade-config`; the placement that cannot start anything twice - the node may change it |
 
 The shipped placements are stated once, in the shipped `app_commands.json` (`jobs/catalogue`), and
 `upgrade-config` reads them from there: no table of them is in the code.
@@ -125,7 +132,7 @@ standby that collected would double the load on the hosts it is there to protect
 | start every other due command | yes | **no** |
 | the "Run now" queue (`app_command_requests`): sweep, claim, start | yes | **no** - the request waits in the store for the holder |
 | the certificate watch: contact with dbabrain.dev, the warnings before a key ends | yes | **no** - it reads the gate and asks nobody |
-| move old `job_runs` rows to `job_runs_history` | yes | **no** |
+| move old `job_runs` rows to `job_runs_history`, and old `sql_runs`, `sla_results`, `target_health` rows to their `_history` | yes | **no** |
 | close **its own** open runs whose process is proven gone | by the apps' reapers | yes |
 | sweep its own `runtime/output`, the sealed tree's backstop and sealer | yes | yes |
 

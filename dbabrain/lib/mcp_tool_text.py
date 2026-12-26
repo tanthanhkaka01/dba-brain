@@ -158,7 +158,8 @@ TOOL_TEXT: dict[str, str] = {
                        "Its login alone: manage-credential. Any other list record: manage-config remove-entry.",
     "manage-credential": "Change one login this node keeps. `operation`:\n"
                          "- rotate-password: CHANGES the database login's password ON THE SERVER, re-authenticates on "
-                         "a new connection, then stores it;\n"
+                         "a new connection, then stores it - an emergency action, confirmed and with a reason: every "
+                         "login its match names is changed at once, so show the person what dry_run: true lists first;\n"
                          "- remove: removes one login from users.json by its credential_name - a plan unless apply;\n"
                          "- add-host-login: registers an OS login (SSH or WinRM) for a host, and the cmd_access that "
                          "uses it, so run-cmd and read-host can reach that host;\n"

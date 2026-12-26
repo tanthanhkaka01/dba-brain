@@ -38,13 +38,17 @@ the shipped one.
 * ``standing_debt`` - the ``metrics`` whose finding is a debt of the estate and not something to act on today: listed and
   scored at its grade, in one card of the fleet page, while a server's verdict takes no more than ``verdict_at_most`` from
   it. Empty as shipped: which finding is a debt is the operator's to say.
+* ``fleet_cards`` - which findings the fleet page draws a card of. It is the estate's page: a finding of one server is on that
+  server's. A critical one is drawn from ``critical_from_servers`` servers on, a warning from ``warning_from_servers``, a card
+  whose key ``always`` names (``page_texts.fleet_cards``) whatever it is; a note is drawn only so. Each names
+  ``names_most`` servers at most and counts the others.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-__all__ = ["PAGE_RULES", "cost_advice", "cost_range", "debt_metrics", "graded_codes", "graded_window", "judged_rule", "newest_window", "severity_by_value", "share_text", "span_text",
+__all__ = ["PAGE_RULES", "cost_advice", "cost_range", "debt_metrics", "graded_codes", "graded_window", "judged_rule", "newest_window", "on_the_fleet_page", "severity_by_value", "share_text", "span_text",
            "state_page_rules", "stated_page_rules", "thresholds_text", "widest_seconds"]
 
 PAGE_RULES = "page_rules"
@@ -69,7 +73,8 @@ _COUNTS = {"charts": _OBJECTS["charts"], "table_rows": _OBJECTS["table_rows"],
 _GROUPS = ("primary", "diagnostics", "database_size")
 _METERS = ("query_store_storage", "tablespace_used", "process_limit_used", "rollback_wait", "cache_hit", "recovery_area_unreclaimable",
            "host_used", "score")
-_KEYS = ("meters", "windows", "graded_window", "judged_metrics", "metric_groups", "standing_debt", *_OBJECTS)
+_KEYS = ("meters", "windows", "graded_window", "judged_metrics", "metric_groups", "standing_debt", "fleet_cards", *_OBJECTS)
+_FLEET_COUNTS = ("critical_from_servers", "warning_from_servers", "names_most")
 #: What a standing debt may be worth to a verdict at most.
 _DEBT_AT_MOST = ("WARNING", "OK")
 #: ``{how: the fields it needs}``.
@@ -190,6 +195,13 @@ def stated_page_rules(document: Any) -> dict[str, Any]:
         _hold_texts(debt["metrics"], f"{where}.standing_debt.metrics")
     if debt["verdict_at_most"] not in _DEBT_AT_MOST:
         raise ValueError(f"{where}.standing_debt.verdict_at_most must be one of: {', '.join(_DEBT_AT_MOST)}")
+    fleet = rules["fleet_cards"]
+    _hold_fields(fleet, (*_FLEET_COUNTS, "always"), (), f"{where}.fleet_cards")
+    for name in _FLEET_COUNTS:
+        if not isinstance(fleet[name], int) or isinstance(fleet[name], bool) or fleet[name] < 1:
+            raise ValueError(f"{where}.fleet_cards.{name} must be a whole number, 1 or more")
+    if fleet["always"] != []:
+        _hold_texts(fleet["always"], f"{where}.fleet_cards.always")
     return rules
 
 
@@ -250,6 +262,13 @@ def graded_codes(rules: dict[str, Any]) -> list[str]:
     counter, whose window may have held a severity its newest minute no longer has (Oracle grades its own)."""
     return sorted({metric["code"] for metric in rules["judged_metrics"]
                    if "warning" in metric or metric["how"] == "counter"})
+
+
+def on_the_fleet_page(rules: dict[str, Any], *, key: str, severity: str, servers: int) -> bool:
+    """Whether the fleet page draws a card: ``severity`` is the card's (``crit``, ``warn``, ``info``), ``servers`` how many it is about."""
+    fleet = rules["fleet_cards"]
+    least = {"crit": fleet["critical_from_servers"], "warn": fleet["warning_from_servers"]}.get(severity)
+    return key in fleet["always"] or (least is not None and servers >= least)
 
 
 def debt_metrics(rules: dict[str, Any]) -> frozenset[str]:

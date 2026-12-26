@@ -146,6 +146,11 @@
   /* Backup & restore files (0.37.0): a row opens to its files, from the server to the repository
      to the encrypted copy. The path and the checksums wrap rather than widen the table. */
   table.rpt tr.bf-main{cursor:pointer}
+  table.rpt th.pf-sort{cursor:pointer; white-space:nowrap}
+  /* A path may break anywhere, so beside eleven columns that may not it was squeezed to four letters a line. */
+  table.rpt td.pf-path{min-width:260px}
+  table.rpt th.pf-sort[aria-sort="ascending"]::after{content:" \25B4"}
+  table.rpt th.pf-sort[aria-sort="descending"]::after{content:" \25BE"}
   table.rpt td.caret{width:1%; color:var(--muted); padding-right:0}
   table.rpt td.filecell{white-space:normal; min-width:180px; max-width:300px; overflow-wrap:anywhere}
   table.rpt td.filecell .detail{overflow-wrap:anywhere}
@@ -170,7 +175,9 @@
   .sec-tools{float:right; font-size:11.5px; color:var(--muted); font-weight:400}
   .ffilters{margin:4px 0 8px}
   .ffilter{font-size:12px; color:var(--muted); margin-right:12px; display:inline-block}
-  .ffilter select{display:inline-block; width:auto; margin-left:4px}
+  .ffilter select, .ffilter input{display:inline-block; width:auto; margin-left:4px}
+  /* A table's remark: advice under the row's own name, in words. */
+  table.rpt .st-remark{font-family:inherit; font-size:12px; color:var(--warn)}
   td.num{text-align:right}
 
   /* ---------- Problems ---------- */
@@ -2282,6 +2289,158 @@ function volumesBlock(v){
       <tbody>${body}</tbody></table></div></div></details>`;
 }
 
+/* Every physical file of the instance, one row a file (reports/server_files.py). A list and no verdict: the share of its
+   largest size is a figure here, and whether a filegroup, a tablespace or a log is filling is told by the metrics that judge
+   it. Sorted by a click on a heading, because each reader asks another thing of it: the largest, the one that grows by a
+   percentage, the one nearest its limit. */
+const FILE_COLUMNS = [
+  ["Database", r => r.database], ["Kind", r => r.kind], ["Group", r => r.group], ["File", r => r.path],
+  ["Size", r => r.sizeMB], ["Used", r => r.usedMB], ["Free", r => r.freeMB], ["Used %", r => r.usedPct],
+  ["Grows by", r => r.growth], ["Max size", r => r.maxMB != null ? r.maxMB : r.max === "unlimited" ? Infinity : null],
+  ["% of max", r => r.maxPct], ["State", r => r.state]];
+let PHYSICAL_FILES = [];
+function physicalFileRows(files){
+  const size = v => `<span title="${v == null ? "" : esc(v.toLocaleString("en-US") + " MB")}">${esc(oraMB(v))}</span>`;
+  const none = `<span class="muted">—</span>`;
+  return files.map(r=>`<tr>
+      <td class="nowrap mono">${esc(r.database) || none}</td>
+      <td class="nowrap">${esc(r.kind)}${r.files ? `<div class="detail">${esc(r.files)} files</div>` : ""}</td>
+      <td class="nowrap mono">${esc(r.group) || none}${r.thread ? `<div class="detail">thread ${esc(r.thread)}</div>` : ""}</td>
+      <td class="wrapcell mono pf-path">${esc(r.path)}${r.name ? `<div class="detail">${esc(r.name)}</div>` : ""}</td>
+      <td class="nowrap mono"><b>${size(r.sizeMB)}</b></td>
+      <td class="nowrap mono">${r.unread ? `<span class="muted" title="${esc(r.unread)}">not read</span>` : size(r.usedMB)}</td>
+      <td class="nowrap mono">${size(r.freeMB)}</td>
+      <td class="nowrap mono">${r.usedPct == null ? none : r.usedPct.toFixed(1) + "%"}</td>
+      <td class="nowrap mono">${esc(r.growth) || none}</td>
+      <td class="mono">${r.maxMB != null ? size(r.maxMB) : esc(r.max === "none" ? "does not grow" : r.max) || none}</td>
+      <td class="nowrap mono">${r.maxPct == null ? none : r.maxPct.toFixed(1) + "%"}</td>
+      <td>${esc(r.state) || none}${r.readOnly ? `<div class="detail">read only</div>` : ""}</td>
+    </tr>`).join("");
+}
+function filesBlock(f){
+  PHYSICAL_FILES = (f && f.physicalFiles) || [];
+  if (!PHYSICAL_FILES.length) return "";
+  const options = key => [...new Set(PHYSICAL_FILES.map(r=>r[key]).filter(Boolean))]
+    .sort((a,b)=>a.localeCompare(b)).map(v=>`<option value="${esc(v)}">${esc(v)}</option>`).join("");
+  const pick = (key, label) => options(key)
+    ? `<label class="ffilter">${label}<select data-pf="${key}"><option value="">All</option>${options(key)}</select></label>` : "";
+  const places = PHYSICAL_FILES.some(r=>r.kind === "tablespace");
+  const head = `${PHYSICAL_FILES.length} ${places ? "folder(s)" : "file(s)"} · ` + f.kinds.map(k=>`${k.files} ${k.kind} ${oraMB(k.sizeMB)}`).join(" · ");
+  return `<details class="fold" id="physicalFiles">
+    <summary>Files — ${esc(head)}</summary>
+    <div class="in">
+    <p class="sec-note">${places ? "Where this instance keeps its files" : "Every physical file of this instance"}, read <span class="mono">${esc(f.collectedAt)}</span>. <b>Used</b> is what of
+      the file holds something, <b>Grows by</b> the step of its autogrowth, <b>Max size</b> how far it may grow. A click on a
+      heading sorts. ${places ? `PostgreSQL keeps each table in files of its own, thousands of them, which nobody sizes: listed are the
+      folders they lie in - the tablespaces, the databases, the write-ahead log and the server's own log.` : ""}${f.unread.length
+      ? ` Not entered, so its used size is not known: <span class="mono">${f.unread.map(esc).join(", ")}</span>.` : ""}</p>
+    <div class="ffilters">${pick("database", "Database")}${pick("kind", "Kind")}${pick("group", "Group")}
+      <span class="ffilter"><span id="pf-count">${PHYSICAL_FILES.length}</span> of ${PHYSICAL_FILES.length} shown</span></div>
+    <div class="tbl-wrap"><table class="rpt">
+      <thead><tr>${FILE_COLUMNS.map(([name],i)=>`<th class="pf-sort" data-pf-sort="${i}" tabindex="0">${name}</th>`).join("")}</tr></thead>
+      <tbody id="pf-rows">${physicalFileRows(PHYSICAL_FILES)}</tbody></table></div>
+    </div></details>`;
+}
+function bindPhysicalFiles(){
+  const root = document.getElementById("physicalFiles");
+  if (!root) return;
+  const picks = [...root.querySelectorAll("select[data-pf]")], heads = [...root.querySelectorAll("th[data-pf-sort]")];
+  let column = null, down = false;
+  const draw = () => {
+    let shown = PHYSICAL_FILES.filter(r => picks.every(s => !s.value || r[s.dataset.pf] === s.value));
+    if (column !== null){
+      const of = FILE_COLUMNS[column][1], empty = v => v == null || v === "";
+      /* What has no figure stays last whichever way the rest is sorted: it is neither the largest nor the smallest. */
+      shown = [...shown].sort((a,b)=>{
+        const x = of(a), y = of(b);
+        if (empty(x) || empty(y)) return empty(x) - empty(y);
+        const by = typeof x === "number" && typeof y === "number" ? (x === y ? 0 : x - y)
+          : String(x).localeCompare(String(y), undefined, {numeric: true});
+        return down ? -by : by;
+      });
+    }
+    document.getElementById("pf-rows").innerHTML = physicalFileRows(shown);
+    document.getElementById("pf-count").textContent = shown.length;
+    heads.forEach((th,i)=>th.setAttribute("aria-sort", i !== column ? "none" : down ? "descending" : "ascending"));
+  };
+  picks.forEach(s=>s.addEventListener("change", draw));
+  heads.forEach((th,i)=>{
+    /* The first click on a figure puts the largest on top, on a name the first of the alphabet. */
+    const sort = () => {
+      const figure = PHYSICAL_FILES.some(r => typeof FILE_COLUMNS[i][1](r) === "number");
+      down = column === i ? !down : figure;
+      column = i;
+      draw();
+    };
+    th.addEventListener("click", sort);
+    th.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); sort(); } });
+  });
+}
+
+/* What this server has, each list whole in a table of its own (reports/server_tables.py): its services, its open ports, who holds
+   the highest rights, its settings. Which metric has one, its columns and its remarks are reports_config.json server_tables;
+   nothing here knows one by its name. No verdict: a remark is advice, and stands first. */
+let SERVER_TABLES = [];
+const tableCell = (cell, column) => cell === "" || cell == null ? `<span class="muted">—</span>`
+  : typeof cell === "number" ? esc(cell.toLocaleString("en-US", {maximumFractionDigits: 2, useGrouping: column.label !== "Port"})) : esc(cell);
+function serverTableRows(t, rows){
+  return rows.map(r=>`<tr>${t.columns.map((c,i)=>`<td class="${c.number ? "nowrap mono" : "wrapcell"}">${tableCell(r.cells[c.field], c)}${
+      i === 0 && r.remark ? `<div class="detail st-remark">${esc(r.remark)}</div>` : ""}</td>`).join("")}</tr>`).join("");
+}
+function serverTablesBlock(tables){
+  SERVER_TABLES = tables || [];
+  return SERVER_TABLES.map((t,n)=>{
+    const said = [`${t.rows.length} row(s)`, t.remarked ? `${t.remarked} with a remark` : "",
+                  t.changes.length ? `${t.changes.length} change(s)` : "", t.failed.length || t.notRead.length ? "not all read" : ""].filter(Boolean);
+    const unread = [...t.failed.map(why=>`<li>The last read failed: ${esc(why)}</li>`),
+                    ...t.notRead.map(u=>`<li><span class="mono">${esc(u.section)}</span> not read: ${esc(u.why)}</li>`)];
+    const table = !t.rows.length ? "" : `<div class="ffilters"><label class="ffilter">Find<input type="search" data-st-find="${n}"></label>
+      <span class="ffilter"><span id="st-count-${n}">${t.rows.length}</span> of ${t.rows.length} shown</span></div>
+    <div class="tbl-wrap"><table class="rpt">
+      <thead><tr>${t.columns.map((c,i)=>`<th class="pf-sort" data-st="${n}" data-st-sort="${i}" tabindex="0">${esc(c.label)}</th>`).join("")}</tr></thead>
+      <tbody id="st-rows-${n}">${serverTableRows(t, t.rows)}</tbody></table></div>`;
+    const changes = !t.changes.length ? "" : `<h3 class="sub">Changed</h3><div class="tbl-wrap"><table class="rpt">
+      <thead><tr><th>Seen</th><th>What</th><th></th></tr></thead>
+      <tbody>${t.changes.map(c=>`<tr><td class="nowrap mono">${when(c.at)}</td><td>${esc(c.kind)}</td><td class="wrapcell mono">${esc(c.said || c.item)}</td></tr>`).join("")}</tbody></table></div>`;
+    return `<details class="fold" id="table-${esc(t.key)}">
+    <summary>${esc(t.title)} — ${esc(said.join(" · "))}</summary>
+    <div class="in">
+    <p class="sec-note">${esc(t.note)} As of <span class="mono">${when(t.collectedAt)}</span>.${t.summary ? ` <span class="mono">${esc(t.summary)}</span>` : ""}</p>
+    ${unread.length ? `<ul class="sec-note">${unread.join("")}</ul>` : ""}${table}${changes}
+    </div></details>`;
+  }).join("");
+}
+function bindServerTables(){
+  SERVER_TABLES.forEach((t,n)=>{
+    const find = document.querySelector(`input[data-st-find="${n}"]`);
+    if (!find) return;
+    const heads = [...document.querySelectorAll(`th[data-st="${n}"]`)];
+    let column = null, down = false;
+    const draw = () => {
+      const words = find.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      let shown = t.rows.filter(r => { const text = [...Object.values(r.cells), r.remark].join(" ").toLowerCase(); return words.every(w => text.includes(w)); });
+      if (column !== null){
+        const empty = v => v == null || v === "";
+        shown = [...shown].sort((a,b)=>{
+          const field = t.columns[column].field, x = a.cells[field], y = b.cells[field];
+          if (empty(x) || empty(y)) return empty(x) - empty(y);
+          const by = typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y), undefined, {numeric: true});
+          return down ? -by : by;
+        });
+      }
+      document.getElementById(`st-rows-${n}`).innerHTML = serverTableRows(t, shown);
+      document.getElementById(`st-count-${n}`).textContent = shown.length;
+      heads.forEach((th,i)=>th.setAttribute("aria-sort", i !== column ? "none" : down ? "descending" : "ascending"));
+    };
+    find.addEventListener("input", draw);
+    heads.forEach((th,i)=>{
+      const sort = () => { down = column === i ? !down : false; column = i; draw(); };
+      th.addEventListener("click", sort);
+      th.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); sort(); } });
+    });
+  });
+}
+
 /* ---------- Capacity forecast ----------
    The current free-space number is on the page already; what was missing is its direction. A
    volume two days from full and one flat for a month rendered identically. "insufficient history"
@@ -2549,6 +2708,8 @@ async function select(slug){
     /* What the storage is, then when it runs out: the forecast's "12 days" is unreadable
        without the size and free space it was projected from. */
     + volumesBlock(d.volumes)
+    /* What lies on those volumes: each file, its size, its step and how far it may grow. */
+    + filesBlock(d.files)
     + capacityBlock(d.capacity)
     + linkedServerBlock(d.linkedServers)
     + queryStoreFindingsBlock(d.queryStoreFindings)
@@ -2563,6 +2724,8 @@ async function select(slug){
     + oracleTopSqlBlock(d.oracleTopSql)
     + accessBlock(d.access)
     + protectionBlock((d.serverDetail || {}).protection)
+    /* What it has, each list whole: services, open ports, the highest rights, settings. */
+    + serverTablesBlock(d.tables)
     + timeline(d.timeline)
     + cardStrip(d.cards)
     + `<h2 class="sec">Primary health indicators</h2>
@@ -2575,6 +2738,8 @@ async function select(slug){
     + `<details class="fold"><summary>Detailed / raw metrics (${detail.length})</summary><div class="in">${chartGrid(detail)}</div></details>`
     + omittedFoot(d.omitted);
   bindFileFilters((d.backupFiles || {}).files);
+  bindPhysicalFiles();
+  bindServerTables();
   showBackupFilesLink(d.backupFiles);
 }
 

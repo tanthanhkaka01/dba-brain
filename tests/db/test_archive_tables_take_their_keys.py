@@ -239,7 +239,7 @@ def test_a_row_another_pass_archived_first_is_skipped_not_refused(tmp_path, keye
         conn.execute(f"INSERT INTO metric_results_archive ({shared}, archived_at) "
                      f"SELECT {shared}, '2026-01-02T00:00:00Z' FROM metric_results")
 
-    assert store.archive_old_results(retention_days=1) == 1
+    assert store.archive_old_results(after_seconds=86400) == 1
 
     with sqlite3.connect(path) as conn:
         assert conn.execute("SELECT COUNT(*) FROM metric_results").fetchone()[0] == 0

@@ -20,6 +20,8 @@ from http.server import ThreadingHTTPServer
 
 import pytest
 
+from conftest import console_settings
+
 from dbabrain.lib import sealed_tree
 from dbabrain.webhost import server
 
@@ -140,9 +142,9 @@ class _Console:
     prefix = "/dbabrain"
 
     def __init__(self, session, box=None):
-        from dbabrain.webhost.app import WebApp, WebSettings
+        from dbabrain.webhost.app import WebApp
 
-        self.settings = WebSettings(reports_require_login=True)
+        self.settings = console_settings(reports_require_login=True)
         self.report_refusal = WebApp(auth_store=None, config_store=None, settings=self.settings).report_refusal
         self._session, self._box = session, box
 

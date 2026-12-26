@@ -203,6 +203,7 @@ ELSEWHERE_ON_THE_PAGE = {
     "workload": "the Workload section, from the same workload builder",
     "protection": "the Protection section - the same block, whole (build_server_detail carries it)",
     "role": "the page title", "ip": "the header line",
+    "server_id": "the picker and the page title", "server_order": "the picker's order",
     "reportUrl": "the page itself", "indexUrl": "the header's index usage link",
     "dbType": "the engine's own sections", "oracle": "the Oracle sections", "osOnly": "the host-only picker group",
     "damaged": "the verdict's findings and the Backup tile (server_health.build_findings / _backup_area_state)",
@@ -212,9 +213,15 @@ ELSEWHERE_ON_THE_PAGE = {
 }
 
 
+#: What the fleet page drew of each server under its matrix until 2.9.0.20, which left it to this page alone: a field of these
+#: with no place here is a fact no page shows any more.
+LEFT_BY_THE_FLEET_PAGE = {"backup", "cfg", "company", "databases", "dbs", "detail", "disks", "endpoint", "findings", "freshness", "ha", "indexUrl", "inv", "os",
+                          "os_health", "platform", "ple", "protection", "ramGB", "security", "sessions", "workload"}
+
+
 def test_every_per_server_field_the_inventory_shows_has_a_place_on_the_server_page():
     template = INVENTORY_TEMPLATE.read_text(encoding="utf-8")
-    fields = set(re.findall(r"\bs\.([A-Za-z_]+)", template))
+    fields = set(re.findall(r"\bs\.([A-Za-z_]+)", template)) | LEFT_BY_THE_FLEET_PAGE
 
     unplaced = sorted(fields - ON_THE_SERVER_DETAIL - set(ELSEWHERE_ON_THE_PAGE))
     assert not unplaced, f"the inventory shows {unplaced} for a server and the server page does not"

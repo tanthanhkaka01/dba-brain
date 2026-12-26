@@ -8,7 +8,9 @@ from typing import Any
 
 from dbabrain.lib import data_sources
 from dbabrain.lib.file_lock import FileLock
+from dbabrain.lib.earlier_defaults import PENDING_LEVEL_FIELD
 from dbabrain.db import DbaBrainStore
+from dbabrain.telegram import pending_levels
 from dbabrain.telegram.api import get_updates
 from dbabrain.lib.paths import DEFAULT_DATA_DIR  # noqa: F401 - one definition, see that module
 
@@ -27,6 +29,7 @@ def fetch_and_save_updates(
     allowed_updates: list[str] | None = None,
     data_dir: str | Path = DEFAULT_DATA_DIR,
     sqlite_path: str | Path | None = None,
+    pending_level_seconds: int | None = None,
 ) -> dict[str, Any]:
     result = get_updates(
         bot_token=bot_token,
@@ -42,7 +45,7 @@ def fetch_and_save_updates(
     if sqlite_path is None:
         raise errors.InvalidRequest("sqlite_path is required for saving Telegram messages.")
     store = DbaBrainStore(sqlite_path)
-    saved = save_updates(updates, paths=paths, store=store)
+    saved = save_updates(updates, paths=paths, store=store, pending_level_seconds=pending_level_seconds)
     return {
         "ok": True,
         "updates": len(updates),
@@ -82,7 +85,10 @@ def save_updates(
     *,
     paths: TelegramUpdatePaths | None = None,
     store: DbaBrainStore,
+    pending_level_seconds: int | None = None,
+    now: datetime | None = None,
 ) -> dict[str, int]:
+    """``pending_level_seconds`` is the node's own number (``telegram_config.json``); ``None``, it states none."""
     target_paths = paths or TelegramUpdatePaths(
         groups_path=GROUPS_PATH,
         users_path=USERS_PATH,
@@ -92,7 +98,9 @@ def save_updates(
     # read-modify-write holds each file's lock - always groups first, then users, the order
     # every writer takes them in, so two writers never wait on each other.
     with FileLock(target_paths.groups_path), FileLock(target_paths.users_path):
-        return _save_updates_unlocked(updates, target_paths=target_paths, store=store)
+        return _save_updates_unlocked(updates, target_paths=target_paths, store=store,
+                                      pending_level_seconds=pending_level_seconds,
+                                      now=now or datetime.now(timezone.utc))
 
 
 def _save_updates_unlocked(
@@ -100,6 +108,8 @@ def _save_updates_unlocked(
     *,
     target_paths: TelegramUpdatePaths,
     store: DbaBrainStore,
+    pending_level_seconds: int | None,
+    now: datetime,
 ) -> dict[str, int]:
     # One reader for both files (common.data_sources). The writes below stay here:
     # this app owns the file, and owning it is what makes it the only writer.
@@ -113,7 +123,9 @@ def _save_updates_unlocked(
                    if str(item.get("user_id") or "").strip()}
     pending_users = [item for item in users_data if not str(item.get("user_id") or "").strip()]
     groups_changed = False
-    users_changed = False
+    # Every pass, whether anybody wrote or not: a level given to a username ends on its own day.
+    notices = pending_levels.end_overdue(pending_users, seconds=pending_level_seconds, now=now)
+    users_changed = bool(notices)
 
     for update in updates:
         message = extract_message(update)
@@ -140,20 +152,22 @@ def _save_updates_unlocked(
         for user in iter_message_users(message):
             user_record = build_user_record(user)
             existing_user = users_by_id.get(user_record["user_id"], {})
-            if not existing_user:
-                # A level set before this person ever messaged waits under their username with no
-                # id (see `set_user_level`). Adopt it here, or they arrive at level 0 and the level
-                # the operator already set stays orphaned.
-                adopted = adopt_pending_user(pending_users, user_record)
-                if adopted:
-                    user_record = adopted
-                    users_changed = True
+            # A level given to this username before its owner wrote waits with no id. Their first message
+            # uses it up and gives them nothing: whoever holds the name today is for an admin to say.
+            claimed, notice = pending_levels.claim(
+                pending_users, user_record, seconds=pending_level_seconds, now=now,
+                known_level=pending_levels.user_type(existing_user) if existing_user else None)
+            users_changed = users_changed or claimed
+            if notice:
+                notices.append(notice)
             merged_user = merge_user_record(existing_user, user_record)
             if merged_user != existing_user:
                 users_by_id[user_record["user_id"]] = merged_user
                 users_changed = True
 
     saved_messages = store.upsert_telegram_messages(messages)
+    # Before the files: a pass cut between the two tells an admin twice, never not at all.
+    pending_levels.tell(store, list(users_by_id.values()), notices)
     if groups_changed:
         write_json_list(target_paths.groups_path, root_key="telegram_groups", items=list(groups_by_id.values()))
     if users_changed:
@@ -166,6 +180,7 @@ def _save_updates_unlocked(
         "users": len(users_by_id),
         "groups_changed": int(groups_changed),
         "users_changed": int(users_changed),
+        "level_notices": len(notices),
     }
 
 
@@ -335,34 +350,6 @@ def merge_user_record(existing_user: dict[str, Any], update_user: dict[str, Any]
     for key in ("is_bot", "first_name", "last_name", "username", "language_code"):
         merged[key] = update_user.get(key, merged.get(key))
     return merged
-
-
-def adopt_pending_user(records: list[dict[str, Any]], update_user: dict[str, Any]) -> dict[str, Any]:
-    """The pre-authorised record for this username, if one is waiting, with its id filled in.
-
-    `set_user_level` can be run before anybody has messaged the node - it has to be, because the
-    intake that would record them only runs under the daemon, which starts later. Such a record
-    carries the level and an empty ``user_id``. This is where it stops being pending: the first
-    message from that username adopts it, so the level the operator set is the level they have on
-    their first command rather than after it is refused.
-
-    Matching is on username, casefolded, and the pending record is removed from ``records`` so the
-    two never coexist - a second record under the numeric id would silently shadow the level.
-    """
-    name = str(update_user.get("username") or "").casefold()
-    if not name:
-        return {}
-    for index, item in enumerate(records):
-        if str(item.get("user_id") or "").strip():
-            continue
-        if str(item.get("username") or "").casefold() != name:
-            continue
-        pending = records.pop(index)
-        adopted = dict(update_user)
-        adopted["user_type"] = pending.get("user_type", adopted.get("user_type", 0))
-        adopted["note"] = "Pre-authorised by user-level; adopted on first contact."
-        return adopted
-    return {}
 
 
 def is_group_chat(chat: dict[str, Any]) -> bool:
@@ -590,27 +577,31 @@ def set_user_level(
     level: int,
     users_path: Path | None = None,
     pending: bool = False,
+    pending_level_seconds: int | None = None,
+    now: datetime | None = None,
 ) -> dict[str, Any]:
     """Edit the users file under its lock - the workflow writes it every second."""
     with FileLock(Path(users_path) if users_path else USERS_PATH):
-        return _set_user_level_unlocked(user=user, level=level, users_path=users_path, pending=pending)
+        return _set_user_level_unlocked(user=user, level=level, users_path=users_path, pending=pending,
+                                        seconds=pending_level_seconds, now=now or datetime.now(timezone.utc))
 
 
 def _set_user_level_unlocked(
     *,
     user: str,
     level: int,
-    users_path: Path | None = None,
-    pending: bool = False,
+    users_path: Path | None,
+    pending: bool,
+    seconds: int | None,
+    now: datetime,
 ) -> dict[str, Any]:
     """Give a discovered Telegram user the level that decides which commands they may run.
 
     The counterpart of :func:`set_group_level`, and missing until 2026-09-11. Intake records every
     sender at ``user_type: 0``, so the first command anyone sends to a new node answers "Permission
     denied (user_type=0)", and the only way past it was editing ``user_type`` in
-    ``telegram_users.json`` by hand — a file the intake itself rewrites every second on a running
-    node. Found configuring the 0.15.0 dry-run node, where the operator's own ``/spbot_self_status``
-    was refused four times.
+    ``telegram_users.json`` by hand - a file the intake itself rewrites every second on a running
+    node.
 
     ``user`` matches the numeric id exactly, or the username with or without ``@``,
     case-insensitively. There is no substring match: a level is a permission, and granting it to
@@ -618,6 +609,10 @@ def _set_user_level_unlocked(
 
     A command with ``command_type`` N runs in a private chat for a user whose level is at least N
     (``commands.can_run_command``); 0 is the public tier, so level 0 runs public commands only.
+
+    A name nobody has written from is refused, far more often a typo than somebody who has not arrived -
+    unless ``pending`` says that it is meant: the level then waits for the name's owner and gives nothing
+    of itself (:mod:`dbabrain.telegram.pending_levels`).
     """
     if int(level) < 0:
         raise errors.InvalidRequest("a user level is 0 or more; 0 runs public commands only. "
@@ -630,76 +625,76 @@ def _set_user_level_unlocked(
     matches = [item for item in records
                if str(item.get("user_id", "")) == wanted
                or (name and str(item.get("username", "")).casefold() == name)]
-
-    if not matches and not pending:
-        # Unchanged, and deliberately so. An unknown name is far more often a typo than somebody
-        # who has not arrived yet, and a level is a permission: granting one to a name nobody has
-        # claimed is how it reaches the wrong person. Pre-authorising is possible but it is asked
-        # for, never inferred - see the `pending` branch below.
-        if not records:
-            raise errors.NotConfigured(
-                f"no users in {path}. A user is recorded when they first message the bot; send it "
-                "anything, let the intake run (the daemon does it every second), then run this "
-                "again - or pass pending to set the level before they ever message.")
-        known = ", ".join(sorted(
-            f"{item.get('username') or item.get('first_name') or '?'} ({item.get('user_id')})"
-            for item in records))
-        raise errors.InvalidRequest(
-            f"no user matches {wanted!r}. Known: {known}. "
-            "Pass pending to set a level for somebody who has not messaged this bot yet.")
-
-    # Nobody has messaged this node yet, or not this person. Until 2026-09-17 both were a refusal,
-    # and the second half of that refusal could not be satisfied in the order a node is built:
-    # intake only runs under the daemon, and the daemon starts *after* this step. So the operator
-    # could not be given a level before the clock started, met "Permission denied (user_type=0)" on
-    # their first command, and fixed it by hand afterwards - measured on the 0.17.0 run, which
-    # reached hour 15 at user_type 0, and again on 2026-09-17 at forty minutes.
-    #
-    # `add_group` is the same fix for chats (a chat created *for* alerts has nobody posting in it),
-    # and it verifies the id with `getChat`. There is no bot API that resolves a *username* to a
-    # user id, so the equivalent here is a record marked pending: it carries the level and no
-    # `user_id`, and `merge_user_record` adopts it the moment that username first speaks.
-    if not matches:
-        if not name or name.isdigit():
-            raise errors.InvalidRequest(
-                f"{wanted!r} cannot be pre-authorised: it must be a @username. The intake matches "
-                "an arriving message to a pending record by username - a numeric id it has never "
-                "seen matches nothing, so the level would never be adopted.")
-        pending = {
-            "user_id": "",
-            "is_bot": False,
-            "user_type": int(level),
-            "first_name": "",
-            "last_name": "",
-            "username": name,
-            "language_code": "",
-            "active": True,
-            "note": "Pre-authorised by user-level; awaiting first contact.",
-        }
-        records.append(pending)
-        write_json_list(path, root_key="telegram_users", items=records)
-        return {
-            "user_id": "",
-            "username": name,
-            "before": {"user_type": None},
-            "after": {"user_type": int(level)},
-            "pending": True,
-            "path": str(path),
-            "note": (f"@{name} has not messaged this bot yet, so there is no id to attach the "
-                     "level to. The level is recorded against the username and takes effect the "
-                     "moment they first message the bot."),
-        }
     if len(matches) > 1:
         raise errors.InvalidRequest(f"{wanted!r} matches {len(matches)} users. Use the numeric id.")
+    target = matches[0] if matches else None
 
-    target = matches[0]
+    if target is None or not str(target.get("user_id") or "").strip():
+        if not pending:
+            raise _nobody_wrote_from(wanted, target, records, path=path, seconds=seconds)
+        answer = _give_to_a_username(wanted, name, int(level), records, target, seconds=seconds, now=now)
+        write_json_list(path, root_key="telegram_users", items=records)
+        return {**answer, "path": str(path)}
+
     before = target.get("user_type")
     target["user_type"] = int(level)
     write_json_list(path, root_key="telegram_users", items=records)
     return {
         "user_id": str(target.get("user_id")),
         "username": str(target.get("username") or ""),
+        # Who the id is, for whoever confirms a person by it.
+        "name": f"{target.get('first_name') or ''} {target.get('last_name') or ''}".strip(),
         "before": {"user_type": before},
         "after": {"user_type": target["user_type"]},
         "path": str(path),
     }
+
+
+def _nobody_wrote_from(wanted: str, waiting: dict[str, Any] | None, records: list[dict[str, Any]], *, path: Path,
+                       seconds: int | None) -> errors.DbaBrainError:
+    """Why a level is not given to a name with no person behind it - and what already waits for it, or has ended."""
+    if waiting is not None:
+        return errors.InvalidRequest(
+            f"nobody has written to this bot from @{waiting.get('username')}: "
+            f"{pending_levels.describe(waiting, seconds=seconds)}. Pass pending to give it a level anew.")
+    if not records:
+        return errors.NotConfigured(
+            f"no users in {path}. A user is recorded when they first message the bot; send it "
+            "anything, let the intake run (the daemon does it every second), then run this again.")
+    known = ", ".join(sorted(
+        f"{item.get('username') or item.get('first_name') or '?'} "
+        f"({item.get('user_id') or pending_levels.describe(item, seconds=seconds)})" for item in records))
+    return errors.InvalidRequest(
+        f"no user matches {wanted!r}. Known: {known}. "
+        "Pass pending to have a level wait for somebody who has not messaged this bot yet.")
+
+
+def _give_to_a_username(wanted: str, name: str, level: int, records: list[dict[str, Any]],
+                        waiting: dict[str, Any] | None, *, seconds: int | None, now: datetime) -> dict[str, Any]:
+    """Have ``level`` wait for the owner of a username, in place of what waited for it - or, at 0, take that back."""
+    if not name or name.isdigit():
+        raise errors.InvalidRequest(
+            f"{wanted!r} cannot be given a level before its owner writes: it must be a @username. The intake "
+            "matches an arriving message to a waiting level by username - an id it has never seen matches nothing.")
+    if level and seconds is None:
+        raise errors.NotConfigured(
+            f"data/telegram_config.json states no {PENDING_LEVEL_FIELD}: how long a level given to a username waits "
+            "for its owner, in seconds. A username can change hands, so none waits without an end. `python -m "
+            "dbabrain.common.cli upgrade-config '{\"steps\": [\"pending-level-limit\"], \"dry_run\": false}'` writes "
+            "the number this version ships.")
+    if not level and waiting is None:
+        raise errors.InvalidRequest(f"no level waits for @{name}; 0 is what it has already.")
+    before = pending_levels.level_of(waiting) if waiting is not None else None
+    if waiting is not None:
+        records.remove(waiting)
+    answer = {"user_id": "", "username": name, "before": {"user_type": before}, "after": {"user_type": level},
+              "pending": bool(level)}
+    if not level:
+        return {**answer, "note": f"No level waits for @{name} any more."}
+    records.append(pending_levels.new_record(name, level, now=now))
+    told = len(pending_levels.admin_chats(records))
+    return {**answer, "waits": pending_levels.describe(records[-1], seconds=seconds),
+            "note": (f"@{name} has not messaged this bot yet, and has no level until an admin confirms the person who "
+                     f"writes from it. Their first message is told to {told} admin(s) of this node, with the id and the "
+                     "command that gives that id the level."
+                     + ("" if told else " There is none yet: after that message run user-level for the same name here."))}

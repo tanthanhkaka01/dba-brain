@@ -15,7 +15,7 @@ import pytest
 
 TOOL = "manage-credential"
 #: A request each operation runs with.
-REQUESTS = {'rotate-password': {},
+REQUESTS = {'rotate-password': {'match': 'x', 'confirm': 'yes', 'reason': "the test's reason"},
             'remove': {'credential_name': 'x'},
             'add-host-login': {'server_id': 'x', 'username': 'x'},
             'add-share-login': {},

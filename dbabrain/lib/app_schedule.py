@@ -22,8 +22,8 @@ from typing import Any
 from dbabrain.lib import node_role as node_role_rule
 from dbabrain.lib import run_mode as run_mode_lib
 from dbabrain.lib import scheduler_lease as scheduler_lease_rule
-from dbabrain.lib.time_window import (DueVerdict, TimeWindow, due_from_row, is_time_window_open,
-                                      parse_time_window_config)
+from dbabrain.lib.time_window import (RUN_ONCE, DueVerdict, TimeWindow, due_from_row, is_time_window_open,
+                                      parse_time_window_config, run_anchor)
 
 #: What a record that states none runs with - the daemon's defaults since it was written.
 RETRY_DEFAULT_SECONDS = 60
@@ -150,8 +150,12 @@ def due(command: AppCommand, latest_run: Any | None, now: datetime | None = None
     already decided it does not hold this command (that node is silent, or the command may run beside
     it): the interval is then measured from that run's start as always, and its being open is not
     waited for - a node that died mid-run must not keep the command from the node that took over
-    until the dead run's timeout.
+    until the dead run's timeout. A service (no timeout) is due at once then: its run is not one that
+    ended and is tried again after ``retry_interval``, it is one that moves with the lease, and a lease that
+    comes back within that interval left the node without its service until it had passed.
     """
+    if other_nodes_run and command.timeout_disabled and command.repeat_interval_seconds == RUN_ONCE:
+        return DueVerdict(True, "", run_anchor(latest_run))
     return due_from_row(
         time_window=command.time_window,
         row=latest_run,

@@ -1,6 +1,6 @@
 """The report pages carry the assistant's corner box, for a signed-in reader at its level (2.1, 1.569).
 
-The operator, 2026-12-11: *attach petweb's AI Q&A and feedback box to the dbabrain report pages.* The box is
+The operator, 2026-12-11: *attach the AI Q&A and feedback box to the dbabrain report pages.* The box is
 the kit's own (``k-assist``, kit 1.19.0) - the report pages already carry the kit - answered by this node's
 console. What has to hold:
 
@@ -25,13 +25,15 @@ from urllib.parse import urlencode
 
 import pytest
 
+from conftest import console_settings
+
 from dbabrain.db.ai_assist_store import AiAssistStore
 from dbabrain.db.config_store import ConfigStore
 from dbabrain.db.web_auth_store import WebAuthStore
 from dbabrain.lib import ai_assist as A
 from dbabrain.lib import corner_box, page_frame, web_auth
 from dbabrain.webhost import server
-from dbabrain.webhost.app import Request, WebApp, WebSettings
+from dbabrain.webhost.app import Request, WebApp
 
 PASSWORD = "console-password-1"
 HOST = "worker:8080"
@@ -53,7 +55,7 @@ def _console(tmp_path: Path, **settings) -> WebApp:
         auth.create_user(username="admin", password=PASSWORD, level=90)
         auth.create_user(username="viewer", password=PASSWORD, level=50)
     console = WebApp(auth_store=auth, config_store=ConfigStore(store), ai_store=AiAssistStore(store), data_dir=data,
-                     log_dir=tmp_path, settings=WebSettings())
+                     log_dir=tmp_path, settings=console_settings())
     console._sleep = lambda seconds: None
     return console
 

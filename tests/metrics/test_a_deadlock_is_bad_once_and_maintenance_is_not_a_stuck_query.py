@@ -84,3 +84,27 @@ def test_a_server_running_only_maintenance_still_says_no_user_request_is_long(re
     code = _code(relative)
 
     assert "WHERE NOT EXISTS ( SELECT 1 FROM long_requests WHERE is_maintenance = 0 )" in code
+
+
+#: The two waits of sp_server_diagnostics: asleep between two samples, and at work on one.
+HEALTH_CHECK = {"SP_SERVER_DIAGNOSTICS_SLEEP", "PREEMPTIVE_SP_SERVER_DIAGNOSTICS"}
+LONG_WAITING = ("sqlserver/026_long_waiting_or_rollback_requests.sql",
+                "sqlserver/legacy_2008r2/026_long_waiting_or_rollback_requests.sql")
+
+
+@pytest.mark.parametrize("relative", LONG_RUNNING + LONG_WAITING)
+def test_the_clusters_own_health_check_is_no_stuck_query_asleep_or_at_work(relative):
+    """A failover cluster keeps sp_server_diagnostics running for as long as the instance is up. Only its sleeping wait was
+    left out, so each time it was read at work it was a CRITICAL query of 2147483 seconds: six in two weeks, on three
+    servers, none of them anything to act on. Every list that names one of its waits names both."""
+    lists = re.findall(r"wait_type(?:, '')?\)? (?:NOT )?IN \(([^)]*)\)", _code(relative))
+
+    named = [set(re.findall(r"'([A-Z_]+)'", one)) for one in lists if "SERVER_DIAGNOSTICS" in one]
+    assert named and all(HEALTH_CHECK <= one for one in named), named
+    assert "= 'SP_SERVER_DIAGNOSTICS_SLEEP'" not in _code(relative)
+
+
+@pytest.mark.parametrize("relative", LONG_RUNNING)
+def test_only_the_health_check_is_left_out_not_every_execute_in_master(relative):
+    assert ("AND NOT ( COALESCE(DB_NAME(r.database_id), 'server') = 'master' AND r.command = 'EXECUTE' "
+            "AND ISNULL(r.wait_type, '') IN ('SP_SERVER_DIAGNOSTICS_SLEEP', 'PREEMPTIVE_SP_SERVER_DIAGNOSTICS') )") in _code(relative)

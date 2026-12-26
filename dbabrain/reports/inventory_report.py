@@ -44,8 +44,7 @@ from dbabrain.lib.paths import TOOL_ROOT  # noqa: F401 - one definition, see tha
 from dbabrain.lib import data_sources, page_banner, page_kit, page_source
 from dbabrain.db import lockdown_store, restart_notice
 from dbabrain.lib import sealed_tree as _sealed
-from dbabrain.lib.timezone import (file_stamp, format_display_text, format_offset, label_from_file_stamp,
-                                 offset_minutes)
+from dbabrain.lib.timezone import file_stamp, format_display_text, label_from_file_stamp
 
 TEMPLATE_HTML = Path(__file__).resolve().parent / "templates" / "inventory_report.html"
 
@@ -455,6 +454,7 @@ def _build_security(server) -> dict:
     return {
         "failed24h": sec.get("failed_logins_24h"),
         "failed24hStatus": sec.get("failed_logins_24h_status"),
+        "failed24hUnread": sec.get("failed_logins_24h_unread") or "",
         "principals": principals,
         "worstLogin": worst_login,
         "passwordsOld": passwords,
@@ -733,8 +733,8 @@ def build_models(data: dict, *, exclude_ip_prefixes=EXCLUDE_IP_PREFIXES):
             model["oracle"] = True
         model["status"] = _status(model)
         # Display order. A server may set "server_order" in the inventory JSON to pin its
-        # position; otherwise it defaults to its position in the file (1, 2, 3 ...). Every
-        # tab (Fleet Matrix, Backup, Config, Server Detail) renders in this order.
+        # position; otherwise it defaults to its position in the file (1, 2, 3 ...). The page and
+        # every section of the Markdown render in this order.
         raw_order = s.get("server_order")
         model["server_order"] = int(raw_order) if isinstance(raw_order, (int, float)) else idx + 1
         models.append(model)
@@ -812,12 +812,19 @@ def _card(key: str, *, sev: str, tags: list, action: str | None = None, **values
     page_texts.fleet_cards) with the values this page computed; action given means the card's
     action is computed, not a text."""
     return {
+        "key": key,
         "sev": sev,
         "title": page_texts.card_text(key, "title", **values),
         "body": page_texts.card_text(key, "body", **values),
         "action": action if action is not None else page_texts.card_text(key, "action", **values),
         "tags": tags,
     }
+
+
+def _named(lines: list[str], more: str = "more server(s)") -> str:
+    """The servers a card names, one after another: the first of them, and how many it leaves out."""
+    most = page_texts.page_rules()["fleet_cards"]["names_most"]
+    return "; ".join(lines[:most]) + (f" (+{len(lines) - most} {more})" if len(lines) > most else "")
 
 
 def _metric_problem_cards(models: list) -> list:
@@ -887,8 +894,7 @@ def _metric_problem_cards(models: list) -> list:
             label=entry["label"],
             items=entry["items"],
             servers=len(entry["lines"]),
-            detail="; ".join(entry["lines"][:8])
-                   + (f" (+{len(entry['lines']) - 8} more server(s))" if len(entry["lines"]) > 8 else ""),
+            detail=_named(entry["lines"]),
             code=code,
         ))
     return cards
@@ -920,7 +926,7 @@ def _monitoring_gap_cards(models: list) -> list:
             sev="crit",
             tags=[_ip_tag(m) for m in models if (m.get("freshness_detail") or {}).get("failed")],
             count=len(failing),
-            servers="; ".join(failing),
+            servers=_named(failing),
         ))
     if late:
         cards.append(_card(
@@ -928,7 +934,7 @@ def _monitoring_gap_cards(models: list) -> list:
             sev="warn",
             tags=[_ip_tag(m) for m in models if (m.get("freshness_detail") or {}).get("late")],
             count=len(late),
-            servers="; ".join(late),
+            servers=_named(late),
         ))
     if missing:
         cards.append(_card(
@@ -937,7 +943,7 @@ def _monitoring_gap_cards(models: list) -> list:
             tags=[_ip_tag(m) for m in models
                   if (m.get("freshness_detail") or {}).get("notCollected")],
             count=len(missing),
-            servers="; ".join(missing),
+            servers=_named(missing),
         ))
     return cards
 
@@ -1249,35 +1255,34 @@ def build_triage(models: list) -> list:
 # --------------------------------------------------------------------------- #
 # HTML render (inject data into the shipped template)
 # --------------------------------------------------------------------------- #
-def build_fleet_linked_servers(sqlite_path, *, days: int, as_of: str | None = None) -> list[dict]:
-    """Every linked server on the estate, one row each, with the same verdict the server page gives.
+def fleet_cards(cards: list) -> tuple[list, int]:
+    """``(the cards of the fleet page, how many are left to the servers' own pages)``, by ``page_rules.fleet_cards``.
 
-    The per-server page answers "should THIS instance's linked servers still exist". The fleet has
-    a different question that no per-server page can answer: a dead target is usually referenced
-    from several instances at once, and the drop list is a piece of work somebody schedules once —
-    both need the whole estate on one screen.
+    The page had 60 cards, 38 of them about one to three servers, and each server's detail again under them: what is wrong
+    everywhere could not be told from what is wrong somewhere. A server's finding is on its own page, which its row of the
+    matrix opens; the row says how bad it is."""
+    rules = page_texts.page_rules()
+    shown = [card for card in cards if page_rule_table.on_the_fleet_page(
+        rules, key=card["key"], severity=card["sev"], servers=len(set(card["tags"])))]
+    return shown, len(cards) - len(shown)
 
-    Reuses :func:`server_report.build_linked_servers` rather than re-deriving the rules, so the two
-    pages cannot disagree about whether something is droppable.
-    """
-    from dbabrain.lib import health_model
-    from dbabrain.db.metric_store import MetricStore
-    from dbabrain.reports.server_report import LINKED_SERVER_CODE, build_linked_servers
 
-    by_server: dict[str, list[dict]] = {}
-    for row in MetricStore(sqlite_path).fetch_newest_collections(
-            codes=[LINKED_SERVER_CODE], days=int(days), as_of=as_of):
-        by_server.setdefault(str(row.get("server_id") or ""), []).append(row)
+#: What the fleet page draws of a server: its row of the matrix and the totals. The rest of the record is the server page's.
+_ROW_FIELDS = ("server_id", "server_order", "ip", "role", "platform", "ramGB", "staticFields", "osOnly", "online", "total", "backup",
+               "ha", "ple", "pleSev", "sessions", "disks", "failingDisk", "os_health", "freshness", "damaged", "unwatched",
+               "silenced", "silencedOnly", "status", "reportUrl")
 
-    rows: list[dict] = []
-    for server_id in sorted(by_server):
-        for entry in build_linked_servers(health_model.latest_snapshot(by_server[server_id])):
-            rows.append({**entry, "server_id": server_id})
-    # Worst first, then heaviest: a FIX is an outage waiting to happen, and among the DROPs the one
-    # with the most objects behind it is the biggest piece of work.
-    order = {"FIX": 0, "DROP": 1, "REVIEW": 2, "KEEP": 3}
-    rows.sort(key=lambda r: (order[r["verdict"]], -r["objects"], r["server_id"], r["name"].casefold()))
-    return rows
+
+def fleet_row(model: dict) -> dict:
+    """One server's part of the page's data. The whole record of 77 servers was 2.3 of the page's 2.8 MB."""
+    row = {name: model[name] for name in _ROW_FIELDS if name in model}
+    row["backup"] = {name: (model.get("backup") or {}).get(name) for name in ("cov", "status")}
+    row["cfg"] = {"warns": (model.get("cfg") or {}).get("warns")}
+    host = model.get("os_health") or {}
+    row["os_health"] = {"cpuPct": host.get("cpuPct"), "memPct": host.get("memPct"),
+                        "services": [{"status": one.get("status")} for one in host.get("services") or []]}
+    row["damaged"] = [{"said": one.get("said")} for one in model.get("damaged") or []]
+    return row
 
 
 def fleet_said(models: list) -> tuple[str, str]:
@@ -1291,8 +1296,9 @@ def fleet_said(models: list) -> tuple[str, str]:
     return "CRITICAL" if critical else "WARNING" if warning else "OK", said
 
 
-def render_html(scope, models, triage, date_iso, linked_servers=None, report_dir=None) -> str:
+def render_html(scope, models, triage, date_iso, report_dir=None) -> str:
     template = page_source.read(TEMPLATE_HTML)
+    cards, left = fleet_cards(triage)
     return page_kit.inline(template
             .replace("__BANNER_CSS__", page_banner.CSS)
             # The head offered three pages and never the index reports, which is how an estate
@@ -1306,20 +1312,16 @@ def render_html(scope, models, triage, date_iso, linked_servers=None, report_dir
                     lambda name: name == "database-inventory.html"
                     or (Path(report_dir) / name).exists())))
             .replace("__SNAPSHOT_DATE__", date_iso)
-            .replace("__UTC_OFFSET_MINUTES__", str(offset_minutes()))
-            .replace("__UTC_OFFSET_LABEL__", format_offset(offset_minutes()))
             # Without the spaces that lay it out for a reader of the source: a third of the page, and one is kept
             # for every build.
-            .replace("__SCOPE__", json_for_html(scope))
-            .replace("__SERVERS__", json_for_html(models, separators=(",", ":")))
+            .replace("__SCOPE__", json_for_html({**scope, "cards_left": left}))
+            .replace("__SERVERS__", json_for_html([fleet_row(model) for model in models], separators=(",", ":")))
             .replace("__METERS__", json_for_html(page_texts.page_rules()["meters"]))
-            .replace("__TRIAGE__", json_for_html(triage, separators=(",", ":")))
-            .replace("__LINKED_SERVERS__",
-                     json_for_html(linked_servers or [], separators=(",", ":"))))
+            .replace("__TRIAGE__", json_for_html(cards, separators=(",", ":"))))
 
 
 # --------------------------------------------------------------------------- #
-# Markdown render (same content, static)
+# Markdown render (every finding and every server, static: the page draws the estate's part of it)
 # --------------------------------------------------------------------------- #
 _SEV_RANK = {"crit": 0, "warn": 1, "idle": 2, "ok": 3}
 _STATUS_EMOJI = {"crit": "🔴", "warn": "🟠", "ok": "🟢", "idle": "⚪"}
@@ -1636,8 +1638,7 @@ def build_inventory_report(*, inventory: str | Path = DEFAULT_INVENTORY,
             fresh = index_path.exists() and (time.time() - index_path.stat().st_mtime) <= int(days) * 86400
             model["indexUrl"] = index_file if fresh else ""
 
-    linked_servers = build_fleet_linked_servers(sqlite_path, days=int(days)) if sqlite_path else []
-    atomic_write_text(html_path, render_html(scope, models, triage, date_iso, linked_servers, report_dir=output_dir))
+    atomic_write_text(html_path, render_html(scope, models, triage, date_iso, report_dir=output_dir))
     atomic_write_text(md_path, render_md(scope, models, triage, date_iso))
     print(f"Wrote {html_path}")
     print(f"Wrote {md_path}")

@@ -44,11 +44,13 @@ def test_the_sweep_marks_only_the_rows_between_its_lower_and_upper_bound(tmp_pat
                              "2026-12-16T07:10:00Z": False}
 
 
-def test_without_a_lower_bound_it_still_reaches_back_to_the_first_row(tmp_path):
+def test_a_sweep_without_a_lower_bound_marks_nothing(tmp_path):
+    """It reached back to the first row ever stored, and the report a person asks for used it so: every finding it had not
+    shown was marked as told."""
     path = _seed(tmp_path, "2026-12-01T00:00:00Z", "2026-12-16T06:50:00Z")
 
     marked = DbaBrainStore(path).mark_metric_daily_report_created_for_scope(
         metric_codes={"INSTANCE_STATUS"}, target_ids={"server/sqlserver/db"},
-        collected_at_lte="2026-12-16T07:00:00Z")
+        collected_at_lte="2026-12-16T07:00:00Z", collected_at_gte="")
 
-    assert marked == 2
+    assert marked == 0 and not any(_marked(path).values())

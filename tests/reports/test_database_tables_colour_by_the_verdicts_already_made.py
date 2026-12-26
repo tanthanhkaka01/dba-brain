@@ -55,13 +55,11 @@ def test_neither_template_colours_by_hours_or_percentages_of_its_own():
     assert "ageCell(r.fullAgeHours, 26, 48)" not in server
     assert "pct>=95 ? 'var(--crit)'" not in fleet
     assert 'pct >= 90 ? "crit"' not in server
-    assert "typeStates" in fleet and "typeStates" in server
-    assert "logUsedStatus" in fleet and "logUsedStatus" in server
+    assert "typeStates" in server and "logUsedStatus" in server
 
 
-def test_an_oracle_database_open_read_write_is_online_on_the_fleet_table():
+def test_an_oracle_database_open_read_write_is_online():
     """A7: the row badge compared the state with 'ONLINE', so every Oracle database read red."""
     rows = inventory_health.build_database_rows(
         [{"database_name": "ORCL", "state": "READ WRITE"}, {"database_name": "SALES", "state": "SUSPECT"}], [])
     assert [row["online"] for row in rows] == [True, False]
-    assert "d.online?" in (TEMPLATES / "inventory_report.html").read_text(encoding="utf-8")

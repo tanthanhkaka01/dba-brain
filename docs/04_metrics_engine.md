@@ -1252,7 +1252,7 @@ or a `params` / `thresholds` CTE (Oracle, PostgreSQL) on its own, never a litera
 | `AVAILABILITY_DATABASE_HEALTH` | SQL Server 2012+ | **Availability Group queues**: a HEALTHY replica whose log send queue plus redo queue reaches 100 MB is WARNING - Redgate SQL Monitor's default "replication falling behind" (one reading here; the metric's interval repeats it, where Redgate holds it 120 s). The message carries the queues, the rates, `est_redo_seconds` (redo queue / redo rate: what a failover to it waits for) and `est_data_loss_seconds` (the primary's last commit time against the secondary's - Microsoft's estimate). The item names the replica, `<database> :: <replica>`: on a primary every replica of a database shared one item |
 | `PERFORMANCE_WAIT_STATS` | SQL Server | **tempdb allocation contention**: a `tempdb_allocation` row, always emitted - tasks waiting on a tempdb PFS / GAM / SGAM page (page 1 or every 8088th; 2 or every 511232nd; 3 or the next) at both ends of the 5 s sample, or a waiter while `PAGELATCH_UP` / `EX` are at least 5 % of the sample's wait time (Netdata's guide), is WARNING - never CRITICAL: the remedy is more equally sized tempdb files, and the message counts them beside the CPUs |
 | `POSTGRES_SERVER_LOG` (106) | PostgreSQL in a container | **The server log**, through the docker collector: a day of `docker logs`, streamed through one `grep` of the patterns that matter. PANIC, corrupt pages, disk full, out of memory, a backend killed by a signal: CRITICAL within 120 minutes (`PG_LOG_CRITICAL_RECENT_MINUTES`), WARNING after. Other FATALs and connection exhaustion WARNING; failed logins and routine FATALs counted. **PostgreSQL's own checkpoint alarm** - "checkpoints are occurring too frequently", logged when they come within `checkpoint_warning` (30 s by default) - is WARNING. **Deadlocks** ("ERROR:  deadlock detected") by `LOCK_DEADLOCK_RECENT`'s rule over the window: any WARNING, `PG_LOG_DEADLOCK_CRITICAL` (5) CRITICAL however old - the day is the rule, as on SQL Server. One graded summary row, LOGGING detail rows per class. **A host install** (`host_fallback`): no container, an SSH `cmd_access` - the same script reads the log files on the host, `PG_LOG_FILE` (a file or a glob) or `PG_LOG_DIRECTORY` from the target's `collector_env`, else the packagings' places (`/var/log/postgresql`, the RPMs' and the source build's `data/log`); files changed inside the window only, each line cut by its own `log_line_prefix` time and zone; through `sudo -n` where only `postgres` may read (WARNING, naming the file, where that is not allowed); **two clusters found on one host are named and not read** until one of the two settings says which. A line whose time cannot be read grades WARNING, never pages. Not read: a container logging to a file (`logging_collector = on`), and a server logging to syslog or journald |
-| `SECURITY_LOGIN_HEALTH` | SQL Server | A **SYSADMIN** signal: an enabled login in the sysadmin role other than the login the check runs as (dbabrain's own - the operator's one sysadmin) and SQL Server's own (`sa` by id, `NT SERVICE\*`, `NT AUTHORITY\SYSTEM`, `##...##`) - sp_Blitz's exclusions; on Linux also the Windows principals setup adds, which log nobody in. Runs only when the login is sysadmin (it alone sees the whole role); otherwise the summary says `sysadmin=skipped`. Each member a LOGGING row, the summary WARNING, as the other signals |
+| `SECURITY_LOGIN_HEALTH` | SQL Server | A **SYSADMIN** signal: an enabled login in the sysadmin role other than the login the check runs as (dbabrain's own - the operator's one sysadmin) and SQL Server's own (`sa` by id, `NT SERVICE\*`, `NT AUTHORITY\SYSTEM`, `##...##`) - sp_Blitz's exclusions; on Linux also the Windows principals setup adds, which log nobody in. Runs only when the login is sysadmin (it alone sees the whole role); otherwise the summary says `sysadmin=skipped`. Each member a LOGGING row, the summary WARNING, as the other signals. **Since 2.9 the summary is WARNING for a login being tried alone**: old passwords, long sessions, dormant logins and named sysadmins are true for months, and held every instance at WARNING every night. They are counted and named at `LOGGING`, and a signal whose source was not read says `not read` |
 | `SECURITY_LOGIN_HEALTH` | Oracle, 8i to 26ai | **The accounts about to stop logging in** (2.1.0; the variant was "not authored yet"): since 11g the DEFAULT profile expires a password after 180 days, and an application account fails one morning with ORA-28001 after grace days whose ORA-28002 no application reads. From `dba_users`, WARNING-only as on SQL Server: `password_expiring\<user>` (OPEN, expiring within 14 days, the days left), `password_grace\<user>` (EXPIRED(GRACE)), `password_expired\<user>` (EXPIRED, not locked), `locked_by_failed_logins\<user>` (LOCKED(TIMED)); an account locked on purpose (LOCKED, EXPIRED & LOCKED - Oracle's own and the sample schemas) is left out by its status, no name list; no expiry date never expires. One summary row always. One `DECODE` file; failed logins over time need the audit trail and are not read |
 | `ORACLE_ADR_INCIDENTS` | Oracle 11g+ | Health Monitor too: an open `CRITICAL` finding in `v$hm_finding` is a WARNING row `hm_finding=<id>`; `hm_open_critical=` in the summary |
 | `SHARED_POOL_FREE`, `LIBRARY_CACHE`, `BUFFER_CACHE_HIT` | Oracle 10g+ | From 10g each reads `v$sysmetric`'s 60-second interval - current, where the 8i files divide counters since startup - graded **at most WARNING** (a ratio is a symptom, never a page): hit ratios below 95 % (`warning_below_pct`) WARNING, below 98 % (`logging_below_pct`) LOGGING; shared pool free below 5 % WARNING, 10 % LOGGING. The 8i files the same way: buffer cache below 90 % WARNING, shared pool free below 10 MB WARNING, 25 MB LOGGING. `v$sysmetric` is an in-memory view, not one Oracle's licensing guide puts in the Diagnostics Pack. Inside a PDB it answers nothing: shared pool and library cache are the instance's, one LOGGING row says to read them from the root; from 18c the buffer cache ratio is the PDB's own (`v$con_sysmetric`, group 18). **A minute with under 100 logical reads a second is not graded for the buffer cache** (OK, the message says so, the value kept): a PDB that read nothing answers 0. `ORACLE_TABLESPACE_CAPACITY_24H` reads `STORAGE_DATA_FILE_SPACE` beside 8i's `TABLESPACE_FREE_SPACE` |
@@ -1646,11 +1646,78 @@ what shows free space trapped inside a file.
 | `DATABASE_CONFIG` | SQL Server | each database's recovery model, compatibility level, page verify and state; recorded, never alerts |
 | `QUERY_LONG_WAITING_OR_ROLLBACK_REQUESTS` | SQL Server | per database, the requests that roll back, are blocked, wait long or run long, naming the one that decided the grade |
 | `SECURITY_CERTIFICATE_EXPIRY` | SQL Server | certificates in `master` and in each database: CRITICAL once expired, WARNING within 30 days |
-| `SECURITY_FAILED_LOGINS` | SQL Server | failed logins of the last 24 hours from the error log; needs EXECUTE on `xp_readerrorlog` |
+| `SECURITY_FAILED_LOGINS` | SQL Server | failed logins of the last 24 hours from the error log, WARNING from 20; needs EXECUTE on `xp_readerrorlog`. Two answers are no zero, `LOGGING` with unit `unreadable` (2.9): `unknown`, the log was not read, and `not audited`, the instance writes no failed login down. The summary names the login auditing in force |
 | `SECURITY_SERVER_PRINCIPALS` | SQL Server | every login with its server roles, notable permissions and password age; recorded, never alerts |
+| `DATABASE_FILE_INVENTORY` | SQL Server, Oracle, PostgreSQL | every physical file of the instance: path, size, used, growth step, largest size, state; recorded, never alerts. See below |
 | `INDEX_INVENTORY` | Oracle | every index on a user table. Not a usage metric: Oracle keeps no per-index usage unless it is switched on for each |
 | `PROCESS_DEAD_WEIGHT` | Oracle 8i | how much of `processes` and `sessions` is held by killed sessions and orphaned threads |
 | `TOP_BUFFER_GETS_SQL` / `TOP_DISK_READ_SQL` | Oracle | the statements with the most logical reads (CPU) and the most physical reads (storage) |
+
+### `SECURITY_HOST_LISTENERS`, `SECURITY_PRIVILEGED_ACCESS` - which ports are open, who holds the highest rights (2.9)
+
+Two inventories, hourly, `LOGGING`: **they alert nobody** and are read on the [server page](./06_reports_app.md), each a table, whole. Each has a
+`_CHANGE` metric over `store/inventory_change.py`, `LOGGING` too, whose rows stand under its table; `SQL_CONFIGURATION_CHANGE` does the same for the
+settings `SQL_CONFIGURATION` reads on SQL Server, a value that changed alone (`POSTGRES_SETTINGS_CHANGE` is PostgreSQL's).
+
+**`SECURITY_HOST_LISTENERS`** - `OS_TCP_PORT_STATUS` asks whether the ports somebody named answer; this lists the ones nobody named. Linux
+(`ss`, else `/proc/net`), Windows (`netstat -ano`, read by its numbers on a Windows of any language), Windows 2003 over WMI, and what Docker publishes.
+
+| Item | Value |
+| --- | --- |
+| `listen:<proto>:<port>` | `any` (every address), `address` (some) or `loopback` (this host alone): the widest it is bound to |
+| `dynamic:<proto>:<program>` | the ports inside the range the system gives out by itself, one row a program: the number is another one after each start. A second such port of one program is not told apart; the numbers are in the message |
+| `published:<proto>:<port>` | a port Docker publishes, and its container |
+| `owner:<proto>:<port>` | the program that holds it, on a row of its own: on Linux it is read as root alone, and a login that loses its sudo is no change. Without it, one `owner` row says `unreadable` |
+
+Listening is not reachable: a firewall is not read. A process id is in no row. UDP sockets inside the range are clients' and are counted only.
+
+**`SECURITY_PRIVILEGED_ACCESS`** - one row a grant, a direct one on Oracle and PostgreSQL: a role that holds a strong role is a row, the logins that hold it through that role are not. `SECURITY_SERVER_PRINCIPALS` keeps the roles in its message, which no comparison reads: a login made
+sysadmin changed nothing there. SQL Server: the members of every server role, the permissions that lead to the rest, IMPERSONATE on a login, and
+`login:sa` by its id. Oracle, 8i too: DBA and its like, the system privileges that lead to it, the password file (`SYSDBA` is in no view of
+privileges); from 12c what Oracle gives its own accounts is counted and not listed. PostgreSQL: superuser, createrole, replication, bypassrls, and the
+predefined roles that reach the host. Not read: the members of a Windows group; passwords and hashes, ever.
+
+### `SECURITY_HOST_LOGONS`, `SECURITY_HOST_SHARES`, `SECURITY_HOST_DEFENCES`, `SECURITY_INSTANCE_DEFENCES` - the state of a host and of its instance (2.9)
+
+Four more lists of the server page, `LOGGING`, alerting nobody; all but the logons have a `_CHANGE` metric beside them.
+
+| Metric | Reads | One row per |
+| --- | --- | --- |
+| `SECURITY_HOST_LOGONS`, hourly | Windows: Security 4625, 4740, 1102 and System 104, 7045. Linux: sshd's lines in the journal, else `auth.log` / `secure` | address the failed logons of the last day came from, with how often, why, by which way and which accounts; on Windows also each account locked out, log emptied and service installed in the last week |
+| `SECURITY_HOST_SHARES`, every 6 h | Windows (2003 too): each share's list and its folder's, by SID. Linux: `/var/lib/nfs/etab` or the exports files, `testparm` | shared folder: `anyone writes`, `anyone reads`, `named accounts only` - what the share **and** the folder both let a group everybody is in, at the folder's root |
+| `SECURITY_HOST_DEFENCES`, hourly | Windows: the firewall in force (`HNetCfg.FwPolicy2`), Defender and the services `HOST_AV_SERVICES` names, Remote Desktop and its sign-in, SMB 1, signing. Linux: ufw, firewalld, nftables, the rules loaded, SELinux, AppArmor, auditd, fail2ban | thing that guards the host, and whether it is on |
+| `SECURITY_INSTANCE_DEFENCES`, hourly | SQL Server: authentication, login auditing, audits, forced encryption, endpoints, linked servers and credentials, proxies, TRUSTWORTHY and chaining, service accounts. Oracle, 8i too: the parameters that let somebody in or write down who came, database links, directories, packages everybody may run; from 12c audit policies and accounts on a shipped password. PostgreSQL: ssl, `password_encryption`, what is logged, each rule of `pg_hba.conf`, extensions that reach the host | way in, door out or thing written down, and its state |
+
+- **Not read is not nought.** Windows tells a login without the right that *no events were found*, word for word as for a quiet log: the right is asked first. A host
+  whose audit policy writes no failed logon down says that, and no zero. `pg_hba_file_rules` is a superuser's by default: without the right, one `rule` row
+  says who grants it.
+- **A name typed at a failed logon is stored only when an account has it.** People type their password into that field: the others are counted.
+- **No password and no whole connection string**: a database link's or a linked server's user name, never what it logs on with; not the `options` of a `pg_hba` rule; a
+  service's program without its arguments.
+- On Linux most of it takes root or a passwordless sudo; what does not say so in a row.
+
+### `DATABASE_FILE_INVENTORY` - every physical file of an instance
+
+A list, every six hours (`repeat_interval` 21600), status always `LOGGING`: whether a filegroup, a tablespace or a log is
+filling is `STORAGE_DATA_FILE_SPACE`'s, `TABLESPACE_FREE_SPACE`'s and `LOG_FILE_SPACE`'s. The *Files* section of
+[`server-metrics.html`](./06_reports_app.md) is made of it. `max_rows` is 5000, not 500: a list cut short says that a file is not there.
+
+| Engine | Rows |
+| --- | --- |
+| SQL Server (all releases) | data, log, filestream and full-text files of every database, the system ones and tempdb among them |
+| Oracle 12c+ / 10g - 11g / 8i - 9i | data, undo and temp files, redo and standby redo members, control files. 12c+ reads every container; 8i states no size of a control file |
+| PostgreSQL 10+ | tablespaces, databases, `pg_wal` and the server's own log, as folders: a table lies in files of its own, which nobody sizes. A folder the login may not list keeps its row, without a size |
+| MySQL, MariaDB | none yet |
+
+The message is `kind=... | database=... | file=... | group=... | size_mb=... | used_mb=... | growth=... | max_mb=... | state=... |
+read_only=... | path=...`: **` | ` between the facts and the path last**, because a file's name may hold a comma. `group` is the
+filegroup, the tablespace or the redo group; `max_mb` a number, `none` (it may not grow) or `unlimited`. A fact the engine does not
+state is left out, never 0.
+
+**A database the login may not enter costs its own figures and no other's.** SQL Server's files are read from `sys.master_files`
+first, and each database is then entered by itself for what is used (`used_unread=` says why one was not). `STORAGE_DATA_FILE_SPACE`
+and `LOG_FILE_SPACE` enter only the databases the login may (`HAS_DBACCESS`) and name each other one in a row with no value,
+`not_read=the login may not enter this database`: one `USE` of such a database is error 916, which ends the batch for all of them.
 
 ## OS Metrics
 

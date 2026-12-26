@@ -42,8 +42,8 @@ deployment:
    exists on several instances of one estate. ``assert_dest_instance`` demands a specific
    ``SERVERPROPERTY('ServerName')`` and aborts otherwise.
 5. **Idempotent phases.** Every DDL statement is guarded, modules go out as ``CREATE OR ALTER``,
-   and the data phase skips a table that already has rows — so an interrupted run resumes by
-   being re-run, with no repair step.
+   and one table's rows go in as one transaction, a table that already has rows being skipped — so
+   an interrupted run resumes by being re-run, with no repair step.
 6. **Data pushed from the client.** ``INSERT … SELECT FROM [OtherDb]…`` only works when both
    databases are on one instance. Across instances the rows are read and ``executemany``-d in
    batches, with ``IDENTITY_INSERT`` handled per table.
@@ -53,12 +53,17 @@ deployment:
 
 **Phase order is a dependency order, not a preference**: partition objects → tables → change
 tracking → indexes and checks → data → modules → foreign keys. Foreign keys last so the load
-order cannot violate one; modules after data so a view over a loaded table is verifiable.
+order cannot violate one; modules after data so a view over a loaded table is verifiable, and so no
+trigger fires for the rows. What needs a module and stands before it - a table whose default calls a
+function of the schema - is made after the modules (:func:`run_in_order`).
+
+**The copy runs none of the source's code** unless ``run_source_code`` is true (:class:`SourceCode`).
 """
 
 from __future__ import annotations
 
 from dbabrain.lib import errors
+import re
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -177,6 +182,10 @@ class SchemaCopyRequest:
     #: copy. False gives it its caller's rights instead - SQL Server's EXECUTE AS, PostgreSQL's and MySQL's definer;
     #: the plan names each either way.
     keep_definer_rights: bool = False
+    #: Loading rows, building an index and checking a constraint call the functions its definition names, and fire the
+    #: triggers that stand - what the source's owner wrote, with the rights of the login of this copy. False does none of
+    #: that: :class:`SourceCode` says what is made another way or left out.
+    run_source_code: bool = False
 
     @classmethod
     def from_json(cls, payload: Any) -> "SchemaCopyRequest":
@@ -224,12 +233,24 @@ class SchemaCopyRequest:
                                            DEFAULT_LOCK_TIMEOUT_SECONDS, "lock_timeout_seconds"),
             module_passes=_positive(payload.get("module_passes"), DEFAULT_MODULE_PASSES,
                                     "module_passes"),
-            keep_definer_rights=bool(payload.get("keep_definer_rights", False)),
+            keep_definer_rights=_consent(payload, "keep_definer_rights"),
+            run_source_code=_consent(payload, "run_source_code"),
         )
 
     def resource_name(self) -> str:
         """The application lock's resource string: this destination schema, and nothing else."""
         return self.lock_name or f"dbabrain:schema_copy:{self.dest.database}.{self.dest.schema}"
+
+
+def _consent(payload: Mapping[str, Any], name: str) -> bool:
+    """A field that lets code of the source run as somebody: true or false and nothing that reads as one of them - the
+    text ``"false"`` is true to Python."""
+    value = payload.get(name)
+    if value is None:
+        return False
+    if not isinstance(value, bool):
+        raise SchemaCopyError(f"{name} must be true or false; got {value!r}.")
+    return value
 
 
 def _plan_only(payload: Mapping[str, Any]) -> bool:
@@ -330,7 +351,70 @@ class Rights:
 
     def left_out(self, label: str, why: str) -> None:
         self._why()
-        self.notes.append(f"{label}: LEFT OUT - {why}")
+        self.notes.append(f"{label}{LEFT_OUT}{why}")
+
+
+#: Between the name of what a plan leaves out and why, in its notes; :func:`left_out_of` reads it back for the headline.
+LEFT_OUT = ": LEFT OUT - "
+
+
+def left_out_of(notes: Iterable[str]) -> list[str]:
+    return [note.split(LEFT_OUT, 1)[0] for note in notes if LEFT_OUT in note]
+
+
+class SourceCode:
+    """What the source's owner wrote and this copy would itself run, said one by one in the plan's notes.
+
+    An index, a constraint, a generated column, a partition key or a policy may call a function of the schema, and a
+    trigger is one. The server runs it when a row is written, and when an index is built or a constraint checked over
+    rows that are there: **loading the rows first only moves the moment**. It runs it as whoever asks, or as the table's
+    owner, and here both are the login of the copy, commonly an administrator: whoever owns the source's schema would
+    have a statement of theirs run with its rights.
+
+    So by default the copy runs none of it, the same way on every engine:
+
+    * what can be made without being run is made last, after the rows, and is not asked about them: a trigger, a check
+      (``NOT VALID``, ``WITH NOCHECK``). From then on it runs as whoever writes, as it does on the source;
+    * what cannot be made, or read, without being run is left out;
+    * what stands on the destination already is asked about before a table is loaded (:func:`refuse_rows`).
+
+    A default is not here: the copy states every value itself, so no server works one out. Which of the rest an engine
+    can have a function in, and whom it runs that as, each reader says where it reads them.
+    """
+
+    def __init__(self, request: SchemaCopyRequest, notes: list[str]) -> None:
+        self.run, self.phases, self.notes, self.said = request.run_source_code, request.phases, notes, False
+
+    def _say(self, phase: str, note: str) -> None:
+        if phase not in self.phases:
+            return
+        if not self.said:
+            self.said = True
+            self.notes.append(
+                "run_source_code is true: what follows runs with the rights of the login of this copy, as it loads rows, "
+                "builds an index or checks a constraint" if self.run else
+                "what follows calls code of the source, which would run with the rights of the login of this copy as it loads "
+                "rows, builds an index or checks a constraint: the copy does not run it. run_source_code: true lets it")
+        self.notes.append(note)
+
+    def say(self, phase: str, label: str, how: str) -> None:
+        """``label`` runs code of the source, by consent, or is made another way so that it does not."""
+        self._say(phase, f"{label}: {how}")
+
+    def left_out(self, phase: str, label: str, why: str) -> None:
+        self._say(phase, f"{label}{LEFT_OUT}{why}")
+
+
+def refuse_rows(standing: Sequence[str]) -> None:
+    """Refuse to load a table on the destination where a row written runs what ``standing`` names.
+
+    Asked of the destination, just before the rows go: the plan reads only the source, and on a second run the triggers
+    and checks of the first one stand there.
+    """
+    if standing:
+        raise SchemaCopyError(
+            f"no row was loaded: {', '.join(standing)} of the destination would run code of its schema with the rights "
+            "of the login of this copy. run_source_code: true loads them.")
 
 
 @dataclass
@@ -344,6 +428,9 @@ class PlanContext:
     modules: list[dict[str, Any]] = field(default_factory=list)
     skipped_modules: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        self.code = SourceCode(self.request, self.notes)
 
     @property
     def source_schema(self) -> str:
@@ -488,14 +575,33 @@ def _plan_indexes(ctx: PlanContext) -> list[Step]:
 
 
 def _plan_checks(ctx: PlanContext) -> list[Step]:
+    """The checks - and here alone SQL Server runs a function of the schema for the copy (:class:`SourceCode`).
+
+    A user's function runs as its caller, and one that calls an extended procedure does what the caller may:
+    ``xp_cmdshell`` for a sysadmin. A computed column needs no such care: one that is not persisted is worked out when it
+    is read, and the copy reads none; one that is persisted, or indexed, takes a function the server itself has found
+    deterministic, which one that calls an extended procedure never is. An index's filter and a partition function
+    call nothing.
+    """
     steps = []
     for table in ctx.tables:
         for check in schema_catalog.table_check_constraints(ctx.cursor, ctx.source_schema, table):
+            detail: dict[str, Any] = {"table": table}
+            calls = ", ".join(mssql_ddl.functions_called(check["definition"]))
+            label = f"check {table}.{check['name']}"
+            if calls and ctx.code.run:
+                ctx.code.say("checks", label, f"runs {calls}")
+            elif calls:
+                check = {**check, "is_not_trusted": True}
+                detail[AFTER_MODULES] = True
+                ctx.code.say(
+                    "checks", label, f"made after the rows, WITH NOCHECK - it calls {calls}, so it has checked no row that is "
+                                     "there (WITH CHECK CHECK CONSTRAINT does)")
             steps.append(Step(
                 phase="checks", name=check["name"],
                 sql=mssql_ddl.render_check_constraint(ctx.dest_schema, table, check),
                 guard=mssql_ddl.guard_object_absent(ctx.dest_schema, check["name"]),
-                detail={"table": table}))
+                detail=detail))
     return steps
 
 
@@ -515,7 +621,15 @@ def _plan_data(ctx: PlanContext) -> list[Step]:
             f"with_data patterns matched no selected table: {', '.join(missed)} — check for a "
             "typo, or for a table excluded by exclude_tables.")
     steps = []
+    filtered = schema_catalog.filtered_tables(ctx.cursor, ctx.source_schema)
     for table in wanted:
+        if table in filtered:
+            # SQL Server runs the policy's function for whoever reads, and a count reads.
+            policy = f"the security policy {filtered[table]}"
+            if not ctx.code.run:
+                ctx.code.left_out("data", f"rows of {table}", f"{policy} runs its function to read them, and hides rows")
+                continue
+            ctx.code.say("data", f"rows of {table}", f"read through {policy}: the rows it hides are not copied")
         columns = schema_catalog.insertable_columns(ctx.cursor, ctx.source_schema, table)
         steps.append(Step(
             phase="data", name=table, kind="data",
@@ -635,6 +749,7 @@ def build_plan(cursor: Any, request: SchemaCopyRequest) -> dict[str, Any]:
     steps: list[Step] = []
     for phase in request.phases:
         steps.extend(PHASE_PLANNERS[phase](context))
+    steps = in_run_order(steps)
 
     unsupported = (schema_catalog.unsupported_features(cursor, request.source.schema)
                    if request.report_unsupported else [])
@@ -656,6 +771,20 @@ def build_plan(cursor: Any, request: SchemaCopyRequest) -> dict[str, Any]:
         "unsupported": unsupported,
         "notes": context.notes,
     }
+
+
+#: In a step's ``detail``: it is made once the modules are there, in the phase it names and out of that phase's turn.
+AFTER_MODULES = "after_modules"
+
+
+def in_run_order(steps: Iterable[Step]) -> list[Step]:
+    """A plan's steps as :func:`run_in_order` runs them: by phase, what waits for the modules after them, and the
+    foreign keys last. Each phase keeps its reader's order."""
+    def place(step: Step) -> tuple[int, int]:
+        late = bool(step.detail.get(AFTER_MODULES))
+        return PHASES.index("modules" if late else step.phase), int(late)
+
+    return sorted(steps, key=place)
 
 
 def plan_steps(plan: Mapping[str, Any]) -> list[Step]:
@@ -764,10 +893,35 @@ def _apply_change_tracking_table(cursor: Any, step: Step, schema: str) -> str:
     return "enabled"
 
 
+@contextmanager
+def whole_or_none(cursor: Any, begin: str, commit: str, rollback: str) -> Iterator[None]:
+    """One table's rows go in together or not at all.
+
+    The connection commits each statement, and PostgreSQL's driver sends a batch as a statement a row: a copy that died
+    left part of a table, and the next run passed over it as *already has rows*, for good. An open transaction is taken
+    back by the server when its session ends, however it ends. ``begin`` is empty where a transaction needs no word.
+    """
+    if begin:
+        cursor.execute(begin)
+    try:
+        yield
+        cursor.execute(commit)
+    except BaseException:
+        try:
+            cursor.execute(rollback)
+        except Exception:  # noqa: BLE001 - a session that is gone has rolled back; the first error is the one to say.
+            pass
+        raise
+
+
+#: SQL Server's three words of :func:`whole_or_none`. An error may have ended the transaction already.
+_TRANSACTION = ("BEGIN TRANSACTION", "COMMIT TRANSACTION", "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION")
+
+
 def copy_table_data(source_cursor: Any, dest_cursor: Any, *, source_schema: str, dest_schema: str,
                     table: str, columns: Sequence[str], has_identity: bool,
                     placeholders: str, batch_size: int = DEFAULT_BATCH_SIZE,
-                    skip_if_not_empty: bool = True) -> dict[str, Any]:
+                    skip_if_not_empty: bool = True, run_source_code: bool = False) -> dict[str, Any]:
     """Push one table's rows across, in batches, from the client.
 
     The natural implementation — ``INSERT … SELECT FROM [OtherDb].[schema].[table]`` — works only
@@ -784,6 +938,11 @@ def copy_table_data(source_cursor: Any, dest_cursor: Any, *, source_schema: str,
             dest_cursor, f"SELECT COUNT_BIG(*) FROM {qualified_dest}") or 0)
         if existing:
             return {"table": table, "rows": 0, "skipped": True, "existing_rows": existing}
+    if not run_source_code:
+        # Triggers are not asked about: the copy makes none on SQL Server, so one that stands there is the destination's.
+        refuse_rows([f"check {check['name']}"
+                     for check in schema_catalog.table_check_constraints(dest_cursor, dest_schema, table)
+                     if not check["is_disabled"] and mssql_ddl.functions_called(check["definition"])])
 
     column_list = ", ".join(mssql_ddl.quote(name) for name in columns)
     insert = f"INSERT INTO {qualified_dest} ({column_list}) VALUES ({placeholders})"
@@ -798,12 +957,13 @@ def copy_table_data(source_cursor: Any, dest_cursor: Any, *, source_schema: str,
         # no equivalent and simply does not get one.
         if hasattr(dest_cursor, "fast_executemany"):
             dest_cursor.fast_executemany = True
-        while True:
-            batch = source_cursor.fetchmany(batch_size)
-            if not batch:
-                break
-            dest_cursor.executemany(insert, [list(row) for row in batch])
-            copied += len(batch)
+        with whole_or_none(dest_cursor, *_TRANSACTION):
+            while True:
+                batch = source_cursor.fetchmany(batch_size)
+                if not batch:
+                    break
+                dest_cursor.executemany(insert, [list(row) for row in batch])
+                copied += len(batch)
     finally:
         if has_identity:
             try:
@@ -811,6 +971,71 @@ def copy_table_data(source_cursor: Any, dest_cursor: Any, *, source_schema: str,
             except Exception:  # noqa: BLE001 - the load's error is the one worth reporting.
                 pass
     return {"table": table, "rows": copied, "skipped": False, "existing_rows": 0}
+
+
+#: What a phase's runner answers: facts for the phase's entry of the answer, and each step that failed with its error.
+PhaseRun = tuple[dict[str, Any], list[tuple[Step, str]]]
+
+
+def run_in_order(plan: Mapping[str, Any], run: Callable[[str, list[Step]], PhaseRun],
+                 say: Callable[[str], None]) -> dict[str, Any]:
+    """Run a plan's steps phase by phase, and once more what had to wait for the modules.
+
+    A table's default, its computed column, a check or an index may call a function of the schema, and functions come
+    with the modules, after the tables: such a step failed, everything on its table after it, and a second run of the
+    whole copy made them. So what failed before the modules is tried once more after them, with the steps the plan
+    itself puts there (:data:`AFTER_MODULES`) and the modules that failed for want of them; the foreign keys come last.
+    **Rows are tried again only for a table that was made just then**: any other load failed for its own reason, and by
+    now the table's triggers stand. A step is reported failed once, with its last error.
+    """
+    steps, phases = plan_steps(plan), list(plan.get("phases") or ())
+    results: dict[str, Any] = {
+        "phases": {phase: {"planned": sum(1 for step in steps if step.phase == phase), "done": 0} for phase in phases},
+        "errors": [], "data": [], "rows_copied": 0}
+    errors: dict[int, dict[str, str]] = {}          # by the step itself: two functions may share a name
+
+    def go(phase: str, mine: list[Step], again: str = "") -> list[Step]:
+        """The steps of ``mine`` that failed."""
+        if not mine:
+            return []
+        say(f"-- {phase}{again}: {len(mine)} step(s)")
+        facts, failed = run(phase, mine)
+        entry = results["phases"][phase]
+        entry["done"] += len(mine) - len(failed)
+        for key, value in facts.items():
+            entry[key] = entry[key] + value if key in entry and not isinstance(value, str) else value
+        for step in mine:
+            errors.pop(id(step), None)
+        for step, error in failed:
+            errors[id(step)] = {"phase": phase, "name": step.name, "error": error}
+        return [step for step, _ in failed]
+
+    before = [phase for phase in phases if phase != "foreign_keys"]
+    failed: list[Step] = []
+    for phase in before:
+        failed += go(phase, [s for s in steps if s.phase == phase and not s.detail.get(AFTER_MODULES)])
+
+    again = ", now that the modules are there"
+    tables_made: set[str] = set()
+    progress = False
+    for phase in before if results["phases"].get("modules", {}).get("done") else ():
+        mine = [s for s in failed if s.phase == phase
+                and (s.name in tables_made if phase == "data" else progress if phase == "modules" else True)]
+        still = {id(s) for s in go(phase, mine, again)}
+        made = [s for s in mine if id(s) not in still]
+        progress = progress or bool(made)
+        if phase == "tables":
+            tables_made = {str(s.detail.get("table") or s.name) for s in made}
+    for phase in before:                                # after the last row that goes in, whichever round loaded it
+        go(phase, [s for s in steps if s.phase == phase and s.detail.get(AFTER_MODULES)], again)
+    if "foreign_keys" in phases:
+        go("foreign_keys", [s for s in steps if s.phase == "foreign_keys"])
+
+    results["errors"] = list(errors.values())
+    if "data" in results["phases"]:
+        results["data"] = results["phases"]["data"].pop("tables", [])
+        results["rows_copied"] = sum(int(item["rows"]) for item in results["data"])
+    return results
 
 
 def apply_plan(plan: Mapping[str, Any], *, source_cursor: Any, dest_cursor: Any,
@@ -824,7 +1049,6 @@ def apply_plan(plan: Mapping[str, Any], *, source_cursor: Any, dest_cursor: Any,
     progress stops is a genuinely broken module and is reported as one.
     """
     say = progress or (lambda _message: None)
-    steps = plan_steps(plan)
     # **The connection, not the cursor.** `is_pymssql` is set on dbabrain' own connection wrapper by
     # `sql_execution.SqlServerConnection` when the ODBC attempt failed; `cursor.connection` is the
     # raw driver object underneath it and does not carry the flag. Asking the wrong one builds `?`
@@ -832,37 +1056,25 @@ def apply_plan(plan: Mapping[str, Any], *, source_cursor: Any, dest_cursor: Any,
     # Linux worker — the exact failure `table_load` hit on 2026-08-13.
     style = db_connect.parameter_style("sqlserver", dest_connection)
 
-    results: dict[str, Any] = {"phases": {}, "errors": [], "data": [], "rows_copied": 0}
     if request.create_schema:
         dest_cursor.execute(
             f"{mssql_ddl.guard_schema_absent(request.dest.schema)} "
             f"EXEC({mssql_ddl.quote_string(f'CREATE SCHEMA {mssql_ddl.quote(request.dest.schema)}')});")
 
-    for phase in plan.get("phases") or ():
-        phase_steps = [step for step in steps if step.phase == phase]
-        if not phase_steps:
-            results["phases"][phase] = {"planned": 0, "done": 0}
-            continue
-        say(f"-- {phase}: {len(phase_steps)} step(s)")
+    def run(phase: str, steps: list[Step]) -> PhaseRun:
         if phase == "modules":
-            outcome = _apply_modules(dest_cursor, phase_steps, request, say)
-        elif phase == "data":
-            outcome = _apply_data(source_cursor, dest_cursor, phase_steps, request,
-                                  style, say)
-            results["data"] = outcome.pop("tables", [])
-            results["rows_copied"] = outcome.get("rows", 0)
-        else:
-            outcome = _apply_ddl(dest_cursor, phase, phase_steps, request, say)
-        results["errors"].extend(outcome.pop("errors", []))
-        results["phases"][phase] = outcome
-    return results
+            return _apply_modules(dest_cursor, steps, request, say)
+        if phase == "data":
+            return _apply_data(source_cursor, dest_cursor, steps, request, style, say)
+        return _apply_ddl(dest_cursor, phase, steps, request, say)
+
+    return run_in_order(plan, run, say)
 
 
 def _apply_ddl(cursor: Any, phase: str, steps: Sequence[Step], request: SchemaCopyRequest,
-               say: Callable[[str], None]) -> dict[str, Any]:
-    done = 0
+               say: Callable[[str], None]) -> PhaseRun:
     notes: list[str] = []
-    errors: list[dict[str, str]] = []
+    failed: list[tuple[Step, str]] = []
     for step in steps:
         try:
             if phase == "change_tracking_database":
@@ -872,46 +1084,51 @@ def _apply_ddl(cursor: Any, phase: str, steps: Sequence[Step], request: SchemaCo
                              f"{_apply_change_tracking_table(cursor, step, request.dest.schema)}")
             else:
                 _execute(cursor, step)
-            done += 1
         except Exception as exc:  # noqa: BLE001 - a failed statement is an operator message.
-            errors.append({"phase": phase, "name": step.name, "error": str(exc)})
+            failed.append((step, str(exc)))
             say(f"   FAILED {step.name}: {exc}")
-    return {"planned": len(steps), "done": done, "notes": notes, "errors": errors}
+    return {"notes": notes}, failed
+
+
+#: SQL Server's *Cannot ALTER ... because it is being referenced by object*, as pyodbc and pymssql write its number: a
+#: function that a check or a computed column names.
+_REFERENCED = re.compile(r"\(3729[,)]")
 
 
 def _apply_modules(cursor: Any, steps: Sequence[Step], request: SchemaCopyRequest,
-                   say: Callable[[str], None]) -> dict[str, Any]:
+                   say: Callable[[str], None]) -> PhaseRun:
     pending = list(steps)
     passes = 0
-    errors: list[dict[str, str]] = []
+    notes: list[str] = []
+    failed: list[tuple[Step, str]] = []
     while pending and passes < request.module_passes:
         passes += 1
-        failed: list[Step] = []
-        errors = []
+        failed = []
         for step in pending:
             try:
                 cursor.execute(step.sql)
             except Exception as exc:  # noqa: BLE001 - retried below, reported if it persists.
-                failed.append(step)
-                errors.append({"phase": "modules", "name": step.name, "error": str(exc)})
+                if _REFERENCED.search(str(exc)):
+                    # On a second run the function is there and its table with it: SQL Server alters neither alone.
+                    notes.append(f"{step.name}: there already and left as it is - a table's definition names it")
+                    continue
+                failed.append((step, str(exc)))
         if len(failed) == len(pending):
             # No progress this pass: what is left is broken, not merely out of order.
             break
         if failed:
             say(f"   pass {passes}: {len(failed)} module(s) deferred to the next pass")
-        pending = failed
-    for entry in errors:
-        say(f"   FAILED {entry['name']}: {entry['error']}")
-    return {"planned": len(steps), "done": len(steps) - len(pending), "passes": passes,
-            "errors": errors}
+        pending = [step for step, _ in failed]
+    for step, error in failed:
+        say(f"   FAILED {step.name}: {error}")
+    return {"passes": passes, "notes": notes}, failed
 
 
 def _apply_data(source_cursor: Any, dest_cursor: Any, steps: Sequence[Step],
                 request: SchemaCopyRequest, style: str,
-                say: Callable[[str], None]) -> dict[str, Any]:
+                say: Callable[[str], None]) -> PhaseRun:
     tables: list[dict[str, Any]] = []
-    errors: list[dict[str, str]] = []
-    total = 0
+    failed: list[tuple[Step, str]] = []
     for step in steps:
         columns = list(step.detail.get("columns") or ())
         # One builder for every bulk load dbabrain does; `create-table-from-xlsx` writes the same
@@ -924,17 +1141,20 @@ def _apply_data(source_cursor: Any, dest_cursor: Any, steps: Sequence[Step],
                 table=str(step.detail.get("table") or step.name), columns=columns,
                 has_identity=bool(step.detail.get("has_identity")),
                 placeholders=placeholders, batch_size=request.batch_size,
-                skip_if_not_empty=request.skip_nonempty_tables)
+                skip_if_not_empty=request.skip_nonempty_tables, run_source_code=request.run_source_code)
             tables.append(outcome)
-            total += int(outcome["rows"])
-            say(f"   {outcome['table']}: "
-                + (f"SKIPPED, already has {outcome['existing_rows']:,} rows"
-                   if outcome["skipped"] else f"{outcome['rows']:,} rows"))
+            say(rows_said(outcome))
         except Exception as exc:  # noqa: BLE001 - one table's failure is not the whole phase's.
-            errors.append({"phase": "data", "name": step.name, "error": str(exc)})
+            failed.append((step, str(exc)))
             say(f"   FAILED {step.name}: {exc}")
-    return {"planned": len(steps), "done": len(tables), "rows": total, "tables": tables,
-            "errors": errors}
+    return {"rows": sum(int(item["rows"]) for item in tables), "tables": tables}, failed
+
+
+def rows_said(outcome: Mapping[str, Any]) -> str:
+    """One table's line of the progress: the last thing a run that is killed leaves said."""
+    return (f"   {outcome['table']}: "
+            + (f"SKIPPED, already has {outcome['existing_rows']:,} rows"
+               if outcome["skipped"] else f"{outcome['rows']:,} rows"))
 
 
 # -------------------------------------------------------------------------------------- verify
@@ -975,6 +1195,19 @@ def verify_copy(source_cursor: Any, dest_cursor: Any, request: SchemaCopyRequest
         "mismatches": ([item["count"] for item in comparison if item["status"] == "MISMATCH"]
                        + [item["table"] for item in row_counts if not item["match"]]),
     }
+
+
+def verified(applied: dict[str, Any], verify: Callable[[], dict[str, Any]]) -> dict[str, Any] | None:
+    """The comparison of the two sides, or ``None`` with its error among those of the copy.
+
+    A connection lost midway fails here again, and raised it answered *that* alone: everything ``applied`` holds - what
+    was made, which table was loaded, which step failed first - was lost with it.
+    """
+    try:
+        return verify()
+    except Exception as exc:  # noqa: BLE001 - reported beside what was done, never in its place.
+        applied["errors"].append({"phase": "verify", "name": "comparison of the two sides", "error": str(exc)})
+        return None
 
 
 # ---------------------------------------------------------------------------------- entry point
@@ -1048,7 +1281,8 @@ def copy_schema(request: Any, *, progress: Callable[[str], None] | None = None) 
                                            dest_cursor=dest_cursor, request=parsed,
                                            dest_connection=dest_connection, progress=say)
             if parsed.verify:
-                result["verification"] = verify_copy(source_cursor, dest_cursor, parsed, plan)
+                result["verification"] = verified(
+                    result["applied"], lambda: verify_copy(source_cursor, dest_cursor, parsed, plan))
         errors = result["applied"]["errors"]
         result["message"] = (
             f"{len(plan['steps'])} step(s) applied to {parsed.dest.label()}"

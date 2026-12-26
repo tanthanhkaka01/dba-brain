@@ -88,9 +88,13 @@ from dbabrain.sql_tasks.runner_output import (  # noqa: F401 - re-exported: ever
     enqueue_sql_task_document,
     enqueue_sql_task_message,
     enqueue_sql_task_result_text,
+    file_results_without_rows,
     format_result_sets_markdown,
+    load_stored_result_max_bytes,
     log_sql_task_event,
+    output_file_facts,
     resolve_output_chat_id,
+    result_for_row,
     trim_result_for_store,
     unexported_result_sets,
     write_sql_task_output,
@@ -117,7 +121,6 @@ from dbabrain.sql_tasks.runner_execute import (  # noqa: F401 - re-exported: eve
     resolve_sql_file,
     resolve_sql_files,
     run_deadline_seconds,
-    scrub_credential,
     source_connection_for,
     sql_run_time,
     target_location,
@@ -455,6 +458,8 @@ def run_scheduler_scan(
 ) -> SqlScanResult:
     commands = load_sql_commands(data_dir / "sql_commands.json", on_warning=_deprecation_logger(logger))
     targets = load_sql_targets(data_dir / "sql_targets.json", on_warning=_deprecation_logger(logger))
+    # On every scan, not at the first run that is due: a node that states none hears it now, not at 02:00.
+    stored_result_max_bytes = load_stored_result_max_bytes(data_dir / "sql_targets.json")
     secrets = data_sources.load_secret_text(data_dir)
     inventory = data_sources.load_inventory(data_dir)
     credentials = data_sources.load_all_credentials(data_dir)
@@ -519,6 +524,7 @@ def run_scheduler_scan(
             source_credentials=source_credentials(command, credentials),
                 secrets=secrets,
                 logger=logger,
+                stored_result_max_bytes=stored_result_max_bytes,
             )
         except RunAlreadyClaimed as exc:
             log_sql_task_event(
@@ -582,6 +588,7 @@ def run_sql_id_tasks(
                 f"{sorted({target.server_id for target in selected_targets})}. Nothing ran.")
         selected_targets = on_server
 
+    stored_result_max_bytes = load_stored_result_max_bytes(data_dir / "sql_targets.json")
     secrets = data_sources.load_secret_text(data_dir)
     inventory = data_sources.load_inventory(data_dir)
     credentials = data_sources.load_all_credentials(data_dir)
@@ -619,6 +626,7 @@ def run_sql_id_tasks(
             logger=logger,
             output_chat_id=output_chat_id,
             trigger="forced",
+            stored_result_max_bytes=stored_result_max_bytes,
         )
         if success:
             success_count += 1
@@ -873,6 +881,7 @@ def run_one_sql_task(
     credentials: list[dict[str, Any]],
     secrets: dict[str, str],
     logger: Any,
+    stored_result_max_bytes: int,
     output_chat_id: str = "",
     parameter_values: dict[str, str] | None = None,
     source_credentials: list[dict[str, Any]] | None = None,
@@ -902,8 +911,12 @@ def run_one_sql_task(
         "sql_files": [str(path) for path in sql_paths],
         "sql_file_count": len(sql_paths),
         "final_sql_files": list(command.final_script_files),
-        "database": database,
-        "credential": scrub_credential(credential),
+        # Where it connected, as the inventory said then: the one thing about the server the row does not say itself.
+        # Its whole record went here until 2.9 - 8.7 KB a run, most of it the server's metric settings, three quarters
+        # of everything these rows held - and its login's beside it. Nothing read either, and whoever may read this
+        # table is not whoever may read those files. The login is the row's credential_name.
+        **({"connected_to": {name: database[key] for name, key in (("host", "ip"), ("port", "port"))
+                             if database.get(key)}} if database else {}),
     }
     if command.script_type == "folder" and resolve_error is None:
         log_sql_task_event(
@@ -957,6 +970,9 @@ def run_one_sql_task(
     # nothing else; "invalid object name" across six scripts is six places to look.
     failing_file = ""
     total_files = 0
+    # The file the result was written to, as the run's row names it. Before the try: a run that fails after writing
+    # it still says where it is.
+    output_file: dict[str, Any] | None = None
     try:
         if resolve_error is not None:
             raise resolve_error
@@ -1020,7 +1036,6 @@ def run_one_sql_task(
                 file_results.append(program_result(
                     program_rows, script=python_source.script_path,
                     duration_ms=int((metadata.get("input") or {}).get("duration_ms") or 0)))
-                metadata["file_results"] = file_results
                 total_row_count += len(program_rows)
         steps = build_execution_plan(
             sql_paths=sql_paths,
@@ -1098,7 +1113,6 @@ def run_one_sql_task(
                 run_warnings.extend(f"{step.label}: {text}" for text in result["warnings"])
             file_results.append(file_result)
             total_row_count += int(result.get("row_count") or 0)
-            metadata["file_results"] = file_results
             # One message per finished file, not just one at the end. A folder task can run for
             # hours per file, and until the whole thing finished the only two signals were
             # "started" and silence — indistinguishable from a task that died. The progress
@@ -1122,8 +1136,8 @@ def run_one_sql_task(
         finished = datetime.now(timezone.utc)
         duration_ms = int((finished - started).total_seconds() * 1000)
         # The workbook is written from the FULL result and before the run row is stored, because
-        # what goes into the store is the trimmed copy below — an export of 5000 rows must not
-        # also become a 5000-row JSON blob in sql_runs. A failure to write must not fail the SQL
+        # what goes into the store is what result_for_row keeps below — an export of 5000 rows must
+        # not also become a 5000-row JSON blob in sql_runs. A failure to write must not fail the SQL
         # task either: the SQL already ran and committed, so the run is recorded as done and the
         # operator is told the delivery failed.
         document_path = None
@@ -1140,11 +1154,14 @@ def run_one_sql_task(
                     metadata["output_note"] = (
                         f"output={target.output_format} but the script returned no result set."
                     )
-                elif (left_out := unexported_result_sets(result, target.output_format)):
-                    metadata["output_note"] = (
-                        f"output={target.output_format} holds one table; {left_out} more result "
-                        f"set(s) with other columns are not in the file - use txt, csv or json."
-                    )
+                else:
+                    output_file = output_file_facts(document_path, result=result,
+                                                    output_format=target.output_format)
+                    if (left_out := unexported_result_sets(result, target.output_format)):
+                        metadata["output_note"] = (
+                            f"output={target.output_format} holds one table; {left_out} more result "
+                            f"set(s) with other columns are not in the file - use txt, csv or json."
+                        )
             except OSError as exc:
                 metadata["output_note"] = f"output={target.output_format} failed to write: {exc}"
                 log_sql_task_event(
@@ -1155,7 +1172,9 @@ def run_one_sql_task(
                     level="error",
                     error=str(exc),
                 )
-        stored_result = trim_result_for_store(result)
+        stored_result, metadata["result"] = result_for_row(
+            result, max_bytes=stored_result_max_bytes, output_file=output_file)
+        metadata["file_results"] = file_results_without_rows(file_results)
         # Done either way: a warning is not a failure. It is kept in the level and the message, so
         # a run that finished past one is not indistinguishable from one that saw nothing.
         warning_note = (f" {len(run_warnings)} SQL Server warning(s); the first: {run_warnings[0]}"
@@ -1171,7 +1190,9 @@ def run_one_sql_task(
             result=stored_result,
             metadata=metadata,
         )
-        result = stored_result
+        # The chat is shown the first rows of each set, as it always was - and not what the row kept: a result too
+        # large for the store is still the answer somebody ran the task to see.
+        result = trim_result_for_store(result)
         # Whoever asked for this run gets the rows. A file already worked that way; an inline
         # table did not, so a `/spbot_run_sql_task` in one chat reported "finished" there and
         # printed the actual answer in the task's configured group - which the person who ran it
@@ -1230,7 +1251,14 @@ def run_one_sql_task(
     except Exception as exc:  # noqa: BLE001 - scheduler must continue after one task fails.
         finished = datetime.now(timezone.utc)
         duration_ms = int((finished - started).total_seconds() * 1000)
-        metadata["file_results"] = file_results
+        # What the files before the failure returned is kept as a finished run's is, in the one place and under the
+        # one number: it is what somebody reads to decide whether to run the rest.
+        stored_result = None
+        if file_results:
+            stored_result, metadata["result"] = result_for_row(
+                {"row_count": sum(int(item.get("row_count") or 0) for item in file_results), "files": file_results},
+                max_bytes=stored_result_max_bytes, output_file=output_file)
+        metadata["file_results"] = file_results_without_rows(file_results)
         store.update_sql_run(
             sql_run_id=sql_run_id,
             status="error",
@@ -1239,6 +1267,7 @@ def run_one_sql_task(
                      f"{' at ' + failing_file if failing_file else ''}."),
             finished_at=finished.strftime("%Y-%m-%dT%H:%M:%SZ"),
             duration_ms=duration_ms,
+            result=stored_result,
             error_text=str(exc),
             metadata=metadata,
         )

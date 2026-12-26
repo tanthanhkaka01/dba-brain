@@ -241,7 +241,8 @@ is the whole point: an alert you can act on without opening anything else.
 ## Clean up
 
 ```bash
-docker compose down -v
+# `down -v` deletes the volumes of whatever compose project you stand in, so this asks first whether it is this one.
+grep -q dbabrain_quickstart_mssql docker-compose.yml && docker compose down -v
 ```
 
 Then delete `runtime/`, `logs/`, `data/encrypted_secret_text.json` and `secrets/secret_text.json`,

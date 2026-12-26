@@ -426,7 +426,11 @@ def _build_powershell_payload(sre_config: SreOperationalConfig) -> str:
 
 
 def _resolve_script(root: Path, script_name: str, suffix: str) -> Path:
+    """The script of that name in *root*, or below it. A path that leaves the folder - ``..``, an absolute one - is
+    refused though a file is there: what runs is one of the shipped scripts, by name."""
     candidate = root / script_name
+    if not candidate.resolve().is_relative_to(root.resolve()):
+        raise ValueError(f"{script_name!r} is not in the scripts folder {root}: name a script of it.")
     if candidate.suffix.lower() != suffix:
         candidate = candidate.with_suffix(suffix)
     if not candidate.exists():

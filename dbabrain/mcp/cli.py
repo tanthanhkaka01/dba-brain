@@ -234,6 +234,10 @@ def main(argv: list[str] | None = None) -> int:
         if decision.sentence:
             print(f"dbabrain mcp: {decision.level.upper()}: {decision.sentence}"
                   + ("" if decision.allowed else " - until then the tools that only read answer."), file=sys.stderr)
+    lost = node.settings.switching_off_nothing() if args.command in ("serve", "connect", "tools") else []
+    if lost:
+        print(f"dbabrain mcp: WARNING: mcp_tools.json switches off {', '.join(lost)} (disabled_tools), and this version has no "
+              "tool, command or former name of a tool called that: nothing is switched off by it.", file=sys.stderr)
     if args.command in ("tools", "call"):
         _answer_stream()
     if args.command == "tools":

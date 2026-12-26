@@ -143,6 +143,7 @@ def test_user_password_show_bypasses_the_runtime_log(tmp_path, monkeypatch, caps
     import io
     import sys
 
+    from dbabrain.lib import web_auth
     from dbabrain.logging_ops.runtime_stdout import patch_stdout
     from dbabrain.webhost import cli as webhost_cli
 
@@ -152,7 +153,8 @@ def test_user_password_show_bypasses_the_runtime_log(tmp_path, monkeypatch, caps
     monkeypatch.setattr(sys, "stdout", real)
     patch_stdout(log, app_name="webhost")
     try:
-        monkeypatch.setattr(webhost_cli, "_stores", lambda args: (None, SimpleNamespace(get_user=lambda name: {}), None, None))
+        account = {"username": "thanh", "password_ref": "WEB_CONSOLE_THANH", "password_hash": web_auth.hash_password("Hunter2!x")}
+        monkeypatch.setattr(webhost_cli, "_stores", lambda args: (None, SimpleNamespace(get_user=lambda name: account), None, None))
         monkeypatch.setattr("dbabrain.db.web_auth_store.recall_password", lambda name, key=None: "Hunter2!x")
         code = webhost_cli._handle_user_password_show(SimpleNamespace(username="thanh"), None, None)
         sys.stdout.flush()

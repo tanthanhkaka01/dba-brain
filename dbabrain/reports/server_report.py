@@ -39,7 +39,8 @@ from pathlib import Path
 from dbabrain.lib import data_sources
 from dbabrain.lib import report_archive
 from dbabrain.lib import backup_policy, capacity_forecast
-from dbabrain.lib import engine_sections, health_model, interval_rates
+from dbabrain.lib import engine_sections, health_model, interval_rates, server_tables as table_rules
+from dbabrain.lib.store_reads import CHANGE_UNIT
 from dbabrain.db.backend import one_connection
 from dbabrain.db.metric_store import MetricStore
 from dbabrain.db.metric_store import _parse_as_of as metric_store_as_of
@@ -142,6 +143,8 @@ from dbabrain.reports.server_sections import (  # noqa: F401 - re-exported: ever
     build_server_detail,
     build_volumes,
 )
+from dbabrain.reports.server_files import FILE_INVENTORY_CODE, build_files
+from dbabrain.reports.server_tables import build_tables, server_tables
 from dbabrain.reports.server_oracle import (  # noqa: F401 - re-exported: every name kept its address
     DATAFILE_CODE,
     ORACLE_BUFFER_CACHE_CODE,
@@ -266,6 +269,9 @@ def build_payload(series: list[dict], omitted: list[dict], *, now: int | None = 
                   linked_rows: list[dict] | None = None,
                   capacity_rows: list[dict] | None = None, server_id: str = "",
                   access_rows: list[dict] | None = None,
+                  file_rows: list[dict] | None = None,
+                  table_rows: list[dict] | None = None,
+                  table_change_rows: list[dict] | None = None,
                   query_store_rows: list[dict] | None = None,
                   query_store_issue_rows: list[dict] | None = None,
                   job_rows: list[dict] | None = None,
@@ -320,8 +326,9 @@ def build_payload(series: list[dict], omitted: list[dict], *, now: int | None = 
     # Linked servers get their own table, so they are kept out of the generic status chips: a
     # chip saying "PRODSRV: REACHABLE" beside a table row that says REACHABLE / KEEP / 14
     # procedures is the same fact twice, and the chip is the useless half.
-    cards = sorted((entry for entry in series
-                    if entry["static"] and entry["code"] != LINKED_SERVER_CODE), key=worst_first)
+    # So are the metrics whose list is a table of its own, whole (reports_config.json server_tables).
+    listed = {LINKED_SERVER_CODE, *table_rules.listed_codes(server_tables())}
+    cards = sorted((entry for entry in series if entry["static"] and entry["code"] not in listed), key=worst_first)
     # The severity each one is coloured by is decided here, once: the page grades nothing itself.
     charts, cards = ([{**entry, "severity": series_severity(entry)} for entry in group] for group in (charts, cards))
     workload = workload_block.build_workload(workload_rows or [])
@@ -341,6 +348,9 @@ def build_payload(series: list[dict], omitted: list[dict], *, now: int | None = 
         "capacity": build_capacity(capacity_rows or [], server_id=server_id),
         "volumes": build_volumes(volume_rows or []),
         "access": build_access(access_rows or []),
+        "files": build_files(file_rows or []),
+        # What a server has, each list whole: which metrics have one is reports_config.json server_tables.
+        "tables": build_tables(table_rows or [], table_change_rows or []),
         "queryStore": build_query_store(query_store_rows or []),
         "queryStoreFindings": build_query_store_findings(query_store_issue_rows or []),
         # Everything the inventory says about this server - the instance's build and edition, the
@@ -390,7 +400,7 @@ def build_payload(series: list[dict], omitted: list[dict], *, now: int | None = 
         "diagnostics": build_diagnostics(diagnostics_rows or []),
         "jobs": build_jobs(job_rows or []),
         "series": charts,
-        "omitted": omitted,
+        "omitted": [entry for entry in omitted if entry.get("code") not in listed],
         "backup": backup or {},
         "freshness": freshness or {},
     }
@@ -505,6 +515,19 @@ def build_server_pages(*, sqlite_path: str | Path, models: list[dict], output_di
     for row in store.fetch_newest_collections(codes=[SERVER_PRINCIPALS_CODE, DATABASE_USERS_CODE],
                                               days=int(days), as_of=as_of):
         access_rows.setdefault(str(row.get("server_id") or ""), []).append(row)
+    # The physical files, every one of them: a list of what exists, so the newest collection is the whole truth.
+    file_rows: dict[str, list[dict]] = {}
+    for row in store.fetch_newest_collections(codes=[FILE_INVENTORY_CODE], days=int(days), as_of=as_of):
+        file_rows.setdefault(str(row.get("server_id") or ""), []).append(row)
+    # The lists that are a table of their own: what exists, so the newest collection; and what changed in them, over the page's
+    # whole span - the change is one row of one hour, and nobody is alerted of it.
+    listed, changed = table_rules.listed_codes(server_tables()), table_rules.change_codes(server_tables())
+    table_rows: dict[str, list[dict]] = {}
+    for row in store.fetch_newest_collections(codes=listed, days=int(days), as_of=as_of):
+        table_rows.setdefault(str(row.get("server_id") or ""), []).append(row)
+    table_change_rows: dict[str, list[dict]] = {}
+    for row in store.fetch_health_metrics(codes=changed, days=int(days), as_of=as_of, units=(CHANGE_UNIT,)):
+        table_change_rows.setdefault(str(row.get("server_id") or ""), []).append(row)
     # Query Store coverage: a once-a-day inventory of every database, so the newest collection is
     # the whole truth and a database dropped last week must not linger in the table.
     query_store_rows: dict[str, list[dict]] = {}
@@ -638,6 +661,9 @@ def build_server_pages(*, sqlite_path: str | Path, models: list[dict], output_di
                                     linked_rows.get(server_id, [])),
                                 capacity_rows=capacity_rows.get(server_id, []),
                                 server_id=server_id,
+                                file_rows=file_rows.get(server_id, []),
+                                table_rows=table_rows.get(server_id, []),
+                                table_change_rows=table_change_rows.get(server_id, []),
                                 access_rows=health_model.latest_snapshot(
                                     access_rows.get(server_id, [])),
                                 query_store_rows=health_model.latest_snapshot(

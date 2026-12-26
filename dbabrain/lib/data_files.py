@@ -90,6 +90,8 @@ class DataFile:
     transfer: str
     in_bundle: bool = False
     description: str = ""
+    #: The service that reads the file once, when it starts - ``""`` for a file the next run reads.
+    read_at_start_by: str = ""
 
     @property
     def is_pushed(self) -> bool:
@@ -187,6 +189,7 @@ def load_manifest(data_dir: str | Path | None = None) -> tuple[DataFile, ...]:
             transfer=transfer,
             in_bundle=in_bundle,
             description=str(entry.get("description") or ""),
+            read_at_start_by=str(entry.get("read_at_start_by") or "").strip(),
         ))
     return tuple(files)
 
@@ -194,6 +197,14 @@ def load_manifest(data_dir: str | Path | None = None) -> tuple[DataFile, ...]:
 def known_names(data_dir: str | Path | None = None) -> frozenset[str]:
     """Every filename the manifest lists — the allow-list, in one call."""
     return frozenset(item.file for item in load_manifest(data_dir))
+
+
+def read_at_start_by(file: str) -> str:
+    """The service that reads ``file`` once, when it starts, and what of it - ``""`` when the next run reads it.
+
+    From the packaged manifest, whatever the node's own copy says: which service holds what it read is a fact of this
+    version's code, and a copy written by an earlier one does not know it."""
+    return next((item.read_at_start_by for item in load_manifest(PACKAGED_MANIFEST.parent) if item.file == file), "")
 
 
 def pushed_names(data_dir: str | Path | None = None) -> tuple[str, ...]:

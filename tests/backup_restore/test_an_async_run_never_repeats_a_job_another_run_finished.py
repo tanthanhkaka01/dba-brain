@@ -144,7 +144,7 @@ def test_a_scheduled_sql_scan_does_not_repeat_a_task_another_scan_finished(tmp_p
                 "credential_name": "cred", "time_window": {"repeat_interval": 60}, "active": True}
                for n in (1, 2)]
     (data_dir / "sql_commands.json").write_text(json.dumps({"sql_commands": commands}), encoding="utf-8")
-    (data_dir / "sql_targets.json").write_text(json.dumps({"sql_targets": targets}), encoding="utf-8")
+    (data_dir / "sql_targets.json").write_text(json.dumps({"stored_result": {"max_bytes": 100_000}, "sql_targets": targets}), encoding="utf-8")
     started: dict[str, str] = {}
 
     class _SqlStore:

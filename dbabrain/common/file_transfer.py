@@ -212,6 +212,14 @@ def fetch_file(request: dict[str, Any], *, data_dir=None, secrets=None) -> dict[
         session.close()
 
 
+def _remove_quietly(session: Any, path: str) -> None:
+    """Take a partial file of ours off the host; one that will not go is not the failure being reported."""
+    try:
+        session.sftp().remove(path)
+    except OSError:
+        pass
+
+
 def send_file(request: dict[str, Any], *, data_dir=None, secrets=None) -> dict[str, Any]:
     """Copy ``local_path`` here up to ``remote_path`` on the target."""
     started = time.monotonic()
@@ -250,13 +258,18 @@ def send_file(request: dict[str, Any], *, data_dir=None, secrets=None) -> dict[s
             session.mkdirs(parent)
 
         staged = remote_path + PARTIAL_SUFFIX
-        session.put(local_path, staged)
+        try:
+            session.put(local_path, staged)
+        except OSError as exc:
+            # SFTP calls a full disk "Failure" and nothing more. What did arrive is taken away: left there, it holds
+            # the room somebody is about to clear.
+            _remove_quietly(session, staged)
+            raise FileTransferError(
+                f"writing {remote_path} on {target.host} failed: {exc}. The host's disk may be full - {local_size} bytes were to "
+                "be written. The partial file was removed.") from exc
         arrived = _remote_size(session, staged)
         if arrived != local_size:
-            try:
-                session.sftp().remove(staged)
-            except OSError:
-                pass
+            _remove_quietly(session, staged)
             raise FileTransferError(
                 f"short write: {local_path} is {local_size} bytes but {arrived} bytes arrived on "
                 f"{target.host}. The partial file was removed."
@@ -481,7 +494,10 @@ def _pack_remote(request, *, archive_path, fmt, files, folder, include, overwrit
                 f"{target.describe()}: packing on a Windows host is not implemented. Pack it "
                 "there by hand, or fetch the files one at a time with fetch-file."
             )
-        quoted_archive = shlex.quote(archive_path)
+        # Built aside and moved onto its name once it is whole, as a sent file is: a disk that filled half way left an
+        # archive under the real name, and `zip` onto one already there added to it.
+        staged = archive_path + PARTIAL_SUFFIX
+        quoted_archive = shlex.quote(staged)
         if _remote_size(session, archive_path) is not None and not overwrite:
             raise FileTransferError(
                 f"{archive_path} already exists on {target.host}. "
@@ -522,11 +538,16 @@ def _pack_remote(request, *, archive_path, fmt, files, folder, include, overwrit
                 # relative; without it tar warns on every member and the warning looks like a fault.
                 flags = "-czf" if fmt == "tar.gz" else "-cf"
                 command = f"tar {flags} {quoted_archive} {joined}"
-        _run_checked(session, command, what=f"building {archive_path}", target=target)
-
-        size = _remote_size(session, archive_path)
-        if not size:
-            raise FileTransferError(f"{target.describe()}: {archive_path} is empty or absent after packing.")
+        _remove_quietly(session, staged)  # what a run that was cut left: `zip` would add to it
+        try:
+            _run_checked(session, command, what=f"building {archive_path}", target=target)
+            size = _remote_size(session, staged)
+            if not size:
+                raise FileTransferError(f"{target.describe()}: {archive_path} is empty or absent after packing.")
+        except (FileTransferError, RemoteExecError):
+            _remove_quietly(session, staged)
+            raise
+        _atomic_replace(session, staged, archive_path)
         sha = _run_checked(
             session, filechecksum.hash_command(shell, archive_path),
             what="hashing the archive", target=target,
@@ -590,14 +611,20 @@ def _pack_local(*, archive_path, fmt, files, folder, include, overwrite, checksu
         raise FileTransferError("nothing matched; the archive would be empty.")
 
     destination.parent.mkdir(parents=True, exist_ok=True)
-    if fmt == "zip":
-        with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_STORED) as archive:
-            for path, arcname in zip(members, arcnames):
-                archive.write(path, arcname)
-    else:
-        with tarfile.open(destination, "w:gz" if fmt == "tar.gz" else "w") as archive:
-            for path, arcname in zip(members, arcnames):
-                archive.add(path, arcname=arcname)
+    staged = destination.with_name(destination.name + PARTIAL_SUFFIX)
+    try:
+        if fmt == "zip":
+            with zipfile.ZipFile(staged, "w", compression=zipfile.ZIP_STORED) as archive:
+                for path, arcname in zip(members, arcnames):
+                    archive.write(path, arcname)
+        else:
+            with tarfile.open(staged, "w:gz" if fmt == "tar.gz" else "w") as archive:
+                for path, arcname in zip(members, arcnames):
+                    archive.add(path, arcname=arcname)
+        os.replace(staged, destination)
+    except OSError as exc:
+        staged.unlink(missing_ok=True)
+        raise FileTransferError(f"building {destination} failed: {exc}. No part of the archive was left.") from exc
 
     return {
         "ok": True,

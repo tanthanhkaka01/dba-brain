@@ -28,7 +28,11 @@ a definition names in *another* schema stays named so - and a function body is t
 parse: a schema written inside it is copied as written, which the plan says.
 
 **Re-running resumes.** An object already on the destination is counted as there, not as a failure;
-a ``with_data`` table that already has rows is left alone (``skip_nonempty_tables``, default true).
+a ``with_data`` table that already has rows is left alone (``skip_nonempty_tables``, default true), and
+one table's rows go in as one transaction, so a run that died left it whole or empty.
+
+**The copy runs none of the source's code** unless ``run_source_code`` is true
+(:class:`~dbabrain.common.schema_copy.SourceCode`); each reader says what of its engine could.
 """
 
 from __future__ import annotations
@@ -40,7 +44,9 @@ from dataclasses import replace
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from dbabrain.common import db_connect, sql_run, table_load
-from dbabrain.common.schema_copy import (PHASES, Rights, SchemaCopyError, SchemaCopyRequest, Step, plan_steps)
+from dbabrain.common.schema_copy import (PhaseRun, Rights, SchemaCopyError, SchemaCopyRequest, SourceCode, Step,
+                                          in_run_order, plan_steps, refuse_rows, rows_said, run_in_order, verified,
+                                          whole_or_none, AFTER_MODULES)
 from dbabrain.lib import name_filter
 from dbabrain.lib.sql_text import sql_literal
 
@@ -66,10 +72,47 @@ def _text(value: Any) -> str:
 # ------------------------------------------------------------------------------- PostgreSQL
 
 
+#: What :func:`called_in` reads of an expression as PostgreSQL stores it: where a node opens and closes - a brace inside
+#: a name has a backslash before it - and the function a node calls.
+_NODE = re.compile(r"(?<!\\)\{(\w+)|(?<!\\)(\})|:(?:funcid|opfuncid) (\d+)")
+#: A generated column's word by ``attgenerated``; neither is in the rows, the server works both out.
+GENERATED = {"s": "STORED", "v": "VIRTUAL"}
+#: Nodes that call a function they do not name.
+_CALLS_UNNAMED = {"COERCETODOMAIN": "a domain's own check", "ROWCOMPAREEXPR": "the operators of a comparison of rows"}
+
+
+def called_in(tree: str) -> dict[int | str, bool]:
+    """The functions a stored expression of PostgreSQL calls, by oid; true for one it calls without naming a column.
+
+    Read from the node tree, not from the text or from ``pg_depend``: a text says a name, not whose, and the catalog
+    keeps no dependency on a function of its own - where ``lo_export`` is, which a check may call.
+    """
+    calls: dict[int | str, bool] = {}
+    open_nodes: list[list[Any]] = []                    # [what it calls, whether a column stands below it]
+    for node, closes, function in _NODE.findall(tree):
+        if node:
+            if node == "VAR":
+                for above in open_nodes:
+                    above[1] = True
+            open_nodes.append([_CALLS_UNNAMED.get(node), False])
+        elif function:
+            if open_nodes and int(function):
+                open_nodes[-1][0] = int(function)
+        elif open_nodes:
+            called, names_a_column = open_nodes.pop()
+            if called:
+                calls[called] = calls.get(called, False) or not names_a_column
+    return calls
+
+
 class PostgreSQL:
     """The catalog through ``pg_get_*def``: the server's own rendering of each object."""
 
     db_type = "postgresql"
+    #: The three words of :func:`~dbabrain.common.schema_copy.whole_or_none`.
+    TRANSACTION = ("BEGIN", "COMMIT", "ROLLBACK")
+    #: The tables :meth:`plan` left out with a partition key it does not run.
+    left_tables: Sequence[str] = ()
     NO_COUNTERPART = {
         "partitions": "a partitioned table and its partitions are tables on PostgreSQL - carried in tables",
         "change_tracking_database": "no counterpart on PostgreSQL",
@@ -89,7 +132,9 @@ class PostgreSQL:
     #: What this reader calls by a bare name is the catalog's and nothing else's. With the source schema in
     #: the path a function of that schema - its owner's code - answered instead, as the login of the copy,
     #: and a plan ran it: ``quote_ident`` of a schema's own made its owner a superuser.
-    ON_CONNECT = "SET search_path = pg_catalog"
+    #: And a table's checks are not worked out to plan a statement that only reads it, which a database's
+    #: owner may have switched on (:meth:`source_code` has the rest of what a read runs).
+    ON_CONNECT = ("SET search_path = pg_catalog", "SET constraint_exclusion = off")
 
     def session(self, cursor: Any, schema: str) -> None:
         # The schema alone: PostgreSQL then looks in pg_catalog before it, and still creates in the schema.
@@ -121,9 +166,9 @@ class PostgreSQL:
         return self._as_the_schema_reads(
             cursor, schema, "q.oid::bigint AS oid, q.name, q.kind, q.is_partition, q.persistence, "
                             "pg_get_partkeydef(q.oid) AS partkey, pg_get_expr(q.relpartbound, q.oid) AS bound, "
-                            "q.parent, q.options", f"""
+                            "q.parent, q.options, q.policies_apply", f"""
             SELECT c.oid, c.relname AS name, c.relkind AS kind, c.relispartition AS is_partition,
-                   c.relpersistence AS persistence, c.relpartbound,
+                   c.relpersistence AS persistence, c.relpartbound, row_security_active(c.oid) AS policies_apply,
                    (SELECT p.relname FROM pg_inherits i JOIN pg_class p ON p.oid = i.inhparent
                      WHERE i.inhrelid = c.oid LIMIT 1) AS parent,
                    array_to_string(c.reloptions, ', ') AS options
@@ -150,6 +195,102 @@ class PostgreSQL:
              ORDER BY 3""", self.db_type)
         return [{"name": str(r["name"]), "kind": str(r["kind"]), "oid": int(r["oid"]),
                  "definer": bool(r.get("definer"))} for r in rows]
+
+    # -- code of the source -------------------------------------------------------------------------
+
+    def source_code(self, cursor: Any, schema: str) -> dict[tuple[str, str, str], dict[str, Any]]:
+        """The objects of ``schema`` whose expression calls what is not the server's own, by kind, table and name: what
+        each ``calls``, and whether the server may run it ``on_read``.
+
+        PostgreSQL runs such a function as whoever writes the row, and for an index as the table's owner, when it is
+        built too: at both, the login of a copy. **It also runs one when the table is only named in a statement**: an
+        index's expression, a partition key and statistics are worked out as far as they go while the statement is
+        planned - a call on constants, and the calls inside a SQL function, whose body is put in its place.
+
+        A function is the server's own when it is the catalog's, or an extension's and a superuser's - an extension's
+        owner may add a function of theirs to it - and is not volatile: ``lo_export`` writes a file, and a check may call
+        it. ``table_to_xml`` and its like read a table or a view they are given the name of and are called stable: they
+        are known by the xml they answer.
+        """
+        in_schema = self.literal(schema)
+        rows = _rows(cursor, f"""
+            SELECT 'check' AS kind, c.relname::text AS table_name, k.conname::text AS name, k.conbin::text AS tree
+              FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid
+              JOIN pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = {in_schema} AND k.contype = 'c'
+            UNION ALL
+            SELECT 'index', c.relname::text, i.relname::text, concat_ws(' ', x.indexprs::text, x.indpred::text)
+              FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid JOIN pg_class c ON c.oid = x.indrelid
+              JOIN pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = {in_schema}
+            UNION ALL
+            SELECT 'column', c.relname::text, a.attname::text, d.adbin::text
+              FROM pg_attrdef d JOIN pg_class c ON c.oid = d.adrelid
+              JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum
+              JOIN pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = {in_schema} AND a.attgenerated IN ('s', 'v')
+            UNION ALL
+            SELECT 'partition key', c.relname::text, '', p.partexprs::text
+              FROM pg_partitioned_table p JOIN pg_class c ON c.oid = p.partrelid
+              JOIN pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = {in_schema}
+            UNION ALL
+            SELECT 'statistics', c.relname::text, s.stxname::text, to_jsonb(s) ->> 'stxexprs'
+              FROM pg_statistic_ext s JOIN pg_class c ON c.oid = s.stxrelid
+              JOIN pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = {in_schema}""", self.db_type)
+        called = {(str(row["kind"]), str(row["table_name"]), str(row["name"])): called_in(_text(row.get("tree")))
+                  for row in rows}
+        oids = sorted({oid for calls in called.values() for oid in calls if isinstance(oid, int)})
+        foreign = {int(row["oid"]): row for row in (_rows(cursor, f"""
+            SELECT p.oid::bigint AS oid, n.nspname || '.' || p.proname AS name, l.lanname = 'sql' AS opened
+              FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace JOIN pg_language l ON l.oid = p.prolang
+             WHERE p.oid IN ({', '.join(map(str, oids))})
+               AND NOT ((n.nspname = 'pg_catalog'
+                         OR (EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid
+                                       AND d.deptype = 'e')
+                             AND EXISTS (SELECT 1 FROM pg_roles r WHERE r.oid = p.proowner AND r.rolsuper)))
+                        AND (p.provolatile = 'i' OR (p.provolatile = 's' AND p.prorettype <> 'xml'::regtype)))""",
+                                                          self.db_type) if oids else [])}
+        found: dict[tuple[str, str, str], dict[str, Any]] = {}
+        for key, calls in called.items():
+            names = [str(foreign[oid]["name"]) if isinstance(oid, int) else oid
+                     for oid in calls if not isinstance(oid, int) or oid in foreign]
+            if names:
+                on_read = key[0] in ("index", "partition key", "statistics") and any(
+                    bare or bool(foreign[oid].get("opened"))
+                    for oid, bare in calls.items() if isinstance(oid, int) and oid in foreign)
+                found[key] = {"calls": ", ".join(dict.fromkeys(names)), "on_read": on_read}
+        return found
+
+    def code_on_write(self, cursor: Any, request: SchemaCopyRequest) -> dict[str, list[str]]:
+        """What stands on the destination and calls code of its schema when a row is written, by table."""
+        schema = request.dest.schema
+        standing: dict[str, list[str]] = {}
+        for (kind, table, name) in self.source_code(cursor, schema):
+            if kind != "statistics":
+                standing.setdefault(table, []).append(f"{kind} {name}".strip())
+        # A partition's rows are held to its parents' keys. A foreign key's own triggers call the catalog.
+        for row in _rows(cursor, f"""
+                WITH RECURSIVE up AS (
+                    SELECT c.oid AS leaf, i.inhparent AS above FROM pg_class c JOIN pg_inherits i ON i.inhrelid = c.oid
+                      JOIN pg_namespace n ON n.oid = c.relnamespace
+                     WHERE c.relispartition AND n.nspname = {self.literal(schema)}
+                    UNION SELECT up.leaf, i.inhparent FROM up JOIN pg_inherits i ON i.inhrelid = up.above)
+                SELECT l.relname::text AS table_name, p.relname::text AS name, 'parent' AS kind
+                  FROM up JOIN pg_class l ON l.oid = up.leaf JOIN pg_class p ON p.oid = up.above
+                UNION ALL
+                SELECT c.relname::text, t.tgname::text, 'trigger'
+                  FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_proc f ON f.oid = t.tgfoid
+                  JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_namespace m ON m.oid = f.pronamespace
+                 WHERE n.nspname = {self.literal(schema)} AND m.nspname <> 'pg_catalog'
+                   AND t.tgenabled IN ('O', 'A') AND (t.tgtype & 4) <> 0""", self.db_type):
+            table, name = str(row["table_name"]), str(row["name"])
+            if row["kind"] == "trigger":
+                standing.setdefault(table, []).append(f"trigger {name}")
+            elif "partition key" in standing.get(name, []):
+                standing.setdefault(table, []).append(f"partition key of {name}")
+        return standing
 
     # -- the plan ---------------------------------------------------------------------------------
 
@@ -179,8 +320,8 @@ class PostgreSQL:
         if column.get("collation"):
             parts.append(f"COLLATE {column['collation']}")
         generated, identity = _text(column.get("generated")), _text(column.get("identity"))
-        if generated == "s":
-            parts.append(f"GENERATED ALWAYS AS ({column['default_expr']}) STORED")
+        if generated in GENERATED:
+            parts.append(f"GENERATED ALWAYS AS ({column['default_expr']}) {GENERATED[generated]}")
         elif identity in ("a", "d"):
             parts.append(f"GENERATED {'ALWAYS' if identity == 'a' else 'BY DEFAULT'} AS IDENTITY")
         elif column.get("default_expr"):
@@ -196,6 +337,7 @@ class PostgreSQL:
         source_as_written = str(_rows(cursor, f"SELECT quote_ident({in_schema}) AS q", self.db_type)[0]["q"])
         steps: list[Step] = []
         keep = set(tables)
+        code, calling = SourceCode(request, notes), self.source_code(cursor, source)
 
         # Enum types the columns may name - created first. Other user types are reported, not carried.
         for row in _rows(cursor, f"""
@@ -227,12 +369,42 @@ class PostgreSQL:
                               + (" CYCLE" if seq.get("cycle") else "")))
 
         relations = [r for r in self._relations(cursor, source) if str(r["name"]) in keep]
+        keyed = {table: found["calls"] for (kind, table, _), found in calling.items()
+                 if kind == "partition key" and table in keep}
+        if not code.run:
+            # A partition key is worked out for each row, and already as the table is made. A partition is nothing
+            # without its table, and holds each of its rows to that key.
+            left = set(keyed)
+            while more := {str(r["name"]) for r in relations if str(r.get("parent") or "") in left} - left:
+                left |= more
+            keep -= left
+            self.left_tables = sorted(left)
+            relations = [r for r in relations if str(r["name"]) in keep]
+        for table, calls in keyed.items():
+            if code.run:
+                code.say("tables", f"table {table}", f"its partition key runs {calls}")
+            else:
+                code.left_out("tables", f"table {table}, with its partitions", f"its partition key calls {calls}")
         # A partitioned parent before its partitions, whatever their names.
         relations.sort(key=lambda r: (bool(r.get("is_partition")), str(r["name"])))
         identity_tables: dict[str, list[str]] = {}
+        filtered = {str(r["name"]) for r in relations if r.get("policies_apply")}
         for rel in relations:
             name = str(rel["name"])
-            columns = self._columns(cursor, source, int(rel["oid"]))
+            columns = [dict(c) for c in self._columns(cursor, source, int(rel["oid"]))]
+            for column in columns:
+                found = calling.get(("column", name, str(column["name"])))
+                if not found:
+                    continue
+                label = f"column {name}.{column['name']}"
+                if code.run:
+                    code.say("tables", label, f"its expression runs {found['calls']}")
+                else:
+                    # Worked out for each row written, and already as the table is made when it can be. What it
+                    # held on the source is stored there: it is read and copied like any other value.
+                    column["generated"], column["default_expr"] = "", None
+                    code.say("tables", label, "an ordinary column here, with the values it has on the source - "
+                                              f"its expression calls {found['calls']}")
             unlogged = "UNLOGGED " if _text(rel.get("persistence")) == "u" else ""
             if rel.get("is_partition") and rel.get("parent"):
                 body = f"PARTITION OF {self.quote(str(rel['parent']))} {rel['bound']}"
@@ -242,7 +414,7 @@ class PostgreSQL:
                 body += f" PARTITION BY {rel['partkey']}"
             if rel.get("options"):
                 body += f" WITH ({rel['options']})"
-            insertable = [str(c["name"]) for c in columns if _text(c.get("generated")) != "s"]
+            insertable = [str(c["name"]) for c in columns if _text(c.get("generated")) not in GENERATED]
             identity_tables[name] = [str(c["name"]) for c in columns if _text(c.get("identity")) in ("a", "d")]
             steps.append(Step("tables", f"table {name}", f"CREATE {unlogged}TABLE IF NOT EXISTS {self.quote(name)} {body}",
                               detail={"table": name, "columns": insertable,
@@ -265,11 +437,24 @@ class PostgreSQL:
                AND c.conislocal""", "q.place, q.table_name, q.name")
         phase_of = {"p": "tables", "u": "tables", "x": "tables", "c": "checks", "f": "foreign_keys"}
         for con in constraints:
-            table = str(con["table_name"])
+            table, name = str(con["table_name"]), str(con["name"])
             if table not in keep:
                 continue
-            steps.append(Step(phase_of[_text(con["kind"])], f"constraint {table}.{con['name']}",
-                              f"ALTER TABLE {self.quote(table)} ADD CONSTRAINT {self.quote(str(con['name']))} {con['def']}"))
+            phase, label, definition = phase_of[_text(con["kind"])], f"constraint {table}.{name}", str(con["def"])
+            found = calling.get(({"c": "check", "x": "index"}.get(_text(con["kind"]), ""), table, name))
+            detail = {}
+            if found and code.run:
+                code.say(phase, label, f"runs {found['calls']}")
+            elif found and phase != "checks":
+                code.left_out(phase, label, f"building its index runs {found['calls']}")
+                continue
+            elif found:
+                detail = {AFTER_MODULES: True}
+                definition = definition if definition.endswith(" NOT VALID") else f"{definition} NOT VALID"
+                code.say(phase, label, f"made after the rows, NOT VALID - it calls {found['calls']}, so it has "
+                                       "checked no row that is there (VALIDATE CONSTRAINT does)")
+            steps.append(Step(phase, label, f"ALTER TABLE {self.quote(table)} ADD CONSTRAINT {self.quote(name)} {definition}",
+                              detail=detail))
 
         # A partitioned table's index is made as pg_dump makes it: the parent ON ONLY, each partition's own index,
         # then ATTACH PARTITION. ON ONLY alone builds the parent's index and none of its partitions' (the lab: 8
@@ -289,6 +474,13 @@ class PostgreSQL:
         for idx in indexes:
             if str(idx["table_name"]) not in keep:
                 continue
+            found = calling.get(("index", str(idx["table_name"]), str(idx["name"])))
+            if found and not code.run:
+                # Built over rows or over none, it runs: loading them first would only move the moment.
+                code.left_out("indexes", f"index {idx['name']}", f"building it runs {found['calls']}")
+                continue
+            if found:
+                code.say("indexes", f"index {idx['name']}", f"building it runs {found['calls']}")
             definition = self.on_dest(_text(idx["def"]), source_as_written, dest)
             definition = definition.replace("CREATE INDEX ", "CREATE INDEX IF NOT EXISTS ", 1).replace(
                 "CREATE UNIQUE INDEX ", "CREATE UNIQUE INDEX IF NOT EXISTS ", 1)
@@ -303,6 +495,15 @@ class PostgreSQL:
         for step in [s for s in steps if s.phase == "tables" and s.name.startswith("table ")]:
             table = str(step.detail["table"])
             if table in data and not step.detail.get("partitioned"):
+                policies = table in filtered
+                on_read = [found["calls"] for (_, owner, _), found in calling.items() if owner == table and found["on_read"]]
+                if not code.run and (policies or on_read):
+                    code.left_out("data", f"rows of {table}", "its row level security policies run to read them, and hide rows"
+                                  if policies else f"PostgreSQL runs {', '.join(on_read)} when the table is only read")
+                    continue
+                if policies:
+                    code.say("data", f"rows of {table}", "read through its row level security policies: the rows they hide "
+                                                         "are not copied")
                 rows = _rows(cursor, f"SELECT count(*) AS n FROM {self.qualify(source, table)}", self.db_type)
                 steps.append(Step("data", table, kind="data",
                                   detail={"table": table, "columns": list(step.detail["columns"]),
@@ -484,6 +685,7 @@ class MySQL:
     """
 
     db_type = "mysql"
+    TRANSACTION = ("START TRANSACTION", "COMMIT", "ROLLBACK")
     NO_COUNTERPART = {
         "partitions": "a table's PARTITION BY is part of its CREATE TABLE on MySQL - carried in tables",
         "change_tracking_database": "no counterpart on MySQL",
@@ -543,6 +745,20 @@ class MySQL:
         return [{"name": str(r["name"]), "kind": str(r["kind"]), "body": _text(r.get("body")),
                  "definer": _text(r.get("security")).upper() == "DEFINER"} for r in rows]
 
+    def code_on_write(self, cursor: Any, request: SchemaCopyRequest) -> dict[str, list[str]]:
+        """The triggers of the destination that fire for a row written, by table.
+
+        Nothing else: MySQL and MariaDB take no stored function in a check, a default, a generated column, an index or a
+        partition key. A trigger is made after the rows and never fires for them - on the first run.
+        """
+        standing: dict[str, list[str]] = {}
+        for row in _rows(cursor, f"""
+                SELECT trigger_name AS name, event_object_table AS table_name FROM information_schema.triggers
+                 WHERE trigger_schema = {self.literal(request.dest.schema)} AND event_manipulation = 'INSERT'
+                 ORDER BY event_object_table, action_order""", self.db_type):
+            standing.setdefault(str(row["table_name"]), []).append(f"trigger {row['name']}")
+        return standing
+
     def strip_definer(self, sql: str) -> str:
         return self._DEFINER.sub("", sql, count=1)
 
@@ -581,10 +797,13 @@ class MySQL:
             create = _text(row.get("Create Table") or list(dict(row).values())[1])
             create, foreign = self.split_foreign_keys(create)
             create = create.replace("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ", 1)
+            # Not `%GENERATED%`: DEFAULT_GENERATED is a column with an expression for a default, CURRENT_TIMESTAMP among
+            # them. Left out of the rows, every created_at of the copy was the moment of the copy.
             columns = [str(r["name"]) for r in _rows(cursor, f"""
                 SELECT column_name AS name FROM information_schema.columns
                  WHERE table_schema = {self.literal(source)} AND table_name = {self.literal(table)}
-                   AND extra NOT LIKE '%GENERATED%' ORDER BY ordinal_position""", self.db_type)]
+                   AND extra NOT LIKE '%STORED GENERATED%' AND extra NOT LIKE '%VIRTUAL GENERATED%'
+                 ORDER BY ordinal_position""", self.db_type)]
             steps.append(Step("tables", f"table {table}", create, detail={"table": table, "columns": columns}))
             for name, clause in foreign:
                 keys.append(Step("foreign_keys", f"constraint {table}.{name}",
@@ -708,6 +927,11 @@ class MySQL:
 # ------------------------------------------------------------------------------- Oracle
 
 
+#: A function an expression stored by Oracle calls, ``"SHOP"."F"(``: every name that is not the server's own is written
+#: in quotes. A string is matched first, and whole, so that nothing inside one is read.
+_ORACLE_CALL = re.compile(r"""'(?:[^']|'')*'|((?:"[^"]+"\s*\.\s*)*"[^"]+")\s*\(|"[^"]+\"""")
+
+
 class Oracle:
     """The catalog through ``DBMS_METADATA.GET_DDL``, with ``EMIT_SCHEMA`` off.
 
@@ -727,6 +951,9 @@ class Oracle:
     """
 
     db_type = "oracle"
+    #: No word begins a transaction, so the connection does not commit by itself: the rows are all that waits for it.
+    AUTOCOMMIT = False
+    TRANSACTION = ("", "COMMIT", "ROLLBACK")
     NO_COUNTERPART = {
         "partitions": "a table's partitioning is part of its CREATE TABLE on Oracle - carried in tables",
         "change_tracking_database": "no counterpart on Oracle",
@@ -783,20 +1010,79 @@ END;"""]
                      self.db_type)
         return [{"name": str(r["name"]), "kind": str(r["kind"]).lower()} for r in rows]
 
+    @staticmethod
+    def _builds_as_itself(request: SchemaCopyRequest) -> bool:
+        """The destination's schema is the login's own: what runs as its owner runs as the login of the copy."""
+        login = str(request.dest.connection.get("username") or "")
+        return request.dest.schema == (login.strip('"') if login.startswith('"') else login.upper())
+
+    def source_code(self, cursor: Any, schema: str, request: SchemaCopyRequest) -> dict[tuple[str, str, str], str]:
+        """What of ``schema`` calls a function that would run as the login of the copy, by kind, table and name.
+
+        Little: Oracle takes no function of a user in a check or a default, and runs an index's with the credentials of
+        the index's owner, as it does a trigger - the destination's schema, which is not the login of the copy unless it
+        copies into its own. What is left is a virtual column whose function is made with its caller's rights
+        (``AUTHID CURRENT_USER``): the manual does not say who that is there. Oracle 23 ran it as the table's owner; no
+        other version was tried, so it is taken for the login.
+        """
+        s, own = self.literal(schema), self._builds_as_itself(request)
+        callers = {str(row["name"]) for row in _rows(cursor, f"SELECT DISTINCT object_name AS name FROM SYS.all_procedures "
+                                                             f"WHERE owner = {s} AND authid = 'CURRENT_USER'", self.db_type)}
+        found: dict[tuple[str, str, str], str] = {}
+        if not (own or callers):
+            return found
+        # The expression is a LONG: it is selected alone, never compared, sorted or joined by UNION.
+        reads = {"column": f"SELECT table_name, column_name AS name, data_default AS expression FROM SYS.all_tab_cols "
+                           f"WHERE owner = {s} AND virtual_column = 'YES' AND hidden_column = 'NO'"}
+        if own:
+            reads["index"] = ("SELECT table_name, index_name AS name, column_expression AS expression "
+                              f"FROM SYS.all_ind_expressions WHERE table_owner = {s}")
+        for kind, sql in reads.items():
+            for row in _rows(cursor, sql, self.db_type):
+                calls = [call for call in _ORACLE_CALL.findall(_text(row.get("expression")))
+                         if call and (own or callers & set(re.findall(r'"([^"]+)"', call)))]
+                if calls:
+                    found[(kind, str(row["table_name"]), str(row["name"]))] = ", ".join(dict.fromkeys(calls))
+        return found
+
+    def code_on_write(self, cursor: Any, request: SchemaCopyRequest) -> dict[str, list[str]]:
+        """What stands on the destination and would run as the login of the copy when a row is written, by table."""
+        schema = request.dest.schema
+        standing: dict[str, list[str]] = {}
+        for kind, table, name in self.source_code(cursor, schema, request):
+            standing.setdefault(table, []).append(f"{kind} {name}")
+        if self._builds_as_itself(request):
+            for row in _rows(cursor, f"SELECT table_name, trigger_name AS name FROM SYS.all_triggers WHERE owner = "
+                                     f"{self.literal(schema)} AND table_owner = {self.literal(schema)} AND status = 'ENABLED' "
+                                     "AND triggering_event LIKE '%INSERT%'", self.db_type):
+                standing.setdefault(str(row["table_name"]), []).append(f"trigger {row['name']}")
+        return standing
+
     def _ddl(self, cursor: Any, kind: str, name: str, schema: str) -> str:
         rows = _rows(cursor, f"SELECT SYS.DBMS_METADATA.GET_DDL({self.literal(kind)}, {self.literal(name)}, "
                              f"{self.literal(schema)}) AS ddl FROM SYS.dual", self.db_type)
         return _text(rows[0]["ddl"]).strip() if rows else ""
 
+    def on_dest(self, definition: str, source: str, dest: str) -> str:
+        """A table's or an index's definition with the functions of its own schema called from the destination's.
+
+        ``EMIT_SCHEMA`` off takes the schema from the object's name and leaves it in an expression: an index on
+        ``"SHOP"."MARK"("ID")`` asked the copy's server for a function of the source's schema (ORA-00942), or used it
+        where that schema stands too. A string is left as it is."""
+        own = re.escape(self.quote(source))
+        return re.sub(rf"'(?:[^']|'')*'|(?<!\.){own}\.",
+                      lambda found: found[0] if found[0].startswith("'") else self.quote(dest) + ".", definition)
+
     def plan(self, cursor: Any, request: SchemaCopyRequest, tables: Sequence[str], modules: Sequence[Mapping[str, Any]],
              notes: list[str]) -> list[Step]:
-        source = request.source.schema
+        source, dest = request.source.schema, request.dest.schema
         s = self.literal(source)
         cursor.execute("BEGIN\n" + "".join(
             f"  SYS.DBMS_METADATA.SET_TRANSFORM_PARAM(SYS.DBMS_METADATA.SESSION_TRANSFORM, '{param}', "
             "FALSE);\n" for param in self._TRANSFORMS) + "END;")
         steps: list[Step] = []
         keep = set(tables)
+        code, calling = SourceCode(request, notes), self.source_code(cursor, source, request)
         for seq in _rows(cursor, f"SELECT sequence_name AS name FROM SYS.all_sequences WHERE sequence_owner = {s} "
                                  "AND sequence_name NOT LIKE 'ISEQ$$%' ORDER BY sequence_name", self.db_type):
             steps.append(Step("tables", f"sequence {seq['name']}", self._ddl(cursor, "SEQUENCE", str(seq["name"]), source)))
@@ -805,9 +1091,16 @@ END;"""]
             cursor, f"SELECT table_name, column_name, generation_type FROM SYS.all_tab_identity_cols WHERE owner = {s}",
             self.db_type)}
         for table in tables:
-            steps.append(Step("tables", f"table {table}", self._ddl(cursor, "TABLE", table, source),
+            steps.append(Step("tables", f"table {table}", self.on_dest(self._ddl(cursor, "TABLE", table, source), source, dest),
                               detail={"table": table}))
             if table in data:
+                virtual = [f"its virtual column {name} runs {calls}" for (kind, owner, name), calls in calling.items()
+                           if kind == "column" and owner == table]
+                if virtual and not code.run:
+                    code.left_out("data", f"rows of {table}", f"written, {', '.join(virtual)}")
+                    continue
+                if virtual:
+                    code.say("data", f"rows of {table}", ", ".join(virtual))
                 columns = [str(r["name"]) for r in _rows(cursor, f"""
                     SELECT column_name AS name FROM SYS.all_tab_cols WHERE owner = {s} AND table_name = {self.literal(table)}
                        AND hidden_column = 'NO' AND virtual_column = 'NO' ORDER BY column_id""", self.db_type)]
@@ -819,8 +1112,16 @@ END;"""]
                 SELECT index_name AS name, table_name FROM SYS.all_indexes
                  WHERE owner = {s} AND table_owner = {s} AND constraint_index = 'NO' AND generated = 'N'
                    AND index_type NOT IN ('LOB', 'IOT - TOP') ORDER BY table_name, index_name""", self.db_type):
-            if str(idx["table_name"]) in keep:
-                steps.append(Step("indexes", f"index {idx['name']}", self._ddl(cursor, "INDEX", str(idx["name"]), source)))
+            if str(idx["table_name"]) not in keep:
+                continue
+            calls = calling.get(("index", str(idx["table_name"]), str(idx["name"])))
+            if calls and not code.run:
+                code.left_out("indexes", f"index {idx['name']}", f"building it runs {calls}")
+                continue
+            if calls:
+                code.say("indexes", f"index {idx['name']}", f"building it runs {calls}")
+            steps.append(Step("indexes", f"index {idx['name']}",
+                              self.on_dest(self._ddl(cursor, "INDEX", str(idx["name"]), source), source, dest)))
         quoted = self.quote(source) + "."
         for module in modules:
             name, kind = str(module["name"]), str(module["kind"])
@@ -867,6 +1168,9 @@ END;"""]
                                "jobs are not copied, so none runs twice"),
             "database links": ("SELECT COUNT(*) AS n FROM SYS.all_db_links WHERE owner = " + s,
                                "database links carry a password - not copied"),
+            "row level security policies": ("SELECT COUNT(*) AS n FROM SYS.all_policies WHERE object_owner = " + s,
+                                            "DBMS_RLS policies are not carried, and the rows they hide from the login "
+                                            "that reads are not copied"),
         }
         out = []
         for feature, (sql, note) in checks.items():
@@ -910,9 +1214,9 @@ END;"""]
         return {"database_name": _text(row["database_name"]), "server_name": _text(row["server_name"])}
 
     @contextmanager
-    def lock(self, cursor: Any, resource: str, timeout_seconds: int) -> Iterator[None]:
+    def lock(self, cursor: Any, resource: str, timeout_seconds: int) -> Iterator[str]:
         # DBMS_LOCK needs EXECUTE on it; without that the copy says so and runs unlocked rather than not at all.
-        handle = False
+        handle, unlocked = False, ""
         try:
             cursor.execute(f"""DECLARE h VARCHAR2(128); r INTEGER; BEGIN
   SYS.DBMS_LOCK.ALLOCATE_UNIQUE({self.literal(resource[:128])}, h);
@@ -923,8 +1227,9 @@ END;""")
         except Exception as exc:  # noqa: BLE001
             if "ORA-20516" in str(exc):
                 raise SchemaCopyError(f"another copy holds the lock {resource} - waited {timeout_seconds}s.") from exc
+            unlocked = f"no lock is held, so nothing keeps a second copy out: DBMS_LOCK answered {str(exc)[:200]}"
         try:
-            yield
+            yield unlocked
         finally:
             if handle:
                 try:
@@ -946,9 +1251,17 @@ END;""")
 
     def after_modules(self, cursor: Any, schema: str) -> str:
         """Views and PL/SQL compile against what exists when they are made: what is invalid is recompiled
-        once every module is there, as a schema import ends."""
+        once every module is there, as a schema import ends.
+
+        And an index whose function was made again by a second run is enabled: Oracle disables it as the function is
+        replaced, and refuses every row written to its table from then on (ORA-30554)."""
         cursor.execute(f"BEGIN SYS.DBMS_UTILITY.COMPILE_SCHEMA({self.literal(schema)}, compile_all => FALSE); END;")
-        return "invalid objects recompiled"
+        said = ["invalid objects recompiled"]
+        for row in _rows(cursor, f"SELECT index_name AS name FROM SYS.all_indexes WHERE owner = {self.literal(schema)} "
+                                 "AND funcidx_status = 'DISABLED' ORDER BY index_name", self.db_type):
+            cursor.execute(f"ALTER INDEX {self.qualify(schema, str(row['name']))} ENABLE")
+            said.append(f"index {row['name']} enabled")
+        return "; ".join(said)
 
     def before_data(self, cursor: Any, schema: str, detail: Mapping[str, Any]) -> None:
         """An ALWAYS identity refuses a value (ORA-32795): it is BY DEFAULT while the rows go in."""
@@ -988,8 +1301,8 @@ def engine_for(request: SchemaCopyRequest) -> Any:
 
 def _catalog_names(engine: Any, cursor: Any) -> None:
     """The session's bare names are the engine's own, whatever the schemas of this database hold."""
-    if getattr(engine, "ON_CONNECT", ""):
-        cursor.execute(engine.ON_CONNECT)
+    for sql in getattr(engine, "ON_CONNECT", ()):
+        cursor.execute(sql)
 
 
 def _connect(engine: Any, endpoint: Any, request: SchemaCopyRequest) -> Any:
@@ -997,7 +1310,8 @@ def _connect(engine: Any, endpoint: Any, request: SchemaCopyRequest) -> Any:
         resolved = sql_run.resolve_stated_connection({"connection": dict(endpoint.connection)},
                                                      database=endpoint.database,
                                                      what=f"copy-schema {endpoint.label()}")
-        return sql_run.connect_target(resolved, timeout_seconds=request.timeout_seconds, autocommit=True)
+        return sql_run.connect_target(resolved, timeout_seconds=request.timeout_seconds,
+                                      autocommit=getattr(engine, "AUTOCOMMIT", True))
     except sql_run.SqlRunError as exc:
         raise SchemaCopyError(f"{endpoint.target}: {exc}") from exc
 
@@ -1019,9 +1333,9 @@ def build_plan(engine: Any, cursor: Any, request: SchemaCopyRequest) -> dict[str
         notes.append(f"table pattern {pattern!r} matched nothing in {request.source.label()}.")
     for pattern in name_filter.unused_patterns(names, tuple(request.include_modules) + tuple(request.exclude_modules)):
         notes.append(f"module pattern {pattern!r} matched nothing in {request.source.label()}.")
-    steps = [s for s in engine.plan(cursor, request, tables, modules, notes) if s.phase in request.phases]
-    order = {phase: n for n, phase in enumerate(PHASES)}
-    steps.sort(key=lambda s: order[s.phase])          # stable: each phase keeps the reader's order
+    steps = in_run_order(s for s in engine.plan(cursor, request, tables, modules, notes) if s.phase in request.phases)
+    left = list(getattr(engine, "left_tables", ()))
+    tables, skipped = [t for t in tables if t not in left], [*skipped, *left]
     counts = {phase: sum(1 for s in steps if s.phase == phase) for phase in request.phases}
     counts["rows_to_copy"] = sum(int(s.detail.get("source_rows") or 0) for s in steps if s.kind == "data")
     return {"source": request.source.label(), "destination": request.dest.label(), "db_type": engine.db_type,
@@ -1033,88 +1347,106 @@ def build_plan(engine: Any, cursor: Any, request: SchemaCopyRequest) -> dict[str
 
 
 def _copy_rows(engine: Any, source_cursor: Any, dest_cursor: Any, request: SchemaCopyRequest, step: Step,
-               style: str) -> dict[str, Any]:
+               style: str, standing: Mapping[str, Sequence[str]]) -> dict[str, Any]:
     table = str(step.detail.get("table") or step.name)
     columns = list(step.detail.get("columns") or ())
     if request.skip_nonempty_tables:
         existing = engine.row_count(dest_cursor, request.dest.schema, table)
         if existing:
             return {"table": table, "rows": 0, "skipped": True, "existing_rows": existing}
+    refuse_rows(standing.get(table, ()))
     insert = engine.insert_sql(request.dest.schema, table, columns,
                                table_load.build_placeholders(style, len(columns)), step.detail)
-    if hasattr(engine, "before_data"):
+    alters = hasattr(engine, "before_data")
+    if alters:
         engine.before_data(dest_cursor, request.dest.schema, step.detail)
     source_cursor.execute(f"SELECT {', '.join(engine.quote(c) for c in columns)} "
                           f"FROM {engine.qualify(request.source.schema, table)}")
     copied = 0
-    while True:
-        batch = source_cursor.fetchmany(request.batch_size)
-        if not batch:
-            break
-        # A LOB the source driver hands over is a locator of the source's session: its value goes across.
-        dest_cursor.executemany(insert, [[v.read() if hasattr(v, "read") else v for v in row] for row in batch])
-        copied += len(batch)
-    return {"table": table, "rows": copied, "skipped": False, "existing_rows": 0,
-            "notes": engine.after_data(dest_cursor, request.dest.schema, step.detail)}
+    try:
+        with whole_or_none(dest_cursor, *engine.TRANSACTION):
+            while True:
+                batch = source_cursor.fetchmany(request.batch_size)
+                if not batch:
+                    break
+                # A LOB the source driver hands over is a locator of the source's session: its value goes across.
+                dest_cursor.executemany(insert, [[v.read() if hasattr(v, "read") else v for v in row] for row in batch])
+                copied += len(batch)
+            # With the rows, not after them: committed without it, their sequence stood where it was, and a second run
+            # passes over a table that has rows.
+            said = engine.after_data(dest_cursor, request.dest.schema, step.detail)
+    except Exception:
+        if alters:
+            try:                                        # what before_data changed is given back with no row in
+                engine.after_data(dest_cursor, request.dest.schema, step.detail)
+            except Exception:  # noqa: BLE001 - the load's error is the one to say.
+                pass
+        raise
+    return {"table": table, "rows": copied, "skipped": False, "existing_rows": 0, "notes": said}
 
 
 def apply_plan(engine: Any, plan: Mapping[str, Any], *, source_cursor: Any, dest_cursor: Any,
                request: SchemaCopyRequest, dest_connection: Any,
                say: Callable[[str], None]) -> dict[str, Any]:
     """Run the plan on the destination, phase by phase; modules in passes, as SQL Server's."""
-    steps = plan_steps(plan)
     style = db_connect.parameter_style(engine.db_type, dest_connection)
-    results: dict[str, Any] = {"phases": {}, "errors": [], "data": [], "rows_copied": 0}
     if request.create_schema:
         for sql in engine.create_schema(request.dest.schema):
             dest_cursor.execute(sql)
     engine.session(dest_cursor, request.dest.schema)
-    for phase in plan.get("phases") or ():
-        mine = [s for s in steps if s.phase == phase]
-        if not mine:
-            results["phases"][phase] = {"planned": 0, "done": 0}
-            continue
-        say(f"-- {phase}: {len(mine)} step(s)")
-        errors: list[dict[str, str]] = []
-        if phase == "data":
-            tables, rows = [], 0
-            for step in mine:
+
+    def load(steps: list[Step]) -> PhaseRun:
+        tables: list[dict[str, Any]] = []
+        failed: list[tuple[Step, str]] = []
+        try:
+            standing: Mapping[str, Sequence[str]] = {}
+            if not request.run_source_code:
+                # Asked by the catalog's names and not by the session's, where the schema's own functions are.
+                _catalog_names(engine, dest_cursor)
+                standing = engine.code_on_write(dest_cursor, request)
+                engine.session(dest_cursor, request.dest.schema)
+        except Exception as exc:  # noqa: BLE001 - what a row would run is not known, so no row goes in.
+            return {"tables": tables}, [(step, f"what a row written would run is not known: {exc}") for step in steps]
+        for step in steps:
+            try:
+                tables.append(_copy_rows(engine, source_cursor, dest_cursor, request, step, style, standing))
+                say(rows_said(tables[-1]))
+            except Exception as exc:  # noqa: BLE001 - one table's failure is not the phase's.
+                failed.append((step, str(exc)))
+        return {"tables": tables}, failed
+
+    def make(phase: str, steps: list[Step]) -> PhaseRun:
+        pending, passes, there = list(steps), 0, 0
+        failed: list[tuple[Step, str]] = []
+        while pending and passes < (request.module_passes if phase == "modules" else 1):
+            passes += 1
+            failed = []
+            for step in pending:
                 try:
-                    outcome = _copy_rows(engine, source_cursor, dest_cursor, request, step, style)
-                    tables.append(outcome)
-                    rows += int(outcome["rows"])
-                except Exception as exc:  # noqa: BLE001 - one table's failure is not the phase's.
-                    errors.append({"phase": phase, "name": step.name, "error": str(exc)})
-            results["data"], results["rows_copied"] = tables, rows
-            results["phases"][phase] = {"planned": len(mine), "done": len(tables)}
-        else:
-            pending, passes, there = list(mine), 0, 0
-            while pending and passes < (request.module_passes if phase == "modules" else 1):
-                passes += 1
-                failed, errors = [], []
-                for step in pending:
-                    try:
-                        dest_cursor.execute(step.sql)
-                    except Exception as exc:  # noqa: BLE001 - retried (modules) or reported.
-                        if engine.already_there(exc):
-                            there += 1
-                            continue
-                        failed.append(step)
-                        errors.append({"phase": phase, "name": step.name, "error": str(exc)[:500]})
-                if len(failed) == len(pending):
-                    break
-                pending = failed
-            results["phases"][phase] = {"planned": len(mine), "done": len(mine) - len(pending),
-                                        "already_there": there, "passes": passes}
-            if phase == "modules" and hasattr(engine, "after_modules"):
-                try:
-                    results["phases"][phase]["after"] = engine.after_modules(dest_cursor, request.dest.schema)
-                except Exception as exc:  # noqa: BLE001 - said, not fatal: the objects are there.
-                    results["phases"][phase]["after"] = f"not done: {str(exc)[:200]}"
-        for entry in errors:
-            say(f"   FAILED {entry['name']}: {entry['error']}")
-        results["errors"].extend(errors)
-    return results
+                    dest_cursor.execute(step.sql)
+                except Exception as exc:  # noqa: BLE001 - retried (modules) or reported.
+                    if engine.already_there(exc):
+                        there += 1
+                        continue
+                    failed.append((step, str(exc)[:500]))
+            if len(failed) == len(pending):
+                break
+            pending = [step for step, _ in failed]
+        facts: dict[str, Any] = {"already_there": there, "passes": passes}
+        if phase == "modules" and hasattr(engine, "after_modules"):
+            try:
+                facts["after"] = engine.after_modules(dest_cursor, request.dest.schema)
+            except Exception as exc:  # noqa: BLE001 - said, not fatal: the objects are there.
+                facts["after"] = f"not done: {str(exc)[:200]}"
+        return facts, failed
+
+    def run(phase: str, steps: list[Step]) -> PhaseRun:
+        facts, failed = load(steps) if phase == "data" else make(phase, steps)
+        for step, error in failed:
+            say(f"   FAILED {step.name}: {error}")
+        return facts, failed
+
+    return run_in_order(plan, run, say)
 
 
 def verify_copy(engine: Any, source_cursor: Any, dest_cursor: Any, request: SchemaCopyRequest,
@@ -1181,12 +1513,18 @@ def copy_schema(parsed: SchemaCopyRequest, *, progress: Callable[[str], None] | 
                                    "same database name commonly exists on several instances.")
         result["destination"] = identity
         say(f"[dest] {identity['server_name']} / {identity['database_name']}")
-        with engine.lock(dest_cursor, parsed.resource_name(), parsed.lock_timeout_seconds):
+        with engine.lock(dest_cursor, parsed.resource_name(), parsed.lock_timeout_seconds) as unlocked:
+            if unlocked:
+                identity["warning"] = " ".join(filter(None, (identity.get("warning"), unlocked)))
+                say(f"   {unlocked}")
             result["applied"] = apply_plan(engine, plan, source_cursor=source_cursor, dest_cursor=dest_cursor,
                                            request=parsed, dest_connection=dest_connection, say=say)
-            _catalog_names(engine, dest_cursor)
             if parsed.verify:
-                result["verification"] = verify_copy(engine, source_cursor, dest_cursor, parsed, plan)
+                def compare() -> dict[str, Any]:
+                    _catalog_names(engine, dest_cursor)
+                    return verify_copy(engine, source_cursor, dest_cursor, parsed, plan)
+
+                result["verification"] = verified(result["applied"], compare)
         errors = result["applied"]["errors"]
         result["message"] = (f"{len(plan['steps'])} step(s) applied to {parsed.dest.label()}"
                              + (f"; {len(errors)} failed." if errors else "."))

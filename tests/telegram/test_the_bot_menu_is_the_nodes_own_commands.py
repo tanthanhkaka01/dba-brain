@@ -188,3 +188,22 @@ def test_upgrade_config_gives_a_command_with_no_line_the_shipped_one_and_leaves_
         "the shipped line where none was stated; a node's own words kept; a command the catalogue lacks left"
     _, again = config_upgrade.upgrade({"data_dir": str(tmp_path), "steps": ["menu-descriptions"]})
     assert again["records_changed"] == 0, "run twice, it changes nothing"
+
+
+def test_a_token_telegram_does_not_know_is_told_in_telegrams_words(tmp_path, monkeypatch, capsys):
+    """And without the token: the address of every call holds it, and a library's error repeats the address."""
+    import io
+    import urllib.error
+
+    from dbabrain.telegram import api
+
+    token = "123456:revoked-token-of-this-test"
+
+    def refused(sent, **_kwargs):
+        raise urllib.error.HTTPError(sent.full_url, 401, "Unauthorized", {}, io.BytesIO(b'{"ok":false,"error_code":401,"description":"Unauthorized"}'))
+
+    monkeypatch.setattr(api.request, "urlopen", refused)
+    with pytest.raises(Exception, match="Unauthorized") as said:
+        api.call_telegram_api(bot_token=token, method_name="setMyCommands")
+
+    assert token not in str(said.value)

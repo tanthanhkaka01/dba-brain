@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 
 from dbabrain.lib import data_sources
 from dbabrain.lib.config import load_config, resolve_config_path
+from dbabrain.lib.stdout_lines import line_by_line
 from dbabrain.db import DbaBrainStore
 from dbabrain.db.backend import one_connection
 from dbabrain.logging_ops import log_command_failure, log_event, log_function_call, setup_app_logger
@@ -50,6 +51,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 
 def main(argv: list[str]) -> int:
+    line_by_line()
     args = parse_args(argv)
     logger = None
     try:

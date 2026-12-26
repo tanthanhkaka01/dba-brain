@@ -34,6 +34,7 @@ import html
 import json
 import re
 import shutil
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -160,8 +161,11 @@ where a name changes between pages documents nothing.
 
 It certifies itself. check-identifiers is run over the result, and unrecognised addresses count as
 failures too - a report page carries addresses the collectors found on the wire that no
-configuration names. ANY finding deletes the output and fails: a partially scrubbed page is the one
-that gets published.
+configuration names. ANY finding deletes what was written and fails: a partially scrubbed page is
+the one that gets published. The pages are written into <output>.unfinished and moved into the output
+once they are read clean, so a build that is stopped leaves the output as it was.
+
+What it is doing is said on stderr while it runs; the answer alone is on stdout.
 
   source       the reports directory to read (default: runtime/reports)
   output       where to write the showcase (default: runtime/showcase - NOT a path that ships)
@@ -183,6 +187,13 @@ that gets published.
 Run it where the pages actually accumulate - the node that serves them - after the daily archive
 has built up the window you want. A showcase of one day is a screenshot.
 """
+
+
+#: What is put after the output's name while the pages in it are not read clean yet.
+UNFINISHED = ".unfinished"
+
+#: A line for each of these many pages written, and for the last.
+PAGES_A_LINE = 10
 
 
 class ShowcaseError(errors.OperationFailed):
@@ -569,6 +580,7 @@ _JSON_IDENTITY_FIELDS: dict[str, str] = {
     "username": "credential",
     "account": "credential",
     "principal": "credential",
+    "holder": "credential",      # who holds a right, in the server page's table of them
     "database": "database",
     "schema": "schema",
 }
@@ -1260,9 +1272,16 @@ def _refuse_two_pages_under_one_name(source: Path, names: dict[Path, str]) -> No
                                 "lost. Name one of them in extra_terms, or take one of them (pattern).")
 
 
-def build(request: dict[str, Any] | None = None, *,
-          data_dir: str | Path | None = None) -> dict[str, Any]:
+def _quiet(_line: str) -> None:
+    """Where the caller does not ask to be told."""
+
+
+def build(request: dict[str, Any] | None = None, *, data_dir: str | Path | None = None,
+          say: Callable[[str], None] = _quiet) -> dict[str, Any]:
     """Copy the published pages into a showcase folder with every real name replaced.
+
+    *say* is told what is being done, a line at a time. A line counts, it names no page: a page's own name can be a
+    server's.
 
     Request fields:
 
@@ -1297,18 +1316,13 @@ def build(request: dict[str, Any] | None = None, *,
     if output.exists() and any(output.iterdir()):
         if not payload.get("force"):
             raise ShowcaseError(f"{output} is not empty. Pass force to overwrite it.")
-        # Cleared, not written over. `force` used to overwrite file by file, so a rebuild of a
-        # window that no longer holds Tuesday's page left Tuesday's page in the folder - and the
-        # scan then certified a folder that was partly the previous run's. Measured: a rebuild
-        # produced 60 pages into a folder that ended up with 77 files, 17 of them orphans from
-        # three days earlier, including a fleet page scrubbed by the older code.
-        for item in output.iterdir():
-            shutil.rmtree(item) if item.is_dir() else item.unlink()
 
     # One pass to learn the vocabulary, a second to rewrite: an object name that appears only on
     # day three must be mapped on day one's page too, or the same table is two things across the
     # window and the showcase stops being one estate.
+    say(f"reading {len(pages)} file(s)")
     sources = {path: _sealed.read_opened(path).decode("utf-8", errors="replace") for path in pages}
+    say("learning the names they hold")
     own = product_names() | KEEP
     named = showcase_names.learn(((is_page(path), text) for path, text in sources.items()), own=own)
     mapping = build_mapping(data_dir=data_dir,
@@ -1323,10 +1337,17 @@ def build(request: dict[str, Any] | None = None, *,
     kept_node_naming = sorted(names[path] for path in pages
                               if stamped and not page_banner.snapshot_stamp(sources[path]))
 
-    output.mkdir(parents=True, exist_ok=True)
+    # Written aside and moved in once it is read clean. The pages went straight into the output until 2.9: a build
+    # stopped before the scan left pages nobody had read for a real name under the name of a finished showcase.
+    # What a stopped build left aside is cleared by the next.
+    aside = output.with_name(output.name + UNFINISHED)
+    if aside.exists():
+        shutil.rmtree(aside)
+    aside.mkdir(parents=True)
     written: list[str] = []
+    say(f"writing {len(pages)} file(s), {len(mapping)} name(s) replaced")
     for path in pages:
-        target = output / path.relative_to(source)
+        target = aside / path.relative_to(source)
         target.parent.mkdir(parents=True, exist_ok=True)
         target = target.with_name(names[path])
         if is_page(path):
@@ -1339,7 +1360,9 @@ def build(request: dict[str, Any] | None = None, *,
             # A data file is all data - and all keys. Same rule as a script body.
             text = apply_to_script(mapping, present_editions(sources[path]))
         target.write_text(text, encoding="utf-8")
-        written.append(str(target.relative_to(output)))
+        written.append(str(target.relative_to(aside)))
+        if len(written) % PAGES_A_LINE == 0 or len(written) == len(pages):
+            say(f"  {len(written)} of {len(pages)} written")
 
     outcome: dict[str, Any] = {
         "source": str(source), "output": str(output),
@@ -1364,18 +1387,31 @@ def build(request: dict[str, Any] | None = None, *,
     }
 
     if verify:
-        found = sorted({*certify(output, data_dir=data_dir, allow=payload.get("allow")),
-                        *showcase_names.left_in(output, named, capture=showcase_names.tokens_of(sources.values()), own=own)})
+        say("reading what was written for a real name left in it")
+        found = sorted({*certify(aside, data_dir=data_dir, allow=payload.get("allow")),
+                        *showcase_names.left_in(aside, named, capture=showcase_names.tokens_of(sources.values()), own=own)})
         outcome["verified"] = True
         outcome["findings"] = found
         if found:
             # Deleted, not left for someone to inspect and forget: a folder of pages that failed
             # the check is a folder somebody eventually publishes.
-            shutil.rmtree(output, ignore_errors=True)
+            shutil.rmtree(aside, ignore_errors=True)
             raise ShowcaseError(
                 f"the rewritten pages still name {len(found)} real identifier(s) "
-                f"({', '.join(found[:5])}). The output was deleted. Add the missing terms and "
+                f"({', '.join(found[:5])}). What was written was deleted. Add the missing terms and "
                 "run again - never publish a partially scrubbed page.")
+
+    output.mkdir(parents=True, exist_ok=True)
+    # Cleared, not written over. `force` used to overwrite file by file, so a rebuild of a window that no longer
+    # holds Tuesday's page left Tuesday's page in the folder. Measured: a rebuild produced 60 pages into a folder
+    # that ended up with 77 files, 17 of them orphans from three days earlier, including a fleet page scrubbed by
+    # the older code.
+    for item in output.iterdir():
+        shutil.rmtree(item) if item.is_dir() else item.unlink()
+    for item in aside.iterdir():
+        shutil.move(str(item), str(output / item.name))
+    aside.rmdir()
+    say(f"{len(written)} file(s) in {output}")
     return outcome
 
 

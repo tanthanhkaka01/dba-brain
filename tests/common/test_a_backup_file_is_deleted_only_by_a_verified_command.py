@@ -350,14 +350,14 @@ def test_the_catalog_answers_only_for_a_file_at_the_path_it_was_recorded_at():
     rows = {"APP_FULL_1.bak": {"file_path": "/bk/APP/FULL/APP_FULL_1.bak", "host_path": "/srv/bk/APP/FULL/APP_FULL_1.bak",
                                "size_bytes": 9, "checksum_after_backup": SHA, "file_id": 7}}
     catalog = SimpleNamespace(stored_files=lambda **_kwargs: rows)
-    here = prune.catalog_facts(catalog, server_id="SRV-01", paths=["/bk/APP/FULL/APP_FULL_1.bak"])
+    here = prune.catalog_facts(prune.catalog_rows(catalog, server_id="SRV-01", paths=["/bk/APP/FULL/APP_FULL_1.bak"]))
     # Its file_id rides along, for the signature check (2.4.0.1, R61); the delete itself takes the size and sha256.
     assert here == {"/bk/APP/FULL/APP_FULL_1.bak": {"size_bytes": 9, "sha256": SHA, "file_id": 7}}
-    assert list(prune.catalog_facts(catalog, server_id="SRV-01", paths=["/srv/bk/APP/FULL/APP_FULL_1.bak"])) == [
+    assert list(prune.catalog_rows(catalog, server_id="SRV-01", paths=["/srv/bk/APP/FULL/APP_FULL_1.bak"])) == [
         "/srv/bk/APP/FULL/APP_FULL_1.bak"]
     # The same name lying somewhere else is not that row's file.
-    assert prune.catalog_facts(catalog, server_id="SRV-01", paths=["/tmp/APP_FULL_1.bak"]) == {}
-    assert prune.catalog_facts(None, server_id="SRV-01", paths=["/bk/APP/FULL/APP_FULL_1.bak"]) == {}
+    assert prune.catalog_rows(catalog, server_id="SRV-01", paths=["/tmp/APP_FULL_1.bak"]) == {}
+    assert prune.catalog_rows(None, server_id="SRV-01", paths=["/bk/APP/FULL/APP_FULL_1.bak"]) == {}
 
 
 def test_a_prune_deletes_by_the_catalogs_facts_and_keeps_what_it_does_not_know(common, monkeypatch):
@@ -585,3 +585,11 @@ def test_the_three_old_copy_commands_read_their_request_and_refuse_it(capsys, mo
         answer = _answer(capsys)
         assert code != 0 and answer["success"] is False, command
         assert "refused" in answer["error"] and replacement in answer["error"], command
+
+
+def test_a_folder_that_is_not_there_is_said_and_not_read_as_an_empty_one(tmp_path):
+    from dbabrain.common import listfiles
+
+    answer = listfiles.list_files({"folder": str(tmp_path / "gone"), "timeout_seconds": 60})
+
+    assert answer["folder_found"] is False and answer["files"] == [] and answer["listed"] == 0

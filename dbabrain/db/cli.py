@@ -36,6 +36,7 @@ from dbabrain.lib.timezone import display_now
 from dbabrain.lib import data_sources
 from dbabrain.lib.json_io import read_json_request_answered
 from dbabrain.lib.config import DEFAULT_CONFIG_PATH, load_config, resolve_config_path
+from dbabrain.lib.stdout_lines import line_by_line
 from dbabrain.db import declaration
 from dbabrain.db import postgres_store
 from dbabrain.db import sqlite_to_postgres as migration
@@ -176,7 +177,7 @@ def build_parser() -> argparse.ArgumentParser:
         "create-app-login",
         help="Give another tool its own login and schema in the store's database (idempotent).")
     _add_secret_args(app)
-    app.add_argument("--role", required=True, help="The login to create, e.g. daily_assists.")
+    app.add_argument("--role", required=True, help="The login to create, e.g. another_app.")
     app.add_argument("--schema", required=True, help="Its own schema (never the store's or public).")
     app.add_argument("--role-password-file", required=True,
                      help="A JSON file holding the login's password - it never goes on a command line.")
@@ -2584,6 +2585,7 @@ def _handle_timezone(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    line_by_line()
     argv = list(argv if argv is not None else sys.argv[1:])
     found = _split_json_command(argv)
     if found is not None:

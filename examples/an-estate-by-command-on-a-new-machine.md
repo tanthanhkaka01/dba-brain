@@ -165,14 +165,13 @@ The failures were real problems in the estate, which is what this check is for.
 dbabrain telegram --config config.json use-bot --ref TELEGRAM_BOT_TOKEN
 dbabrain telegram --config config.json group-add --group-id "-1001234567890" --level critical --title "Alerts - critical" --allow-command 10
 dbabrain telegram --config config.json group-add --group-id "-1001234567891" --level backup   --title "Backups"           --allow-command 10
-dbabrain telegram --config config.json user-level --user you --level 100 --pending
 dbabrain telegram --config config.json bot-info
 dbabrain telegram --config config.json groups
 ```
 
 `group-add` registers a chat that has never posted. Groups made for alerts are silent, so the bot
-would never discover them by itself. `--pending` holds your level until your first private message
-reaches the bot. The daemon has to be running for that, so it happens in step 14.
+would never discover them by itself. Your own level is given in step 14: it goes to the id that wrote
+to the bot, and the bot hears you once the daemon runs.
 
 **Measured:** `bot-info` named the bot and reported `privacy_mode` off. `groups` listed all nine as
 `created, verified`.
@@ -403,8 +402,11 @@ Do not add `-RedirectStandardOutput` when a script whose own output is captured 
 The daemon inherits the caller's pipe, and the caller never returns. The runner in this move waited
 out its 900-second timeout that way. It does not harm the daemon.
 
-Then send the bot any private message, which adopts your `--pending` level from step 6, and ask it
-`/spbot_self_status`.
+Then send the bot any private message, give yourself your level, and ask it `/spbot_self_status`:
+
+```powershell
+dbabrain telegram --config config.json user-level --user "@you" --level 100
+```
 
 **The inventory and server-metrics pages return 404 for up to an hour.** They are built by the
 hourly report, and that report's only run so far was in step 2, on an empty inventory. Build them

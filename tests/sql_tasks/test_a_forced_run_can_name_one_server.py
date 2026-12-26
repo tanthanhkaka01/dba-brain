@@ -33,7 +33,7 @@ def data_dir(tmp_path):
     (folder / "sql_commands.json").write_text(json.dumps({"sql_commands": [{
         "sql_id": 9, "sql_code": "SQLSERVER-009", "display_name": "two servers", "db_type": "sqlserver",
         "script_type": "single", "script_path": "sql/tasks/sqlserver/test.sql", "active": True}]}), encoding="utf-8")
-    (folder / "sql_targets.json").write_text(json.dumps({"sql_targets": [_target(1, "SRV-A"), _target(2, "SRV-B")]}),
+    (folder / "sql_targets.json").write_text(json.dumps({"stored_result": {"max_bytes": 100_000}, "sql_targets": [_target(1, "SRV-A"), _target(2, "SRV-B")]}),
                                              encoding="utf-8")
     return folder
 

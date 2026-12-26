@@ -231,3 +231,44 @@ def test_oracle_defaults_to_the_login_because_that_is_where_an_unqualified_table
     """Naming it keeps the response honest about where the table went, instead of leaving the
     reader to infer it from the login."""
     assert table_load._default_schema("oracle", {"username": "dba_user"}) == "DBA_USER"
+
+
+def test_a_load_cut_midway_leaves_no_rows_and_says_what_stopped_it(monkeypatch, tmp_path):
+    """Two batches of three: the second is refused, everything is one transaction, and the answer is a failure - a
+    half-loaded table answered as created is one somebody reports from."""
+    done = []
+
+    class Cursor:
+        def execute(self, sql, *_args):
+            done.append(sql.split()[0])
+
+        def executemany(self, _sql, batch):
+            if done.count("batch") == 1:
+                raise RuntimeError("connection reset by peer")
+            done.append("batch")
+
+    class Connection:
+        def cursor(self):
+            return Cursor()
+
+        def commit(self):
+            done.append("commit")
+
+        def rollback(self):
+            done.append("rollback")
+
+        def close(self):
+            done.append("close")
+
+    monkeypatch.setattr(table_load.sql_run, "connect_target", lambda *_a, **_k: Connection())
+    monkeypatch.setattr(table_load, "_table_exists", lambda *_a: False)
+    monkeypatch.setattr(table_load, "BATCH_SIZE", 2)
+    source = tmp_path / "rows.csv"
+    source.write_text("a\n1\n2\n3\n4\n5\n", encoding="utf-8")
+
+    with pytest.raises(table_load.TableLoadError, match="connection reset by peer"):
+        table_load.create_table_from_xlsx({
+            "file_path": str(source), "table_name": "rows", "max_unpacked_mb": 5,
+            "connection": {"db_type": "postgresql", "host": "192.0.2.10", "port": 5432, "database": "app", "username": "u", "password": "p"}})
+
+    assert done == ["CREATE", "batch", "rollback", "close"]

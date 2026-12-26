@@ -67,21 +67,21 @@ def _reading(runbook: dict) -> list[dict]:
 # ACME_APPDB_TO_DRILL is an SMB entry: not run since 2.2.0 (1.596), so its runbook carries no line to withhold.
 @pytest.mark.parametrize("asked", [{"backup_id": "ACME_STORE_PG"}, {"restore_id": "ACME_STORE_TO_LAB"}])
 def test_a_user_below_the_commands_level_is_told_so_and_not_handed_the_line(asked):
-    """The shipped backup and restore commands take level 10; this asker is level 1."""
+    """The shipped backup and restore commands take level 50; this asker is level 1."""
     answer = _answer(level=1, **asked)
     runbook = (answer["backups"] or answer["restores"])[0]
     assert answer["asker"]["telegram_level"] == 1 and answer["asker"]["withheld_steps"] == len(_changing(runbook))
     for step in _changing(runbook):
         assert not any(key in step for key in LINES), step["step"]
-        assert "takes Telegram level 10" in step["withheld"] and "the asker's level is 1" in step["withheld"]
+        assert "takes Telegram level 50" in step["withheld"] and "the asker's level is 1" in step["withheld"]
         assert step["touches"], "what it would change is still said"
-        assert step["telegram_level_needed"] == 10
+        assert step["telegram_level_needed"] == 50
     for step in _reading(runbook):
         assert "cli" in step or "cli_not_written" in step, f"{step['step']} changes nothing: it stays"
     blocks = [runbook["telegram"]] if runbook["kind"] == "backup" else list(runbook["telegram"].values())
     for block in blocks:
         assert block["asker_may_run"] is False and "line" not in block and "runs" not in block
-        assert block["level"] == 10 and block["command"].startswith("/spbot_"), "which command, and its level"
+        assert block["level"] == 50 and block["command"].startswith("/spbot_"), "which command, and its level"
     # Not one changing command line is anywhere in what the model was given.
     text = json.dumps(answer)
     assert " --force\"" not in text and "--copy-only" not in text and "backup-stop --config" not in text
@@ -90,13 +90,13 @@ def test_a_user_below_the_commands_level_is_told_so_and_not_handed_the_line(aske
 
 @pytest.mark.parametrize("asked", [{"backup_id": "ACME_STORE_PG"}, {"restore_id": "ACME_STORE_TO_LAB"}])
 def test_a_user_at_the_commands_level_is_handed_it_with_what_it_touches(asked):
-    answer = _answer(level=10, **asked)
+    answer = _answer(level=50, **asked)
     runbook = (answer["backups"] or answer["restores"])[0]
     assert "withheld_steps" not in answer["asker"]
     for step in _changing(runbook):
         assert "withheld" not in step and ("cli" in step or "cli_not_written" in step)
         assert step["touches"] and step["confirmation"].startswith("none"), "given with what it touches"
-        assert step["telegram_level_needed"] == 10
+        assert step["telegram_level_needed"] == 50
     blocks = [runbook["telegram"]] if runbook["kind"] == "backup" else list(runbook["telegram"].values())
     assert all(block["asker_may_run"] is True and block["line"].startswith("/spbot_") for block in blocks)
 
@@ -128,7 +128,7 @@ def test_a_command_switched_off_on_this_node_is_given_in_no_chat():
     assert "cli" not in step and "switched off on this node" in step["withheld"]
     assert "ai-ask" in step["withheld"], "where it is still given: the node's own command line"
     assert runbook["telegram"]["restore"]["switched_off"]
-    # Copy only is its own command with its own level, still 10 here: a level-100 user keeps it.
+    # Copy only is its own command with its own level, still 50 here: a level-100 user keeps it.
     assert "cli" in _step(runbook, "Copy only - nothing restored")
 
 
@@ -151,7 +151,7 @@ def test_the_nodes_operator_at_its_command_line_is_handed_every_line():
     runbook = answer["backups"][0]
     assert all("cli" in step and "withheld" not in step for step in runbook["steps"])
     assert runbook["telegram"]["line"] == "/spbot_backup ACME_STORE_PG -"
-    assert _step(runbook, "Run job database_full now")["telegram_level_needed"] == 10, "the level is still said"
+    assert _step(runbook, "Run job database_full now")["telegram_level_needed"] == 50, "the level is still said"
 
 
 def test_the_listing_of_ids_holds_nothing_back_because_it_hands_nothing_over():

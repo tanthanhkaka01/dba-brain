@@ -70,7 +70,9 @@ def test_the_eighteen_shared_objects_are_described_and_nothing_else_is(reference
         # 0.34.0: how a restore proves each staged file - copy_max_retry, mandatory on every entry.
         "integrity",
         # 0.22.0: the records a person edits by hand or through a registrar.
-        "sql_command", "sql_target", "db_instance", "dbabrain_node", "telegram_support_command",
+        "sql_command", "sql_target",
+        # 2.9: how large a result a run's row keeps - one block for the whole of sql_targets.json.
+        "sql_stored_result", "db_instance", "dbabrain_node", "telegram_support_command",
         "telegram_cli_execute", "metric_definition", "metric_variant",
         # 0.22.0, second pass: the logins, the Telegram chats and people, the reports, the console.
         "database_credential_group", "database_credential", "remote_credential_group",

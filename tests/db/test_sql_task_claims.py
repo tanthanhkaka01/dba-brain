@@ -349,7 +349,7 @@ def test_array_script_failure_stops_later_script_and_records_failed_file(tmp_pat
         inventory=inventory,
         credentials=credentials,
         secrets={},
-        logger=None,
+        logger=None, stored_result_max_bytes=100_000,
     )
 
     assert success is False

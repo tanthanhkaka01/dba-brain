@@ -608,3 +608,26 @@ def test_local_is_the_same_api_as_a_remote_host():
     failed = rx.run_command({"method": "local"}, [sys.executable, "-c", "raise SystemExit(3)"])
     assert failed.exit_code == 3
     assert failed.to_dict()["exit_code"] == 3
+
+
+def test_a_command_whose_connection_drops_has_no_exit_code_of_its_own(monkeypatch):
+    """The server never said how it ended, and the library answers -1 for that: read as the command's own code, it
+    sent a person to look for what exits with -1, and the command may be running still."""
+    _fake_paramiko(monkeypatch, events=[("out", b"copying\n"), ("status", rx.NO_EXIT_STATUS), ("eof",)])
+
+    result = rx.run_command({"method": "ssh", "host": "10.0.0.5", "username": "ubuntu", "auth_type": "password",
+                             "password": "pw"}, "cp a b")
+
+    assert not result.ok and result.stdout == "copying\n"
+    assert "no exit status came" in result.stderr and "not known" in result.stderr
+    with pytest.raises(rx.RemoteExecError, match="no exit status came"):
+        result.check()
+
+
+def test_a_command_that_failed_says_nothing_of_a_lost_connection(monkeypatch):
+    _fake_paramiko(monkeypatch, stderr=b"cp: no such file\n", exit_code=1)
+
+    result = rx.run_command({"method": "ssh", "host": "10.0.0.5", "username": "ubuntu", "auth_type": "password",
+                             "password": "pw"}, "cp a b")
+
+    assert (result.exit_code, result.stderr) == (1, "cp: no such file\n")

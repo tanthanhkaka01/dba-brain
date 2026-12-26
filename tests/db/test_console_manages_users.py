@@ -24,13 +24,13 @@ from urllib.parse import urlencode
 
 import pytest
 
-from conftest import write_catalogued_data
+from conftest import console_settings, write_catalogued_data
 
 from dbabrain.db import config_sync
 from dbabrain.db.config_store import ConfigStore
 from dbabrain.db.web_auth_store import WebAuthStore
 from dbabrain.lib import web_auth
-from dbabrain.webhost.app import Request, WebApp, WebSettings
+from dbabrain.webhost.app import Request, WebApp
 
 PASSWORD = "console-password-1"
 
@@ -65,7 +65,7 @@ def console(tmp_path: Path, _template) -> WebApp:
     shutil.copytree(_template[1], data)
     return WebApp(auth_store=WebAuthStore(store_path), config_store=ConfigStore(store_path),
                   ops_store=None, request_store=None, data_dir=data, log_dir=tmp_path,
-                  settings=WebSettings())
+                  settings=console_settings())
 
 
 #: The sign-in form's token as its page gives one, and the cookie that comes with it (2.7.0.79).

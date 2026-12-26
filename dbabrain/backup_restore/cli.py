@@ -31,6 +31,7 @@ from dbabrain.backup_restore.sanitize import sanitize_text
 from dbabrain.lib.notify import NotifyConfig
 from dbabrain.lib.secret_text import add_key_argument, set_key_env
 from dbabrain.lib.config import load_config, resolve_config_path
+from dbabrain.lib.stdout_lines import line_by_line
 from dbabrain.db.store import utc_now_text
 from dbabrain.logging_ops import LOG_SCOPE_ENV_VAR, log_event, log_function_call, setup_app_logger
 from dbabrain.logging_ops.runtime_stdout import patch_stdout
@@ -889,6 +890,7 @@ READ_ONLY_COMMANDS = frozenset({"list-backups", "list-restores", "check-entries"
 
 
 def main(argv: list[str]) -> int:
+    line_by_line()
     args = parse_args(argv)
     set_key_env(getattr(args, "key", None), getattr(args, "key_base64", None))
     from dbabrain.lib import dbabrain_key

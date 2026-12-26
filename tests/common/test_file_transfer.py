@@ -227,6 +227,7 @@ def _packed_with(monkeypatch, **request) -> str:
     monkeypatch.setattr(file_transfer, "_shell_of", lambda _target: "bash")
     monkeypatch.setattr(file_transfer, "_remote_size", lambda _s, _path: next(sizes))
     monkeypatch.setattr(file_transfer, "_run_checked", lambda _s, command, **_k: lines.append(command) or "0" * 64)
+    monkeypatch.setattr(file_transfer, "_atomic_replace", lambda _s, staged, final: "rename")
     file_transfer.pack_files({"server_id": "H", "folder": "/b/my set", "archive_path": "/b/out.a", **request})
     return lines[0]
 
@@ -249,4 +250,76 @@ def test_the_glob_reaches_find_as_one_word_and_never_the_shell(monkeypatch, fmt,
 
 
 def test_a_folder_with_no_glob_is_packed_whole(monkeypatch):
-    assert _packed_with(monkeypatch, format="zip") == "cd '/b/my set' && zip -q -0 -r /b/out.a ."
+    assert _packed_with(monkeypatch, format="zip") == "cd '/b/my set' && zip -q -0 -r /b/out.a.dbabrain_partial ."
+
+
+# ---------------------------------------------------------------------------
+# A disk that is full
+# ---------------------------------------------------------------------------
+FULL = OSError(28, "No space left on device")
+
+
+def test_a_file_a_full_disk_refused_leaves_nothing_there_and_says_so(tmp_path, monkeypatch):
+    """What had arrived stayed under its temporary name, on the one disk that had no room for it."""
+    from types import SimpleNamespace
+
+    files = {"/b/other.bak": b"kept"}
+
+    class Full(_FakeSsh):
+        def put(self, local, remote):
+            self.files[remote] = local.read_bytes()[:3]
+            raise OSError("Failure")
+
+    monkeypatch.setattr(file_transfer, "_open", lambda request, **_k: (
+        SimpleNamespace(host="h", server_id="H", describe=lambda: "h"), Full(files)))
+    monkeypatch.setattr(file_transfer, "_remote_size", lambda _s, path: len(files[path]) if path in files else None)
+    local = tmp_path / "full.bak"
+    local.write_bytes(b"a whole backup")
+
+    with pytest.raises(file_transfer.FileTransferError, match="disk may be full") as said:
+        file_transfer.send_file({"local_path": str(local), "remote_path": "/b/full.bak"})
+
+    assert "/b/full.bak on h" in str(said.value) and files == {"/b/other.bak": b"kept"}
+
+
+def test_an_archive_a_hosts_full_disk_refused_is_not_there_in_part(monkeypatch):
+    from types import SimpleNamespace
+
+    files = {"/b/set.tar": b"the archive of last week"}
+
+    def full(_session, command, **_kwargs):
+        files["/b/set.tar.dbabrain_partial"] = b"half"
+        raise file_transfer.FileTransferError("h: building /b/set.tar failed: tar: No space left on device")
+
+    monkeypatch.setattr(file_transfer, "_open", lambda _request, **_k: (
+        SimpleNamespace(host="h", server_id="H", describe=lambda: "h", access={"platform": "linux"}), _FakeSsh(files)))
+    monkeypatch.setattr(file_transfer, "_shell_of", lambda _target: "bash")
+    monkeypatch.setattr(file_transfer, "_remote_size", lambda _s, path: len(files[path]) if path in files else None)
+    monkeypatch.setattr(file_transfer, "_run_checked", full)
+
+    with pytest.raises(file_transfer.FileTransferError, match="No space left on device"):
+        file_transfer.pack_files({"server_id": "H", "folder": "/b/set", "archive_path": "/b/set.tar", "overwrite": True})
+
+    assert files == {"/b/set.tar": b"the archive of last week"}
+
+
+@pytest.mark.parametrize("fmt", ["tar", "tar.gz", "zip"])
+def test_an_archive_a_full_disk_refused_is_not_there_in_part(tmp_path, monkeypatch, fmt):
+    """And the archive it was to replace is still whole: it was opened for writing first, and was gone either way."""
+    import tarfile
+    import zipfile
+
+    piece, archive = _write(tmp_path, "piece.bkp"), tmp_path / "set.archive"
+    archive.write_bytes(b"the archive of last week")
+
+    def full(*_args, **_kwargs):
+        raise FULL
+
+    monkeypatch.setattr(tarfile.TarFile, "add", full)
+    monkeypatch.setattr(zipfile.ZipFile, "write", full)
+
+    with pytest.raises(file_transfer.FileTransferError, match="No space left on device"):
+        file_transfer.pack_files({"files": [str(piece)], "archive_path": str(archive), "format": fmt, "overwrite": True})
+
+    assert archive.read_bytes() == b"the archive of last week"
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["piece.bkp", "set.archive"]

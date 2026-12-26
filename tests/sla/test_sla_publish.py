@@ -1,3 +1,7 @@
+import pytest
+
+from conftest import shipped_config
+
 from dbabrain.sla.models import SlaPolicyResult, SlaValidationSummary
 from dbabrain.sla.publish import (
     chat_id_for_level,
@@ -116,3 +120,49 @@ def test_index_marks_inventory_disabled_when_absent(tmp_path):
     assert 'href="database-inventory.html"' in html_with_inv
     path = publish_index(summary, out_dir=reports)
     assert path.name == "index.html"
+
+
+def test_a_run_cut_while_it_publishes_leaves_the_page_that_was_there(tmp_path, monkeypatch):
+    """Readers have the page open: half of a new one is a page with no verdict at its foot."""
+    from dbabrain.lib import json_io
+
+    summary = _summary([_result("p1", "PASS", 100.0, 99.0, 1.0)], status="PASS", passed=1, at_risk=0, failed=0, no_data=0)
+    (tmp_path / "sla.html").write_text("the page of the last run", encoding="utf-8")
+
+    def cut(*_args, **_kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(json_io.os, "replace", cut)
+    with pytest.raises(KeyboardInterrupt):
+        publish_html(summary, recent_runs=[], out_dir=tmp_path)
+
+    assert (tmp_path / "sla.html").read_text(encoding="utf-8") == "the page of the last run"
+
+
+def test_list_definitions_names_every_policy(capsys, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from dbabrain.sla import cli
+
+    monkeypatch.setattr(cli, "load_config", lambda _path: SimpleNamespace(log_dir=tmp_path))
+    monkeypatch.setattr(cli, "patch_stdout", lambda *_a, **_k: None)
+    monkeypatch.setattr(cli, "setup_app_logger", lambda *_a, **_k: None)
+    monkeypatch.setattr(cli, "log_function_call", lambda *_a, **_k: None)
+    monkeypatch.setattr("dbabrain.db.lockdown_store.watch_for_pages", lambda _config: None)
+    # The file this checkout has: a public one holds the shipped example alone.
+    path = shipped_config("sla_policies.json")
+    policies = cli.load_sla_policies(path)
+
+    assert cli.main(["list-definitions", "--policies", str(path)]) == 0
+
+    said = capsys.readouterr().out.splitlines()
+    assert policies and [line.split(":")[0] for line in said] == [policy.sli_code or policy.policy_id for policy in policies]
+
+
+def test_a_history_limit_that_is_no_number_is_refused(capsys):
+    from dbabrain.sla import cli
+
+    with pytest.raises(SystemExit) as ended:
+        cli.main(["history", "--limit", "ten"])
+
+    assert ended.value.code == 2 and "--limit" in capsys.readouterr().err

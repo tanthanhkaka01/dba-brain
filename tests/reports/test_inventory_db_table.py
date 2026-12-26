@@ -12,6 +12,8 @@ from pathlib import Path
 import pytest
 
 from dbabrain.reports.inventory_health import build_inventory_health
+from dbabrain.reports.server_report import TEMPLATE_HTML as SERVER_PAGE
+from dbabrain.reports.server_sections import build_server_detail
 from dbabrain.reports.inventory_report import build_models, render_html
 from dbabrain.reports.inventory_summary import _merge_overlay
 
@@ -169,7 +171,7 @@ def test_a_static_detail_row_is_labelled_as_static(built):
     models, html = built
     jobs = [row for row in models["192.0.2.115"]["detail"] if row[0] == "Backup jobs"]
     assert jobs and jobs[0][2] == "static"
-    assert "src-tag" in html
+    assert ["Backup jobs", jobs[0][1], "static"] in build_server_detail(models["192.0.2.115"])["facts"]
 
 
 def test_a_server_with_live_metrics_is_marked_fresh(built):
@@ -191,12 +193,15 @@ def test_a_server_the_overlay_never_reached_is_marked_stale_and_failed(built):
     assert "collection failed" in html
 
 
-def test_the_html_renders_the_table_and_its_columns(built):
-    _, html = built
-    assert "db-tbl" in html
-    for column in ("Recovery", "Log (used)", "Page verify", "Last CHECKDB"):
-        assert column in html
-    assert "TORN_PAGE_DETECTION" in html
+def test_the_table_is_the_server_pages_and_not_the_fleet_pages(built):
+    """The fleet page repeated every database of every server; the server page has the same rows, of the same builder."""
+    models, html = built
+    assert "TORN_PAGE_DETECTION" not in html
+    assert any(row["pageVerify"] == "TORN_PAGE_DETECTION" for model in models.values() for row in model["databases"])
+    server = SERVER_PAGE.read_text(encoding="utf-8")
+    assert "function databasesBlock(" in server
+    for column in ("Recovery", "Page verify", "Last CHECKDB"):
+        assert column in server
 
 
 # --------------------------------------------------------------------------- #
@@ -248,8 +253,8 @@ def test_failed_logins_reach_the_report(secured):
     sec = model["security"]
     assert sec["failed24h"] == 10065
     assert sec["worstLogin"] == {"login": "aws_admin", "attempts": 10064.0, "status": "WARNING"}
-    assert "aws_admin" in html
-    assert "failed logins 24h" in html
+    said = dict(build_server_detail(model)["security"])
+    assert said["Failed logins (24 h)"] == "10,065" and said["Failed logins by login"].startswith("aws_admin: 10,064")
 
 
 def test_a_hammered_login_becomes_a_triage_card_at_the_collectors_severity(secured):
@@ -268,7 +273,7 @@ def test_stale_passwords_are_listed_and_warned_about(secured):
     assert sec["oldestPasswordDays"] == 1337
     assert [p["login"] for p in sec["passwordsOld"]] == ["sa", "salesdbadmin"]   # oldest first
     assert any("password" in c["title"].lower() for c in triage)
-    assert "1337" in html
+    assert "sa 1,337d" in dict(build_server_detail(model)["security"])["Passwords older than 180 days"]
 
 
 def test_each_database_reports_its_users_and_owners(secured):
@@ -277,8 +282,6 @@ def test_each_database_reports_its_users_and_owners(secured):
     assert salesdb["users"] == 3
     assert salesdb["highPrivUsers"] == 2
     assert salesdb["owners"] == [r"ACME\svc-SALESSF$", "salesdbadmin"]
-    assert "Users" in html            # the column exists
-    assert "db_owner:" in html        # owners are named in the cell tooltip
 
 
 def test_a_server_without_security_metrics_shows_no_security_block(tmp_path):

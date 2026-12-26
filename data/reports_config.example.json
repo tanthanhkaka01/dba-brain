@@ -156,6 +156,7 @@
     "cost_threshold_for_parallelism": { "finding_at": 5, "advised_from": 30, "advised_to": 50 },
     "score": { "critical": 20, "critical_most": 60, "warning": 5, "warning_most": 30, "stale_most": 40 },
     "standing_debt": { "metrics": [], "verdict_at_most": "WARNING" },
+    "fleet_cards": { "critical_from_servers": 1, "warning_from_servers": 11, "always": ["config_drift"], "names_most": 8 },
     "meters": {
       "query_store_storage": { "warning": 75, "critical": 90 },
       "tablespace_used": { "warning": 85, "critical": 95 },
@@ -298,6 +299,169 @@
      "selectors": [
        {"code": "POSTGRES_INVALID_INDEXES"}
      ]}
+  ],
+  "server_tables": [
+    {
+      "key": "services",
+      "title": "Host: services running",
+      "metrics": ["OS_SERVICE_INVENTORY"],
+      "note": "Every service that runs, read each hour. A service listed first has a remark: common advice for a database server, and no finding.",
+      "columns": [
+        {"field": "item", "label": "Service"},
+        {"field": "display_name", "label": "Name"},
+        {"field": "start_mode", "label": "Starts"},
+        {"field": "value", "label": "Memory, MB", "number": true},
+        {"field": "cpu_percent", "label": "CPU %", "number": true},
+        {"field": "processes", "label": "Processes", "number": true}
+      ],
+      "remarks": [
+        {"when": {"item": ["Spooler", "cups", "cups.service", "cups-browsed", "cups-browsed.service"]}, "text": "A database server prints nothing. The print spooler had a hole that gave the whole host (PrintNightmare, 2021): set it to Disabled, not only stopped. SQL Server does not need it."},
+        {"when": {"item": ["UltraViewService", "tvnserver", "vncserver", "uvnc_service", "winvnc4", "TeamViewer", "AnyDesk", "RustDesk", "Radmin", "RServer3"]}, "text": "Remote control of the desktop: whoever has its password holds the server. Keep it only where somebody uses it."},
+        {"when": {"item": ["RemoteRegistry"]}, "text": "Lets the registry be read and written over the network. Needed only by a tool that says so."},
+        {"when": {"item": ["TlntSvr", "telnet.socket", "FTPSVC", "MSFTPSVC", "vsftpd", "vsftpd.service", "SNMP", "simptcp", "rsh.socket", "tftpd-hpa.service"]}, "text": "An old protocol that sends passwords or data in the clear."},
+        {"when": {"item": ["SSDPSRV", "upnphost", "XblAuthManager", "XblGameSave", "XboxNetApiSvc", "Fax", "bthserv", "bluetooth.service", "avahi-daemon.service"]}, "text": "A desktop's service: a server has no use for it."}
+      ],
+      "why": "A database server ran the print spooler and a remote control program, each set to start with the host, and the page drew 24 of its 114 services."
+    },
+    {
+      "key": "ports",
+      "title": "Host: open ports",
+      "metrics": ["SECURITY_HOST_LISTENERS"],
+      "changes": ["SECURITY_HOST_LISTENERS_CHANGE"],
+      "sections": ["listen", "dynamic", "published"],
+      "note": "Every port this host listens on, read each hour from the host itself. Listening is not reachable: a firewall may still refuse the caller. A port the system gave out by itself has another number after a restart, so it is one row a program.",
+      "columns": [
+        {"field": "protocol", "label": "Protocol"},
+        {"field": "port", "label": "Port", "number": true},
+        {"field": "scope", "label": "Listens on"},
+        {"field": "program", "label": "Program"},
+        {"field": "services", "label": "Services in it"},
+        {"field": "container_port", "label": "Port in the container"},
+        {"field": "addresses", "label": "Addresses"}
+      ],
+      "remarks": [
+        {"when": {"protocol": ["tcp"], "port": ["21", "23", "512", "513", "514"], "scope": ["any", "address"]}, "text": "An old protocol that sends passwords in the clear (FTP, Telnet, the r-commands)."},
+        {"when": {"protocol": ["udp"], "port": ["69", "161"], "scope": ["any", "address"]}, "text": "TFTP or SNMP: no password worth the name in the versions that are common."},
+        {"when": {"protocol": ["tcp"], "port": ["2375"], "scope": ["any", "address"]}, "text": "Docker's own door without TLS: whoever reaches it is root on this host."},
+        {"when": {"protocol": ["tcp"], "port": ["5800", "5900", "5901"], "scope": ["any", "address"]}, "text": "VNC: remote control of the desktop: whoever has its password holds the server. Keep it only where somebody uses it."}
+      ],
+      "why": "OS_TCP_PORT_STATUS asks whether the ports somebody named answer; nothing said which ports are open."
+    },
+    {
+      "key": "defences",
+      "title": "Host: firewall, antivirus and ways in",
+      "metrics": ["SECURITY_HOST_DEFENCES"],
+      "changes": ["SECURITY_HOST_DEFENCES_CHANGE"],
+      "note": "What stands between this host and somebody who should not be on it, read each hour. A row listed first has a remark: common advice, and no finding.",
+      "columns": [
+        {"field": "kind", "label": "Kind"},
+        {"field": "what", "label": "What"},
+        {"field": "state", "label": "State"},
+        {"field": "in_use_now", "label": "In use now"},
+        {"field": "detail", "label": "Detail"}
+      ],
+      "remarks": [
+        {"when": {"kind": ["firewall"], "state": ["off"], "in_use_now": ["yes"]}, "text": "Off on the network this host is on: every open port of the table above can be reached by whoever is in it."},
+        {"when": {"kind": ["antivirus"], "state": ["none found"]}, "text": "No antivirus known here. If the product is another one, name its service in HOST_AV_SERVICES."},
+        {"when": {"item": ["way_in:smb 1"], "state": ["on"]}, "text": "Switch it off unless a Windows 2003 or an old scanner still copies files here: WannaCry came in this way."},
+        {"when": {"item": ["way_in:remote desktop sign-in"], "state": ["not asked first"]}, "text": "Let Remote Desktop ask who one is first (Network Level Authentication)."}
+      ]
+    },
+    {
+      "key": "shares",
+      "title": "Host: shared folders",
+      "metrics": ["SECURITY_HOST_SHARES"],
+      "changes": ["SECURITY_HOST_SHARES_CHANGE"],
+      "note": "Every folder this host shares, read every six hours, and what anybody on the network may do in it: what the share and the folder both allow, at the folder's root. Windows' own shares are not listed.",
+      "columns": [
+        {"field": "share", "label": "Share"},
+        {"field": "value", "label": "Who may"},
+        {"field": "path", "label": "Folder"},
+        {"field": "through_the_share", "label": "The share lets"},
+        {"field": "anyone_in_the_folder", "label": "The folder lets anyone"},
+        {"field": "kind", "label": "Kind"},
+        {"field": "not_read", "label": "Not read"}
+      ],
+      "remarks": [
+        {"when": {"value": ["anyone writes"]}, "text": "Every account this host accepts - its own, its domain's - may change or delete what is in it and leave a program there, from any machine of the network and without signing in to the desktop. Give it to the accounts that need it - a web site's folder or one of backups first."}
+      ]
+    },
+    {
+      "key": "logons",
+      "title": "Host: failed logons and log events",
+      "metrics": ["SECURITY_HOST_LOGONS"],
+      "note": "Failed logons on the host in the last day, a row an address; on Windows also accounts locked out, logs emptied and services installed in the last week. A name that no account has is counted and not shown. The database's own failed logins are in Server detail.",
+      "columns": [
+        {"field": "kind", "label": "Kind"},
+        {"field": "source", "label": "From"},
+        {"field": "value", "label": "How often", "number": true},
+        {"field": "account", "label": "Accounts"},
+        {"field": "names_no_account_has", "label": "Unknown names", "number": true},
+        {"field": "reason", "label": "Why"},
+        {"field": "way", "label": "By"},
+        {"field": "detail", "label": "What"},
+        {"field": "first", "label": "First"},
+        {"field": "last", "label": "Last"}
+      ],
+      "remarks": [
+        {"when": {"kind": ["log cleared"]}, "text": "A log is emptied by hand, or by somebody who does not want it read: ask who did it."}
+      ]
+    },
+    {
+      "key": "instance_defences",
+      "title": "Instance: how it is guarded, what it opens",
+      "metrics": ["SECURITY_INSTANCE_DEFENCES"],
+      "changes": ["SECURITY_INSTANCE_DEFENCES_CHANGE"],
+      "note": "How somebody gets into this instance, what it writes down of it, and the ways it has to the host and to other servers, read each hour. A row listed first has a remark: common advice, and no finding.",
+      "columns": [
+        {"field": "kind", "label": "Kind"},
+        {"field": "what", "label": "What"},
+        {"field": "state", "label": "State"},
+        {"field": "detail", "label": "Detail"}
+      ],
+      "remarks": [
+        {"when": {"item": ["access:login auditing"], "state": ["none", "successful only"]}, "text": "A failed login is written nowhere. Set Login auditing to failed logins (Server Properties, Security); it takes a restart of the service."},
+        {"when": {"kind": ["door out"], "state": ["everybody as sa", "everybody as sys", "everybody as system"]}, "text": "Whoever may use this door is an administrator on the other side."},
+        {"when": {"kind": ["who may log on"], "state": ["trust", "password"]}, "text": "trust asks for no password, and password sends it in the clear: scram-sha-256 does neither."},
+        {"when": {"kind": ["service"], "state": ["LocalSystem", "NT AUTHORITY\\SYSTEM"]}, "text": "Whoever takes the instance takes the host: give the service an account of its own."},
+        {"when": {"item": ["parameter:remote_os_authent", "parameter:O7_DICTIONARY_ACCESSIBILITY"], "state": ["TRUE"]}, "text": "TRUE: the database believes the client's own word, or opens its dictionary to who may read any table."},
+        {"when": {"item": ["audit:none", "parameter:audit_trail"], "state": ["none on", "NONE", "FALSE"]}, "text": "Who failed to log on is written nowhere."}
+      ]
+    },
+    {
+      "key": "highest_rights",
+      "title": "Instance: who holds the highest rights",
+      "metrics": ["SECURITY_PRIVILEGED_ACCESS"],
+      "changes": ["SECURITY_PRIVILEGED_ACCESS_CHANGE"],
+      "note": "Every grant that leads to the whole instance, read each hour: one row a grant. The members of a Windows group are the domain's and are not read.",
+      "columns": [
+        {"field": "right", "label": "Right"},
+        {"field": "holder", "label": "Held by"},
+        {"field": "value", "label": "State"},
+        {"field": "type", "label": "Kind of holder"},
+        {"field": "kind", "label": "Given as"},
+        {"field": "created", "label": "Holder created"},
+        {"field": "note", "label": "Note"}
+      ]
+    },
+    {
+      "key": "instance_settings",
+      "title": "Instance: settings",
+      "metrics": ["SQL_CONFIGURATION"],
+      "changes": ["SQL_CONFIGURATION_CHANGE", "POSTGRES_SETTINGS_CHANGE"],
+      "note": "The settings that decide how the instance works and what it opens to the host and to other servers, read once a night.",
+      "columns": [
+        {"field": "item", "label": "Setting"},
+        {"field": "value", "label": "Value in use"},
+        {"field": "unit", "label": "Unit"},
+        {"field": "message", "label": "What it is"}
+      ],
+      "remarks": [
+        {"when": {"item": ["xp_cmdshell"], "value": ["1"]}, "text": "On: a sysadmin runs any command on the host as the service's account. Off unless a job needs it."},
+        {"when": {"item": ["Ole Automation Procedures", "Ad Hoc Distributed Queries", "cross db ownership chaining", "external scripts enabled"], "value": ["1"]}, "text": "On, and off as shipped: a way from SQL to the host, to other servers or across databases. Off unless something needs it."},
+        {"when": {"item": ["clr strict security", "default trace enabled"], "value": ["0"]}, "text": "Off, and on as shipped."}
+      ]
+    }
   ],
   "page_texts": {
     "areas": {

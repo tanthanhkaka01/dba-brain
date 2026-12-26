@@ -9,11 +9,11 @@ cannot be pure.
 from __future__ import annotations
 
 import subprocess
-import sys
 from dataclasses import dataclass
 from typing import Any
 
-from dbabrain.lib.common_cli import CommandSpec, decode
+from dbabrain.lib import process_liveness
+from dbabrain.lib.common_cli import CommandSpec, decode, past_deadline
 
 
 @dataclass(frozen=True)
@@ -51,27 +51,21 @@ def execute(spec: CommandSpec, *, stay: bool = False) -> ProcessResult:
         return ProcessResult(returncode=None, stdout="", stderr="", error=f"could not run: {exc}")
     if stay:
         return ProcessResult(returncode=None, stdout="", stderr="", process=process)
-    with process:
-        try:
-            stdout, stderr = process.communicate(input=spec.stdin, timeout=spec.timeout_seconds)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            # Windows reads the pipes on threads of its own and needs the second `communicate` to
-            # collect them; on POSIX the output so far is already read and the child is only reaped.
-            if sys.platform == "win32":
-                process.communicate()
-            else:
-                process.wait()
-            # Said as what it is: a command that ran and was stopped reads differently in an alert
-            # from one that never started.
-            return ProcessResult(returncode=None, stdout="", stderr="",
-                                 error=f"ran past its deadline of {spec.timeout_seconds}s and was stopped")
-        except BaseException:
-            # A Ctrl-C or anything else while waiting: the child must not outlive the call that
-            # was waiting for it. The `with` reaps it.
-            process.kill()
-            raise
-        return ProcessResult(returncode=process.poll(), stdout=decode(stdout), stderr=decode(stderr))
+    try:
+        # Reads the pipes to their end, closes them and reaps the process.
+        stdout, stderr = process.communicate(input=spec.stdin, timeout=spec.timeout_seconds)
+    except subprocess.TimeoutExpired:
+        # With what it started: a command waits for an `ssh`, a client, a script, and ending the command
+        # alone left them working for nobody - and, holding its pipes, kept this call waiting for them.
+        still_running = process_liveness.stop_and_collect(process)
+        return ProcessResult(returncode=None, stdout="", stderr="",
+                             error=past_deadline(spec.timeout_seconds, still_running))
+    except BaseException:
+        # A Ctrl-C or anything else while waiting: the child must not outlive the call that
+        # was waiting for it.
+        process_liveness.stop_and_collect(process)
+        raise
+    return ProcessResult(returncode=process.poll(), stdout=decode(stdout), stderr=decode(stderr))
 
 
 def reap(process: Any, seconds: float | None) -> int | None:

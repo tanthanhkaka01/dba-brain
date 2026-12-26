@@ -30,10 +30,12 @@ from urllib.parse import urlencode
 
 import pytest
 
+from conftest import console_settings
+
 from dbabrain.db.web_auth_store import REASON_BAD_PASSWORD, REASON_IP_THROTTLED, REASON_OK, WebAuthStore
 from dbabrain.lib import web_auth, web_proxy
 from dbabrain.webhost import app as app_module
-from dbabrain.webhost.app import WebApp, WebSettings
+from dbabrain.webhost.app import WebApp
 from dbabrain.webhost.server import make_handler
 
 PROXY, DIRECT = "127.0.0.2", "127.0.0.1"
@@ -59,7 +61,7 @@ class _Site:
     def __init__(self, tmp_path, web_block: dict):
         self.auth = WebAuthStore(tmp_path / "dbabrain.sqlite")
         self.auth.create_user(username="admin1", password=PASSWORD, level=100, actor="test")
-        self.settings = WebSettings.from_payload({"web": web_block})
+        self.settings = console_settings(**web_block)
         console = WebApp(auth_store=self.auth, config_store=None, settings=self.settings)
         served = tmp_path / "served"
         (served / "report_dba").mkdir(parents=True, exist_ok=True)
@@ -255,7 +257,7 @@ def test_the_listener_says_at_its_start_whose_word_it_believes(tmp_path, monkeyp
             return None
 
     monkeypatch.setattr(server, "ThreadingHTTPServer", _StartsAndStops)
-    console = WebApp(auth_store=None, config_store=None, settings=WebSettings.from_payload({"web": web_block}))
+    console = WebApp(auth_store=None, config_store=None, settings=console_settings(**web_block))
 
     server.serve(root=tmp_path / "reports", mount="report_dba", port=0, bind=DIRECT, webroot=tmp_path / "webroot",
                  latest="latest.html", latest_glob="*.html", refresh_seconds=86400, console=console)

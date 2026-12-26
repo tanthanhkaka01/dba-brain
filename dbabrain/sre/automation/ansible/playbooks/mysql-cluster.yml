@@ -16,8 +16,9 @@
          | map('regex_replace', '$', ':33061')
          | join(',') }}
     mysql_local_address: "{{ ansible_host }}:33061"
+    # Signed by MySQL's key and by no other: `trusted=yes` over http installed as root whatever answered for the address.
     mysql_apt_repo: >-
-      deb [trusted=yes] http://repo.mysql.com/apt/ubuntu/ {{ mysql_ubuntu_codename }}
+      deb [signed-by={{ mysql_apt_keyring_path }}] https://repo.mysql.com/apt/ubuntu/ {{ mysql_ubuntu_codename }}
       {{ mysql_apt_repo_components | join(' ') }}
     mysql_root_cli: >-
       {{ 'mysql --protocol=socket'
@@ -58,22 +59,20 @@
           /tmp/mysql-apt-signing-key.asc
       changed_when: true
 
-    - name: Allow insecure MySQL APT repository for lab bootstrap
+    # An earlier version of this playbook wrote it, and apt then took an unsigned package from any source of the node.
+    - name: Take unsigned packages no more
+      ansible.builtin.file:
+        path: /etc/apt/apt.conf.d/99mysql-insecure-repo
+        state: absent
+
+    # The file whole, not a line added to it: beside the earlier one, which trusts, apt refuses the two for one address.
+    - name: Configure MySQL APT repository
       ansible.builtin.copy:
-        dest: /etc/apt/apt.conf.d/99mysql-insecure-repo
+        dest: /etc/apt/sources.list.d/mysql-community.list
         owner: root
         group: root
         mode: "0644"
-        content: |
-          Acquire::AllowInsecureRepositories "true";
-          Acquire::AllowDowngradeToInsecureRepositories "true";
-          APT::Get::AllowUnauthenticated "true";
-
-    - name: Configure MySQL APT repository
-      ansible.builtin.apt_repository:
-        repo: "{{ mysql_apt_repo }}"
-        filename: mysql-community
-        state: present
+        content: "{{ mysql_apt_repo }}\n"
 
     - name: Seed MySQL root password for unattended install
       ansible.builtin.debconf:
@@ -104,7 +103,6 @@
           - mysql-shell
         state: present
         update_cache: true
-        allow_unauthenticated: true
       environment:
         DEBIAN_FRONTEND: noninteractive
 

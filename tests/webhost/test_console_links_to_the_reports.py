@@ -12,12 +12,14 @@ after the estate moved (2026-09-10).
 
 from __future__ import annotations
 
+from conftest import console_settings
+
 from dbabrain.webhost import pages
-from dbabrain.webhost.app import WebApp, WebSettings
+from dbabrain.webhost.app import WebApp
 
 
 def _console(**kwargs) -> WebApp:
-    return WebApp(auth_store=None, config_store=None, settings=WebSettings(), **kwargs)
+    return WebApp(auth_store=None, config_store=None, settings=console_settings(), **kwargs)
 
 
 def test_a_console_that_has_not_been_told_where_the_reports_are_shows_no_report_links():

@@ -96,7 +96,7 @@ def test_a_chat_is_offered_the_plan_below_the_restores_level():
     assert plan["level"] < runbook["telegram"]["restore"]["level"]
     answer = R.build({"backup_restore": {"backups": [], "restores": [MSSQL_FROM_REPO]}},
                      restore_id="ACME_APPDB_FROM_REPO", node=WORKER, twins=TWINS, environments=ENVIRONMENTS, now=NOW)
-    R.for_asker(answer, asker_level=2, may_run=lambda level: level <= 2)
+    R.for_asker(answer, asker_level=10, may_run=lambda level: level <= 10)
     asked = answer["restores"][0]
     assert asked["telegram_plan"]["asker_may_run"] is True and "line" in asked["telegram_plan"]
     assert asked["telegram"]["restore"]["asker_may_run"] is False and "line" not in asked["telegram"]["restore"]

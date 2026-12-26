@@ -22,6 +22,7 @@ import stat as stat_mod
 import sys
 import tempfile
 from pathlib import Path, PurePath, PureWindowsPath
+from typing import Any
 
 from dbabrain.control._support import (
     DBABRAIN_ROOT,
@@ -678,6 +679,18 @@ def _remote_json_files(client, remote_dir: str, *, include_secrets: bool) -> lis
     return allowed
 
 
+def _fetch_whole(client: Any, remote: str, local: Path) -> None:
+    """The worker's *remote* over the master's *local*, once all of it is here.
+
+    It was written straight onto the master's file: a pull that was cut left the operator's own configuration cut too."""
+    aside = local.with_name(local.name + ".pulled")
+    try:
+        client.get(remote, str(aside))
+        os.replace(aside, local)
+    finally:
+        aside.unlink(missing_ok=True)
+
+
 def pull_data_config(
     *,
     host: str,
@@ -742,7 +755,7 @@ def pull_data_config(
                 print(f"  WOULD    {name} ({remote_stat.st_size} bytes)", flush=True)
                 copied.append(name)
                 continue
-            client.get(remote, str(local))
+            _fetch_whole(client, remote, local)
             if remote_stat.st_mode is not None:
                 try:
                     os.chmod(local, stat_mod.S_IMODE(remote_stat.st_mode))
@@ -916,7 +929,7 @@ def pull_root_config(
             print(f"  WOULD    config.json ({size} bytes)", flush=True)
             return 0
         destination.parent.mkdir(parents=True, exist_ok=True)
-        client.get(remote, str(destination))
+        _fetch_whole(client, remote, destination)
         print(f"  COPIED   config.json ({size} bytes) -> {destination}", flush=True)
     finally:
         client.close()

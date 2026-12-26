@@ -33,6 +33,7 @@ from dbabrain.lib.docker_db_spec import (
 from dbabrain.lib import docker_db_registry as docker_register
 from dbabrain.lib import lab_folders
 from dbabrain.lib.docker_db_registry import DockerDbRequestError
+from dbabrain.lib.stdout_lines import line_by_line
 from dbabrain.sre.inventory import list_inventory_assets
 from dbabrain.sre.service import (
     check_mysql_cluster,
@@ -503,6 +504,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    line_by_line()
     parser = build_parser()
     args = parser.parse_args(list(argv or sys.argv[1:]))
     if not hasattr(args, "handler"):

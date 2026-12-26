@@ -24,8 +24,11 @@ from dbabrain.lib.task_output import (
 from dbabrain.lib import result_format
 from dbabrain.db.queue_message import queue_message, store_block_from
 from dbabrain.lib import sql_task_target
+from dbabrain.lib import errors
+from dbabrain.lib.json_io import load_json_file
 from dbabrain.lib.timezone import file_stamp
 from dbabrain.db import DbaBrainStore
+from dbabrain.db.store_sql_runs import RESULT_LEFT_OUT, row_json
 from dbabrain.logging_ops import log_event
 from dbabrain.lib.paths import DEFAULT_DATA_DIR, REPO_ROOT, TOOL_ROOT  # noqa: F401 - one definition, see that module
 from dbabrain.sql_tasks.runner_plan import workflow_name_from_code
@@ -35,7 +38,11 @@ from dbabrain.sql_tasks.runner_plan import workflow_name_from_code
 # not turn every run row into a multi-megabyte JSON blob in the store. **Its own number, not an
 # alias of the inline cap** — it used to be `= MAX_RESULT_ROWS`, so raising how much an operator
 # sees in chat would have quietly multiplied the size of every stored run row too.
+# Rows alone do not bound it: one row can hold a 30 MB cell, and did. The bytes are the node's to
+# state (load_stored_result_max_bytes).
 STORED_RESULT_MAX_ROWS = 100
+#: The block of ``sql_targets.json`` that says how large a result a run's row keeps, and its one number.
+STORED_RESULT_BLOCK, STORED_RESULT_FIELD = "stored_result", "max_bytes"
 #: Kept for callers that imported it; the inline default now carries the meaning.
 MAX_RESULT_ROWS = DEFAULT_INLINE_MAX_ROWS
 
@@ -46,10 +53,9 @@ MAX_RESULT_ROWS = DEFAULT_INLINE_MAX_ROWS
 MAX_STORED_RESULT_SETS = 5
 
 
-# Every row that was fetched is rendered. The table used to stop at 20 with "… N more row(s)",
-# which cut off exactly what somebody had run the task to see; the send layer now splits an
-# over-long body across messages, so length is no longer a reason to drop rows. How many rows a
-# task should return is the SQL's business — a script that produces too many should say TOP/LIMIT.
+# Every row the function below is given is rendered: the send layer splits an over-long body across
+# messages. What it is given is the first STORED_RESULT_MAX_ROWS rows of each result set, whatever the
+# target fetched, and the table says so when there were more.
 # The column and cell bounds stay: they keep a row on one phone-width line, and a row that wraps
 # five times is unreadable however many of them arrive.
 RESULT_TABLE_MAX_COLS = 8
@@ -65,6 +71,18 @@ def _md_cell(value: Any) -> str:
     return text
 
 
+def _rows_line(shown: int, *, omitted: int, server_had_more: bool) -> str:
+    """How many rows a table holds - and, where it is not all of them, of how many and how to get the rest.
+
+    A table of 100 rows was headed *100 row(s)* whether the query had returned 100 or 5000, so a cut answer read as
+    the answer. ``server_had_more``: the run itself stopped fetching, so not even it knows how many there are.
+    """
+    if not omitted and not server_had_more:
+        return f"{shown} row(s)"
+    return (f"{shown} of {'more than ' if server_had_more else ''}{shown + omitted} row(s) shown; a file output "
+            f"(csv, txt, xlsx) of this target carries up to {XLSX_MAX_ROWS}")
+
+
 def format_result_sets_markdown(result: dict[str, Any] | None) -> str:
     """Render a SQL task's returned rows as GitHub-style markdown table(s).
 
@@ -72,20 +90,28 @@ def format_result_sets_markdown(result: dict[str, Any] | None) -> str:
     executor. Consecutive sets with the same columns are one table (``merge_result_sets``): a task
     that runs once per batch returns a set per batch, and 69 one-row tables were 69 headers
     around 69 rows. Wide tables are clipped to ``RESULT_TABLE_MAX_COLS`` columns
-    with a note. **Every fetched row is rendered** — the message is split across sends if it is
-    long, rather than the rows being dropped. Returns "" when there is nothing tabular to show.
+    with a note. Every row of ``result`` is rendered — the message is split across sends if it is
+    long — and a set that was cut before it came here says how many rows it had (:func:`_rows_line`).
+    Returns "" when there is nothing tabular to show.
     """
     if not result:
         return ""
+    sets = all_result_sets(result)
+    # What was cut from each table, joined by the same rule as its rows - one stand-in row a set - so the two lists
+    # are always of the same tables.
+    cut = merge_result_sets([{"columns": rset.get("columns"), "rows": [[int(rset.get("rows_omitted") or 0),
+                                                                        bool(rset.get("truncated"))]]} for rset in sets])
     blocks: list[str] = []
-    for set_index, rset in enumerate(merge_result_sets(all_result_sets(result)), start=1):
+    for set_index, (rset, was_cut) in enumerate(zip(merge_result_sets(sets), cut), start=1):
         columns = list(rset.get("columns") or [])
         rows = list(rset.get("rows") or [])
         clipped_cols = columns[:RESULT_TABLE_MAX_COLS]
         col_note = "" if len(columns) <= RESULT_TABLE_MAX_COLS else f" (+{len(columns) - RESULT_TABLE_MAX_COLS} cols)"
         header = "| " + " | ".join(_md_cell(c) for c in clipped_cols) + " |"
         sep = "| " + " | ".join("---" for _ in clipped_cols) + " |"
-        lines = [f"result set {set_index}: {len(rows)} row(s){col_note}", header, sep]
+        rows_line = _rows_line(len(rows), omitted=sum(omitted for omitted, _more in was_cut["rows"]),
+                               server_had_more=any(more for _omitted, more in was_cut["rows"]))
+        lines = [f"result set {set_index}: {rows_line}{col_note}", header, sep]
         for row in rows:
             cells = list(row)[:RESULT_TABLE_MAX_COLS]
             cells += [""] * (len(clipped_cols) - len(cells))
@@ -125,6 +151,82 @@ def trim_result_for_store(result: dict[str, Any]) -> dict[str, Any]:
     out = dict(result)
     out["files"] = files
     return out
+
+
+def load_stored_result_max_bytes(path: Path) -> int:
+    """``stored_result.max_bytes`` of ``sql_targets.json``: the largest result a run's row keeps, in bytes.
+
+    A file that states none is refused by the field's name before anything runs - no number stands in for it. Asked
+    by a run and by nothing else: the bot, the SLA and ``list-tasks`` read the same file and need no such number, so
+    the loader they share does not require it. A field every reader required would stop them all on a node whose
+    code came before its configuration.
+    """
+    block = load_json_file(path).get(STORED_RESULT_BLOCK)
+    value = block.get(STORED_RESULT_FIELD) if isinstance(block, dict) else None
+    if value is None:
+        raise errors.InvalidConfig(
+            f"{path.name} states no {STORED_RESULT_BLOCK}.{STORED_RESULT_FIELD}: how many bytes of a run's result its "
+            "row in the store keeps. No SQL task runs without it. `dbabrain common upgrade-config` (step "
+            "stored-result) writes the shipped number; else state it beside sql_targets, e.g. "
+            f'"{STORED_RESULT_BLOCK}": {{"{STORED_RESULT_FIELD}": <bytes>}}.')
+    return value
+
+
+def json_bytes(value: Any) -> int:
+    """How many bytes ``value`` takes in the row: the length of the very text the store writes, in UTF-8. A lone
+    surrogate is counted, not raised on - measuring must not fail a run whose SQL has committed."""
+    return len(row_json(value).encode("utf-8", "surrogatepass"))
+
+
+def result_for_row(result: dict[str, Any], *, max_bytes: int,
+                   output_file: dict[str, Any] | None) -> tuple[dict[str, Any], dict[str, Any]]:
+    """``(result_json, facts)``: what the run's row keeps of its result, and what that result was.
+
+    The row keeps the first rows of each set (:func:`trim_result_for_store`) while they come to ``max_bytes`` or
+    less. A larger one is left out whole - never cut to fit, which would read as the answer - and ``result_json`` says
+    so under ``left_out``: the bytes and rows the result had, the number it was over, and the file it was written to
+    (``null`` for a target that writes none). The facts go into the metadata of every run, kept or not.
+
+    Until 2.9 the metadata carried every row the run had fetched beside this, with no bound at all: one run left
+    30 MB in it and 30 MB more in ``result_json``.
+    """
+    sets = all_result_sets(result)
+    whole_bytes = json_bytes(result)
+    kept = trim_result_for_store(result)
+    kept_bytes = json_bytes(kept)
+    if whole_bytes <= kept_bytes:
+        # So few and so small rows were cut that saying it takes more room than they do: kept as it is, and a result
+        # is never larger in its row than it was - what makes "left out" mean over the number.
+        kept, kept_bytes = result, whole_bytes
+    left_out = kept_bytes > max_bytes
+    facts = {
+        "bytes": whole_bytes,
+        "rows": sum(len(rset.get("rows") or []) for rset in sets),
+        "truncated": any(bool(rset.get("truncated")) for rset in sets),
+        "max_bytes": max_bytes,
+        "left_out": left_out,
+        "kept_bytes": 0 if left_out else kept_bytes,
+        "kept_rows": 0 if left_out else sum(len(rset["rows"]) for rset in all_result_sets(kept)),
+        "file": output_file,
+    }
+    if left_out:
+        kept = {"row_count": result.get("row_count"), "files": [],
+                RESULT_LEFT_OUT: {name: facts[name] for name in ("bytes", "rows", "max_bytes", "file")}}
+    return kept, facts
+
+
+def file_results_without_rows(file_results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """What the metadata says of each file that ran: everything but what it returned, which is ``result_json``'s."""
+    return [{name: value for name, value in item.items() if name != "result_sets"} for item in file_results]
+
+
+def output_file_facts(path: Path, *, result: dict[str, Any], output_format: str) -> dict[str, Any]:
+    """The file a run wrote its result to, as its row names it: where, how large, and how many rows are in it - the
+    first table's alone for a format that holds one (:func:`unexported_result_sets`)."""
+    sets = merge_result_sets(all_result_sets(result))
+    held = sets if output_format in MULTI_SET_FILE_FORMATS else sets[:1]
+    return {"path": str(path), "format": output_format, "bytes": path.stat().st_size,
+            "rows": sum(len(rset["rows"]) for rset in held)}
 
 
 def write_sql_task_output(

@@ -27,8 +27,12 @@ from test_claude_reaches_dbabrain_through_mcp import REPO, RELAY_NODE_ID, _frame
 
 pytest.importorskip("mcp.server")
 
+from dbabrain.lib import mcp_tools as M  # noqa: E402
 from dbabrain.mcp import relay  # noqa: E402
 from dbabrain.mcp import server as S  # noqa: E402
+
+#: A node's MCP settings as shipped: the command reads them before it links.
+SETTINGS = M.parse_mcp_tools(M.DEFAULTS)
 
 LISTEN = {"jsonrpc": "2.0", "id": 7, "method": "subscriptions/listen",
           "params": {"notifications": {"toolsListChanged": True},
@@ -241,7 +245,7 @@ def test_the_connect_service_registers_the_stack_dump_before_it_connects(monkeyp
 
     order = []
     users = SimpleNamespace(accounts_of=list, redeem_invite=None, pending_invites=list, accounts_answered=list)
-    monkeypatch.setattr(cli, "_node", lambda _home: SimpleNamespace(data_dir=None, users=lambda: users))
+    monkeypatch.setattr(cli, "_node", lambda _home: SimpleNamespace(data_dir=None, users=lambda: users, settings=SETTINGS))
     monkeypatch.setattr(dbabrain_key, "link_gate_here", lambda **_k: None)
     monkeypatch.setattr(dbabrain_key, "said_at_the_door", lambda *_a, **_k: None)
     monkeypatch.setattr(cli, "stacks_on_signal", lambda: order.append("stacks") or True)

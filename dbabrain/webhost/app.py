@@ -225,9 +225,21 @@ class Response:
         return self
 
 
-@dataclass(frozen=True)
+def _stated_level(block: dict[str, Any], name: str) -> int:
+    """The level the file states, as it states it. One it does not state is refused by name: a level the code made up
+    would open or close the console with nobody having said so."""
+    value = block.get(name)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise errors.InvalidConfig(
+            f"data/webhost_config.json: web.{name} states no level ({value!r}), and none is assumed. `python -m "
+            "dbabrain.common.cli upgrade-config '{\"steps\": [\"console-levels\"], \"dry_run\": false}'` writes the one this "
+            "console ran on.")
+    return value
+
+
+@dataclass(frozen=True, kw_only=True)
 class WebSettings:
-    """The ``web`` block of ``data/webhost_config.json``, with defaults for a missing file."""
+    """The ``web`` block of ``data/webhost_config.json``. The five levels are the file's alone; the rest has defaults."""
 
     mount: str = DEFAULT_MOUNT
     cookie_name: str = "dbabrain_session"
@@ -237,10 +249,11 @@ class WebSettings:
     max_failed_logins: int = 8
     lockout_minutes: int = 15
     max_failed_logins_per_ip: int = 5
-    min_level_view: int = 1
-    min_level_edit: int = 50
-    min_level_run: int = 50
-    min_level_admin: int = 90
+    min_level_view: int
+    min_level_read_config: int
+    min_level_edit: int
+    min_level_run: int
+    min_level_admin: int
     #: The report pages share the console's listener and origin. They carry server names, IPs,
     #: versions and health, and were readable by anyone who could reach the port. On by default;
     #: ``false`` restores the old open behaviour for an estate that puts its own authentication
@@ -254,8 +267,11 @@ class WebSettings:
     @classmethod
     def from_payload(cls, payload: dict[str, Any] | None) -> "WebSettings":
         block = dict((payload or {}).get("web") or {})
-        defaults = cls()
+        levels = {name: _stated_level(block, name) for name in (
+            "min_level_view", "min_level_read_config", "min_level_edit", "min_level_run", "min_level_admin")}
+        defaults = cls(**levels)
         return cls(
+            **levels,
             mount=str(block.get("mount") or defaults.mount).strip("/") or defaults.mount,
             cookie_name=str(block.get("cookie_name") or defaults.cookie_name),
             session_days=int(block.get("session_days") or defaults.session_days),
@@ -265,10 +281,6 @@ class WebSettings:
             lockout_minutes=int(block.get("lockout_minutes", defaults.lockout_minutes)),
             max_failed_logins_per_ip=int(block.get("max_failed_logins_per_ip",
                                                    defaults.max_failed_logins_per_ip)),
-            min_level_view=int(block.get("min_level_view", defaults.min_level_view)),
-            min_level_edit=int(block.get("min_level_edit", defaults.min_level_edit)),
-            min_level_run=int(block.get("min_level_run", defaults.min_level_run)),
-            min_level_admin=int(block.get("min_level_admin", defaults.min_level_admin)),
             reports_require_login=bool(block.get("reports_require_login",
                                                  defaults.reports_require_login)),
             proxy_address=web_proxy.parse_proxy_address(block.get(web_proxy.PROXY_ADDRESS_FIELD),
@@ -281,7 +293,7 @@ class WebApp:
 
     def __init__(self, *, auth_store, config_store, ops_store=None, request_store=None,
                  ai_store=None, data_dir: str | Path | None = None, log_dir: str | Path | None = None,
-                 settings: WebSettings | None = None, now: Any = None, scheduler: Any = None,
+                 settings: WebSettings, now: Any = None, scheduler: Any = None,
                  schedules_here: Any = None) -> None:
         self.auth = auth_store
         self.config = config_store
@@ -310,7 +322,7 @@ class WebApp:
         # out of the store: these are the running logs, written by every app process, and nothing
         # ships them anywhere.
         self.log_dir = Path(log_dir) if log_dir else None
-        self.settings = settings or WebSettings()
+        self.settings = settings
         if self.prefix == web_proxy.HEALTH_PATH:
             # The health path is asked with no login and answered before any page: a console mounted
             # on it would have its own first page answered "holder" or "standby". Checked here, where
@@ -880,7 +892,7 @@ class WebApp:
     # Users (Administration)
     # ------------------------------------------------------------------ #
     def role_table(self) -> list[tuple[str, int]]:
-        return web_auth.roles(view=self.settings.min_level_view, edit=self.settings.min_level_edit,
+        return web_auth.roles(view=self.settings.min_level_view, read_config=self.settings.min_level_read_config,
                               run=self.settings.min_level_run, admin=self.settings.min_level_admin)
 
     def _route_users(self, rest: list[str], request: Request, session: dict[str, Any]) -> Response:
@@ -1248,11 +1260,11 @@ class WebApp:
 
     def _reads_config(self, session: dict[str, Any], source_file: str) -> bool:
         """May this account read *source_file* here? What the configuration names - every server's address, its logins,
-        the refs of their passwords, who may do what - was read by any account that could sign in. It takes the level
-        that edits it, and a permission file the admin's."""
+        the refs of their passwords, who may do what - was read by any account that could sign in. It takes
+        ``min_level_read_config``, and a permission file the admin's."""
         from dbabrain.lib.config_exec_fields import is_permission_file
 
-        needed = self.settings.min_level_admin if is_permission_file(source_file) else self.settings.min_level_edit
+        needed = self.settings.min_level_admin if is_permission_file(source_file) else self.settings.min_level_read_config
         return self._can(session, needed)
 
     def _require_config_read(self, session: dict[str, Any], source_file: str) -> None:

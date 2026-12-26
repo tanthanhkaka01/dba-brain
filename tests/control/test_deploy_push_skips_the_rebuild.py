@@ -105,7 +105,7 @@ def test_a_config_push_is_gated_on_the_files_it_ships(master, monkeypatch, capsy
 
     assert cli.main(["deploy", "--type", "config", "--file_name", "sql_targets.json",
                      "--dry-run", "--user", "u"]) == 0
-    assert asked == [{"files": ["sql_targets.json"], "report_only": True}]
+    assert [(kwargs["files"], kwargs["report_only"]) for kwargs in asked] == [(["sql_targets.json"], True)]
     assert "data/sql_targets.json" in capsys.readouterr().out
 
 

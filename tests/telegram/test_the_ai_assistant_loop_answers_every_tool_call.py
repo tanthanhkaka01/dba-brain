@@ -1,4 +1,4 @@
-"""The assistant's loop (0.34.0, 1.259): petweb's ``runAgent`` in Python.
+"""The assistant's loop (0.34.0, 1.259).
 
 Run against a stand-in for the model, so nothing here costs anything. What is held: every
 ``tool_use`` gets a ``tool_result`` (the API refuses a conversation that leaves one unanswered), the

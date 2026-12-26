@@ -82,11 +82,12 @@ def _added(conn):
 def test_the_keys_touching_a_stores_tables_are_added_not_valid_each_in_its_own_savepoint():
     conn = _FakePostgres(store_keys.METRIC_TABLES)
     assert store_keys.hold_foreign_keys(conn, store_keys.METRIC_TABLES) is True
-    assert _added(conn) == ["fk_metric_results_run", "fk_metric_results_archive_run", "fk_target_health_run"]
+    assert _added(conn) == ["fk_metric_results_run", "fk_metric_results_archive_run", "fk_target_health_run",
+                            "fk_target_health_history_run"]
     adds = [sql for sql in conn.ran if "ADD CONSTRAINT" in sql]
     assert all(sql.endswith("NOT VALID") for sql in adds), "the rows already there are not read at the upgrade"
-    assert conn.ran.count("SAVEPOINT store_foreign_key") == 3
-    assert conn.ran.count("SET LOCAL lock_timeout = '5s'") == 3
+    assert conn.ran.count("SAVEPOINT store_foreign_key") == 4
+    assert conn.ran.count("SET LOCAL lock_timeout = '5s'") == 4
 
 
 def test_a_key_already_there_is_not_added_again():

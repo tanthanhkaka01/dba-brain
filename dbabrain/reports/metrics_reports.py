@@ -86,7 +86,6 @@ def create_metrics_reports(
     target_id = _resolve_report_target_id(store=report_store, target_ip=target_ip, target_id=target_id)
     rows = report_store.fetch_latest_metric_report_results(target_id=target_id, target_ip=target_ip)
     rows = _filter_rows_for_reports(rows)
-    active_metric_codes = {str(row["metric_code"] or "") for row in rows if str(row["metric_code"] or "")}
     run_meta = report_store.fetch_latest_metric_run_meta()
     active_target_ids = {str(row["target_id"] or "") for row in rows if str(row["target_id"] or "")}
     target_labels = _target_config_labels_from_rows(rows)
@@ -103,22 +102,18 @@ def create_metrics_reports(
         }
     unreported_rows = [row for row in rows if int(row["daily_report_created"] or 0) == 0]
     if rows and not unreported_rows:
-        marked_daily_report_rows = report_store.mark_metric_daily_report_created_for_scope(
-            metric_codes=active_metric_codes,
-            target_ids=active_target_ids,
-            collected_at_lte=max(str(row["collected_at"] or "") for row in rows),
-        )
         return {
             "created": 0,
             "report_ids": [],
             "summary_limit": summary_limit,
             "target_ip": target_ip,
             "target_id": target_id,
-            "marked_daily_report_rows": marked_daily_report_rows,
+            "marked_daily_report_rows": 0,
             "skipped": [{"reason": "latest metric rows already have daily_report_created=1"}],
         }
 
     report_ids: list[int] = []
+    told_rows: list[Any] = []
     skipped: list[dict[str, Any]] = []
     for level in ("critical", "warning", "logging"):
         level_rows = _rows_for_level(rows, level)
@@ -160,13 +155,12 @@ def create_metrics_reports(
                 },
             )
         )
-    marked_daily_report_rows = 0
-    if report_ids:
-        marked_daily_report_rows = report_store.mark_metric_daily_report_created_for_scope(
-            metric_codes=active_metric_codes,
-            target_ids=active_target_ids,
-            collected_at_lte=max(str(row["collected_at"] or "") for row in rows),
-        )
+        told_rows.extend(level_rows)
+    # What these reports told, by result_id, and nothing collected before it. They read each metric's newest collection
+    # alone, and marked every older row with it: a CRITICAL that had ended one collection earlier stood in none of them,
+    # and the scheduled critical report, which reads what is not marked, then said there was nothing to tell. A person
+    # asking for a report in a chat took the alert away from everybody.
+    marked_daily_report_rows = _mark_level_rows(report_store=report_store, level_rows=told_rows)
 
     return {
         "created": len(report_ids),

@@ -131,7 +131,7 @@ def _run(tmp_path, monkeypatch, *, source_credentials):
     ok = runner.run_one_sql_task(
         store=store, data_dir=data_dir, telegram_groups={}, command=command, target=sql_target(),
         inventory=inventory, credentials=credentials, secrets={"ASSETS_READER_PASSWORD": "reader-pw"},
-        logger=None, source_credentials=source_credentials)
+        logger=None, stored_result_max_bytes=100_000, source_credentials=source_credentials)
     return ok, handed, store
 
 

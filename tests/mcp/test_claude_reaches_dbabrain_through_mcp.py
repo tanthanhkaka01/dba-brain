@@ -572,7 +572,7 @@ class _EndsAtOnce:
 
 def _serve_until_refused(tmp_path, monkeypatch, ends: int) -> list[float]:
     """``serve`` as a service runs it (not ``once``): ``ends`` connections that close at once, then a 401 - the waits
-    between them, as asked of asyncio."""
+    between them, each of which a word to stop would end at once."""
     from dbabrain.mcp import relay
 
     tries = iter([*([_EndsAtOnce()] * ends)])
@@ -584,14 +584,13 @@ def _serve_until_refused(tmp_path, monkeypatch, ends: int) -> list[float]:
             return _refused_with(401, b"unknown node token")()
 
     waits: list[float] = []
-    real_sleep = asyncio.sleep
 
-    async def sleep(seconds, *args, **kwargs):
-        if seconds != 999.0:  # the statements' own turn, never reached: each socket ends first
-            waits.append(seconds)
-        return await real_sleep(0)
+    async def until_set(event, seconds) -> bool:
+        waits.append(seconds)
+        await asyncio.sleep(0)
+        return event.is_set()
 
-    monkeypatch.setattr(asyncio, "sleep", sleep)
+    monkeypatch.setattr(relay, "_until_set", until_set)
     node = _relayed_node(tmp_path)
     monkeypatch.setattr(relay, "node_id_of", lambda _node: RELAY_NODE_ID)
     monkeypatch.setattr(relay, "registration_why", lambda _node, **_k: "")
@@ -771,3 +770,19 @@ def test_the_account_a_node_was_linked_for_is_not_taken_out_as_a_secret():
     redact = Redactor({"PROD_DB_PASSWORD": "pw-0123456789"})
     said = redact('{"asked_by": "owner@example.com", "password": "pw-0123456789"}')
     assert '"asked_by": "owner@example.com"' in said and "pw-0123456789" not in said
+
+
+@pytest.mark.parametrize("name", ["run-cmdd", "restart_host"])
+def test_a_switched_off_name_that_is_no_tool_is_said_by_name(name):
+    """`run-cmdd` in the file leaves run-cmd offered. Until 2.9 `mcp tools` listed it among the switched-off ones."""
+    settings = M.parse_mcp_tools({**M.DEFAULTS, "disabled_tools": ["run-cmd", name]})
+
+    assert settings.switching_off_nothing() == [name]
+    assert not settings.offers("run-cmd")
+
+
+def test_every_name_a_tool_goes_by_switches_something_off():
+    names = {name for tool, spec in M.TOOLS.items()
+             for name in (tool, *(n for op in spec.operations.values() for n in M.operations_named_by(op)))}
+
+    assert M.parse_mcp_tools({**M.DEFAULTS, "disabled_tools": sorted(names)}).switching_off_nothing() == []

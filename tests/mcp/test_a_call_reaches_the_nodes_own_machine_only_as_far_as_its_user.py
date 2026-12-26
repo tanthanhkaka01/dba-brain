@@ -35,7 +35,8 @@ APP = "claude.ai"
 SETTINGS = U.RelaySettings(security_level="account", tunnel_key_seconds=1209600, invite_seconds=86400,
                            certificate_warn_days=3, pass_clock_slack_seconds=300, local_user_id=None,
                            redirect_hosts=("claude.ai",), redirect_host_required=True, unsigned_tools=("run-select",),
-                           signed_call_seconds=120, notice_level="critical")
+                           signed_call_seconds=120, notice_level="critical",
+                           notice_tools=(), store_admin_only=True)
 INVENTORY = {
     "db_instances": [
         {"server_id": "SQL-A", "db_type": "sqlserver", "platform": "windows", "environment": "prod"},

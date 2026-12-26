@@ -12,7 +12,9 @@
     "'connection_string' wins when it is non-empty; the fields beside it build one when it is blank. The built form is the password-free string that is safe to log - the password is substituted only at the moment of connecting.",
     "Never put a password here. 'password_ref' names a key in data/encrypted_secret_text.json and fills the {password} placeholder at run time. A ref that is configured but missing from the store raises rather than connecting as nobody.",
     "'job_runs_archive_after_seconds' is how old a job_runs row is before the daemon moves it into job_runs_history - a move, every row kept. 1296000 is 15 days, what every node ran on before 2.3. Leave it out and nothing is moved (the daemon says so once).",
-    "'scheduler_lease' is how a daemon knows it is the one that schedules: it takes a lease in this store and renews it every renew_seconds. On one node that is all there is to it. A second node on the same store stands by, and takes the lease when the first stops or has not renewed for lease_seconds; a node that lost the lease lets its runs finish for handover_wait_seconds. Both nodes state the same block. Leave it out and the daemon starts nothing, naming it.",
+    "'sql_runs_archive_after_seconds' is how old a SQL task run is before the daemon moves it into sql_runs_history - a move, every row kept whole, its result with it. 7776000 is 90 days (90 * 86400). The newest run of each task never moves. Leave it out and nothing is moved (the daemon says so once).",
+    "'metric_results_archive_after_seconds' (2592000, 30 days, what every node ran on before 2.9), 'sla_results_archive_after_seconds' and 'target_health_archive_after_seconds' (7776000, 90 days) are the same for a metric sample, an SLA result and a server's health: a move, every row kept whole, into metric_results_archive, sla_results_history and target_health_history. An SLA is graded from metric_results alone, so keep that age at the longest window of sla_policies.json or more.",
+    "'scheduler_lease' is how a daemon knows it is the one that schedules: it takes a lease in this store and renews it every renew_seconds. On one node that is all there is to it. A second node on the same store stands by, and takes the lease when the first stops or has not renewed for lease_seconds; a node that lost the lease lets its runs finish for handover_wait_seconds, and its services - the link to dbabrain.dev - answer what they hold for service_leave_seconds. Both nodes state the same block. Leave it out and the daemon starts nothing, naming it.",
     "Relative paths resolve against the tool root - the folder holding config.json.",
     "This is the one database every layer may reach directly, because the toolkit owns it and its connection is declared here rather than resolved from an inventory. Every OTHER database is reached only through the shared operations layer."
   ],
@@ -21,10 +23,19 @@
 
   "job_runs_archive_after_seconds": 1296000,
 
+  "sql_runs_archive_after_seconds": 7776000,
+
+  "metric_results_archive_after_seconds": 2592000,
+
+  "sla_results_archive_after_seconds": 7776000,
+
+  "target_health_archive_after_seconds": 7776000,
+
   "scheduler_lease": {
     "lease_seconds": 60,
     "renew_seconds": 10,
-    "handover_wait_seconds": 1800
+    "handover_wait_seconds": 1800,
+    "service_leave_seconds": 120
   },
 
   "sqlite": {

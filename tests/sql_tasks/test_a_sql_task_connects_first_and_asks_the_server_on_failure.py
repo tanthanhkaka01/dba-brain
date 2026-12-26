@@ -145,7 +145,7 @@ def _run(tmp_path, monkeypatch, *, target, inventory=None, execute=None, listing
         store=store, data_dir=data_dir, telegram_groups={},
         command=sql_command(script_files=("sql/task.sql",)), target=target,
         inventory=inventory if inventory is not None else default_inventory,
-        credentials=credentials, secrets={}, logger=None)
+        credentials=credentials, secrets={}, logger=None, stored_result_max_bytes=100_000)
     return store.updated[-1], sent, asked
 
 

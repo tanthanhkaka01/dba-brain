@@ -105,6 +105,15 @@ def check(store: Any, *, data_dir: str | Path | None = None,
     return config_sync.content_drift(store, data_dir=data_dir, files=files)
 
 
+def landing(store: Any, *, data_dir: str | Path | None = None,
+            files: tuple[str, ...] | list[str] = ()) -> dict[str, bytes]:
+    """The files *adopt* would write and their bytes, nothing written."""
+    from dbabrain.db import config_sync
+
+    return {name: text.encode("utf-8")
+            for name, text in config_sync.texts_to_write(store, data_dir=data_dir, files=files).items()}
+
+
 def committed_text(file: str, data_dir: str | Path | None = None) -> str | None:
     """``data/<file>`` as git HEAD holds it, or ``None`` when git cannot say (no repo, new file)."""
     from dbabrain.db import config_sync
@@ -167,6 +176,7 @@ def resolve(
     ask: Any = None,
     out: Any = None,
     committed: Any = None,
+    before_writing: Any = None,
 ) -> dict[str, Any]:
     """Run the gate. Returns what was found and what was done; raises to stop the deploy.
 
@@ -174,9 +184,14 @@ def resolve(
     the same reason the console is a request -> response function. Without them the question is
     asked by ``common.cli ask`` (rules R03: this app runs ``common``, it does not import it), which
     also says when there is no terminal to ask on.
+
+    ``before_writing`` is called once the answer is known and before it is applied, with ``{file: bytes}`` of the files
+    *adopt* would write from the store (none, for *keep* and for no drift): the push asks the node there, about what will
+    land, while neither side has been written. What it raises stops the gate with nothing changed.
     """
     from dbabrain.db import config_sync
 
+    let_go = before_writing or (lambda _landing: None)
     stream = out or sys.stderr
     if decision not in DRIFT_CHOICES:
         raise ConfigDriftAbort(
@@ -184,6 +199,7 @@ def resolve(
 
     drifted = check(store, data_dir=data_dir, files=files)
     if not drifted:
+        let_go({})
         return {"drifted": [], "decision": "none", "applied": False}
     attribute(store, drifted, data_dir=data_dir, committed=committed)
 
@@ -209,6 +225,7 @@ def resolve(
                 + ". Read it, then answer adopt or keep.")
         chosen = "keep"
 
+    let_go(landing(store, data_dir=data_dir, files=files) if chosen == "adopt" else {})
     if chosen == "adopt":
         result = config_sync.export(store, data_dir=data_dir, files=files)
         print(f"  adopted the store's values: {result['totals']['written']} file(s) rewritten.",

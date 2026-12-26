@@ -44,10 +44,13 @@ CONFIG_BLOCK = "scheduler_lease"
 LEASE_FIELD = "lease_seconds"
 RENEW_FIELD = "renew_seconds"
 HANDOVER_WAIT_FIELD = "handover_wait_seconds"
-FIELDS = (LEASE_FIELD, RENEW_FIELD, HANDOVER_WAIT_FIELD)
+SERVICE_LEAVE_FIELD = "service_leave_seconds"
+FIELDS = (LEASE_FIELD, RENEW_FIELD, HANDOVER_WAIT_FIELD, SERVICE_LEAVE_FIELD)
 
 #: The ``upgrade-config`` step that writes the block and the two fields of every app command.
 UPGRADE_STEP = "scheduler-lease"
+#: The one that writes ``service_leave_seconds`` into a block from before 2.9 (``lib.earlier_defaults``).
+SERVICE_LEAVE_STEP = "service-leave"
 
 #: The two fields of an app command that say where it runs on an estate of two nodes.
 ON_STANDBY_FIELD = "on_standby"
@@ -76,7 +79,7 @@ class LeaseConfigInvalid(errors.InvalidConfig):
 
 @dataclass(frozen=True)
 class LeaseSettings:
-    """The three numbers of the lease, each stated by the node - none has a value in the code."""
+    """The numbers of the lease, each stated by the node - none has a value in the code."""
 
     #: How long a granted lease lasts on the store's clock.
     lease_seconds: int
@@ -84,6 +87,10 @@ class LeaseSettings:
     renew_seconds: int
     #: How long a node that no longer holds the lease lets its runs in flight finish before it cuts them.
     handover_wait_seconds: int
+    #: How long a service of the lease holder - a run with no timeout, the link to dbabrain.dev - may go on answering what it
+    #: has in hand once it is asked to stop; past it the daemon ends it. It takes nothing new meanwhile. ``None``: the file is
+    #: from before the field - every command that opens the store reads it, and :func:`require` refuses it to a daemon.
+    service_leave_seconds: int | None
 
     @property
     def own_view_seconds(self) -> int:
@@ -91,11 +98,15 @@ class LeaseSettings:
         return self.lease_seconds - self.renew_seconds
 
 
+def _not_stated(name: str, source: str) -> LeaseConfigInvalid:
+    return LeaseConfigInvalid(
+        f"{source}: {CONFIG_BLOCK}.{name} is not stated. The block states {', '.join(FIELDS)} - "
+        f"`upgrade-config` writes it (step {SERVICE_LEAVE_STEP if name == SERVICE_LEAVE_FIELD else UPGRADE_STEP}).")
+
+
 def _whole_seconds(block: Mapping[str, Any], name: str, *, source: str, least: int) -> int:
     if name not in block:
-        raise LeaseConfigInvalid(
-            f"{source}: {CONFIG_BLOCK}.{name} is not stated. The block states {', '.join(FIELDS)} - "
-            f"`upgrade-config` (step {UPGRADE_STEP}) writes all three.")
+        raise _not_stated(name, source)
     value = block[name]
     if isinstance(value, bool) or not isinstance(value, int) or value < least:
         raise LeaseConfigInvalid(
@@ -104,7 +115,10 @@ def _whole_seconds(block: Mapping[str, Any], name: str, *, source: str, least: i
 
 
 def parse_settings(block: Any, *, source: str) -> LeaseSettings:
-    """The ``scheduler_lease`` block as settings; a field left out or unusable is refused by name."""
+    """The ``scheduler_lease`` block as settings; a field left out or unusable is refused by name.
+
+    But ``service_leave_seconds`` left out: this is read by every command that opens the store, those a new version runs
+    before ``upgrade-config`` has written the field among them. It is the daemon's alone to have (:func:`require`)."""
     if not isinstance(block, Mapping):
         raise LeaseConfigInvalid(f"{source}: {CONFIG_BLOCK} must be an object stating {', '.join(FIELDS)}; "
                                  f"got {type(block).__name__}.")
@@ -117,7 +131,9 @@ def parse_settings(block: Any, *, source: str) -> LeaseSettings:
     settings = LeaseSettings(
         lease_seconds=_whole_seconds(block, LEASE_FIELD, source=source, least=1),
         renew_seconds=_whole_seconds(block, RENEW_FIELD, source=source, least=1),
-        handover_wait_seconds=_whole_seconds(block, HANDOVER_WAIT_FIELD, source=source, least=0))
+        handover_wait_seconds=_whole_seconds(block, HANDOVER_WAIT_FIELD, source=source, least=0),
+        service_leave_seconds=(_whole_seconds(block, SERVICE_LEAVE_FIELD, source=source, least=0)
+                               if SERVICE_LEAVE_FIELD in block else None))
     if settings.lease_seconds < RENEWALS_PER_LEASE * settings.renew_seconds:
         raise LeaseConfigInvalid(
             f"{source}: {CONFIG_BLOCK}.{LEASE_FIELD} ({settings.lease_seconds}) must be at least "
@@ -127,12 +143,14 @@ def parse_settings(block: Any, *, source: str) -> LeaseSettings:
 
 
 def require(settings: LeaseSettings | None, *, source: str) -> LeaseSettings:
-    """The settings, or the refusal a daemon gives when its node states none."""
+    """The settings, each stated, or the refusal a daemon gives when its node states no block or leaves one out."""
     if settings is None:
         raise LeaseNotConfigured(
             f"{source} states no {CONFIG_BLOCK} block ({', '.join(FIELDS)}): which node schedules is decided by "
             "a lease in the store since 2.7, and a daemon that cannot take one starts nothing. "
             f"`dbabrain common upgrade-config '{{\"dry_run\": false}}'` (step {UPGRADE_STEP}) writes the block.")
+    if settings.service_leave_seconds is None:
+        raise _not_stated(SERVICE_LEAVE_FIELD, source)
     return settings
 
 
@@ -244,9 +262,10 @@ class OwnView:
 # --------------------------------------------------------------------------- #
 #: The lease `init` writes into a new node's ``store_config.json`` and ``upgrade-config`` into one that
 #: states none: 60 s on the store's clock, reported every 10 s, 30 minutes for a node that lost the lease
-#: to let its runs finish. In the node's file they are the node's to change; nothing that *reads* a lease
-#: looks here - a node that states none is refused, not given these.
-SHIPPED_SETTINGS = {LEASE_FIELD: 60, RENEW_FIELD: 10, HANDOVER_WAIT_FIELD: 1800}
+#: to let its runs finish, and 2 for its services to answer what they hold - as long as dbabrain.dev waits for an
+#: answer, so no call is cut by a move. In the node's file they are the node's to change; nothing that *reads* a
+#: lease looks here - a node that states none is refused, not given these.
+SHIPPED_SETTINGS = {LEASE_FIELD: 60, RENEW_FIELD: 10, HANDOVER_WAIT_FIELD: 1800, SERVICE_LEAVE_FIELD: 120}
 
 #: Where each shipped app command runs on an estate of two nodes is **stated in the shipped
 #: ``app_commands.json``** (``jobs/catalogue``) and read from there by :func:`shipped_placement` - no table
@@ -254,7 +273,8 @@ SHIPPED_SETTINGS = {LEASE_FIELD: 60, RENEW_FIELD: 10, HANDOVER_WAIT_FIELD: 1800}
 #: serves its own console; a SQL-task or backup pass claims each unit of its work in the store under the
 #: lease's number, so the new holder's pass may start while the old holder's last pass finishes; a metric
 #: batch and a report are claimed by a file on their node, so the holder waits for the other node's run;
-#: one poller of the bot, one answer to a question, one link to dbabrain.dev.
+#: one poller of the bot, one answer to a question. The link to dbabrain.dev is a node's own record (docs/16): it may start
+#: beside the old one, which then leaves.
 def shipped_placement(shipped: Any) -> dict[str, tuple[bool, bool]]:
     """``(on_standby, beside_another_node)`` of each record of the shipped ``app_commands.json`` that
     states both as ``true`` or ``false`` - by ``app_command_id``."""
@@ -338,8 +358,8 @@ def _in_shipped_order(record: dict[str, Any]) -> None:
 __all__ = [
     "BESIDE_FIELD", "CONFIG_BLOCK", "ENV_VAR", "FIELDS", "HANDOVER_WAIT_FIELD", "LEASE_FIELD", "LeaseConfigInvalid",
     "LeaseNotConfigured", "LeaseSettings", "LeaseToken", "NEVER", "NODE_GONE", "NODE_RUNNING", "NODE_STOPPED",
-    "ON_STANDBY_FIELD", "OWN_COMMAND_PLACEMENT", "OwnView", "RENEWALS_PER_LEASE", "RENEW_FIELD",
-    "SHIPPED_SETTINGS", "UPGRADE_STEP", "expiry", "moment_text", "node_is_live", "parse_moment", "parse_settings",
+    "ON_STANDBY_FIELD", "OWN_COMMAND_PLACEMENT", "OwnView", "RENEWALS_PER_LEASE", "RENEW_FIELD", "SERVICE_LEAVE_FIELD",
+    "SERVICE_LEAVE_STEP", "SHIPPED_SETTINGS", "UPGRADE_STEP", "expiry", "moment_text", "node_is_live", "parse_moment", "parse_settings",
     "parse_token", "require", "seconds_between", "shipped_placement", "state_lease", "state_placement",
     "token_from_env",
 ]

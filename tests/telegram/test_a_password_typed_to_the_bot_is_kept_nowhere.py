@@ -268,7 +268,7 @@ def test_the_command_is_run_from_the_apps_own_line(old, monkeypatch):
     args = cli.parse_args(["mask-stored-secrets", "--commands-path", str(old.commands_path), "--apply"])
     config = SimpleNamespace(store=old.sqlite_path, runtime_dir=str(old.sqlite_path.parent), telegram=SimpleNamespace(
         resolved_bot_token="", api_url="", timeout_seconds=1, level_chat_map={}, send_per_chat=1, send_threads=1,
-        question_timeout_seconds=1))
+        question_timeout_seconds=1, pending_level_seconds=None))
     done = cli.call_telegram_function(telegram_function=args.telegram_function, args=args, config=config, config_path="x")
     assert done["applied"] is True and done["states"] == 1
 

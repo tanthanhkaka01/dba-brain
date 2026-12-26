@@ -154,6 +154,21 @@ WHERE (d.database_id > 4 OR d.database_id = 2)
   -- Skip Availability Group secondary-replica databases: a non-readable secondary rejects
   -- queries (error 976) and would fail the whole batch. NULL = not in an AG, 1 = local primary
   -- (the primary reports the log space); 0 = secondary -> excluded.
+  AND HAS_DBACCESS(d.name) = 1
+  AND NOT EXISTS (SELECT 1 FROM @ag_secondary AS s
+                  WHERE s.db_name = d.name COLLATE DATABASE_DEFAULT);
+
+-- One USE of a database the login may not enter raises error 916 and ends the batch: the metric was empty for every
+-- database of the instance. Such a database is left out of the batch and named by a row of its own, with no figure.
+INSERT INTO #metrics (metric_item, metric_value, metric_unit, status, message)
+SELECT
+    CAST(d.name COLLATE DATABASE_DEFAULT AS varchar(256)), NULL, 'pct', 'LOGGING',
+    'database=' + CAST(d.name COLLATE DATABASE_DEFAULT AS varchar(256)) + ', not_read=the login may not enter this database'
+FROM sys.databases AS d
+WHERE (d.database_id > 4 OR d.database_id = 2)
+  AND d.state = 0
+  AND d.is_read_only = 0
+  AND ISNULL(HAS_DBACCESS(d.name), 0) = 0
   AND NOT EXISTS (SELECT 1 FROM @ag_secondary AS s
                   WHERE s.db_name = d.name COLLATE DATABASE_DEFAULT);
 

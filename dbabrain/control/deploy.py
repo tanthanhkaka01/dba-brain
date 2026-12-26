@@ -33,7 +33,8 @@ from dbabrain.control._support import (
 )
 from dbabrain.control import sealed_worker
 from dbabrain.lib import sealed_tree
-from dbabrain.lib.data_files import local_only_names, required_in_bundle
+from dbabrain.lib.data_files import local_only_names, read_at_start_by, required_in_bundle
+from dbabrain.lib.deploy_selection import ROOT_FILES
 from dbabrain.lib.timezone import file_stamp
 from dbabrain.lib.secret_text import resolve_cli_key
 from dbabrain.control.worker_data import merge_worker_config, merge_worker_secrets, pull_sql_tree
@@ -299,6 +300,19 @@ def copy_bundle(*, host: str, user: str, password: str, port: int = 22,
 
 
 
+def read_at_a_start(files) -> list[str]:
+    """One line for each pushed file that a service reads once, when it starts: written, it changes nothing until then,
+    and *the worker reads them on its next run* would be untrue of it."""
+    lines = []
+    for item in files:
+        name = Path(item.relative).name
+        by = ROOT_FILES.get(item.relative) or (read_at_start_by(name) if item.relative == f"data/{name}" else "")
+        if by:
+            lines.append(f"NOTE: {item.relative} is read once, at a start, by {by}. What it changes holds from the next start "
+                         "of that service.")
+    return lines
+
+
 def push_selected(*, host: str, user: str, password: str, port: int = 22,
                   remote_dir: str = DEFAULT_REMOTE_DIR, files, dry_run: bool = False) -> int:
     """Ship named files straight into the worker's bind mounts. No image, no restart.
@@ -332,7 +346,10 @@ def push_selected(*, host: str, user: str, password: str, port: int = 22,
     for local_path, remote_path in pairs:
         size_kb = local_path.stat().st_size / 1024
         print(f"  {local_path.name:<40} -> {remote_path}  ({size_kb:.1f} KB)")
+    at_a_start = read_at_a_start(selected)
     if dry_run:
+        for line in at_a_start:
+            print(line)
         print("\n--dry-run: nothing was uploaded.")
         return 0
 
@@ -366,6 +383,8 @@ def push_selected(*, host: str, user: str, password: str, port: int = 22,
         print(f"\nPushed {len(pairs)} file(s). The worker reads them on its next run: data/ and "
               "assets/ are bind mounts, the scheduler re-reads app_commands.json every scan, and "
               "every app command is a fresh process - so nothing is restarted here.")
+    for line in at_a_start:
+        print(line)
     print("A change under dbabrain/ is code, not config; that still needs a full deploy.")
     return len(pairs)
 

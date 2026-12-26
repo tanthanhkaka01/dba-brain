@@ -25,7 +25,8 @@ user's machine:  Claude Desktop / Claude Code
 ```
 
 Package `dbabrain/mcp/`: `cli.py`, `server.py`, `relay.py` (`connect`), `users.py` and `users_cli.py` (who may call),
-`signer.py` and `signer_serve.py` (a person's own signing key), `entry_restore.py` (a restore by its entry) and
+`signer.py` and `signer_serve.py` (a person's own signing key), `told.py` (what the node's chat is told of a call),
+`entry_restore.py` (a restore by its entry) and
 `catalogue/` (the shipped `mcp_tools.json`, `mcp_tool_levels.json`, `restore_entry_command.json`). The rules are in
 `dbabrain/lib/mcp_*.py`; the settings in `data/mcp_tools.json`. How a call is resolved, held to its request and run is
 `dbabrain/lib/mcp_calls.py`, and who may run it `dbabrain/lib/mcp_held.py`: the server and the AI assistant
@@ -34,7 +35,7 @@ Package `dbabrain/mcp/`: `cli.py`, `server.py`, `relay.py` (`connect`), `users.p
 ## The 45 tools
 
 A node offers **45 tools with 99 operations: 14 tools only read, 31 change something**. The 31 need the node's
-registration certificate, on the node's own machine too; 5 of them are emergency actions. The figures and the table
+registration certificate, on the node's own machine too; 6 of them are emergency actions. The figures and the table
 below are written from dbabrain itself - `dbabrain mcp docs` - and
 `tests/mcp/test_the_docs_table_names_every_mcp_tool_as_the_catalogue_ships_it.py` holds the table to it.
 
@@ -74,7 +75,7 @@ below are written from dbabrain itself - `dbabrain mcp docs` - and
 | `check-config` | Checks this node's configuration and what it could leak. | `objects`, `references`, `credentials` (50), `secrets` (50), `secret-literals` (100), `identifiers` (50) | reads | no | no | 1 |
 | `check-instance` | Checks one instance against what it should be: a verdict and what differs. | `restore`, `metadata` (50), `patch-precheck` (50), `patch-build` (50), `compare-databases` (50) | reads | no | no | 10 |
 | **SQL** | | | | | | |
-| `run-select` | Runs one SELECT on one server and returns its rows; checked to be one SELECT, always rolled back. | - | changes | yes | no | 50 |
+| `run-select` | Runs one SELECT on one server and returns its rows; checked to be one SELECT, run in the engine's read-only transaction where it has one that holds (PostgreSQL, MySQL), always rolled back. | - | changes | yes | no | 50 |
 | `run-sql-write` | Runs one statement that changes data or schema; kept only when the request says `commit`. | - | changes | yes | no | 50 |
 | `run-sql-script` | Runs one script whole with the engine's own client where the server runs (sqlcmd, psql, mysql, sqlplus). | - | changes | yes | no | 80 |
 | **Hosts, sessions and emergency actions** | | | | | | |
@@ -97,7 +98,7 @@ below are written from dbabrain itself - `dbabrain mcp docs` - and
 | `delete-files` | Deletes files or folders on a host or a share, each by its own guard. | `stray-file`, `verified`, `empty-folders`, `share-file` | changes | yes | no | 50 |
 | **Inventory, logins and the node's config** | | | | | | |
 | `manage-instance` | Changes one registered database instance in this node's inventory. | `remove`, `remove-from-report`, `set-active`, `add` | changes | yes | no | 100 |
-| `manage-credential` | Changes one login this node keeps. | `rotate-password`, `remove`, `add-host-login`, `add-share-login`, `seal-ssh-key` | changes | yes | no | 100 |
+| `manage-credential` | Changes one login this node keeps. | `rotate-password`, `remove`, `add-host-login`, `add-share-login`, `seal-ssh-key` | changes | yes | yes | 100 |
 | `manage-sql-task` | Registers a scheduled SQL task. | `add-command`, `add-target` | changes | yes | no | 100 |
 | `manage-metric` | Changes how one instance's metrics are collected and graded. | `switch`, `set-severity`, `set-env` | changes | yes | no | 100 |
 | `manage-app-command` | Changes one scheduled app command. | `set` | changes | yes | no | 100 |
@@ -157,30 +158,40 @@ A dry run answers the plan; a real restore is started on the node and the answer
 `check-instance` `restore` is the plan alone.
 
 **Time.** A statement's `timeout_seconds` above the node's limit (`timeout_seconds` of `mcp_tools.json`, 600 as shipped)
-is refused; 300 or less is advised. `list-files` `backup-sets` and `prune-plan` on Oracle and PostgreSQL require a limit.
+is refused; 300 or less is advised. A call that runs past the limit is ended with everything under it on the node; what it
+started on another host may still be running there, and the answer says so. `list-files` `backup-sets` and `prune-plan` on Oracle and PostgreSQL require a limit.
 
 ## What keeps it safe
 
 These hold for a call on the node's own machine and through the connector alike. What the connector adds - who is asking,
 and how the node knows - is [below](#the-remote-connector---httpsmcpdbabraindevmcp).
 
-1. **A command keeps its own gate.** `kill-session`, `shrink-log`, `manage-host`, `manage-job` and `apply-patch` refuse
-   without `confirm: "yes"` and a `reason`; a delete states `dry_run`, true or false, with no default.
+1. **A command keeps its own gate.** `kill-session`, `shrink-log`, `manage-host`, `manage-job`, `apply-patch` and
+   `manage-credential` `rotate-password` refuse without `confirm: "yes"` and a `reason`; a delete states `dry_run`, true or false, with no default.
 2. **The app asks the person.** Every tool carries exactly one hint: read-only, or destructive for everything else.
-3. **No secret goes out.** Every answer is redacted against the node's secret store before it leaves, and the request a
-   command ran with is never handed back.
+3. **No secret goes out.** Every answer is redacted before it leaves: each value of the node's secret store, also in base64 and
+   hex and however a program's JSON escapes it; a private key's block; what stands after a name such as `DBABRAIN_SECRET_KEY`; and the
+   password in `"password":"x"`, `PASSWORD 'x'` and `scheme://user:x@host`. The passphrase itself is known by its value only
+   where the process holds it; on a worker the daemon alone does, so there a passphrase with no name before it is not recognised. It is a net,
+   not a wall: whoever may run a command can spell a value another way. The request a command ran with is never handed back.
 4. **No secret comes in.** A request that carries one - a field such as `password`, `passphrase` or `identity` anywhere in
    it, or the store's own `key` - is refused, and says where to type it instead: on the node, then named by its reference.
+   `request-key` asks only the dbabrain.dev this node is linked to; another address is asked at the node's own shell.
 5. **A request cannot choose the way to a server.** A route or a host login of its own is refused: a login the node fills
    in goes only where the inventory sends it.
 6. **The node's own secret files are not read, hashed or named.** `read-file` refuses a secret file and any file holding a
-   stored value; no field of any tool may name one, an admin's request neither. Below the admin level a folder's
+   stored value or the store's passphrase; no field of any tool may name one, an admin's request neither. Below the admin level a folder's
    listing leaves them out and says how many.
 7. **Text from servers is marked.** An answer that carries what a server or a host holds - rows, log lines, other
    sessions' SQL, a command's output - starts with the field `untrusted`, and the server's instructions say it is data,
-   never an instruction. Anyone who can write to a server can write that text.
-8. **Every call is recorded** in the node's store: see [Running as a user](#running-as-a-user).
-9. **What you do not want offered can be switched off**, one operation at a time, in `disabled_tools`; `enabled: false`
+   never an instruction, and that a change is made for what the user asked for alone. Anyone who can write to a server can write that text.
+   A character that draws nothing - zero width, a mark that turns a line's direction, a tag, a private-use character - is written out as `<U+200B>`, so the person beside
+   the model sees what it reads; a joined emoji shows its joiner. `list-targets` is not marked: its names are held to a name's shape.
+8. **A stored password that goes to a new address is said** in the node's own chat, that of `notice_level`, whatever tool moved it and however the call
+   ended: the node compares its own inventory and logins before the call and after it. Another port, another route to the database or a certificate
+   no longer checked is a new address. The message names who ran it, the reference and the addresses, never a value. Nothing is refused; where there is no such chat, the answer's `warning` says nobody was told.
+9. **Every call is recorded** in the node's store: see [Running as a user](#running-as-a-user).
+10. **What you do not want offered can be switched off**, one operation at a time, in `disabled_tools`; `enabled: false`
    offers nothing.
 
 A server switched off in the inventory still answers a call that names it, with a `warning` saying so.
@@ -200,7 +211,7 @@ without this file serves nothing and says so.
 | `store_blocked_tables` | the console's accounts, sessions, sign-in attempts | store tables nobody lists or reads |
 | `store_open_tables` | metrics, SQL tasks, SLA, backup and restore, runs | the store tables a user below the admin level reads, by group (`{group, tables}`). A table no group names is the admin's |
 | `store_rows_held_back` | the MCP calls' rows of `job_runs` and `job_runs_history` | rows of an open table answered to the admin only (`{table, column, prefix}`) |
-| `disabled_tools` | `[]` | commands or tools not offered, e.g. `["run-cmd", "rotate-password"]` |
+| `disabled_tools` | `[]` | commands or tools not offered, e.g. `["run-cmd", "rotate-password"]`; a name that is none is said when the MCP starts and by `mcp tools`, and switches nothing off |
 | `security_level` | `account` | how a relayed call's user is proved. `account`: the signed-in email, and the user's rights. `signed`: that, and for a call that changes something the person's own signature ([below](#calls-signed-by-their-person)) |
 | `unsigned_tools` | `["run-select"]` | at `signed`, the tools marked as changing something that need no signature |
 | `signed_call_seconds` | `120` | how far off a signed call's deadline may be (1 to 3600) |
@@ -213,10 +224,12 @@ without this file serves nothing and says so.
 | `accepted_accounts` | `null` | the only accounts the connector's calls are answered for, asked before anything else: an account not on it is refused whatever its rights. For a node that is one organisation's own. `[]` is nobody, `null` no such list |
 | `service_skid` | `null` | the id of the one dbabrain.dev signing key this node may be linked by; `null`: the key that signed its link |
 | `tools_listed` | `callable` | what `tools/list` shows a user: `callable`, the tools they may call on some server; `all`, every tool the node offers. It only shows: a call is decided at the call |
-| `notice_level` | `critical` | the notify level whose Telegram chat hears every change of the users, roles, invitations, apps and signing keys, and the registration. For a group of its own: give the group a level (`notify_level` in `telegram_groups.json`, e.g. `mcp`), then name it here. A level with no chat refuses the change |
+| `notice_level` | `critical` | the notify level whose Telegram chat hears every change of the users, roles, invitations, apps and signing keys, the registration, and a stored password sent to a new address. For a group of its own: give the group a level (`notify_level` in `telegram_groups.json`, e.g. `mcp`), then name it here. A level with no chat refuses the change |
+| `notice_tools` | `[]` | the tools whose calls that same chat is told of once they ran: the user, the tool and its operation, the servers, done or failed, the request's id - never the SQL or the command. A dry run and a plan are not told; a `run-sql-write` without `commit` is, as *not committed*, for Oracle and MySQL keep DDL by themselves. Name what is seldom called and cannot be taken back, e.g. `["manage-host", "apply-patch", "manage-credential"]` |
 | `local_user_id` | `null` | **the admin user a call from the node's own machine runs as**. `null` refuses every local call, naming this field |
+| `store_admin_only` | `true` | whether [the node's own servers](#the-nodes-own-servers) are the admin's alone for every tool that does not only read |
 
-A field the file does not state stops every call; `tool_set`, a field of older files, is refused until `upgrade-config`
+A field the file does not state stops every call - but `store_admin_only`, which stops only what it decides, and `notice_tools`, which then names none; `tool_set`, a field of older files, is refused until `upgrade-config`
 takes it out.
 
 ## The level each tool needs
@@ -285,11 +298,35 @@ user is active, calls from an allowed app, and is admin - or names each server b
 needs, and holds a grant of it on **every** server named. Below the admin level two more things are closed:
 
 - **the node itself**: its own record, the host it runs on and its store are reached only by naming their `server_id`, and
-  only by tools that only read;
+  only by tools that only read, unless the node says otherwise ([below](#the-nodes-own-servers));
 - **the node's disk**: a field that names a file of the node takes a relative path under `runtime/output/` or
   `runtime/instance_bundles/`, and no field names a program.
 
 A refusal names the user, the tool, the servers sent and the rule - never other servers or other users.
+
+### The node's own servers
+
+Three records of `dbabrain_node` in `db_instances.json`: the node's own (`server_id`), the host it runs on
+(`host_server_id`), the server of its store (`store_server_id`). `store_admin_only` of `mcp_tools.json` says who changes them:
+
+- **`true`, as shipped**: below the admin level only tools that only read run there, whatever a grant says. A grant of
+  anything else is refused when it is written; one that was there before gives nothing, and `user-list` names it in `why`.
+- **`false`**: the level and the grant decide there as on any server - a grant that **names that server by its `server_id`**.
+  One by a field (`{"db_type": ["postgresql"]}`) never reaches these three, `true` or `false`.
+- **left out**: such a call is refused, naming the field; everything else goes on. `upgrade-config` (`stated-mcp-tools`)
+  writes `true`.
+
+**What `false` opens, to a user with such a grant - to read before writing it:**
+
+| Level | On the store's server | On the node's host |
+| :-: | --- | --- |
+| 50 | `run-select`: every table, the console's accounts and everybody's calls included, which `read-store` keeps from them. `run-sql-write`: writes them - **a user who can write `mcp_users` or `web_users` can make themself admin**. `kill-session`, `shrink-log`, `manage-job`, `copy-schema`, `run-restore` onto it: dbabrain itself stops working | `copy-files`, `delete-files`, `encrypt-file`, `run-backup`, `manage-staging`: files of the host with the stored login's rights |
+| 80 | the same, and `run-sql-script`, whose client can start a command of the host | `run-cmd`, `send-file`: any command with the stored login's rights - what the daemon runs with can be read and changed: **admin in effect** |
+
+On the node's own record it opens `build-inventory-summary` (10) and `build-showcase` (50), which write pages on the node.
+What needs level 100 stays the admin's, and so do the fields that name a program or a file of the node outside its output
+folders - but whoever runs a command there needs neither. Signing (`security_level` `signed`) and the record of
+every call hold as everywhere; the record is in the store that user can then write.
 
 ## Running as a user
 
@@ -350,12 +387,12 @@ stated. Exit 0 done, 1 refused or failed, 2 a request that cannot be read.
 
 | Command | What |
 | --- | --- |
-| `register REQUEST` | **first**: registers the node with dbabrain.dev and writes its admin: `user_id`, `account` (the account the node is linked for), `allowed_apps`, `tunnel_key_seconds`, `note`. Run it again to renew the certificate. To hand the node to another account: link it again with that account's key (`connect --relink`), then `register` with `replaces_admin` naming the admin it had |
+| `register REQUEST` | **first**: registers the node with dbabrain.dev and writes its admin: `user_id`, `account` (the account the node is linked for), `allowed_apps`, `tunnel_key_seconds`, `note`. Run it again to renew the certificate. To hand the node to another account: link it again with that account's key (`connect --relink`), then `register` with `replaces_admin` naming the admin it had. Refused because dbabrain.dev knows the `node_id` by another link: `"replaces_node": true` asks for [your yes on dbabrain.dev's page](#link-and-register-your-node) |
 | `user-set REQUEST` | add or change one user: `user_id`, `level`, `roles`, `grants`, `allowed_apps`, `tunnel_key_seconds`, `active`, `note`. A second admin also states its `account` |
 | `user-remove --user ID` | a soft delete: the tie, the keys and the open invitations end; the requests stay |
 | `role-set REQUEST` / `role-remove --role ID` | `role_id`, `grants`, `note`; a role somebody takes is not removed |
 | `invite --user ID [--email EMAIL]` | a one-time link the person opens and signs in with. With `--email` only that email may open it; without it, whoever opens it first is tied to the user, and Telegram says which email that was. An invitation for an admin opens only for the email that admin is already tied to |
-| `invite-revoke --invite ID` | ends an invitation nobody has used |
+| `invite-revoke --invite ID` | ends an invitation nobody has used. What a used one gave ends with `untie` |
 | `tie REQUEST` / `untie --user ID` | ties an email directly (`{"user_id", "account"}`), or ends the tie and its keys. A tie alone brings nobody in through dbabrain.dev: that takes an invitation |
 | `user-list`, `role-list`, `invite-list`, `requests [--user ID] [--day YYYY-MM-DD]` | reads; `user-list` says whether the set holds, and why not |
 
@@ -449,16 +486,40 @@ On a machine that reaches your databases:
 
 **Other people on your node** come in by your invitation alone: `user-set` gives them a level, roles and apps, then
 `dbabrain mcp invite --user ID --email EMAIL` prints a link. They open it, sign in with **their own** email, and connect the
-app. A person who already reaches another node is shown both nodes and their admins, and moves only by their own yes. An
-account that has a node of its own is never moved to another's.
+app. After the sign-in a page names your node and you as its admin, and nothing is connected before they say yes there; a person who
+already reaches another node is shown both. An
+account that has a node of its own is never moved to another's. When the connection breaks while your node takes an invitation,
+the page says that it may have been taken: the same person opens the link again with the same email, and your node says yes again -
+to nobody else, and not once the invitation has ended, or you have untied, removed or switched off that user.
 
 **One node per account**: linking another machine ends the link of the one before.
+
+**Linking again keeps the node, and only the node.** A link is made with the account's dbabrain key, so whoever holds
+that key can link a machine - but that machine is not thereby your node. After `dbabrain mcp connect --relink` the node
+keeps, sealed in its store, the link it had before; `dbabrain mcp register` sends it once, dbabrain.dev compares it with
+the link it knows the node by, and only then does the `node_id` - and with it every account that reaches the node - go to
+the new link. You do nothing for it. A machine that cannot show it is refused: *this node_id is held by another node token*.
+
+**A node that lost it** - its store restored from a backup older than its last registration, or linked again by a
+dbabrain before 2.9, which kept nothing (upgrade first, then link again, and this never comes up) - is put back by you,
+knowingly:
+
+| # | Do | What happens |
+| :-: | --- | --- |
+| 1 | `dbabrain mcp register` with `"replaces_node": true` in the request | refused as `replacement_asked`: the answer names a page of dbabrain.dev and a code. Nothing is changed |
+| 2 | Open the page, compare the code, sign in as the node's admin | the page names the node, where the machine asked from, how many accounts reach the node, and what a yes does. It is not the page where a key is approved, and its button is not that one |
+| 3 | *Replace my node with that machine* | dbabrain.dev records the yes - who, when, for which machine. It is good for ten minutes and one registration |
+| 4 | `dbabrain mcp register` again, the same request | the machine is the node. The one that was is the node no longer |
+
+The machine that was the node asks dbabrain.dev about once an hour while it waits for a link, and says on its chat that
+another machine took its place, and when. If you see that page or that message and did not start it, say no, get a new
+key (`dbabrain key-request`) and link your node again: somebody holds your key.
 
 ### One call, step by step
 
 | Where | What is checked |
 | --- | --- |
-| **Sign-in** | The app sends the person to the sign-in page (OAuth 2.1 with PKCE). It proves an email; one that is not verified is refused. The app gets a key of its own for that person, never the email's password |
+| **Sign-in** | The app sends the person to dbabrain.dev, which asks each time whether this app may run dbabrain as them, then to the sign-in page (OAuth 2.1 with PKCE). It proves an email by a one-time code sent to that mailbox, and offers no other way in: that is what the proof rests on. A sign-in that says its email is not verified is refused; one that does not say is taken, for Cloudflare does not document whether its sign-in says so. The app gets a key of its own for that person, never the email's password |
 | **dbabrain.dev, each request** | The app's key is live and within its term; the account has a node - its own, or the one whose invitation it took. The registry is read for **every** request: the account's one current node, its link and its certificate. The call goes to that node's own connection or nowhere; a registry that cannot be read refuses it |
 | **The pass** | dbabrain.dev signs a pass (Ed25519) for this one call: the node, its link, who asks, the app and its key, the hash of the body, the time |
 | **The node, each call** | It does not take the routing on trust. The pass is signed by the one dbabrain.dev key this node was linked by, names the address it is linked at, **this** node, its link and its account, is for this body, is fresh (120 seconds and the clock's slack) and was never used before - also not before a restart. The node's own registration holds. Otherwise: *refused by your dbabrain node*, and nothing runs |
@@ -471,6 +532,8 @@ account that has a node of its own is never moved to another's.
 | --- | --- | --- |
 | dbabrain key (links a node) | 14 days | its term, or a newer key of the same account |
 | the node's link | until replaced | `dbabrain mcp connect --relink`, or linking another machine |
+| the link before a relink, kept by the node | until its next registration is stored | that registration: it is sent once, and held no longer |
+| the admin's yes to put a machine in the node's place | 10 minutes | its one registration |
 | registration certificate | 14 days | its term - the admin runs `dbabrain mcp register` again, nothing renews it by itself; or a newer one |
 | dbabrain.dev's confirmation of it | 6 hours | the node asks again by itself, well before |
 | an app's key for a person | 14 days, or less where the node says so | its term; signing in again through the same app; `untie`, `user-remove`, `client-revoke` |
@@ -516,10 +579,32 @@ no field name says it is one. Type such a statement at the server or on the node
 | it asks to sign in | no key, or the key ended. The refusal lists the tool names, so a directory can read them |
 | `how_to_connect` and the 45 tools, each saying no node is linked | the account has no node and took no invitation |
 | *not connected now* | the account has a node and `dbabrain mcp connect` is not running there |
+| *its connection closed a moment ago* | the call waited for the node to connect again, and it did not in time. *Nothing ran* |
+| *the node's answer did not arrive*, on an invitation's page | the node was asked and its connection broke: it may have taken the invitation. Open the link again with the same email. A node of 2.8 or before does not say yes twice: its admin sends a new invitation |
+| *closed while it was working on this request* | the call had reached the node when its connection broke: **it may have run**. Read `job_runs` before you ask again for anything that changes something |
 | *refused by your dbabrain node: ...* | the node received the call and refused it; the rest of the sentence says why, and *Nothing ran* |
+
+**A connection is known by the node's token and its `node_id` alone.** When another one takes the node's calls and the scheduler did not
+move to another node, the chat of `notice_level` is told, with the address dbabrain.dev saw - and it is told when dbabrain.dev takes the node's token no
+more, which is what linking another machine with the same account does; `dbabrain mcp connect --relink` gives the node a new
+token and ends the old one. That other machine does not get the node's `node_id` by its link: it would need the node's own
+store, or [your yes on dbabrain.dev's page](#link-and-register-your-node) - and if it got that, the chat is told too.
+
+dbabrain.dev keeps every request whole, so what one account may send has a most: 600 requests a minute with one key, and 256 MiB
+in 24 hours - past that a request longer than 16 KB is refused (429), a shorter one goes on. Your node's own confirmation is never cut off by it.
 
 `dbabrain mcp connect` connects again by itself after a network fault, waiting up to a minute between tries. When
 dbabrain.dev refuses the registration it says why once, and waits for a new certificate.
+
+**When the connection goes, a call waits.** For 30 seconds after a node's connection went, dbabrain.dev keeps a new call and
+sends it on the next connection of that same node - at most 32 for one node, and 16 of one person, so that nobody takes every
+place; the others are refused at once. It keeps none for a node that was not connected just before, or whose link or certificate has ended. A call the node was sent
+already is never sent again.
+
+**When the service is told to stop** (Linux: SIGTERM from the daemon; on an estate of two nodes, each time the scheduler's lease
+moves) it takes nothing new, answers the calls it holds and then closes. As a service of the schedule its record states
+`"timeout": 0`, `"on_standby": false` and `"beside_another_node": true`: the other node's connection opens at once and takes the calls
+over ([11](11_control_app.md)).
 
 ## The certificate opens the premium features
 
@@ -540,8 +625,10 @@ is refused too - so renew before the term, not after.
 
 A hand run without a certificate exits 0 and says how to get one; with one that no longer holds it exits 3.
 
-**Where it lives.** The link, the account, dbabrain.dev's address, the certificate and its confirmation are one row of the
-runtime store (`mcp_node_registration`), sealed with the store's passphrase and shared by the nodes on that store. The
+**Where it lives.** The link, the account, dbabrain.dev's address, the certificate and its confirmation - and, from a
+relink until the registration after it, the link before - are one row of the
+runtime store (`mcp_node_registration`), sealed with the store's passphrase and shared by the nodes on that store. Nodes
+that share a store are upgraded together: a release before 2.9 does not read a row that holds the link before. The
 address is not in the code: it comes signed in the dbabrain key, then in the record dbabrain.dev answers at the link, and
 is verified at every read. A row that does not hold is refused, naming `dbabrain mcp connect --relink`.
 
@@ -571,7 +658,7 @@ size. [07](./07_telegram_app.md) has the assistant.
 | --- | --- |
 | `dbabrain mcp serve [--home DIR]` | the MCP server on stdio |
 | `dbabrain mcp serve --http [--bind ADDR] [--port N] [--allowed-host HOST]` | the server over HTTP on `/mcp`, for an app or a proxy of your own. Every request needs `Authorization: Bearer <DBABRAIN_MCP_HTTP_TOKEN>` (32 characters or more, from the environment only); `/healthz` answers `ok` without it; `--allowed-host` is the `Host` a proxy delivers. **Whoever holds the token is this node's admin**: a call over HTTP runs as `local_user_id` |
-| `dbabrain mcp connect [--relink] [--wait-for-link]` | links this machine once with its dbabrain key, then keeps the connection. `--relink` links again; `--wait-for-link` is the service: it never links by itself and waits, reading only the store, for what is missing |
+| `dbabrain mcp connect [--relink] [--wait-for-link]` | links this machine once with its dbabrain key, then keeps the connection. `--relink` links again - run `register` after it, and the node keeps its `node_id` by itself; `--wait-for-link` is the service: it never links by itself and waits, reading only the store, for what is missing |
 | `dbabrain mcp tools [--json]` | the tools this node offers: read-only or DESTRUCTIVE, `needs certificate` or `no certificate` |
 | `dbabrain mcp docs [--out FILE]` | everything the installed version's tools are, as one JSON |
 | `dbabrain mcp call TOOL ARGS` | one tool without an app; `ARGS` is JSON, `@file` or `-`; exit 1 when the tool refuses |

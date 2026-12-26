@@ -263,7 +263,9 @@ Important behavior:
 - `listen_addresses = '*'` and `port = 5432` are set in the same managed config file.
 - Password encryption is `scram-sha-256`.
 - Replicas store `/var/lib/postgresql/.pgpass` for reconnecting to the primary as `replicator`.
+- The primary is the one host whose inventory entry says `postgresql_role: primary`; none or two, and the playbook stops before a node is changed. The order of the list decides nothing.
 - Replicas are reseeded only when `postgresql_force_reseed: true` or when the marker `/var/lib/postgresql/16/main/.db-sre-replica-ready` is missing.
+- A reseed empties the node's data directory. Without `postgresql_force_reseed: true` a node that is no standby and holds a database, a role or a table of its own is not emptied: the playbook stops there and names what it holds. That is the old primary after a failover, or a role written on the wrong host.
 - Synchronous replication is currently disabled (`postgresql_synchronous_replication: false`), so this is asynchronous streaming replication unless that variable is changed.
 - The built-in health check should show `pg-01` as primary (`pg_is_in_recovery() = false`) and both replicas streaming from it.
 

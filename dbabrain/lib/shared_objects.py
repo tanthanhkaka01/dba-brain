@@ -703,6 +703,24 @@ def restated_instance_facts(root: Path) -> list[dict[str, str]]:
     return found
 
 
+def misnamed_servers(root: Path) -> list[dict[str, str]]:
+    """A server whose name is no name (``lib.instance_fields.misnamed``): ``instance-add`` refuses one since 2.9, and
+    one written before that is said here - it is read as before."""
+    from dbabrain.lib import instance_fields
+
+    path = root / "db_instances.json"
+    if not path.is_file():
+        return []
+    try:
+        document = load_json_file(path, raw=True)
+    except Exception:  # noqa: BLE001 - a broken file is reported by the walk itself
+        return []
+    rows = document.get("db_instances") if isinstance(document, dict) else None
+    return [_finding("value", f"db_instances.json:db_instances[{index}]", name, f"a name is {may_be}")
+            for index, record in enumerate(rows or []) if isinstance(record, dict) and record.get("server_id")
+            for name, may_be in instance_fields.misnamed(record)]
+
+
 def check_data_dir(data_dir: str | Path | None = None) -> dict[str, Any]:
     """Every use of every shared object in ``data_dir``, checked against the reference.
 
@@ -779,6 +797,7 @@ def check_data_dir(data_dir: str | Path | None = None) -> dict[str, Any]:
     findings.extend(fallbacks(root))
     findings.extend(misplaced_backup_fields(root))
     findings.extend(restated_instance_facts(root))
+    findings.extend(misnamed_servers(root))
     return {
         "data_dir": str(root),
         "records_walked": checked_records,

@@ -29,7 +29,7 @@ import dbabrain
 from dbabrain.lib import app_schedule
 from dbabrain.lib import scheduler_lease as rule
 
-BLOCK = {"lease_seconds": 60, "renew_seconds": 10, "handover_wait_seconds": 1800}
+BLOCK = {"lease_seconds": 60, "renew_seconds": 10, "handover_wait_seconds": 1800, "service_leave_seconds": 120}
 
 
 def _shipped_app_commands() -> dict:
@@ -38,10 +38,11 @@ def _shipped_app_commands() -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def test_the_block_is_read_as_its_three_numbers():
+def test_the_block_is_read_as_its_numbers():
     settings = rule.parse_settings(BLOCK, source="store_config.json")
 
-    assert (settings.lease_seconds, settings.renew_seconds, settings.handover_wait_seconds) == (60, 10, 1800)
+    assert (settings.lease_seconds, settings.renew_seconds, settings.handover_wait_seconds,
+            settings.service_leave_seconds) == (60, 10, 1800, 120)
     assert settings.own_view_seconds == 50, "a holder stops a whole renewal before the store lets the lease go"
 
 
@@ -49,8 +50,10 @@ def test_the_block_is_read_as_its_three_numbers():
 def test_a_field_left_out_is_refused_by_name_never_filled(name):
     block = {key: value for key, value in BLOCK.items() if key != name}
 
-    with pytest.raises(rule.LeaseConfigInvalid, match=f"scheduler_lease.{name} is not stated"):
-        rule.parse_settings(block, source="store_config.json")
+    with pytest.raises(rule.LeaseConfigInvalid, match=f"scheduler_lease.{name} is not stated") as refused:
+        rule.require(rule.parse_settings(block, source="store_config.json"), source="store_config.json")
+    step = "service-leave" if name == "service_leave_seconds" else "scheduler-lease"
+    assert f"`upgrade-config` writes it (step {step})" in str(refused.value)
 
 
 @pytest.mark.parametrize("value", [0, -5, "60", 60.0, True, None])
@@ -120,7 +123,8 @@ def test_a_lease_is_dated_and_a_node_judged_on_the_stores_clock_alone():
 def test_upgrade_writes_the_block_into_a_store_config_that_states_none_and_keeps_one_that_does():
     fresh: dict = {"backend": "sqlite"}
     changes = rule.state_lease(fresh)
-    assert fresh["scheduler_lease"] == {"lease_seconds": 60, "renew_seconds": 10, "handover_wait_seconds": 1800}
+    assert fresh["scheduler_lease"] == {"lease_seconds": 60, "renew_seconds": 10, "handover_wait_seconds": 1800,
+                                        "service_leave_seconds": 120}
     assert len(changes) == 1 and changes[0]["field"] == "scheduler_lease"
 
     own = {"backend": "sqlite", "scheduler_lease": {"lease_seconds": 30}}   # half stated: the reader's to refuse

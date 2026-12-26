@@ -278,8 +278,16 @@ def test_the_packaged_manifest_and_the_estate_one_describe_the_same_files() -> N
     """
     packaged = data_files.load_manifest(data_files.PACKAGED_MANIFEST.parent)
 
-    assert {item.file: (item.transfer, item.in_bundle) for item in packaged} == {
-        item.file: (item.transfer, item.in_bundle) for item in MANIFEST}
+    assert {item.file: (item.transfer, item.in_bundle, item.read_at_start_by) for item in packaged} == {
+        item.file: (item.transfer, item.in_bundle, item.read_at_start_by) for item in MANIFEST}
+
+
+def test_who_reads_a_file_once_at_its_start_is_asked_of_the_packaged_manifest() -> None:
+    """The push says it, and a node's own copy written by an earlier version does not hold it: which service keeps what
+    it read is a fact of the code that runs."""
+    assert data_files.read_at_start_by("webhost_config.json").startswith("the web console")
+    assert data_files.read_at_start_by("sql_targets.json") == ""
+    assert data_files.read_at_start_by("no_such_file.json") == ""
 
 
 def test_a_missing_manifest_is_refused_by_name(tmp_path: Path, monkeypatch) -> None:

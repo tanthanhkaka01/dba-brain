@@ -362,4 +362,4 @@ PRIVATE_TESTS: dict[str, str] = {
 #: **a PyPI version is immutable** — it cannot be re-uploaded after deletion, so the mistake is
 #: permanent. The public tree starts where a first release starts.
 PUBLIC_DISTRIBUTION_NAME = "dbabrain"
-PUBLIC_VERSION = "2.8.0"
+PUBLIC_VERSION = "2.9.0"

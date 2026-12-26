@@ -80,15 +80,16 @@ def coerce_level(value: object, *, field: str = "level") -> int:
     return level
 
 
-def roles(*, view: int, edit: int, run: int, admin: int) -> list[tuple[str, int]]:
+def roles(*, view: int, read_config: int, run: int, admin: int) -> list[tuple[str, int]]:
     """The console's roles, named the way Grafana names them, on the one level scale.
 
     A role is a name for the lowest level that unlocks something - not a second permission system:
     the console still gates by level (`min_level_*` in `webhost_config.json`), and the Telegram bot
     reads the same 1-100 scale. Naming them is what lets a person choose "Editor" instead of
-    remembering that editing starts at 50 (*add users, set permissions*).
+    remembering that it starts at 50 (*add users, set permissions*). An Editor reads the configuration and
+    runs apps; changing the configuration is `min_level_edit`, the Owner's as shipped.
     """
-    return [("Viewer", int(view)), ("Editor", max(int(edit), int(run))), ("Admin", int(admin)),
+    return [("Viewer", int(view)), ("Editor", max(int(read_config), int(run))), ("Admin", int(admin)),
             ("Owner", MAX_LEVEL)]
 
 

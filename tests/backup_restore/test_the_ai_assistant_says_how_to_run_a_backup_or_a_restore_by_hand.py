@@ -287,7 +287,7 @@ def test_the_telegram_command_fits_the_bots_own_parameters():
                 assert re.fullmatch(parameter["pattern"], value), (line, parameter["name"])
 
     backup = _backup("ACME_APPDB_FULL")["telegram"]
-    assert backup["line"] == "/spbot_backup ACME_APPDB_FULL -" and backup["level"] == 10
+    assert backup["line"] == "/spbot_backup ACME_APPDB_FULL -" and backup["level"] == 50
     fits(backup["line"])
     restore = _restore("ACME_STORE_TO_LAB")["telegram"]
     assert restore["restore"]["line"] == "/spbot_restore ACME_STORE_TO_LAB LATEST"
@@ -302,9 +302,9 @@ def test_the_bot_command_is_found_by_what_it_runs_not_by_its_name():
     renamed = json.loads(json.dumps(SHIPPED_COMMANDS))
     for record in renamed["telegram_support_commands"]:
         if record["command_text"] == "spbot_backup":
-            record.update({"command_text": "spbot_take_backup", "command_type": 50})
+            record.update({"command_text": "spbot_take_backup", "command_type": 80})
     twin = R.bot_twins(renamed)[R.GATE_BACKUP]
-    assert twin["command"] == "/spbot_take_backup" and twin["level"] == 50
+    assert twin["command"] == "/spbot_take_backup" and twin["level"] == 80
     assert R.bot_twins({"telegram_support_commands": []}) == {}
     assert R.bot_twins(None) == {}
 

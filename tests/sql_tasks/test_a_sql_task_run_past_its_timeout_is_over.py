@@ -194,6 +194,7 @@ def test_a_run_by_hand_first_closes_that_task_s_overdue_runs(tmp_path, monkeypat
 
     patch_sql_runner(monkeypatch, "load_sql_commands", lambda path, **_kw: {9: sql_command()})
     patch_sql_runner(monkeypatch, "load_sql_targets", lambda path, **_kw: [sql_target()])
+    patch_sql_runner(monkeypatch, "load_stored_result_max_bytes", lambda path: 100_000)
     patch_sql_runner(monkeypatch, "bind_parameter_values", lambda command, values: values)
     monkeypatch.setattr(runner.data_sources, "load_secret_text", lambda data_dir: {})
     monkeypatch.setattr(runner.data_sources, "load_inventory", lambda data_dir: [])

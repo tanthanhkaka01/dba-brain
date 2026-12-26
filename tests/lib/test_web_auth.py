@@ -20,6 +20,7 @@ matter here are not the happy path — they are the ones that go wrong quietly:
 from __future__ import annotations
 
 import json
+import re
 from datetime import timedelta
 from pathlib import Path
 
@@ -335,9 +336,16 @@ def _secret_dir(tmp_path: Path) -> Path:
 
 
 def test_a_secret_ref_is_derived_from_the_username() -> None:
-    """Predictable from a psql prompt and from a runbook, rather than looked up."""
+    """Predictable from a runbook; a name with a sign a ref cannot carry says a piece of its digest too."""
     assert secret_ref_for("Thanh") == "WEB_CONSOLE_THANH"
-    assert secret_ref_for("an.nguyen-2") == "WEB_CONSOLE_AN_NGUYEN_2"
+    assert secret_ref_for("claude_check") == "WEB_CONSOLE_CLAUDE_CHECK"
+    assert re.fullmatch(r"WEB_CONSOLE_AN_NGUYEN_2_[0-9A-F]{8}", secret_ref_for("an.nguyen-2"))
+
+
+def test_no_two_usernames_share_a_ref() -> None:
+    """``a.b`` and ``a_b`` were one ref, and each wrote its password over the other's."""
+    names = ["a.b", "a_b", "a-b", "ab", "_a_b", "a_b_", "a..b", "stra\u00dfe", "strasse", "\u00e9lan", "elan", "."]
+    assert len({secret_ref_for(name) for name in names}) == len(names)
 
 
 def test_a_remembered_password_can_be_read_back(tmp_path: Path) -> None:
@@ -346,7 +354,7 @@ def test_a_remembered_password_can_be_read_back(tmp_path: Path) -> None:
                             plaintext_store=tmp_path / "absent.json")
 
     assert ref == "WEB_CONSOLE_THANH"
-    assert recall_password("thanh", data_dir=data, key="passphrase") == PASSWORD
+    assert recall_password(ref, data_dir=data, key="passphrase") == PASSWORD
 
 
 def test_remembering_a_password_keeps_every_other_secret(tmp_path: Path) -> None:
@@ -376,15 +384,16 @@ def test_the_plaintext_source_is_updated_too_when_it_exists(tmp_path: Path) -> N
 def test_an_absent_plaintext_source_is_not_an_error(tmp_path: Path) -> None:
     """The worker carries the encrypted store only; a write there is picked up by the merge."""
     data = _secret_dir(tmp_path)
-    remember_password("thanh", PASSWORD, data_dir=data, key="passphrase",
-                      plaintext_store=tmp_path / "not-here.json")
-    assert recall_password("thanh", data_dir=data, key="passphrase") == PASSWORD
+    ref = remember_password("thanh", PASSWORD, data_dir=data, key="passphrase",
+                            plaintext_store=tmp_path / "not-here.json")
+    assert recall_password(ref, data_dir=data, key="passphrase") == PASSWORD
 
 
 def test_recalling_a_password_that_was_never_kept_is_empty(tmp_path: Path) -> None:
     """An account created with --no-remember has a hash and nothing else. That is the answer."""
     data = _secret_dir(tmp_path)
-    assert recall_password("nobody", data_dir=data, key="passphrase") == ""
+    assert recall_password("", data_dir=data, key="passphrase") == ""
+    assert recall_password("WEB_CONSOLE_NOBODY", data_dir=data, key="passphrase") == ""
 
 
 def test_the_account_row_points_at_the_secret_that_holds_its_password(auth: WebAuthStore) -> None:

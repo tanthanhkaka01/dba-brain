@@ -777,6 +777,10 @@ ROTATE_PASSWORD_USAGE = (
     "The request is a JSON object, given inline, as @path/to/request.json, or on stdin (-):\n"
     "\n"
     '  {"match": "DBA_USER_DBA", "dry_run": true}\n'
+    '  {"match": "DBA_USER_DBA", "confirm": true, "reason": "quarterly rotation"}\n'
+    "\n"
+    "A real run names every login it is about to change, each with its server, and asks for a typed\n"
+    "yes: whatever else signs in with one of them is refused from then on. dry_run is never asked.\n"
     "\n"
     "Fields (all optional except that one of refs/match must select something):\n"
     "  refs             list of password_ref names to rotate\n"
@@ -786,8 +790,14 @@ ROTATE_PASSWORD_USAGE = (
     "  passwords        {password_ref: value} to set a specific value instead of generating\n"
     "  host_overrides   {password_ref: ip} to pin which node of a clustered instance to use\n"
     "  timeout_seconds  connect timeout (default 10)\n"
+    "  confirm          required for a real run - true = asked at the terminal, \"yes\" = a person's\n"
+    "                   answer carried in the request\n"
+    "  confirm_target   the second answer, where the node's emergency_operations.json asks two (or does\n"
+    "                   not list rotate-password): the ref, or \"<n> logins\" when there are several\n"
+    "  assume_yes       true = unattended, with confirm; recorded as such: no human was asked\n"
+    "  reason           why; shown above the question\n"
     "\n"
-    "Prints JSON: {ok, selected, summary, results[]}. Passwords are never printed or logged.\n"
+    "Prints JSON: {ok, selected, summary, results[], authorization}. Passwords are never printed or logged.\n"
     "Statuses: SUCCESS | READY (dry run) | SKIPPED (not attempted) | FAILED (attempted, no change\n"
     "kept). Exit 0 when nothing FAILED, 1 otherwise.\n"
 )

@@ -12,6 +12,7 @@ from __future__ import annotations
 import io
 import json
 from contextlib import redirect_stdout
+from pathlib import Path
 import pytest
 
 from dbabrain.metrics import definition_active as D
@@ -99,3 +100,20 @@ def test_the_command_answers_in_the_envelope(tree, monkeypatch):
     answer = json.loads(out.getvalue())
     assert code == 0 and answer["success"] and "switched on: INSTANCE_CLOCK" in answer["message"]
 
+
+def test_a_definition_that_is_off_is_not_among_the_ones_collected(tmp_path):
+    """On a copy of the shipped catalogue, whose definitions are whole: the loader leaves one that is not out."""
+    from dbabrain.metrics.definitions import load_metric_definitions
+
+    data, shipped = tmp_path / "data", tmp_path / "pkg" / D.DEFINITIONS_FILE
+    data.mkdir()
+    shipped.parent.mkdir()
+    for path in (data / D.DEFINITIONS_FILE, shipped):
+        D._write(path, json.loads((Path(D.__file__).parent / "catalogue" / D.DEFINITIONS_FILE).read_text(encoding="utf-8")))
+    before = {definition.metric_code for definition in load_metric_definitions(data / D.DEFINITIONS_FILE, active_only=True)}
+    code = sorted(before)[0]
+
+    D.set_definitions_active({"metric_codes": [code], "active": False}, data_dir=data, catalogue=shipped)
+
+    after = {definition.metric_code for definition in load_metric_definitions(data / D.DEFINITIONS_FILE, active_only=True)}
+    assert after == before - {code}

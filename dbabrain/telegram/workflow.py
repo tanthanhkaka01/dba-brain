@@ -34,6 +34,7 @@ def run_bot_workflow(
     budget_seconds: float | None = None,
     budget_started_at: float | None = None,
     save_offset: Callable[[Any], None] | None = None,
+    pending_level_seconds: int | None = None,
 ) -> dict[str, Any]:
     try:
         updates_result = fetch_and_save_updates(
@@ -45,6 +46,7 @@ def run_bot_workflow(
             allowed_updates=allowed_updates,
             data_dir=data_dir,
             sqlite_path=sqlite_path,
+            pending_level_seconds=pending_level_seconds,
         )
     except TelegramUnreachable as exc:
         # Telegram's gateway or the road to it failed this second. The commands already in the store are still

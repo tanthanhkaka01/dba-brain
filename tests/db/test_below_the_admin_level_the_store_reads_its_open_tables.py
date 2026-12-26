@@ -30,6 +30,8 @@ import pytest
 from dbabrain.db import read_only_query as Q
 from dbabrain.lib import mcp_tools as M
 from dbabrain.lib.read_only_sql import ReadOnlyRefusal
+from dbabrain.lib.sql_reading import POSTGRESQL, statement
+from dbabrain.lib.store_reading import refusal
 from dbabrain.lib.store_reading import StoreReading
 
 
@@ -141,6 +143,25 @@ def test_below_the_admin_level_the_stores_catalog_is_refused(target):
     assert "sqlite_master is the store's own catalog" in _refusal(target, "SELECT sql FROM sqlite_master")
 
 
+@pytest.mark.parametrize("sql", [
+    "SELECT * FROM dbabrain.job_runs", "SELECT * FROM dbabrain./*/**/*/job_runs", 'SELECT * FROM "dbabrain"."job_runs"',
+    "SELECT '--', j.* FROM dbabrain.job_runs j", "SELECT '--', j.* FROM dbabrain./**/job_runs j", "SELECT $$--$$, j.* FROM dbabrain.job_runs j",
+    "SELECT '/*', j.* FROM dbabrain.job_runs j, (SELECT '*/') x", "SELECT E'\\'--', j.* FROM dbabrain.job_runs j",
+])
+def test_on_postgresql_no_string_and_no_comment_hides_the_schema_either(sql):
+    """Read as PostgreSQL reads it. A pattern took the comments out, and `'--'` in a string took the table after it along: every
+    person's MCP calls, on the store most nodes run (found 2026-12-25 while W-02 was mended)."""
+    codes = statement(sql, POSTGRESQL).codes
+
+    assert "read by its name alone" in refusal(sql, ["job_runs", "mcp_requests"], BELOW, codes=codes)
+
+
+def test_on_postgresql_the_name_alone_is_read_with_such_a_string_beside_it():
+    sql = "SELECT '--', 'dbabrain.job_runs', j.log_id FROM job_runs j -- not dbabrain.job_runs"
+
+    assert refusal(sql, ["job_runs", "mcp_requests"], BELOW, codes=statement(sql, POSTGRESQL).codes) == ""
+
+
 def test_below_the_admin_level_the_mcp_rows_of_job_runs_are_not_answered(target):
     assert _rows(target, "SELECT log_id FROM job_runs ORDER BY log_id", BELOW) == [[1], [4]]
     assert _rows(target, "SELECT count(*) FROM job_runs WHERE job_code LIKE 'mcp.%'", BELOW) == [[0]]
@@ -162,7 +183,12 @@ def test_a_held_back_table_named_with_its_schema_is_refused(target):
 
 @pytest.mark.parametrize("sql", [
     "SELECT * FROM main./**/job_runs", "SELECT * FROM main/* a */./* b */job_runs", "SELECT * FROM main.--x\njob_runs",
-    'SELECT * FROM "main"./**/"job_runs"', "SELECT * FROM main./*/**/*/job_runs",
+    'SELECT * FROM "main"./**/"job_runs"',
+    # A string that holds what opens a comment took the rest of the line out of the check's sight, on PostgreSQL too.
+    "SELECT '--', j.* FROM main.job_runs j", "SELECT '/*', j.* FROM main.job_runs j, (SELECT '*/') x",
+    "SELECT '--', j.* FROM main./**/job_runs j",
+    # SQLite's other quotes of a name.
+    "SELECT * FROM main.[job_runs]", "SELECT * FROM [main].[job_runs]", "SELECT * FROM main.`job_runs`",
 ])
 def test_a_comment_does_not_hide_the_schema_of_a_held_back_table(target, sql):
     """`dbabrain./**/job_runs` was the table itself, every person's MCP calls in it (2.7.0.63, the review of

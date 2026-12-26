@@ -1,8 +1,7 @@
 """Every published report page is drawn with Tabler, vendored and inlined, and nothing by hand.
 
-The operator, 2026-10-30: *restyle the report pages in petweb's style, using open-source UI
-libraries - do not design anything by hand*. petweb is Tabler, so the pages are too
-(``lib.page_kit``). What these tests hold:
+The operator, 2026-10-30: *restyle the report pages, using open-source UI libraries - do not design
+anything by hand*. The library is Tabler (``lib.page_kit``). What these tests hold:
 
 - the library ships with the package, its MIT license beside it, and every page carries its
   copyright notice - the license asks for it on every copy;

@@ -190,7 +190,7 @@ def test_a_task_that_finished_past_a_warning_is_done_at_warning_level(tmp_path, 
     assert runner.run_one_sql_task(
         store=store, data_dir=data_dir, telegram_groups={},
         command=sql_command(script_files=("sql/engine.sql",)), target=sql_target(),
-        inventory=inventory, credentials=credentials, secrets={}, logger=None) is True
+        inventory=inventory, credentials=credentials, secrets={}, logger=None, stored_result_max_bytes=100_000) is True
 
     final = store.updated[-1]
     assert final["status"] == "done" and final["level"] == "warning"

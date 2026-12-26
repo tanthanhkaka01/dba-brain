@@ -6,7 +6,8 @@ node not registered does not run them at all. The rule is ``lib.node_registratio
 
 **One place** (one thing kept in several disagrees with itself): everything the node holds from dbabrain.dev - the node
 token, the linked account, the server record (dbabrain.dev's signed address, ``dbbu1``), the registration certificate
-(which carries the contact window ``N``, dbabrain.dev's) and dbabrain.dev's last signed status - is one row of
+(which carries the contact window ``N``, dbabrain.dev's), dbabrain.dev's last signed status and, between a relink and
+the registration after it, the token the node held before - is one row of
 ``mcp_node_registration`` in the runtime store, beside the node_id (``mcp_node_identity``), sealed with the store's
 passphrase. Until 2.3 the node_id was in the store and the other five were refs of the secret file, which a deploy
 re-made from the master's plaintext source and a ``--merge`` had to carry back; the store is shared by the master and
@@ -52,7 +53,11 @@ ID_COLUMN = "registration_id"
 ENVELOPE_COLUMN = "state_envelope"
 UNIQUE_COLUMNS = ("node_id",)
 #: The envelope's fields - what the node holds from dbabrain.dev. A field this release does not know is refused.
-FIELDS = ("node_token", "account", "server_record", "certificate", "status")
+#: ``previous_node_token`` is the token the node held before it was linked again, kept until its next registration is
+#: stored: dbabrain.dev moves a node_id to a new token only for a request that names the token it knows the node by
+#: (``mcp.relay.register_node``), so that anybody else linked with the account's key cannot take the node's place.
+#: Sealed with the rest, and sent nowhere but in that one request.
+FIELDS = ("node_token", "account", "server_record", "certificate", "status", "previous_node_token")
 #: Fields an earlier release wrote into the envelope and this one reads past: ``contact_seconds`` was ``N`` as the
 #: node's admin stated it (``dbabrain mcp contact-set``, since removed: ``N`` is dbabrain.dev's, signed into the
 #: certificate). A row sealed with it is still opened - it is sealed, so nobody takes the field out by hand, and
@@ -88,6 +93,7 @@ class Held:
     server_record: str = ""
     certificate: str = ""
     status: str = ""
+    previous_node_token: str = ""
 
     def values(self) -> dict[str, str]:
         return {name: getattr(self, name) for name in FIELDS}

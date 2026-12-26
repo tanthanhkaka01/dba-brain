@@ -9,6 +9,10 @@ attack, not a backup:
 * a file far from its own history - three times bigger or a third the size of the median of the
   same database's and type's earlier backups (BACKUP_SIZE_ANOMALY) - is a WARNING: encrypted data
   does not compress;
+* only a full is judged: a differential's and a log's size is the work since the one before, and a warning
+  given for each busy hour is read by nobody;
+* sizes that could not be compared are said. The statement that asks for them was one PostgreSQL refuses, and
+  the refusal was swallowed: on such a store the check had never run, and every backup read as a clean one;
 * with fewer than five earlier files there is no history to judge by.
 """
 
@@ -78,6 +82,27 @@ def test_a_full_three_times_its_history_is_a_warning(monkeypatch, catalog):
                               [receipts._line("APPDB", "FULL", "/b/big.bak", size=5000)])
     assert row["level"] == "warning", row
     assert "SIZE far from its history: big.bak" in row["message"]
+
+
+@pytest.mark.parametrize("file_type", ["DIFF", "LOG", "WAL", "ARCHIVELOG", "INCR_BASE", "RMAN_L1"])
+def test_a_log_or_a_differential_is_as_large_as_the_work_was(catalog, file_type):
+    job = receipts._job()
+    for n in range(7):
+        summary = backup_module.record_in_catalog(
+            catalog, job, receipts._result(job, [receipts._line("APPDB", file_type, f"/b/f{n}.bak", size=1000 if n < 6 else 90000)]),
+            job_run_id=n + 1, started_at=f"2026-10-2{n}T01:00:00Z", finished_at=f"2026-10-2{n}T01:10:00Z")
+    assert catalog.earlier_sizes(backup_id=job.backup_id, database_name="APPDB", file_type=file_type,
+                                 before_run=summary["backup_run_id"]) == [1000] * 6, "there is a history"
+    assert backup_module._size_anomalies(catalog, job, summary) == ([], "")
+
+
+def test_sizes_that_could_not_be_compared_are_said(monkeypatch, catalog):
+    monkeypatch.setattr(backup_module, "_ransom_markers",
+                        lambda item, **k: {"checked": True, "markers": [], "error": None})
+    monkeypatch.setattr(type(catalog), "earlier_sizes",
+                        lambda self, **k: (_ for _ in ()).throw(RuntimeError("could not determine data type")))
+    row = receipts._scheduled(monkeypatch, catalog, receipts._job(), [receipts._line("A", "FULL", "/b/a.bak")])
+    assert "file sizes not held to their history: RuntimeError: could not determine data type" in row["message"]
 
 
 @pytest.fixture

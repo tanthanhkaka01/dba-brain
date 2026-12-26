@@ -31,14 +31,17 @@ from types import SimpleNamespace
 
 import pytest
 
+from conftest import console_settings
+
 from dbabrain.db import DbaBrainStore, scheduler_commands
 from dbabrain.lib import scheduler_lease as rule
 from dbabrain.lib import web_proxy
 from dbabrain.lib.config import PostgresStoreConfig, StoreConfig
-from dbabrain.webhost.app import Request, WebApp, WebAppError, WebSettings
+from dbabrain.webhost.app import Request, WebApp, WebAppError
 from dbabrain.webhost.server import make_handler
 
-SETTINGS = rule.LeaseSettings(lease_seconds=60, renew_seconds=10, handover_wait_seconds=1800)
+SETTINGS = rule.LeaseSettings(lease_seconds=60, renew_seconds=10, handover_wait_seconds=1800,
+                              service_leave_seconds=120)
 STORE_ADDRESS = "store-host.example:5433"
 
 
@@ -72,7 +75,7 @@ def _root(tmp_path, node: str | None):
 
 def _console(store, config, **settings) -> WebApp:
     """The console of one node, wired as `webhost.cli serve` wires it."""
-    return WebApp(auth_store=_NeverAsked(), config_store=_NeverAsked(), settings=WebSettings(**settings),
+    return WebApp(auth_store=_NeverAsked(), config_store=_NeverAsked(), settings=console_settings(**settings),
                   schedules_here=scheduler_commands.LeaseWatch(store, config).schedules_here)
 
 
@@ -278,7 +281,7 @@ def test_the_rest_of_the_console_still_asks_for_a_login(store, tmp_path):
 
 def test_a_console_cannot_be_mounted_on_the_health_path():
     with pytest.raises(WebAppError) as refused:
-        WebApp(auth_store=_NeverAsked(), config_store=_NeverAsked(), settings=WebSettings(mount="health"))
+        WebApp(auth_store=_NeverAsked(), config_store=_NeverAsked(), settings=console_settings(mount="health"))
 
     assert "/health" in str(refused.value) and "mount the console under another name" in str(refused.value)
 
@@ -312,7 +315,7 @@ def test_the_error_a_store_raised_is_not_shown_to_whoever_asked(ask):
     def down():
         raise ConnectionError(f"could not connect to {STORE_ADDRESS} as dbabrain: connection refused")
 
-    console = WebApp(auth_store=_NeverAsked(), config_store=_NeverAsked(), schedules_here=down)
+    console = WebApp(auth_store=_NeverAsked(), config_store=_NeverAsked(), settings=console_settings(), schedules_here=down)
 
     status, headers, body = ask(console)
 
@@ -323,7 +326,7 @@ def test_the_error_a_store_raised_is_not_shown_to_whoever_asked(ask):
 
 def test_a_console_given_no_way_to_read_the_lease_does_not_know():
     """A caller from before the health path, or a test's console: not knowing is a 503, never a 200."""
-    console = WebApp(auth_store=_NeverAsked(), config_store=_NeverAsked())
+    console = WebApp(auth_store=_NeverAsked(), config_store=_NeverAsked(), settings=console_settings())
 
     response = console.handle(Request(method="GET", path="/health"))
 

@@ -55,3 +55,53 @@ def test_postgresql_builds_it_concurrently_and_keeps_a_partial_where():
     assert index_check.concurrently(statement) == (
         "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS ux_app_command_requests_pending "
         "ON app_command_requests (app_command_id) WHERE status = 'pending'")
+
+
+class _Server:
+    """A PostgreSQL store where an earlier build of the index was cut: ``states`` is what is read of it, in turn."""
+
+    is_sqlite = False
+
+    def __init__(self, monkeypatch, states):
+        self.ran = []
+        states = iter(states)
+        monkeypatch.setattr(index_check, "index_state", lambda conn, name, sqlite: next(states))
+        monkeypatch.setattr(db_cli, "_active_target", lambda args: (None, self))
+
+    def connect(self):
+        from types import SimpleNamespace
+
+        class Connection:
+            raw = SimpleNamespace(autocommit=False)
+
+            def execute(inner, sql, params=()):
+                self.ran.append(sql)
+                return SimpleNamespace(fetchone=lambda: {"size": "1 GB"})
+
+            def rollback(inner):
+                self.ran.clear()
+
+            def __enter__(inner):
+                return inner
+
+            def __exit__(inner, *_exc):
+                return None
+        return Connection()
+
+
+def test_an_index_a_cut_build_left_is_dropped_and_built_again(monkeypatch, capsys):
+    """PostgreSQL keeps what a cut CONCURRENTLY made, by its name and not valid: `IF NOT EXISTS` finds it and builds nothing."""
+    store = _Server(monkeypatch, ["invalid", "present"])
+
+    assert db_cli.main(["build-index", "--name", "ix_metric_results_target_metric_time", "--apply"]) == 0
+
+    assert [sql.split(" ix_")[0] for sql in store.ran] == [
+        "DROP INDEX CONCURRENTLY IF EXISTS", "CREATE INDEX CONCURRENTLY IF NOT EXISTS"]
+    assert "INVALID" in capsys.readouterr().out
+
+
+def test_a_build_that_was_cut_is_not_counted_as_built(monkeypatch, capsys):
+    _Server(monkeypatch, ["missing", "invalid"])
+
+    assert db_cli.main(["build-index", "--name", "ix_metric_results_target_metric_time", "--apply"]) == 1
+    assert "INVALID after the build" in capsys.readouterr().out

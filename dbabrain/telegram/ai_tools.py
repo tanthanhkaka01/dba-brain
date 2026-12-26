@@ -34,6 +34,7 @@ from typing import Any
 from dbabrain.lib import ai_assist as A
 from dbabrain.lib import mcp_access
 from dbabrain.lib import mcp_tools as M
+from dbabrain.lib import result_format
 # Every value of the secret store taken out of an answer - one class, lib's, since the MCP server
 # needed it too (0.38.0); this module carried a second copy of it.
 from dbabrain.lib.redaction import Redactor
@@ -69,10 +70,20 @@ class ToolOutput:
     content: str
     is_error: bool = False
     row_count: int | None = None
+    #: Redacted where it was made, string by string (``Redactor.json_text``). Read once more as one text, a shape runs over
+    #: the quote that ends a string: ``"password: no"}`` lost its quote and its brace, and the answer was no JSON.
+    redacted: bool = False
 
 
-def _error(message: str) -> ToolOutput:
-    return ToolOutput(f"ERROR: {message}", True)
+def _error(message: str, *, redacted: bool = False) -> ToolOutput:
+    return ToolOutput(f"ERROR: {message}", True, redacted=redacted)
+
+
+def _as_read(context: ToolContext, output: ToolOutput) -> ToolOutput:
+    """``output`` as the model reads it and the store keeps it: redacted, once, with what draws nothing written out."""
+    output.content = result_format.shown(output.content if output.redacted else context.redact(output.content))
+    output.redacted = True
+    return output
 
 
 # --------------------------------------------------------------------------- #
@@ -150,23 +161,22 @@ def _store_read(context: ToolContext, command: str, arguments: dict[str, Any], *
     """``read-store`` as the MCP server's ``_store_tool`` runs it: the node's limits and lists, and below the admin level
     its open tables only."""
     from dbabrain.db.read_only_query import store_query, store_schema
-    from dbabrain.lib import result_format
 
     settings = context.mcp.settings
     reading = settings.store_reading(admin=admin)
     if command == "store-schema":
         answer = store_schema(context.store_target, table=str(arguments.get("table") or ""),
                               blocked_tables=settings.store_blocked_tables, reading=reading)
-        return ToolOutput(result_format.compact_json(M.marked_untrusted(command, answer)), False,
-                          None if "table" in answer else len(answer["tables"]))
+        return ToolOutput(context.redact.json_text(M.marked_untrusted(command, answer)), False,
+                          None if "table" in answer else len(answer["tables"]), redacted=True)
     asked = arguments.get("max_rows") or settings.store_query_max_rows
     answer = store_query(context.store_target, str(arguments.get("sql") or ""),
                          max_rows=min(int(asked), settings.store_query_max_rows),
                          timeout_seconds=settings.store_query_timeout_seconds,
                          blocked_tables=settings.store_blocked_tables, reading=reading)
     # The store keeps what servers said - a job's message, a remote error_text: the estate's text.
-    return ToolOutput(result_format.compact_json(M.marked_untrusted("store-query", answer)), False,
-                      int(answer["row_count"]))
+    return ToolOutput(context.redact.json_text(M.marked_untrusted("store-query", answer)), False,
+                      int(answer["row_count"]), redacted=True)
 
 
 def _mcp_tool(context: ToolContext, name: str, args: dict[str, Any]) -> ToolOutput:
@@ -203,7 +213,7 @@ def _mcp_tool(context: ToolContext, name: str, args: dict[str, Any]) -> ToolOutp
             return _error(f"{name} did not run - {why or 'its request could not be stored.'}")
         request_id = R.request_received(
             store, user_id=user_id, account=tie["account"], via="local", security_level=snapshot.settings.security_level,
-            tool_sent=name, request_json=context.redact(json.dumps(arguments, ensure_ascii=False, default=str)),
+            tool_sent=name, request_json=context.redact.json_text(arguments),
             oauth_client_id=asker.asker_id, oauth_client_name=A.MCP_APP, server_ids=stated.server_ids, **names)
     except Exception as exc:  # noqa: BLE001 - whatever stops the row, the call does not run
         return _not_stored(asker, name, exc)
@@ -249,7 +259,7 @@ def _mcp_tool(context: ToolContext, name: str, args: dict[str, Any]) -> ToolOutp
         return refused(H.REFUSED_REQUEST, said)
     context.ran += 1
     # Kept as the model is sent it: redacted, and cut where it is.
-    output.content = context.redact(output.content)
+    output = _as_read(context, output)
     sent = for_the_model(output, int(context.settings.tool_result_max_chars))
     try:
         R.request_finished(store, request_id, status="failed" if output.is_error else "done", result_json=sent,
@@ -276,7 +286,6 @@ def _run(context: ToolContext, name: str, resolved: Any, arguments: dict[str, An
     from dbabrain.db.mcp_requests import McpRequestNotStored
     from dbabrain.lib import mcp_calls
     from dbabrain.lib import mcp_held as H
-    from dbabrain.lib import result_format
     from dbabrain.transport import common_cli
 
     tools, (spec, operation, _request, _server_id) = context.mcp, resolved
@@ -302,10 +311,10 @@ def _run(context: ToolContext, name: str, resolved: Any, arguments: dict[str, An
         if not gate.passed:
             return _error(why), why
         # What failed while it ran may speak in a server's words - the store's driver among them.
-        return _error(result_format.compact_json(M.marked_untrusted(
-            operation.command, {"success": False, "error": why}))), why
-    text = result_format.compact_json(envelope)
-    return ToolOutput(text if ok else f"ERROR: {text}", not ok, None), "" if ok else H.error_of(envelope, text)
+        return _error(context.redact.json_text(M.marked_untrusted(
+            operation.command, {"success": False, "error": why})), redacted=True), why
+    text = context.redact.json_text(envelope)
+    return ToolOutput(text if ok else f"ERROR: {text}", not ok, redacted=True), "" if ok else H.error_of(envelope, text)
 
 
 # --------------------------------------------------------------------------- #
@@ -330,8 +339,7 @@ def run_tool(context: ToolContext, name: str, raw_input: Any) -> ToolOutput:
         output = _mcp_tool(context, name, args)
     except Exception as exc:  # noqa: BLE001 - a tool's failure is the model's to read, not the loop's to die of.
         output = _error(f"{type(exc).__name__}: {exc}")
-    output.content = context.redact(output.content)
-    return output
+    return _as_read(context, output)
 
 
 def for_the_model(output: ToolOutput, max_chars: int) -> str:

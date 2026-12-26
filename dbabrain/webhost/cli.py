@@ -7,7 +7,8 @@ import sys
 from pathlib import Path
 
 from dbabrain.lib.config import load_config, resolve_config_path
-from dbabrain.lib import secret_text
+from dbabrain.lib import errors, secret_text, web_auth
+from dbabrain.lib.stdout_lines import line_by_line
 from dbabrain.logging_ops import log_command_failure, log_function_call, setup_app_logger
 from dbabrain.logging_ops.runtime_stdout import patch_stdout
 from dbabrain.webhost.server import serve
@@ -146,17 +147,22 @@ def _add_secret_args(parser: argparse.ArgumentParser) -> None:
                         help="Keep only the hash. The password cannot be recovered, only reset.")
 
 
-def _remember(args, username: str, password: str) -> str:
-    """Write the password to the secret store when asked. Returns the ref, or ``""``."""
+def _remember(args, auth, username: str, password: str) -> str:
+    """Write the password to the secret store when asked, and its ref on the account. Returns the ref, or ``""``.
+
+    **After the account has it, never before.** A password the account did not take - a name that exists already, one too
+    short, a name nobody has - was in the store by then, over the copy of the one that signs in."""
     from dbabrain.db.web_auth_store import remember_password
 
     if not getattr(args, "remember", False):
         return ""
     try:
-        return remember_password(
+        ref = remember_password(
             username, password,
             key=secret_text.resolve_cli_key(getattr(args, "key", None),
                                             getattr(args, "key_base64", None)))
+        auth.set_password_ref(username=username, password_ref=ref)
+        return ref
     except Exception as exc:  # noqa: BLE001 - the account is what matters; the copy is a note.
         print(f"NOTE: the account was written, but the password could not be stored in the "
               f"secret store: {exc}", file=sys.stderr)
@@ -196,7 +202,7 @@ def _web_settings():
 
     path = Path(DEFAULT_DATA_DIR) / "webhost_config.json"
     if not path.is_file():
-        return WebSettings()
+        raise errors.NotConfigured(f"no {path}: it states who may do what in the console. `dbabrain init` writes this version's.")
     return WebSettings.from_payload(load_json_file(path))
 
 
@@ -256,11 +262,11 @@ def _handle_serve(args, config, logger) -> int:
 def _handle_user_add(args, config, logger) -> int:
     _, auth, _, _ = _stores(args)
     password = _read_password(args)
-    ref = _remember(args, args.username, password)
     user_id = auth.create_user(
         username=args.username, password=password, level=args.level,
         display_name=args.display_name, email=args.email, actor="webhost.cli",
-        note=args.note, password_ref=ref)
+        note=args.note)
+    ref = _remember(args, auth, args.username, password)
     print(f"Created user '{args.username}' (id {user_id}) at level {args.level}.")
     if ref:
         print(f"Password also stored in the secret store as '{ref}'. "
@@ -272,10 +278,11 @@ def _handle_user_add(args, config, logger) -> int:
 def _handle_user_password(args, config, logger) -> int:
     _, auth, _, _ = _stores(args)
     password = _read_password(args)
-    ref = _remember(args, args.username, password)
+    # No ref until the copy is of this password: the one there is of the password before.
     auth.set_password(username=args.username, password=password,
                       actor="webhost.cli", revoke_sessions=not args.keep_sessions,
-                      password_ref=ref if ref else None)
+                      password_ref="")
+    ref = _remember(args, auth, args.username, password)
     ended = "" if args.keep_sessions else " Existing sessions were revoked."
     print(f"Password changed for '{args.username}'.{ended}")
     if ref:
@@ -289,20 +296,28 @@ def _handle_user_password_show(args, config, logger) -> int:
     Reads the secret store, never the ``web_users`` row: the row holds a hash, and the whole
     point of a hash is that this command cannot work from it.
     """
-    from dbabrain.db.web_auth_store import recall_password, secret_ref_for
+    from dbabrain.db.web_auth_store import recall_password
 
     _, auth, _, _ = _stores(args)
-    if auth.get_user(args.username) is None:
+    user = auth.get_user(args.username)
+    if user is None:
         print(f"No active user named '{args.username}'.", file=sys.stderr)
         return 1
+    ref = str(user["password_ref"] or "")
     password = recall_password(
-        args.username,
+        ref,
         key=secret_text.resolve_cli_key(getattr(args, "key", None),
                                         getattr(args, "key_base64", None)))
     if not password:
-        print(f"'{secret_ref_for(args.username)}' is not in the secret store — this account was "
-              "created with --no-remember, or before the copy existed. The password cannot be "
-              "recovered from the hash; set a new one with user-password.", file=sys.stderr)
+        why = (f"'{ref}' is not in the secret store of this node" if ref else
+               "no copy of this password was kept: it was set with --no-remember, or changed in the console")
+        print(f"{why}. The password cannot be recovered from the hash; set a new one with user-password.", file=sys.stderr)
+        return 1
+    if not web_auth.verify_password(password, str(user["password_hash"])):
+        # Written over by another account's (an earlier version gave ``a.b`` and ``a_b`` one ref), or changed on another
+        # node: whoever is handed it is handed a password that does not open this account - perhaps one that opens another.
+        print(f"The password under '{ref}' is not the one of '{user['username']}' now: another account's, or an earlier one. "
+              "It is not shown; set a new one with user-password.", file=sys.stderr)
         return 1
     # The real stdout, not the tee: every line printed here is also copied into
     # logs/webhost_runtime.log, which the console's log viewer serves.
@@ -387,6 +402,7 @@ def _handle_bootstrap_admin(args, config, logger) -> int:
 
 
 def main(argv: list[str]) -> int:
+    line_by_line()
     args = parse_args(argv)
     logger = None
     try:

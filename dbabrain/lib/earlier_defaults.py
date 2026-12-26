@@ -29,6 +29,8 @@ from __future__ import annotations
 import copy
 from typing import Any
 
+from dbabrain.lib import scheduler_lease
+
 
 #: The certificate a SQL Server backup was encrypted with, and a restore imported, when a record
 #: named none - until 0.29.0.
@@ -253,12 +255,13 @@ REPORTS_RUN_MODE = ("async", 3)
 REPORTS_RUN_MODE_BEFORE = ("sync", 1)
 
 
-def state_reports_async(document: Any, _shipped: Any = None) -> list[dict[str, str]]:
+def state_reports_async(document: Any, _shipped: Any = None, *, take: bool) -> list[dict[str, Any]]:
     """Bring a node's ``APP-REPORTS-CREATE`` from ``sync`` / 1 to ``async`` / 3 (2.2).
 
     A sync pass evaluated the reports in turn, and while it built the inventory pages (~20 minutes) no alert due
     every 3 minutes was looked at. Since 2.2 a pass claims each report, so the daemon may start passes side by
-    side. Only the shape every node was shipped is moved: a node that chose another one keeps it."""
+    side. Only the shape every node was shipped is moved, and only with ``take``: ``sync`` / 1 may be what a person chose, so
+    a run nobody asked for it offers the other one and writes nothing. A node with another mode keeps it."""
     records = document.get("app_commands") if isinstance(document, dict) else document
     if not isinstance(records, list):
         return []
@@ -269,9 +272,13 @@ def state_reports_async(document: Any, _shipped: Any = None) -> list[dict[str, s
         mode = str(record.get("run_mode") or "sync").strip().lower()
         if (mode, record.get("max_parallel", 1)) != REPORTS_RUN_MODE_BEFORE:
             continue
+        said = {"where": f"app_commands[{REPORTS_APP}]", "field": "run_mode",
+                "value": f"{REPORTS_RUN_MODE[0]}, max_parallel {REPORTS_RUN_MODE[1]}"}
+        if not take:
+            changes.append({**said, "stated": f"{mode}, max_parallel {REPORTS_RUN_MODE_BEFORE[1]}", "offered": True})
+            continue
         record["run_mode"], record["max_parallel"] = REPORTS_RUN_MODE
-        changes.append({"where": f"app_commands[{REPORTS_APP}]", "field": "run_mode",
-                        "value": f"{REPORTS_RUN_MODE[0]}, max_parallel {REPORTS_RUN_MODE[1]}"})
+        changes.append(said)
     return changes
 
 
@@ -294,6 +301,23 @@ def state_job_runs_archive(document: Any, _shipped: Any = None) -> list[dict[str
     document[JOB_RUNS_ARCHIVE_FIELD] = JOB_RUNS_ARCHIVE_BEFORE_SECONDS
     return [{"where": "store_config.json", "field": JOB_RUNS_ARCHIVE_FIELD,
              "value": f"{JOB_RUNS_ARCHIVE_BEFORE_SECONDS} (15 days - the move age this node ran on before 2.3)"}]
+
+
+#: Before 2.9: how old a metric sample was before a collect pass moved it to metric_results_archive - the default of
+#: ``metrics collect --archive-days``, 30, until it became the store's field.
+METRIC_RESULTS_ARCHIVE_BEFORE_SECONDS = 30 * 86400
+METRIC_RESULTS_ARCHIVE_FIELD = "metric_results_archive_after_seconds"
+
+
+def state_metric_results_archive(document: Any, _shipped: Any = None) -> list[dict[str, str]]:
+    """Write into a ``store_config.json`` the move age its collections ran on before 2.9: 2592000 s (30 days).
+
+    Since 2.9 a pass moves nothing without the field. A node that states its own value keeps it."""
+    if not isinstance(document, dict) or METRIC_RESULTS_ARCHIVE_FIELD in document:
+        return []
+    document[METRIC_RESULTS_ARCHIVE_FIELD] = METRIC_RESULTS_ARCHIVE_BEFORE_SECONDS
+    return [{"where": "store_config.json", "field": METRIC_RESULTS_ARCHIVE_FIELD,
+             "value": f"{METRIC_RESULTS_ARCHIVE_BEFORE_SECONDS} (30 days - the move age this node ran on before 2.9)"}]
 
 
 #: The ``metric-batch`` processes a collect pass keeps since 2.7, and how long the process that keeps them goes on
@@ -395,6 +419,27 @@ def state_table_file_limit(document: Any, shipped: Any) -> list[dict[str, str]]:
     return changes
 
 
+#: How long a level given to a Telegram username waits for its owner to write.
+PENDING_LEVEL_FIELD = "pending_level_seconds"
+
+
+def state_pending_level_limit(document: Any, shipped: Any) -> list[dict[str, str]]:
+    """Write ``pending_level_seconds`` into a ``telegram_config.json`` that states none (``upgrade-config`` step
+    ``pending-level-limit``).
+
+    Until then such a level waited without an end, so there is no number the node ran on: the value is the shipped file's,
+    and a shipped file that states none is a broken build and is said, never filled in. A node's own value stays."""
+    if not isinstance(document, dict) or PENDING_LEVEL_FIELD in document:
+        return []
+    seconds = shipped.get(PENDING_LEVEL_FIELD) if isinstance(shipped, dict) else None
+    if seconds is None:
+        raise ValueError(f"the shipped telegram_config.json states no {PENDING_LEVEL_FIELD}, so there is no value to write into "
+                         "this node's file and none is made up - this build is broken. Nothing was written.")
+    document[PENDING_LEVEL_FIELD] = seconds
+    return [{"where": "telegram_config.json", "field": PENDING_LEVEL_FIELD,
+             "value": f"{seconds} (how long a level given to a username waits for its owner - as the shipped file states it)"}]
+
+
 #: The notify rule a warning goes by since 2026-12-18, and the one it went by before - ``lib.notify``'s
 #: ``WARNING_RULE`` / ``WARNING_RAN_ON``, spelled here so the upgrade imports nothing that reads the node.
 NOTIFY_WARNING_RULE, NOTIFY_WARNING_RAN_ON = "alert_on_warning", "alert_on_error"
@@ -442,3 +487,60 @@ def state_warning_rules(document: Any, *, where: str = "") -> tuple[list[dict[st
         changes += found[0]
         conflicts += found[1]
     return changes, conflicts
+
+
+#: What the console asked where ``webhost_config.json`` stated no level, until 2.9: the code's own defaults then.
+EARLIER_CONSOLE_LEVELS = {"min_level_view": 1, "min_level_edit": 50, "min_level_run": 50, "min_level_admin": 90}
+#: Reading the configuration has its own level since 2.9; it took the one that edits it.
+READ_CONFIG_LEVEL = "min_level_read_config"
+
+
+def state_console_levels(document: Any) -> list[dict[str, str]]:
+    """Write each level a ``webhost_config.json`` leaves out into its ``web`` block, at what the console ran on
+    (``upgrade-config`` step ``console-levels``). Nobody gains or loses a right by it, and a level the file states stays."""
+    if not isinstance(document, dict) or not isinstance(document.get("web", {}), dict):
+        return []
+    web = document.setdefault("web", {})
+    ran_on = {**EARLIER_CONSOLE_LEVELS, READ_CONFIG_LEVEL: web.get("min_level_edit", EARLIER_CONSOLE_LEVELS["min_level_edit"])}
+    missing = {name: level for name, level in ran_on.items() if name not in web}
+    web.update(missing)
+    return [{"where": "web", "field": name, "value": f"{level} (what the console ran on)"} for name, level in missing.items()]
+
+
+#: What a daemon gave a process it stopped, between asking it and ending it, while the lease stated no number for a service.
+SERVICE_LEAVE_SECONDS_UNTIL_2_8 = 5
+
+
+def state_service_leave(document: Any) -> list[dict[str, str]]:
+    """Write ``service_leave_seconds`` into the ``scheduler_lease`` block of a ``store_config.json`` that leaves it out
+    (``upgrade-config`` step ``service-leave``), at what the daemon went by. A node with no block is the ``scheduler-lease``
+    step's to write, whole; what a node states stays."""
+    block = document.get(scheduler_lease.CONFIG_BLOCK) if isinstance(document, dict) else None
+    if not isinstance(block, dict) or scheduler_lease.SERVICE_LEAVE_FIELD in block:
+        return []
+    block[scheduler_lease.SERVICE_LEAVE_FIELD] = SERVICE_LEAVE_SECONDS_UNTIL_2_8
+    return [{"where": scheduler_lease.CONFIG_BLOCK, "field": scheduler_lease.SERVICE_LEAVE_FIELD,
+             "value": f"{SERVICE_LEAVE_SECONDS_UNTIL_2_8} (what a daemon gave a process it stopped; the shipped file states "
+                      f"{scheduler_lease.SHIPPED_SETTINGS[scheduler_lease.SERVICE_LEAVE_FIELD]}, as long as dbabrain.dev waits for an answer)"}]
+
+
+#: The bot's actions that hand a server SQL, or a table, of the sender's own, and the field of their ``action_config`` that
+#: says whether they are an admin's alone on the servers this node lives on.
+FREE_SQL_ACTIONS = frozenset({"sql_to_xlsx", "create_table_from_xlsx"})
+STORE_ADMIN_ONLY = "store_admin_only"
+
+
+def state_store_admin_only(document: Any) -> list[dict[str, str]]:
+    """Write ``store_admin_only`` true into the ``action_config`` of each command of a ``telegram_support_commands.json``
+    that runs SQL of the sender's own and states neither (``upgrade-config`` step ``store-admin-only``): it is what the code
+    held those commands to in 2.8, with nothing in the file saying so. What a node states stays."""
+    records = document.get("telegram_support_commands") if isinstance(document, dict) else None
+    changes: list[dict[str, str]] = []
+    for index, record in enumerate(records if isinstance(records, list) else []):
+        if not isinstance(record, dict) or record.get("action_type") not in FREE_SQL_ACTIONS \
+                or not isinstance(record.get("action_config") or {}, dict) or STORE_ADMIN_ONLY in (record.get("action_config") or {}):
+            continue
+        record["action_config"] = {STORE_ADMIN_ONLY: True, **(record.get("action_config") or {})}
+        changes.append({"where": f"telegram_support_commands[{index}].action_config", "field": STORE_ADMIN_ONLY,
+                        "value": f"true (/{str(record.get('command_text') or '').lstrip('/')}: as 2.8 held it)"})
+    return changes

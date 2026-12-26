@@ -2396,9 +2396,19 @@ RegistrationAnswer = TypedDict('RegistrationAnswer', {
     'output': dict[str, Any] | None,
     'replaced': bool | None,
     'replaced_fields': list[dict[str, Any]] | None,
+    'logins_at_new_address': list[dict[str, Any]] | None,
     'files_written': list[Any] | None,
     'next': list[Any] | None,
     'warnings': list[Any] | None,
+}, total=False)
+
+
+#: A stored password that is now sent to an address it was not sent to before.
+LoginAtNewAddressAnswer = TypedDict('LoginAtNewAddressAnswer', {
+    'password_ref': Required[str],
+    'server_id': Required[str],
+    'address': Required[str],
+    'served_before': Required[str],
 }, total=False)
 
 
@@ -2629,6 +2639,7 @@ RunSqlAnswer = TypedDict('RunSqlAnswer', {
     'result_sets': list[Any] | None,
     'result_sets_truncated': bool | None,
     'committed': bool | None,
+    'read_only_by': str | None,
     'warnings': list[Any] | None,
     'transport': str | None,
     'via': str | None,
@@ -2690,6 +2701,7 @@ McpRunSelectDataAnswer = TypedDict('McpRunSelectDataAnswer', {
     'row_count': Required[int],
     'affected_rows': Required[int],
     'committed': Required[bool],
+    'read_only_by': str | None,
     'warnings': list[str] | None,
     'via': str | None,
     'login': str | None,
@@ -3984,6 +3996,7 @@ McpManageInstanceAddRequest = TypedDict('McpManageInstanceAddRequest', {
 #: What manage-credential rotate-password takes over MCP: the fields of rotate-password's request it reads.
 McpManageCredentialRotatePasswordRequest = TypedDict('McpManageCredentialRotatePasswordRequest', {
     'operation': Required[str],
+    'confirm': str | None,
     'refs': list[str] | None,
     'match': str | None,
     'host_overrides': dict[str, Any] | None,
@@ -3991,6 +4004,8 @@ McpManageCredentialRotatePasswordRequest = TypedDict('McpManageCredentialRotateP
     'plaintext_store': str | None,
     'dry_run': bool | None,
     'timeout_seconds': int | None,
+    'reason': str | None,
+    'confirm_target': str | None,
 }, total=False)
 
 
@@ -4443,6 +4458,7 @@ McpCopySchemaRequest = TypedDict('McpCopySchemaRequest', {
     'plan': bool | None,
     'verify': bool | None,
     'keep_definer_rights': bool | None,
+    'run_source_code': bool | None,
     'report_unsupported': bool | None,
     'assert_dest_instance': str | None,
     'lock_name': str | None,
@@ -4718,6 +4734,7 @@ SecretCheckAnswer = TypedDict('SecretCheckAnswer', {
     'results': list[Any] | None,
     'stored': int,
     'stranded': list[str],
+    'authorization': dict[str, Any],
 }, total=False)
 
 
@@ -5781,6 +5798,7 @@ RunSqlRequest = TypedDict('RunSqlRequest', {
     'named_params': dict[str, Any] | None,
     'autocommit': bool | None,
     'commit': bool | None,
+    'read_only': bool | None,
     'capture': str | None,
     'max_rows': int | None,
     'max_result_sets': int | None,
@@ -5894,6 +5912,10 @@ RotatePasswordRequest = TypedDict('RotatePasswordRequest', {
     'plaintext_store': str | None,
     'dry_run': bool | None,
     'timeout_seconds': int | None,
+    'confirm': bool | None,
+    'confirm_target': str | None,
+    'assume_yes': bool | None,
+    'reason': str | None,
 }, total=False)
 
 
@@ -5971,6 +5993,7 @@ CopySchemaRequest = TypedDict('CopySchemaRequest', {
     'plan': bool | None,
     'verify': bool | None,
     'keep_definer_rights': bool | None,
+    'run_source_code': bool | None,
     'report_unsupported': bool | None,
     'assert_dest_instance': str | None,
     'lock_name': str | None,
@@ -6358,6 +6381,7 @@ __all__ = [
     'PruneStagedBackupsRequest',
     'RefusedCommandAnswer',
     'RegistrationAnswer',
+    'LoginAtNewAddressAnswer',
     'ReplacedFieldAnswer',
     'ConfigEditAnswer',
     'SecretSetAnswer',

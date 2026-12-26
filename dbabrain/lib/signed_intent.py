@@ -22,7 +22,7 @@ the node took - not Intents' random bytes; it is a decimal string, as NEAR write
 
 Pure: no I/O. The clock, the node's keys and the last nonce are the caller's (``db.mcp_signing``, ``mcp.server``).
 The signing, the check and base58 are the libraries NEAR's own Python client signs with (``py-near``: PyNaCl, base58),
-nothing of them written here; the object is what its ``omni_balance`` publishes, and the operator's ``py-near-ai``.
+nothing of them written here; the object is what its ``omni_balance`` publishes.
 """
 
 from __future__ import annotations

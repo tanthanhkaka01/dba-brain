@@ -648,7 +648,12 @@ def serve(
         logger=logger,
         console=console,
     )
-    httpd = ThreadingHTTPServer((bind, port), handler)
+    try:
+        httpd = ThreadingHTTPServer((bind, port), handler)
+    except OSError as exc:
+        # The system's own words name neither: "only one usage of each socket address is permitted".
+        raise OSError(f"the web server cannot listen on {bind}:{port} - {exc}. Another program, or a web server still "
+                      "running from before, may hold that port.") from exc
     message = (f"webhost serving {root_path} at http://{bind}:{port}/{mount}/ "
                f"(latest='{latest}' <- '{latest_glob}', refresh={refresh_seconds}s)")
     if console is not None:

@@ -626,3 +626,21 @@ def test_a_copy_states_how_long_a_read_or_write_may_stop_moving(stall):
     request = {**_request(("/b/APPDB/FULL/full.bak", "/repo/S1/APPDB/FULL/full.bak")), "stall_seconds": stall}
     with pytest.raises(filecopy.FileCopyError, match="stall_seconds\" is required"):
         filecopy.copy_files(request)
+
+
+def test_a_repository_that_is_full_is_said_and_the_source_keeps_its_file(hosts, monkeypatch):
+    """What an offload meets when the repository fills: the line fails with the reason, no part is left there, and
+    nothing was taken from the server the backup is on."""
+    class Full(io.BytesIO):
+        def write(self, _data):
+            raise OSError(28, "No space left on device")
+
+    real = hosts.target.open
+    monkeypatch.setattr(hosts.target, "open", lambda path, mode="rb": Full() if "w" in mode else real(path, mode))
+
+    answer = filecopy.copy_files(_request(("/b/APPDB/FULL/full.bak", "/repo/S1/APPDB/FULL/full.bak")))
+
+    [line] = answer["files"]
+    assert line["ok"] is False and "No space left on device" in line["error"]
+    assert list(hosts.target.files) == ["/repo/S1/APPDB/FULL/old.bak"]
+    assert hosts.source.files["/b/APPDB/FULL/full.bak"] == b"full backup bytes"

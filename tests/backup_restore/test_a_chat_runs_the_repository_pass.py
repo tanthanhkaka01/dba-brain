@@ -55,7 +55,7 @@ def _argv(mode: str = "") -> list[str]:
 def test_every_shipped_copy_carries_the_command_at_the_backup_commands_level(copy):
     document = json.loads((REPO_ROOT / copy).read_text(encoding="utf-8-sig"))
     offload, backup = _command(document), _command(document, "spbot_backup")
-    assert offload["command_type"] == backup["command_type"] == 10
+    assert offload["command_type"] == backup["command_type"] == 50
     assert offload["is_group"] == backup["is_group"] and offload["is_private"] == backup["is_private"]
     assert backup["sort_order"] < offload["sort_order"] < _command(document, "spbot_restore")["sort_order"]
     assert offload == _command(SHIPPED_COMMANDS), "the copies say the same"
@@ -116,7 +116,7 @@ def _runbook(commands: dict, backup_id: str = "ACME_APPDB_FULL") -> dict:
 
 def test_the_runbook_offers_it_beside_the_cli_line():
     block = _runbook(SHIPPED_COMMANDS)["telegram_offload"]
-    assert block["available"] and block["line"] == "/spbot_offload ACME_APPDB_FULL" and block["level"] == 10
+    assert block["available"] and block["line"] == "/spbot_offload ACME_APPDB_FULL" and block["level"] == 50
     assert block["runs"].startswith("offload --backup-id ACME_APPDB_FULL")
     assert "dry-run" in block["note"]
     step = _step(_runbook(SHIPPED_COMMANDS), "Run the repository pass now")
@@ -132,15 +132,15 @@ def test_an_entry_with_no_repository_is_told_there_is_no_pass_to_run():
 
 def test_the_repository_pass_is_held_to_the_offload_commands_own_level():
     raised = json.loads(json.dumps(SHIPPED_COMMANDS))
-    _command(raised)["command_type"] = 50
+    _command(raised)["command_type"] = 80
     answer = R.build(ESTATE, backup_id="ACME_APPDB_FULL", node=WORKER, twins=R.bot_twins(raised),
                      environments=ENVIRONMENTS, now=NOW)
-    R.for_asker(answer, asker_level=10, may_run=lambda level: can_run_command(
-        allow_command=10, user_type=10, command_type=level))
+    R.for_asker(answer, asker_level=50, may_run=lambda level: can_run_command(
+        allow_command=50, user_type=50, command_type=level))
     runbook = answer["backups"][0]
-    assert "cli" in _step(runbook, "Run job full now"), "the backup is still level 10's"
+    assert "cli" in _step(runbook, "Run job full now"), "the backup is still level 50's"
     held = _step(runbook, "Run the repository pass now")
-    assert "cli" not in held and "takes Telegram level 50" in held["withheld"]
+    assert "cli" not in held and "takes Telegram level 80" in held["withheld"]
     assert runbook["telegram_offload"]["asker_may_run"] is False and "line" not in runbook["telegram_offload"]
     assert "cli" in _step(runbook, "Dry run of the repository pass"), "a dry run stays everyone's"
 

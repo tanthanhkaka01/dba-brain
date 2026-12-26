@@ -213,14 +213,14 @@ def test_the_chat_command_asks_the_dry_run_and_the_cli_takes_its_line(copy):
 
 def test_the_dry_run_command_is_never_the_one_a_restore_is_held_to():
     """Found the day it was added: it runs `restore-workflow` too, sat first in the file, and the
-    assistant's runbook took it for the restore - its level 2 would have handed the restore to level 2."""
+    assistant's runbook took it for the restore - its lower level would have handed the restore out."""
     from dbabrain.lib import backup_runbook as R
 
     document = json.loads((REPO_ROOT / "dbabrain/telegram/catalogue/telegram_support_commands.json")
                           .read_text(encoding="utf-8"))
     twins = R.bot_twins(document)
-    assert twins[R.GATE_RESTORE]["command"] == "/spbot_restore" and twins[R.GATE_RESTORE]["level"] == 10
-    assert twins[R.RESTORE_PLAN]["command"] == "/spbot_restore_plan"
+    assert twins[R.GATE_RESTORE]["command"] == "/spbot_restore" and twins[R.GATE_RESTORE]["level"] == 50
+    assert twins[R.RESTORE_PLAN]["command"] == "/spbot_restore_plan" and twins[R.RESTORE_PLAN]["level"] == 10
     records = document["telegram_support_commands"]
     records.sort(key=lambda r: r["command_text"] != "spbot_restore_plan")  # first, whatever the file says
     assert R.bot_twins(document)[R.GATE_RESTORE]["command"] == "/spbot_restore"

@@ -28,10 +28,11 @@ What is held, each a way a set of users could give more than its admin meant:
   (``lib.mcp_access.decide``) - and is **named** in the set (:attr:`McpUsers.beyond_level`), which a change may not add to.
   It does not break the set: a version that raises the level of one tool would leave every user of the node, its
   admin too, with no call answered, because one of them holds that tool;
-* below admin, a grant on the node's own record, on the host the node runs on or on the store's own database holds
-  only operations that only read, and names them by ``server_id`` alone - anything else there rewrites the node or the
-  users themselves, which is admin in effect (``run-sql-write`` on the store
-  would write the users tables);
+* below admin, a grant names the node's own record, the host the node runs on and the store's own database by
+  ``server_id`` alone, and what does not only read there is the admin's while the node states ``store_admin_only`` true:
+  it rewrites the node or the users themselves, which is admin in effect (``run-sql-write`` on the store would write
+  the users tables). Such a grant is **named** like a tool above its level, and refused to a change that adds one. It
+  does not break the set: a node that states true again after false would otherwise answer nobody, its admin too;
 * an admin is tied to its account, takes no role and no grant, and every user was given by an admin of the set (what the
   store alone can say; :func:`check_admins` is the half that needs the node's linked account).
 
@@ -68,6 +69,9 @@ SIGNED = "signed"
 BUILT_SECURITY_LEVELS = ("account", SIGNED)
 #: How the refusals name what was read.
 THE_SET = "this node's MCP users"
+#: The field of ``mcp_tools.json`` that says whether the node's own servers (:func:`protected_ids`) are the admin's alone
+#: for every tool that does not only read.
+OWN_SERVERS_FIELD = "store_admin_only"
 
 
 class McpUsersError(errors.ConfigError):
@@ -87,8 +91,9 @@ def normalise_account(text: Any) -> str:
 
 
 def protected_ids(node: NodeRecord | None) -> frozenset[str]:
-    """The records below admin reaches only by ``server_id`` and only to read: the node's own record, the host the node
-    runs on and the store's own database - a write on any of them can rewrite the node or its users."""
+    """The node's own servers: its own record, the host the node runs on and the store's own database - a write on any
+    of them can rewrite the node or its users. Below admin they are reached only by ``server_id``, and only to read
+    unless the node states :data:`OWN_SERVERS_FIELD` false."""
     if node is None:
         return frozenset()
     return frozenset({node.server_id, node.host_server_id, node.store_server_id})
@@ -161,6 +166,12 @@ class RelaySettings:
     #: The notify level whose Telegram chat hears every change of the users and the registration. No default
     #: here: a chat guessed is a change said where nobody looks for it.
     notice_level: str
+    #: The tools whose calls that chat is told of once they ran (``mcp.told``); a file that names none tells of none.
+    notice_tools: tuple[str, ...]
+    #: Whether the node's own servers are the admin's alone for what does not only read. ``None`` - the file does not say:
+    #: such a call is refused by the field's name (``lib.mcp_access``), and everything else goes on. No default here: a
+    #: value made up would open the store, or close it, with nothing in the file saying so.
+    store_admin_only: bool | None
     #: The hosts a tunnel key's sign-in may have sent its code to (``redirect_host`` of the pass), lower
     #: case, and whether a pass naming none is refused.
     redirect_hosts: tuple[str, ...] = ("claude.ai", "claude.com")
@@ -183,7 +194,8 @@ class RelaySettings:
 
 @dataclass(frozen=True)
 class BeyondLevel:
-    """One tool a user's grant or role names and their level does not reach."""
+    """One tool a user's grant or role names and that gives them nothing: their level does not reach it, or it does not
+    only read on one of the node's own servers (``user_id`` "" - a role's, whoever holds it)."""
 
     user_id: str
     origin: str
@@ -202,10 +214,12 @@ class McpUsers:
     local_user_id: str | None
     users: tuple[McpUser, ...]
     admin_level: int
+    #: ``RelaySettings.store_admin_only``: what a call on the node's own servers is held to.
+    store_admin_only: bool | None
     #: The commands the emergency-operations catalogue prices - what decides, with the catalogue's names, whether an
     #: operation only reads (``lib.mcp_tools.operation_read_only``).
     operations: frozenset[str] = field(default_factory=frozenset)
-    #: What a grant or a role names above its user's level: it gives them nothing.
+    #: What a grant or a role names and does not give: above its user's level, or the admin's on the node's own servers.
     beyond_level: tuple["BeyondLevel", ...] = ()
 
     def user_of(self, account: Any) -> McpUser | None:
@@ -268,9 +282,11 @@ def parse_relay_settings(document: Any, *, source: str = M.FILE_NAME) -> RelaySe
                          invite_seconds=model.invite_seconds, local_user_id=model.local_user_id,
                          certificate_warn_days=model.certificate_warn_days,
                          pass_clock_slack_seconds=model.pass_clock_slack_seconds,
-                         unsigned_tools=_unsigned_tools(model.unsigned_tools, source),
+                         unsigned_tools=_named_tools("unsigned_tools", model.unsigned_tools, source),
                          signed_call_seconds=model.signed_call_seconds,
                          notice_level=model.notice_level.strip().lower(),
+                         notice_tools=_named_tools("notice_tools", model.notice_tools or (), source),
+                         store_admin_only=model.store_admin_only,
                          redirect_hosts=_redirect_hosts(model.redirect_hosts, source),
                          redirect_host_required=model.redirect_host_required,
                          accepted_accounts=_accepted_accounts(model.accepted_accounts, source),
@@ -304,14 +320,14 @@ def _accepted_accounts(stated: Any, source: str) -> tuple[str, ...] | None:
     return tuple(accounts)
 
 
-def _unsigned_tools(names: Any, source: str) -> tuple[str, ...]:
-    """``unsigned_tools``, each a tool of the catalogue by its own name, once."""
+def _named_tools(field: str, names: Any, source: str) -> tuple[str, ...]:
+    """``unsigned_tools`` or ``notice_tools``: each a tool of the catalogue by its own name, once."""
     strangers = [name for name in names if name not in M.TOOLS]
     if strangers:
-        raise McpUsersError(f"{source}: unsigned_tools names {', '.join(map(repr, strangers))} - no tool of this node's "
+        raise McpUsersError(f"{source}: {field} names {', '.join(map(repr, strangers))} - no tool of this node's "
                             "catalogue (`dbabrain mcp tools` lists them).")
     if len(set(names)) != len(names):
-        raise McpUsersError(f"{source}: unsigned_tools names one tool twice.")
+        raise McpUsersError(f"{source}: {field} names one tool twice.")
     return tuple(names)
 
 
@@ -388,7 +404,10 @@ class _Context:
     records: dict[str, dict[str, Any]]
     node: NodeRecord | None
     selectors: dict[str, tuple[str, ...] | None]
+    store_admin_only: bool | None
     names: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    #: Filled while the grants are read: ``(origin, tool, said)`` of each that names what is the admin's there.
+    admins_there: list[tuple[str, str, str]] = field(default_factory=list)
 
     def read_only(self, tool: str, value: str) -> bool:
         spec = self.tools.get(tool)
@@ -441,17 +460,19 @@ def _grant(model: Any, where: str, origin: str, context: _Context) -> Grant:
         if key in tools or (tool, None) in tools or (key[1] is None and any(t == tool for t, _v in tools)):
             raise McpUsersError(f"{where}: {tool} is named twice in one grant.")
         tools.add(key)
-    if ids is not None and protected & set(ids):
+    if ids is not None and protected & set(ids) and context.store_admin_only is not False:
         # Anything that runs, writes or deletes on the node's machine or in its store can rewrite the
-        # node or its users - admin's.
+        # node or its users - admin's, unless the node says otherwise.
         for tool, value in sorted(tools, key=lambda item: (item[0], item[1] or "")):
             values = [value] if value is not None else list(context.names[tool])
             changing = [item for item in values if not context.read_only(tool, item)]
             if changing:
                 said = f"{tool}:{changing[0]}" if changing[0] else tool
-                raise McpUsersError(f"{where}: {said} does not only read - below the admin level a grant on the "
-                                    "node's own record, the host it runs on or its store holds only operations that "
-                                    "only read.")
+                stated = "true" if context.store_admin_only else "not stated"
+                context.admins_there.append((origin, said, (
+                    f"{where}: {said} does not only read - below the admin level a grant on the "
+                    "node's own record, the host it runs on or its store holds only operations that "
+                    f"only read, while {OWN_SERVERS_FIELD} of {M.FILE_NAME} is {stated}.")))
     return Grant(server_ids=frozenset(ids) if ids is not None else None, fields=tuple(fields),
                  tools=frozenset(tools), origin=origin)
 
@@ -501,7 +522,8 @@ def parse_mcp_users(document: Any, *, settings: RelaySettings, inventory_documen
         raise McpUsersError(str(exc)) from None
     records, node = records_and_node(inventory_document)
     context = _Context(levels=levels, tools=M.TOOLS if tools is None else tools, operations=frozenset(operations),
-                       records=records, node=node, selectors=_selector_values(reference))
+                       records=records, node=node, selectors=_selector_values(reference),
+                       store_admin_only=settings.store_admin_only)
     context.names = _tool_names(levels)
 
     roles: dict[str, tuple[Grant, ...]] = {}
@@ -512,12 +534,12 @@ def parse_mcp_users(document: Any, *, settings: RelaySettings, inventory_documen
         if not role.grants:
             raise McpUsersError(f"{where}: grants is empty - a role is a set of grants.")
         roles[role.role_id] = _grants(role.grants, where, f"role {role.role_id}", context)
+    beyond = [BeyondLevel("", origin, tool, said) for origin, tool, said in context.admins_there]
 
     admin_level = levels.admin_level
     stated = list(model.users)
     admins = {user.user_id for user in stated if user.level >= admin_level}
     users: list[McpUser] = []
-    beyond: list[BeyondLevel] = []
     accounts: dict[str, str] = {}
     for index, user in enumerate(stated):
         where = f"{source}: users[{index}] ({user.user_id})"
@@ -553,7 +575,9 @@ def parse_mcp_users(document: Any, *, settings: RelaySettings, inventory_documen
         for role_id in user.roles:
             if role_id not in roles:
                 raise McpUsersError(f"{where}: role {role_id!r} is no role_id of {THE_SET}.")
+        context.admins_there.clear()
         own = _grants(user.grants, where, "own grant", context)
+        beyond += [BeyondLevel(user.user_id, origin, tool, said) for origin, tool, said in context.admins_there]
         grants = own + tuple(grant for role_id in user.roles for grant in roles[role_id])
         for grant in grants:
             for tool, value in sorted(grant.tools, key=lambda item: (item[0], item[1] or "")):
@@ -574,7 +598,8 @@ def parse_mcp_users(document: Any, *, settings: RelaySettings, inventory_documen
                             f"{THE_SET} - a call on the node's own machine is its owner's.")
     return McpUsers(security_level=settings.security_level, tunnel_key_seconds=settings.tunnel_key_seconds,
                     invite_seconds=settings.invite_seconds, local_user_id=settings.local_user_id, users=tuple(users),
-                    admin_level=admin_level, operations=frozenset(operations), beyond_level=tuple(beyond))
+                    admin_level=admin_level, store_admin_only=settings.store_admin_only,
+                    operations=frozenset(operations), beyond_level=tuple(beyond))
 
 
 def check_admins(users: McpUsers, linked_account: Any) -> None:

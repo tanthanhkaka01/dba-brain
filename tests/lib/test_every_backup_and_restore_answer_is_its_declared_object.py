@@ -208,7 +208,7 @@ def test_an_entry_that_only_reports_says_so_in_a_flag_and_a_reason(monkeypatch):
 
     from dbabrain.backup_restore import prune
 
-    job = SimpleNamespace(label="PG_NIGHTLY", backup_id="PG", job="database", db_type="postgresql",
+    job = SimpleNamespace(offload=None, label="PG_NIGHTLY", backup_id="PG", job="database", db_type="postgresql",
                           server_id="PG-1", backup_dir="/b", notify={}, hash_timeout_seconds=600, active=True)
     plan = {"counts": {"obsolete": 1, "keep": 2, "total": 3}, "retention_days": 7, "window": "7-day",
             "deleted": None}

@@ -44,6 +44,7 @@ from __future__ import annotations
 
 from dbabrain.lib.secret_text import resolve_key as resolve_store_key
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -618,7 +619,7 @@ def _build_showcase_command(argv: list[str]) -> int:
     if request is None:
         return code
     try:
-        outcome = showcase.build(request)
+        outcome = showcase.build(request, say=lambda line: print(line, file=sys.stderr, flush=True))
     except (showcase.ShowcaseError, identifier_scan.IdentifierScanError) as exc:
         return response.emit(response.fail("build-showcase", str(exc)))
     return response.emit(response.ok(
@@ -817,7 +818,7 @@ def _rotate_password_command(argv: list[str]) -> int:
     writing only one of them is silently undone on the next deploy.
     """
     from dbabrain.common import password_rotation
-    from dbabrain.lib import response
+    from dbabrain.lib import errors, response
     from dbabrain.lib.secret_text import set_key_env
 
     source = ""
@@ -873,7 +874,8 @@ def _rotate_password_command(argv: list[str]) -> int:
             plaintext = request.get("plaintext_store", "secrets/secret_text.json")
             persist = password_rotation.store_writer(data_dir=data_dir,
                                                      plaintext_store=plaintext or None)
-        outcome = password_rotation.rotate(request, data_dir=data_dir, persist=persist)
+        outcome = password_rotation.rotate(request, data_dir=data_dir, persist=persist,
+                                           echo=lambda line: print(line, file=sys.stderr, flush=True))
         if persist is not None:
             outcome["stored"] = sum(1 for item in outcome.get("results", []) if item.get("stored"))
             stranded = [item["password_ref"] for item in outcome.get("results", [])
@@ -889,6 +891,10 @@ def _rotate_password_command(argv: list[str]) -> int:
     # `strip_secrets` first, always: the outcome carries the passwords it just set, and the
     # envelope is printed, logged and forwarded. Redact before building the response, not after.
     safe = password_rotation.strip_secrets(outcome)
+    refused = str(safe.pop("error", "") or "")
+    if refused:
+        return response.emit(response.fail("rotate-password", refused, data=safe, kind=errors.KIND_REFUSED,
+                                           metrics={"rotated": 0, "failed": 0}))
     results = safe.get("results") or []
     # By status: a result carries no `ok`, and reading one made a clean rotation print
     # "rotated 0 of 1 login(s)" with failed=1.
@@ -899,9 +905,8 @@ def _rotate_password_command(argv: list[str]) -> int:
         return response.emit(response.ok(
             "rotate-password", message=message + ".", data=safe,
             metrics={"rotated": len(rotated), "failed": len(failed)}))
-    reason = str(safe.get("error") or "") or (
-        "; ".join(f"{item.get('password_ref')}: {item.get('detail')}"
-                  for item in failed) or "rotation did not succeed")
+    reason = ("; ".join(f"{item.get('password_ref')}: {item.get('detail')}" for item in failed)
+              or "rotation did not succeed")
     if outcome.get("stranded"):
         reason = ("LOCKED OUT: the new password of " + ", ".join(outcome["stranded"])
                   + " could not be stored and the rollback failed - reset it on the server by hand. "
@@ -1141,7 +1146,7 @@ def _inventory_summary_command(argv: list[str]) -> int:
     Both apps that render this summary now call the same code; this gives it a face of its own so
     the next caller has no reason to copy it a third time.
     """
-    from dbabrain.lib import inventory_render, response, sealed_tree as _sealed
+    from dbabrain.lib import errors, inventory_render, response, sealed_tree as _sealed
 
     source = ""
     rest = list(argv)
@@ -1170,18 +1175,24 @@ def _inventory_summary_command(argv: list[str]) -> int:
             "inventory-summary",
             f"no inventory at {inventory}: pass \"inventory\" (a database-inventory.json), or build "
             "one first with the inventory workflow."))
+    date = str(request.get("date") or "").strip()
+    if date and not re.fullmatch(r"\d{8}(?:_\d{6})?", date):
+        # It becomes the start of a file's name: `../../x` was written outside output_dir.
+        return response.emit(response.fail("inventory-summary", "date is a stamp, YYYYMMDD or YYYYMMDD_HHMMSS - nothing was written.",
+                                           kind=errors.KIND_REQUEST))
     try:
         overlay = request.get("overlay")
         if overlay:
-            merged = inventory_render._merge_overlay(  # noqa: SLF001 - same package
-                json.loads(_sealed.read_opened(Path(inventory)).decode("utf-8-sig")),
-                json.loads(_sealed.read_opened(Path(str(overlay))).decode("utf-8-sig")),
-            )
-            inventory_render._write_inventory(Path(inventory), merged)  # noqa: SLF001
+            # Merged in place, the overlay first; what it returns is how many servers it touched. Until 2.9 the two stood
+            # in each other's place and that number was written over the inventory.
+            canonical = json.loads(_sealed.read_opened(Path(inventory)).decode("utf-8-sig"))
+            inventory_render._merge_overlay(  # noqa: SLF001 - same package
+                json.loads(_sealed.read_opened(Path(str(overlay))).decode("utf-8-sig")), canonical)
+            inventory_render._write_inventory(Path(inventory), canonical)  # noqa: SLF001
         result = inventory_render.build_inventory_summary(
             inventory=inventory,
             output_dir=str(request.get("output_dir") or "."),
-            date=request.get("date"),
+            date=date or None,
         )
     except Exception as exc:  # noqa: BLE001 - report as a response like every other command.
         return response.emit(response.fail("inventory-summary", str(exc)))

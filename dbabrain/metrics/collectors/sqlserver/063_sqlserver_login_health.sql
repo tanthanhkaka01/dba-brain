@@ -1,5 +1,9 @@
--- SECURITY_LOGIN_HEALTH (SQL Server): login / account hygiene. WARNING-only by design (never
--- CRITICAL) - these are review signals, not outages. Signals, all per principal:
+-- SECURITY_LOGIN_HEALTH (SQL Server): login / account hygiene. Never CRITICAL - these are review signals, not
+-- outages - and WARNING for one of them alone, FAILED_LOGIN: somebody has to act on it today. The others are true for
+-- months on a correct server (an application pool stays connected, a password is old by decision, a named DBA is a
+-- sysadmin): graded, they held every instance of an estate at WARNING every night, and a failed login was one more line
+-- of a warning nobody read. They are counted and named, at LOGGING; who holds sysadmin, and each change of it, is
+-- SECURITY_PRIVILEGED_ACCESS. Signals, all per principal:
 --   * FAILED_LOGIN  : many failed login attempts in the last 24h (SQL error log) - possible
 --                     brute-force or a stale/misconfigured application credential.
 --   * LONG_SESSION  : a login whose connection has stayed open a very long time (login_time
@@ -26,8 +30,8 @@
 --                     without) - the summary says sysadmin=skipped rather than an undercount that reads
 --                     as clean.
 -- Requires VIEW SERVER STATE (sessions), securityadmin / EXECUTE on xp_readerrorlog (error log),
--- and VIEW ANY DEFINITION (principals). A missing right drops only that signal (TRY/CATCH); the
--- metric never fails and never returns CRITICAL.
+-- and VIEW ANY DEFINITION (principals). A missing right drops only that signal (TRY/CATCH), and the summary says
+-- "not read" of it, never 0; the metric never fails and never returns CRITICAL.
 SET NOCOUNT ON;
 
 DECLARE @failed_threshold  int = 10;   -- >= this many failed logins in 24h => WARNING
@@ -35,6 +39,7 @@ DECLARE @long_session_hours int = 72;  -- a login connected longer than this => 
 DECLARE @password_max_days int = 180;  -- SQL login password older than this (~6 months) => WARNING
 DECLARE @dormant_days      int = 90;   -- no successful login in this many days => WARNING
 DECLARE @sysadmin_checked  bit = 0;    -- set when this login could see the whole sysadmin role
+DECLARE @unread            nvarchar(200) = N'';  -- the signals whose source this login could not read
 
 IF OBJECT_ID('tempdb..#login') IS NOT NULL DROP TABLE #login;
 CREATE TABLE #login (kind nvarchar(20), principal nvarchar(300), metric_val nvarchar(64), unit nvarchar(16), detail nvarchar(1000));
@@ -52,7 +57,7 @@ BEGIN TRY
     WHERE s.is_user_process = 1
       AND s.login_time < DATEADD(hour, -@long_session_hours, GETDATE())
     GROUP BY ISNULL(NULLIF(s.login_name, N''), N'<none>');
-END TRY BEGIN CATCH END CATCH;
+END TRY BEGIN CATCH SET @unread = @unread + N'|long_session|'; END CATCH;
 
 -- PASSWORD_OLD: SQL logins whose password has not changed in > @password_max_days.
 BEGIN TRY
@@ -68,7 +73,7 @@ BEGIN TRY
       AND sp.name NOT LIKE '##%'
       AND LOGINPROPERTY(sp.name, 'PasswordLastSetTime') IS NOT NULL
       AND DATEDIFF(day, CONVERT(datetime, LOGINPROPERTY(sp.name, 'PasswordLastSetTime')), GETDATE()) > @password_max_days;
-END TRY BEGIN CATCH END CATCH;
+END TRY BEGIN CATCH SET @unread = @unread + N'|password_old|'; END CATCH;
 
 -- FAILED_LOGIN: principals with many failed attempts in the last 24h.
 BEGIN TRY
@@ -93,7 +98,7 @@ BEGIN TRY
         GROUP BY x.login_name
     ) AS g
     WHERE g.cnt >= @failed_threshold;
-END TRY BEGIN CATCH END CATCH;
+END TRY BEGIN CATCH SET @unread = @unread + N'|failed|'; END CATCH;
 
 -- DORMANT: last successful login older than @dormant_days (needs successful-login auditing).
 BEGIN TRY
@@ -120,7 +125,7 @@ BEGIN TRY
         GROUP BY x.login_name
     ) AS g
     WHERE g.last_success < DATEADD(day, -@dormant_days, GETDATE());
-END TRY BEGIN CATCH END CATCH;
+END TRY BEGIN CATCH SET @unread = @unread + N'|dormant|'; END CATCH;
 
 -- SYSADMIN: members of the sysadmin role other than this login and the engine's own accounts.
 BEGIN TRY
@@ -151,7 +156,9 @@ BEGIN TRY
     END
 END TRY BEGIN CATCH SET @sysadmin_checked = 0; END CATCH;
 
--- Output: the always-present summary carries the alert; the per-login rows are LOGGING detail.
+-- Output: the always-present summary carries the alert; the per-login rows are LOGGING detail. Its parts are parted by
+-- commas, as the server page reads them: with spaces it took the whole line for one value, and printed the
+-- default of the password's age for the one this file uses.
 -- One warning per login made a single finding ("26 SQL logins have a password older than 180
 -- days") arrive as 26 separate warnings, which is 26 things to read and one thing to do.
 -- The detail rows are still collected, so naming the logins is one query away.
@@ -173,12 +180,14 @@ FROM (
         CAST('login_health :: summary' AS varchar(400)) AS metric_item,
         CAST(CAST((SELECT COUNT(*) FROM #login) AS varchar(12)) AS varchar(64)) AS metric_value,
         CAST('count' AS varchar(32)) AS metric_unit,
-        CAST(CASE WHEN EXISTS (SELECT 1 FROM #login) THEN 'WARNING' ELSE 'OK' END AS varchar(16)) AS status,
-        CAST(N'failed=' + CAST((SELECT COUNT(*) FROM #login WHERE kind = 'FAILED_LOGIN') AS nvarchar(12))
-             + N' long_session=' + CAST((SELECT COUNT(*) FROM #login WHERE kind = 'LONG_SESSION') AS nvarchar(12))
-             + N' password_old=' + CAST((SELECT COUNT(*) FROM #login WHERE kind = 'PASSWORD_OLD') AS nvarchar(12))
-             + N' dormant=' + CAST((SELECT COUNT(*) FROM #login WHERE kind = 'DORMANT') AS nvarchar(12))
-             + N' sysadmin=' + CASE WHEN @sysadmin_checked = 1
+        CAST(CASE WHEN EXISTS (SELECT 1 FROM #login WHERE kind = 'FAILED_LOGIN') THEN 'WARNING'
+                  WHEN EXISTS (SELECT 1 FROM #login) OR @unread <> N'' THEN 'LOGGING' ELSE 'OK' END AS varchar(16)) AS status,
+        CAST(N'failed=' + CASE WHEN @unread LIKE N'%|failed|%' THEN N'not read' ELSE CAST((SELECT COUNT(*) FROM #login WHERE kind = 'FAILED_LOGIN') AS nvarchar(12)) END
+             + N', long_session=' + CASE WHEN @unread LIKE N'%|long_session|%' THEN N'not read' ELSE CAST((SELECT COUNT(*) FROM #login WHERE kind = 'LONG_SESSION') AS nvarchar(12)) END
+             + N', password_old=' + CASE WHEN @unread LIKE N'%|password_old|%' THEN N'not read' ELSE CAST((SELECT COUNT(*) FROM #login WHERE kind = 'PASSWORD_OLD') AS nvarchar(12)) END
+             + N', threshold=' + CAST(@password_max_days AS nvarchar(12))
+             + N', dormant=' + CASE WHEN @unread LIKE N'%|dormant|%' THEN N'not read' ELSE CAST((SELECT COUNT(*) FROM #login WHERE kind = 'DORMANT') AS nvarchar(12)) END
+             + N', sysadmin=' + CASE WHEN @sysadmin_checked = 1
                                     THEN CAST((SELECT COUNT(*) FROM #login WHERE kind = 'SYSADMIN') AS nvarchar(12))
                                     ELSE N'skipped (this login is not sysadmin)' END AS varchar(1000)) AS message,
         0 AS sort_rank

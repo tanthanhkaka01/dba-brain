@@ -572,7 +572,7 @@
                     },
                     "measured_against": "rows, not time",
                     "rule": "out of range is refused, never clamped",
-                    "purpose": "How many rows plain output fetches and pastes. A file format is not limited by it."
+                    "purpose": "How many rows of each result set a plain target fetches. The chat is shown the first 100 of them and told how many there were; a file format is not limited by it."
                 }
             ]
         },
@@ -1460,7 +1460,7 @@
                     },
                     "measured_against": "not a time value",
                     "purpose": "Whether every node's daemon runs this command, or only the node that holds the scheduler lease.",
-                    "rule": "2.7: two nodes share one store and one of them schedules - the node that holds the lease (store_config.json: scheduler_lease). false is a command of the lease holder: a standby does not start it, and a node that loses the lease stops it - a service at once, anything else within handover_wait_seconds. true is a command every node runs for itself, scheduled by its own last run: the console (APP-WEBHOST), whose pages each node serves. A record that states neither true nor false is NOT SCHEDULED and the daemon names it; upgrade-config (scheduler-lease) writes it. On one node the value changes nothing: that node holds the lease"
+                    "rule": "2.7: two nodes share one store and one of them schedules - the node that holds the lease (store_config.json: scheduler_lease). false is a command of the lease holder: a standby does not start it, and a node that loses the lease stops it - a service is asked at once and has service_leave_seconds, anything else handover_wait_seconds. true is a command every node runs for itself, scheduled by its own last run: the console (APP-WEBHOST), whose pages each node serves. A record that states neither true nor false is NOT SCHEDULED and the daemon names it; upgrade-config (scheduler-lease) writes it. On one node the value changes nothing: that node holds the lease"
                 },
                 {
                     "field": "beside_another_node",
@@ -1474,7 +1474,7 @@
                     },
                     "measured_against": "not a time value",
                     "purpose": "Whether the lease holder may start this command while another node that is still reporting has a run of it open.",
-                    "rule": "2.7: after the lease moves, the node that lost it lets its runs in flight finish. true starts this command on the new holder beside them - SAFE ONLY IF THE APP CLAIMS EACH UNIT OF ITS WORK IN THE STORE, as SQL tasks (a task's target) and backup / restore (an entry) do: a unit open on another node is not started again, and a claim made under a lease that has moved is refused. false waits until the other node's runs of it have ended: metrics and reports claim by a file on the node, and the Telegram poller and the link to dbabrain.dev must each be one. A node that has stopped reporting holds nothing back. Read only where on_standby is false; stated on every record"
+                    "rule": "2.7: after the lease moves, the node that lost it lets its runs in flight finish. true starts this command on the new holder beside them - SAFE ONLY IF THE APP CLAIMS EACH UNIT OF ITS WORK IN THE STORE, as SQL tasks (a task's target) and backup / restore (an entry) do: a unit open on another node is not started again, and a claim made under a lease that has moved is refused. Safe too for the link to dbabrain.dev (mcp connect), since 2.9: the new one takes over the calls and the old one only answers what it holds, so no call finds the node away while the lease moves. false waits until the other node's runs of it have ended: metrics and reports claim by a file on the node, and there must be one Telegram poller. A node that has stopped reporting holds nothing back. Read only where on_standby is false; stated on every record"
                 },
                 {
                     "field": "time_window",
@@ -3632,6 +3632,44 @@
             ]
         },
         {
+            "object": "sql_stored_result",
+            "kind": "field",
+            "required": true,
+            "one_line": "How large a result a SQL task run's row in the store keeps.",
+            "parsed_in": "dbabrain/sql_tasks/runner_output.py",
+            "shared_entry_point": "dbabrain.sql_tasks.runner_output.load_stored_result_max_bytes",
+            "kind_note": "kind is 'field': its names live directly on the record.",
+            "whole_record": true,
+            "whole_record_note": "whole_record: every key on the record is this entry's business, so a key it does not describe is reported as unknown. Keys starting with '_' are the estate's own comments and are never reported.",
+            "used_in": [
+                {
+                    "file": "sql_targets.json",
+                    "path": "stored_result",
+                    "note": "one per file, beside sql_targets[]"
+                }
+            ],
+            "legacy_fields": {},
+            "field_count": 1,
+            "required_field_count": 0,
+            "fields": [
+                {
+                    "field": "max_bytes",
+                    "type": "integer",
+                    "required": false,
+                    "default": "none - stated; a scan and a forced run refuse to run any SQL task without it, and everything else reads the file",
+                    "range_text": "bytes, 0 and up",
+                    "constraint": {
+                        "kind": "integer",
+                        "nullable": false,
+                        "min": 0
+                    },
+                    "measured_against": "bytes of the result's JSON in UTF-8, the first rows of each result set - not time",
+                    "purpose": "The largest result a run keeps in its row (sql_runs.result_json). A larger one is left out whole and the row says so: its bytes, its rows, this number, and the file it was written to.",
+                    "rule": "2.9: until then a run kept every row it had fetched in its row's metadata_json, with no bound, and every backup of the store carried it. 131072 as shipped (128 KiB); 0 keeps none. What the chat is shown and what the output file holds do not depend on it. Not required by the reader on purpose: the bot, the SLA and the console read this file too - only a run needs it. upgrade-config (stored-result) writes the shipped number into a file that leaves it out: a result had no limit, so there is no number a node ran on. An earlier version reads the file with this block and does not use it: the file may reach a node before the code"
+                }
+            ]
+        },
+        {
             "object": "db_instance",
             "kind": "field",
             "required": true,
@@ -4893,7 +4931,7 @@
                     "note": "every action_config is walked, and only the names below are checked - so the keys of the other action types are not reported, and a cli_execute key that is present is held to its constraint"
                 }
             ],
-            "field_count": 19,
+            "field_count": 20,
             "required_field_count": 0,
             "fields": [
                 {
@@ -5152,6 +5190,20 @@
                     },
                     "measured_against": "not a time value",
                     "purpose": "How a detached command's completion is detected."
+                },
+                {
+                    "field": "store_admin_only",
+                    "type": "boolean",
+                    "required": false,
+                    "default": "none - required for sql_to_xlsx and create_table_from_xlsx: without it the command is refused by name on the node's own servers; upgrade-config (store-admin-only) writes true into a command that states none",
+                    "range_text": "true | false",
+                    "constraint": {
+                        "kind": "boolean",
+                        "nullable": false
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "sql_to_xlsx and create_table_from_xlsx: whether the command is an admin's alone on the server that holds dbabrain's store and on the host the node runs on (dbabrain_node of db_instances.json). true: refused there below the admin's level, whatever command_type states. false: command_type alone decides there too.",
+                    "rule": "false lets whoever may run the command write into the store with the login that owns it, the console's accounts included. An earlier version does not read the field, so the file can be on a node before the code"
                 },
                 {
                     "field": "max_unpacked_mb",
@@ -6375,14 +6427,14 @@
             "legacy_fields": {
                 "status": "active"
             },
-            "field_count": 9,
+            "field_count": 10,
             "required_field_count": 1,
             "fields": [
                 {
                     "field": "user_id",
                     "type": "string",
                     "required": true,
-                    "default": "empty on a pre-authorised user awaiting first contact",
+                    "default": "empty on a level that waits for the owner of a username",
                     "range_text": "Telegram's user id, as text",
                     "constraint": {
                         "kind": "string",
@@ -6391,7 +6443,7 @@
                     },
                     "measured_against": "not a time value",
                     "purpose": "Who.",
-                    "rule": "user-level --pending writes the username first; the id is adopted on first message"
+                    "rule": "user-level --pending writes a username with no id; the first message from it makes a record of its own, at level 0, and an admin gives that id the level"
                 },
                 {
                     "field": "is_bot",
@@ -6419,7 +6471,21 @@
                         "max": 100
                     },
                     "measured_against": "not a time value",
-                    "purpose": "The highest command level this person may run in a private chat."
+                    "purpose": "The highest command level this person may run in a private chat.",
+                    "rule": "On a record with no user_id it is the level that waits, and gives nothing"
+                },
+                {
+                    "field": "level_given_at",
+                    "type": "string",
+                    "required": false,
+                    "default": "absent on a person; on a record with no user_id its level has ended without it",
+                    "range_text": "a UTC moment, YYYY-MM-DDTHH:MM:SSZ",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": false
+                    },
+                    "measured_against": "telegram_config.json pending_level_seconds: the level ends that long after it",
+                    "purpose": "When a level was given to a username nobody had written from."
                 },
                 {
                     "field": "first_name",
@@ -6461,7 +6527,7 @@
                         "allow_empty": true
                     },
                     "measured_against": "not a time value",
-                    "purpose": "How a pending authorisation is matched to its first message."
+                    "purpose": "How a level that waits for a username is matched to the first message from it."
                 },
                 {
                     "field": "language_code",
@@ -7017,7 +7083,7 @@
                 }
             ],
             "legacy_fields": {},
-            "field_count": 6,
+            "field_count": 10,
             "required_field_count": 1,
             "fields": [
                 {
@@ -7095,6 +7161,66 @@
                     "measured_against": "each job_runs row's started_at",
                     "purpose": "How old a job_runs row is before the daemon moves it, with the console requests that name it, into job_runs_history (a move, every row kept).",
                     "rule": "Before 2.3 it was the constant 15 days in jobs/daemon.py; upgrade-config (job-runs-archive) writes 1296000, the value every node ran on. Not required by the reader on purpose: a store_config.json without it must still open the store - only the move waits for it"
+                },
+                {
+                    "field": "sql_runs_archive_after_seconds",
+                    "type": "integer",
+                    "required": false,
+                    "default": "none - absent is not configured: the daemon moves no sql_runs row and says so once, naming this field",
+                    "range_text": "seconds, 1 and up",
+                    "constraint": {
+                        "kind": "integer",
+                        "nullable": false,
+                        "min": 1
+                    },
+                    "measured_against": "each sql_runs row's created_at",
+                    "purpose": "How old a SQL task run is before the daemon moves it into sql_runs_history (a move, every row kept whole, its result with it).",
+                    "rule": "2.9: until then no run moved. 7776000 as shipped (90 days), for a new node; upgrade-config writes no number: how long is the node's to say. Never moved, whatever its age: a running run, the newest run of each task and target, and its newest done one - so no task comes due because its last run aged. The SLA and sql-run-history read both tables, so an age shorter than a window cuts no window. An earlier version refuses the file with this field: the code first"
+                },
+                {
+                    "field": "metric_results_archive_after_seconds",
+                    "type": "integer",
+                    "required": false,
+                    "default": "none - absent is not configured: no collect pass moves a metric_results row and the daemon says so once, naming this field",
+                    "range_text": "seconds, 1 and up",
+                    "constraint": {
+                        "kind": "integer",
+                        "nullable": false,
+                        "min": 1
+                    },
+                    "measured_against": "each metric_results row's collected_at",
+                    "purpose": "How old a metric sample is before a collect pass moves it into metric_results_archive (a move, every row kept).",
+                    "rule": "Before 2.9 it was 30 days, the default of `metrics collect --archive-days`; upgrade-config (metric-results-archive) writes 2592000, the value every node ran on. That flag states another age for one run by hand. An SLA is graded from metric_results alone: an age under the longest window of sla_policies.json cuts that window. An earlier version refuses the file with this field: the code first"
+                },
+                {
+                    "field": "sla_results_archive_after_seconds",
+                    "type": "integer",
+                    "required": false,
+                    "default": "none - absent is not configured: the daemon moves no sla_results row and says so once, naming this field",
+                    "range_text": "seconds, 1 and up",
+                    "constraint": {
+                        "kind": "integer",
+                        "nullable": false,
+                        "min": 1
+                    },
+                    "measured_against": "the started_at of each row's SLA run",
+                    "purpose": "How old an SLA result is before the daemon moves it into sla_results_history (a move, every row kept whole). The runs stay in sla_runs.",
+                    "rule": "2.9: until then none moved. 7776000 as shipped (90 days), for a new node; upgrade-config writes no number: how long is the node's to say. The newest run's results never move: the next run is compared with them. An earlier version refuses the file with this field: the code first"
+                },
+                {
+                    "field": "target_health_archive_after_seconds",
+                    "type": "integer",
+                    "required": false,
+                    "default": "none - absent is not configured: the daemon moves no target_health row and says so once, naming this field",
+                    "range_text": "seconds, 1 and up",
+                    "constraint": {
+                        "kind": "integer",
+                        "nullable": false,
+                        "min": 1
+                    },
+                    "measured_against": "each target_health row's collected_at",
+                    "purpose": "How old a server's health row is before the daemon moves it into target_health_history (a move, every row kept whole).",
+                    "rule": "2.9: until then none moved. 7776000 as shipped (90 days), for a new node; upgrade-config writes no number: how long is the node's to say. An earlier version refuses the file with this field: the code first"
                 },
                 {
                     "field": "scheduler_lease",
@@ -7472,7 +7598,7 @@
                 }
             ],
             "legacy_fields": {},
-            "field_count": 3,
+            "field_count": 4,
             "required_field_count": 3,
             "fields": [
                 {
@@ -7518,7 +7644,22 @@
                     },
                     "measured_against": "the daemon's monotonic clock, from the scan that found the run outside the lease",
                     "purpose": "How long a node that no longer holds the lease lets its runs in flight finish before it stops them.",
-                    "rule": "Its services (a command with no timeout: the link to dbabrain.dev) stop at once whatever this says. 0 cuts every run at once, as a stop of the daemon does. 1800 as shipped; `control scheduler-handover` and `deploy-code` wait this long for the node to go quiet before a stop"
+                    "rule": "Its services (a command with no timeout: the link to dbabrain.dev) are asked to stop at once and have service_leave_seconds instead. 0 cuts every run at once, as a stop of the daemon does. 1800 as shipped; `control scheduler-handover` and `deploy-code` wait this long for the node to go quiet before a stop"
+                },
+                {
+                    "field": "service_leave_seconds",
+                    "type": "integer",
+                    "required": false,
+                    "default": "none - stated; the daemon does not start without it, and everything else reads the file",
+                    "range_text": "seconds, 0 and up",
+                    "constraint": {
+                        "kind": "integer",
+                        "nullable": false,
+                        "min": 0
+                    },
+                    "measured_against": "the daemon's monotonic clock, from the scan that found the service outside the lease",
+                    "purpose": "How long a service of a node that no longer holds the lease (a command with no timeout: the link to dbabrain.dev) may go on finishing what it has in hand. It is asked to stop at once and takes nothing new; past this the daemon ends it.",
+                    "rule": "2.9: until then a service was ended at once, and each MCP call in flight lost its answer when the lease moved. 120 as shipped - as long as dbabrain.dev waits for a node's answer, so none is cut; most services are gone within a second. 0 ends it at once. upgrade-config (service-leave) writes 5 into a block that leaves it out: what a daemon gave every process it stopped. On Windows a process cannot be asked and is ended at once. An earlier version refuses the block with this field: code first, then the file"
                 }
             ],
             "whole_record_note": "whole_record: every key on the record is this entry's business, so a key it does not describe is reported as unknown. Keys starting with '_' are the estate's own comments and are never reported."
@@ -7542,7 +7683,7 @@
             "legacy_fields": {
                 "groups": "level_chat_map"
             },
-            "field_count": 17,
+            "field_count": 18,
             "required_field_count": 0,
             "fields": [
                 {
@@ -7704,6 +7845,20 @@
                     },
                     "measured_against": "the moment the bot asked the question",
                     "purpose": "How long a question of a bot command waits for its answer. An answer sent later closes the question and runs nothing; the person is told to send the command again."
+                },
+                {
+                    "field": "pending_level_seconds",
+                    "type": "integer",
+                    "required": false,
+                    "default": "none - without it user-level gives no level to a username nobody has written from, and one already in the file gives nothing; upgrade-config (pending-level-limit) writes the shipped value",
+                    "range_text": "seconds, 1 and up",
+                    "constraint": {
+                        "kind": "integer",
+                        "nullable": false,
+                        "min": 1
+                    },
+                    "measured_against": "telegram_users.json level_given_at",
+                    "purpose": "How long a level given to a username waits for its owner to write to the bot. A username can change hands, so a waiting level ends, and the first message from the name is told to the admins, who confirm the person."
                 },
                 {
                     "field": "update_offset",
@@ -16290,7 +16445,7 @@
                         "nullable": true
                     },
                     "measured_against": "not a time value",
-                    "purpose": "upgrade-config: per step, its files."
+                    "purpose": "upgrade-config: per step, its files - what changed (`changes`), what is in conflict (`conflicts`), what the node states and this version ships otherwise (`offers`, nothing written of it), and whether the file was written."
                 },
                 {
                     "field": "records_changed",
@@ -16318,7 +16473,7 @@
                         "min": 0
                     },
                     "measured_against": "not a time value",
-                    "purpose": "Records whose two spellings disagree - their files were not written."
+                    "purpose": "Records that need a person: two spellings that disagree, a value nobody can read off the file. The message says which files were not written."
                 },
                 {
                     "field": "backup_dir",
@@ -32712,7 +32867,7 @@
             "kind_note": "kind 'output': what a common.cli command answers under `data`, not a config file. check-objects does not walk it; the suite holds each field to the code that produces it, and every command to exactly one of these entries.",
             "used_in": [],
             "legacy_fields": {},
-            "field_count": 29,
+            "field_count": 30,
             "required_field_count": 0,
             "fields": [
                 {
@@ -33075,6 +33230,21 @@
                     "purpose": "remote-credential-add: each value of the login, of its host's record and of its cmd_access that the request changed or took off. What it does not name stays and is not listed; empty when nothing went."
                 },
                 {
+                    "field": "logins_at_new_address",
+                    "type": "array",
+                    "required": false,
+                    "default": "absent when it does not apply",
+                    "range_text": "a list of output_login_at_new_address objects, or null",
+                    "constraint": {
+                        "kind": "array",
+                        "nullable": true,
+                        "item_kind": "object",
+                        "item_object": "output_login_at_new_address"
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "instance-add / remote-credential-add: each password stored earlier that the node will now send to an address it did not go to before. Empty when none does."
+                },
+                {
                     "field": "files_written",
                     "type": "array",
                     "required": false,
@@ -33112,6 +33282,80 @@
                     },
                     "measured_against": "not a time value",
                     "purpose": "What the record leaves undone: a SQL task stream switched on with no chat named is not sent (sql-target-add, add-sql); a database with no major_version runs none of the metrics whose SQL differs by version (instance-add)."
+                }
+            ]
+        },
+        {
+            "object": "output_login_at_new_address",
+            "kind": "output",
+            "required": false,
+            "one_line": "A stored password that is now sent to an address it was not sent to before.",
+            "parsed_in": "dbabrain/lib/login_addresses.py",
+            "produced_in": [
+                "dbabrain/lib/login_addresses.py"
+            ],
+            "commands": [],
+            "kind_note": "kind 'output': one item of output_registration.logins_at_new_address - declared so that it is checked (shared_objects.check_record) as the answer it stands in is.",
+            "used_in": [],
+            "legacy_fields": {},
+            "field_count": 4,
+            "required_field_count": 4,
+            "fields": [
+                {
+                    "field": "password_ref",
+                    "type": "string",
+                    "required": true,
+                    "default": "required",
+                    "range_text": "text",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": false,
+                        "allow_empty": false
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "The name the password is stored under. Never its value."
+                },
+                {
+                    "field": "server_id",
+                    "type": "string",
+                    "required": true,
+                    "default": "required",
+                    "range_text": "text",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": false,
+                        "allow_empty": false
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "The server whose record sends it there; several are separated by commas."
+                },
+                {
+                    "field": "address",
+                    "type": "string",
+                    "required": true,
+                    "default": "required",
+                    "range_text": "text",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": false,
+                        "allow_empty": false
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "The address it is sent to now."
+                },
+                {
+                    "field": "served_before",
+                    "type": "string",
+                    "required": true,
+                    "default": "required",
+                    "range_text": "text",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": false,
+                        "allow_empty": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "The servers and addresses it was sent to before; empty for a stored secret that served no server."
                 }
             ]
         },
@@ -35198,7 +35442,8 @@
             "one_line": "What a statement returned, and what it ran against.",
             "parsed_in": "dbabrain/common/sql_run.py",
             "produced_in": [
-                "dbabrain/common/sql_run.py"
+                "dbabrain/common/sql_run.py",
+                "dbabrain/lib/read_only_sql.py"
             ],
             "commands": [
                 "run-sql"
@@ -35206,7 +35451,7 @@
             "kind_note": "kind 'output': what a common.cli command answers under `data`, not a config file. check-objects does not walk it; the suite holds each field to the code that produces it, and every command to exactly one of these entries.",
             "used_in": [],
             "legacy_fields": {},
-            "field_count": 21,
+            "field_count": 22,
             "required_field_count": 0,
             "fields": [
                 {
@@ -35413,6 +35658,23 @@
                     },
                     "measured_against": "not a time value",
                     "purpose": "The work was committed."
+                },
+                {
+                    "field": "read_only_by",
+                    "type": "string",
+                    "required": false,
+                    "default": "absent when it does not apply",
+                    "range_text": "engine | rollback",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": true,
+                        "enum": [
+                            "engine",
+                            "rollback"
+                        ]
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "What a read_only run was held by: engine - it ran in the engine's own read-only transaction; rollback - it has none that would hold (SQL Server, Oracle), and what it wrote was rolled back."
                 },
                 {
                     "field": "warnings",
@@ -35844,13 +36106,14 @@
             "parsed_in": "dbabrain/common/sql_run.py",
             "produced_in": [
                 "dbabrain/common/sql_run.py",
+                "dbabrain/lib/read_only_sql.py",
                 "dbabrain/lib/result_format.py"
             ],
             "commands": [],
             "kind_note": "kind 'output': not a whole answer but output_mcp_run_select.data - run-sql's answer with how the connection was opened left out (lib.result_format.slim_sql_envelope).",
             "used_in": [],
             "legacy_fields": {},
-            "field_count": 14,
+            "field_count": 15,
             "required_field_count": 5,
             "fields": [
                 {
@@ -35996,6 +36259,23 @@
                     },
                     "measured_against": "not a time value",
                     "purpose": "Always false: run-select rolls back what it ran."
+                },
+                {
+                    "field": "read_only_by",
+                    "type": "string",
+                    "required": false,
+                    "default": "absent when it does not apply",
+                    "range_text": "engine | rollback",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": true,
+                        "enum": [
+                            "engine",
+                            "rollback"
+                        ]
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "What a read_only run was held by: engine - it ran in the engine's own read-only transaction; rollback - it has none that would hold (SQL Server, Oracle), and what it wrote was rolled back."
                 },
                 {
                     "field": "warnings",
@@ -44816,6 +45096,7 @@
                 "dbabrain/lib/mcp_calls.py",
                 "dbabrain/common/password_rotation.py",
                 "dbabrain/common/cli.py",
+                "dbabrain/common/confirm.py",
                 "dbabrain/lib/mcp_tools.py"
             ],
             "commands": [],
@@ -44842,6 +45123,23 @@
                     },
                     "measured_against": "not a time value",
                     "purpose": "Which operation: rotate-password."
+                },
+                {
+                    "field": "confirm",
+                    "type": "string",
+                    "required": false,
+                    "default": "none - optional",
+                    "range_text": "yes",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": true,
+                        "allow_empty": false,
+                        "enum": [
+                            "yes"
+                        ]
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "The answer \"yes\", sent once the person has agreed to this operation on this target (with `reason`); without it nothing runs."
                 }
             ],
             "narrows": "input_rotate_password",
@@ -44852,9 +45150,11 @@
                 "password_length",
                 "plaintext_store",
                 "dry_run",
-                "timeout_seconds"
+                "timeout_seconds",
+                "reason",
+                "confirm_target"
             ],
-            "field_count": 8,
+            "field_count": 11,
             "required_field_count": 1
         },
         {
@@ -46772,13 +47072,14 @@
                 "plan",
                 "verify",
                 "keep_definer_rights",
+                "run_source_code",
                 "report_unsupported",
                 "assert_dest_instance",
                 "lock_name",
                 "lock_timeout_seconds",
                 "timeout_seconds"
             ],
-            "field_count": 25,
+            "field_count": 26,
             "required_field_count": 2
         },
         {
@@ -48879,7 +49180,7 @@
             "kind_note": "kind 'output': what a common.cli command answers under `data`, not a config file. check-objects does not walk it; the suite holds each field to the code that produces it, and every command to exactly one of these entries.",
             "used_in": [],
             "legacy_fields": {},
-            "field_count": 6,
+            "field_count": 7,
             "required_field_count": 0,
             "fields": [
                 {
@@ -48963,6 +49264,20 @@
                     },
                     "measured_against": "not a time value",
                     "purpose": "rotate-password: the refs whose new password could not be stored and could not be rolled back - the database holds a password nobody has."
+                },
+                {
+                    "field": "authorization",
+                    "type": "object",
+                    "required": false,
+                    "default": "absent when it does not apply",
+                    "range_text": "an object",
+                    "constraint": {
+                        "kind": "object",
+                        "nullable": false,
+                        "free_form": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "rotate-password: who allowed it and when - a typed yes, one carried in the request, or an unattended run; absent on a dry run."
                 }
             ]
         },
@@ -54805,7 +55120,7 @@
                         "item_kind": "string"
                     },
                     "measured_against": "not a time value",
-                    "purpose": "upgrade-config: only these steps, by name. An unknown one is refused with the list of them."
+                    "purpose": "upgrade-config: only these steps, by name. An unknown one is refused with the list of them. A step named here also takes the shipped value where the node states the one an earlier version shipped; a run that names none keeps it, and answers both under `offers`."
                 }
             ],
             "command_lines": {
@@ -60333,7 +60648,8 @@
             "parsers": [
                 "dbabrain/common/cli_dbabrain_key.py",
                 "dbabrain/lib/mcp_calls.py",
-                "dbabrain/lib/mcp_tools.py"
+                "dbabrain/lib/mcp_tools.py",
+                "dbabrain/mcp/server.py"
             ],
             "commands": [
                 "key-request",
@@ -60447,7 +60763,7 @@
                 "sql": "sql_text",
                 "database": "database_name"
             },
-            "field_count": 26,
+            "field_count": 27,
             "required_field_count": 0,
             "fields": [
                 {
@@ -60761,6 +61077,19 @@
                     },
                     "measured_against": "not a time value",
                     "purpose": "Keep the changes: commit once at the end. Without it they are rolled back."
+                },
+                {
+                    "field": "read_only",
+                    "type": "boolean",
+                    "required": false,
+                    "default": "none - optional",
+                    "range_text": "true | false",
+                    "constraint": {
+                        "kind": "boolean",
+                        "nullable": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "Ask the engine to refuse every write, one made by a function the statement calls too: a read-only transaction on PostgreSQL and MySQL. SQL Server has none, and Oracle's stops nothing a query could do: there the run rests on its rollback. The answer's read_only_by says which. Not beside commit or autocommit."
                 },
                 {
                     "field": "capture",
@@ -61648,7 +61977,8 @@
                         "allow_empty": true
                     },
                     "measured_against": "not a time value",
-                    "purpose": "The inventory file."
+                    "purpose": "The inventory file. With an overlay it is written, the overlay's health blocks in it.",
+                    "on_node": "file"
                 },
                 {
                     "field": "overlay",
@@ -61662,7 +61992,8 @@
                         "allow_empty": true
                     },
                     "measured_against": "not a time value",
-                    "purpose": "An overlay on it."
+                    "purpose": "A dated health overlay, merged into the inventory file first.",
+                    "on_node": "file"
                 },
                 {
                     "field": "app_commands",
@@ -61691,7 +62022,7 @@
                         "allow_empty": true
                     },
                     "measured_against": "not a time value",
-                    "purpose": "The day to summarise."
+                    "purpose": "The stamp the page's file name opens with, YYYYMMDD or YYYYMMDD_HHMMSS; today's when it is left out."
                 },
                 {
                     "field": "output_dir",
@@ -61813,7 +62144,8 @@
             "parsed_in": "dbabrain/common/password_rotation.py",
             "parsers": [
                 "dbabrain/common/password_rotation.py",
-                "dbabrain/common/cli.py"
+                "dbabrain/common/cli.py",
+                "dbabrain/common/confirm.py"
             ],
             "commands": [
                 "rotate-password"
@@ -61823,7 +62155,7 @@
             "legacy_fields": {
                 "password_refs": "refs"
             },
-            "field_count": 9,
+            "field_count": 13,
             "required_field_count": 0,
             "fields": [
                 {
@@ -61957,6 +62289,67 @@
                     },
                     "measured_against": "seconds",
                     "purpose": "How long to wait."
+                },
+                {
+                    "field": "confirm",
+                    "type": "boolean",
+                    "required": false,
+                    "default": "none - optional",
+                    "range_text": "true | \"yes\", or null",
+                    "constraint": {
+                        "kind": "boolean",
+                        "nullable": true,
+                        "also_accepts": [
+                            "string"
+                        ],
+                        "enum": [
+                            "yes"
+                        ],
+                        "also_accepts_reason": "the typed answer, carried in the request"
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "true declares the intent to change a live system; \"yes\" is a person's typed answer carried in the request (a Telegram prompt, an MCP call) - common/confirm.py. A bare true answers nothing: a terminal run still asks."
+                },
+                {
+                    "field": "confirm_target",
+                    "type": "string",
+                    "required": false,
+                    "default": "absent when it does not apply",
+                    "range_text": "text, or null",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": true,
+                        "allow_empty": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "The second answer, where the node's emergency_operations.json asks two for rotate-password or does not list it: the ref when the request picks one, `<n> logins` when it picks several."
+                },
+                {
+                    "field": "assume_yes",
+                    "type": "boolean",
+                    "required": false,
+                    "default": "none - optional",
+                    "range_text": "true | false",
+                    "constraint": {
+                        "kind": "boolean",
+                        "nullable": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "Unattended: take the typed yes as given."
+                },
+                {
+                    "field": "reason",
+                    "type": "string",
+                    "required": false,
+                    "default": "none - optional",
+                    "range_text": "text",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": true,
+                        "allow_empty": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "Why, for the evidence."
                 }
             ]
         },
@@ -62477,7 +62870,7 @@
                 "dest": "destination",
                 "database": "database_name"
             },
-            "field_count": 31,
+            "field_count": 32,
             "required_field_count": 0,
             "fields": [
                 {
@@ -62794,6 +63187,19 @@
                     "purpose": "true keeps a routine or a view that runs with its owner's rights or a user's - EXECUTE AS on SQL Server, a definer on PostgreSQL and MySQL - and a MySQL trigger. On the destination that is the login that runs the copy, or whoever stands in that place there, so when this is left out each routine and view is made to run with its caller's rights and a MySQL trigger, which has no such form, is left out. The plan's notes name each one."
                 },
                 {
+                    "field": "run_source_code",
+                    "type": "boolean",
+                    "required": false,
+                    "default": "none - optional",
+                    "range_text": "true | false",
+                    "constraint": {
+                        "kind": "boolean",
+                        "nullable": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "true lets the copy run what the source's owner wrote, with the rights of its own login: a function that an index, a check, a generated column, a partition key or a row policy calls, and a trigger that stands on the destination. Left out, it runs none: a check is made after the rows and not asked about them, a generated column is an ordinary one with the source's values, and what cannot be made or read without running it is left out. The plan's notes name each one."
+                },
+                {
                     "field": "report_unsupported",
                     "type": "boolean",
                     "required": false,
@@ -62967,7 +63373,7 @@
                 }
             ],
             "legacy_fields": {},
-            "field_count": 13,
+            "field_count": 14,
             "required_field_count": 0,
             "fields": [
                 {
@@ -63104,7 +63510,7 @@
                     "field": "min_level_view",
                     "type": "integer",
                     "required": false,
-                    "default": "1",
+                    "default": "none - stated; the console does not start without it",
                     "range_text": "0 to 100",
                     "constraint": {
                         "kind": "integer",
@@ -63116,10 +63522,10 @@
                     "purpose": "The level that may look."
                 },
                 {
-                    "field": "min_level_edit",
+                    "field": "min_level_read_config",
                     "type": "integer",
                     "required": false,
-                    "default": "50",
+                    "default": "none - stated; the console does not start without it",
                     "range_text": "0 to 100",
                     "constraint": {
                         "kind": "integer",
@@ -63128,13 +63534,28 @@
                         "max": 100
                     },
                     "measured_against": "not a time value",
-                    "purpose": "The level that may edit config."
+                    "purpose": "The level that may read the configuration; a permission file takes min_level_admin."
+                },
+                {
+                    "field": "min_level_edit",
+                    "type": "integer",
+                    "required": false,
+                    "default": "none - stated; the console does not start without it",
+                    "range_text": "0 to 100",
+                    "constraint": {
+                        "kind": "integer",
+                        "nullable": false,
+                        "min": 0,
+                        "max": 100
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "The level that may change the configuration: add, save or retire any record."
                 },
                 {
                     "field": "min_level_run",
                     "type": "integer",
                     "required": false,
-                    "default": "50",
+                    "default": "none - stated; the console does not start without it",
                     "range_text": "0 to 100",
                     "constraint": {
                         "kind": "integer",
@@ -63149,7 +63570,7 @@
                     "field": "min_level_admin",
                     "type": "integer",
                     "required": false,
-                    "default": "90",
+                    "default": "none - stated; the console does not start without it",
                     "range_text": "0 to 100",
                     "constraint": {
                         "kind": "integer",
@@ -63661,7 +64082,7 @@
                 }
             ],
             "legacy_fields": {},
-            "field_count": 10,
+            "field_count": 11,
             "required_field_count": 1,
             "fields": [
                 {
@@ -63698,7 +64119,7 @@
                     "type": "integer",
                     "required": false,
                     "default": "none - every dated file is kept",
-                    "range_text": "86400 (a day) and up, in SECONDS; 15552000 is 180 days",
+                    "range_text": "86400 (a day) and up, in SECONDS; 7776000 is 90 days",
                     "constraint": {
                         "kind": "integer",
                         "nullable": true,
@@ -63781,18 +64202,33 @@
                     "rule": "An area states either selectors or policy 'backup'. A field that is not one of these, or an area stated twice, is refused by name (dbabrain/lib/health_areas.py). Selector order decides which reading a tile shows among equally bad ones; every other metric that is not OK has its own line, CRITICAL first, then by name"
                 },
                 {
+                    "field": "server_tables",
+                    "type": "list of objects",
+                    "required": false,
+                    "default": "none - upgrade-config (report-texts) writes the shipped tables into a file that states none; a page built without them stops, naming that step",
+                    "range_text": "[{key, title, metrics, columns: [{field, label, number}], sections, changes, remarks: [{when: {field: [values]}, text}], note, why}]",
+                    "constraint": {
+                        "kind": "array",
+                        "nullable": true,
+                        "item_kind": "object"
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "The lists the server page shows whole, each in a table of its own, in this order (2.9): the services a host runs, its open ports, who holds an instance's highest rights, its settings. A metric that lists what exists was drawn as a chart an item, the first page_rules.charts.max_items of them. A list is added, changed or removed here, with no code.",
+                    "rule": "A column is the row's item, value, unit, status or message, or a key of its message (key=value). A remark is advice said of the rows every field of its when holds for, by a whole word, case aside; it grades nothing. A field that is not one of these, or a table stated twice, is refused by name (dbabrain/lib/server_tables.py). An empty list is a page without them"
+                },
+                {
                     "field": "page_rules",
                     "type": "object",
                     "required": false,
                     "default": "none - upgrade-config (report-texts) writes each shipped setting a file does not state; a page built without one stops, naming that step",
-                    "range_text": "{windows: [{key, label, short, seconds, newest_only, min_fraction}], graded_window, judged_metrics: [{code, how, items, item_suffix, warning, critical, lowest_is_worst, min_ios, why}], held, engine_cpu_percent, read_back_seconds, stale_after_seconds, late_after, charts, table_rows, restore_calendar, cost_threshold_for_parallelism, score, standing_debt: {metrics, verdict_at_most}, meters, metric_groups}",
+                    "range_text": "{windows: [{key, label, short, seconds, newest_only, min_fraction}], graded_window, judged_metrics: [{code, how, items, item_suffix, warning, critical, lowest_is_worst, min_ios, why}], held, engine_cpu_percent, read_back_seconds, stale_after_seconds, late_after, charts, table_rows, restore_calendar, cost_threshold_for_parallelism, score, standing_debt: {metrics, verdict_at_most}, fleet_cards: {critical_from_servers, warning_from_servers, always, names_most}, meters, metric_groups}",
                     "constraint": {
                         "kind": "object",
                         "nullable": true,
                         "free_form": true
                     },
                     "measured_against": "the newest stored sample: every window and every read_back_seconds is counted back from it",
-                    "purpose": "How the report pages read and judge what is stored (2.5): the spans a figure is read over and the one a severity is taken from, the metrics graded over them and by what thresholds, how far back each section reads, when a server counts as stale and a metric as late, how many points and rows are drawn, and which metrics' findings are a standing debt that a server's verdict takes no more than verdict_at_most from (none as shipped). They were constants of the report builders.",
+                    "purpose": "How the report pages read and judge what is stored (2.5): the spans a figure is read over and the one a severity is taken from, the metrics graded over them and by what thresholds, how far back each section reads, when a server counts as stale and a metric as late, how many points and rows are drawn, and which metrics' findings are a standing debt that a server's verdict takes no more than verdict_at_most from (none as shipped); and (2.9) which findings are the fleet page's: a critical one from critical_from_servers servers on, a warning from warning_from_servers, a card named in always whatever it is, each naming names_most servers at most - the others are read on their servers' pages. They were constants of the report builders.",
                     "rule": "Every setting is stated, whole; one that is not a setting, a missing one or a threshold the wrong way round is refused by name (dbabrain/lib/page_rules.py says what each means). A text in page_texts.areas may name a rule's value as {graded_window}, {held_share} or {<METRIC_CODE>[warning]}, so the sentence follows the rule."
                 },
                 {
@@ -66353,7 +66789,7 @@
             "shared_entry_point": "dbabrain.lib.mcp_tools.parse_mcp_tools",
             "kind_note": "kind is 'field' and not 'record' for the reason app_command gives: check_data_dir treats a 'field' entry as names living directly ON the record, which is what a whole record is.",
             "whole_record": true,
-            "whole_record_note": "whole_record: every key on the record is this entry's business. Every field is mandatory (R50): a missing one is refused by name, and `upgrade-config` writes the shipped value.",
+            "whole_record_note": "whole_record: every key on the record is this entry's business. Every field is mandatory (R50): a missing one is refused by name - store_admin_only where it decides, every other when the file is read - and `upgrade-config` writes the shipped value.",
             "used_in": [
                 {
                     "file": "mcp_tools.json",
@@ -66362,7 +66798,7 @@
                 }
             ],
             "legacy_fields": {},
-            "field_count": 24,
+            "field_count": 26,
             "required_field_count": 24,
             "fields": [
                 {
@@ -66706,6 +67142,35 @@
                     },
                     "measured_against": "not a time value",
                     "purpose": "The user a call from the node's own machine (dbabrain mcp serve over stdio, dbabrain mcp call) runs as - an admin user of this node, tied to an email: checked and stored in mcp_requests like a relayed call. null: every local call is refused, naming this field (until 2.3 a local call ran as the machine's owner, unrecorded)."
+                },
+                {
+                    "field": "notice_tools",
+                    "type": "array",
+                    "required": false,
+                    "default": "none named - no call is told; upgrade-config (stated-mcp-tools) writes [] into a file that leaves it out",
+                    "range_text": "tool names, each once; may be empty",
+                    "constraint": {
+                        "kind": "array",
+                        "nullable": false,
+                        "item_kind": "string"
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "The tools whose calls are told to the chat of notice_level after they ran: one line with the user, the tool and its operation, the servers, whether it was done, and the request's id in mcp_requests. [] as shipped. Never the SQL, the command or a value. A dry run and a plan are not told; a run-sql-write without commit is, as not committed. A name that is no tool is refused when the file is read.",
+                    "rule": "Name what cannot be taken back and is seldom called (manage-host, apply-patch, manage-credential): a chat that speaks at every run-cmd is not read. An earlier version refuses the file with this field: code first, then the file"
+                },
+                {
+                    "field": "store_admin_only",
+                    "type": "boolean",
+                    "required": false,
+                    "default": "none - a call that changes something on the node's own servers is refused by this field's name until it is stated; upgrade-config (stated-mcp-tools) writes true into a file that leaves it out",
+                    "range_text": "true | false",
+                    "constraint": {
+                        "kind": "boolean",
+                        "nullable": false
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "Whether the node's own servers are the admin's alone for every tool that does not only read: its own record, the host it runs on and the server of dbabrain's store (dbabrain_node of db_instances.json). true: refused there below the admin's level, whatever a grant says. false: a user below it runs such a tool there when their level reaches the tool and a grant names that server by its server_id.",
+                    "rule": "A grant by a field (db_type, environment ...) never reaches these servers, whatever this says. false gives away more than one server: run-sql-write on the store writes the console's accounts and this node's MCP users with the login that owns them, and run-cmd on the host reads what the daemon runs with - admin in effect. An earlier version refuses the file with this field: code first, then the file"
                 }
             ]
         },

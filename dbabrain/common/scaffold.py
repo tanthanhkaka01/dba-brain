@@ -63,12 +63,21 @@ SQLITE_STORE = {
         "which validates the block and keeps this sqlite one, so the way back is not a retype.",
         "'job_runs_archive_after_seconds' is how old a job_runs row is before the daemon moves it into",
         "job_runs_history (every row kept); 1296000 is 15 days. Leave it out and nothing is moved.",
+        "'sql_runs_archive_after_seconds' is how old a SQL task run is before the daemon moves it into",
+        "sql_runs_history (every row kept, whole); 7776000 is 90 days. Leave it out and nothing is moved.",
+        "'metric_results_archive_after_seconds' (2592000, 30 days), 'sla_results_archive_after_seconds' and",
+        "'target_health_archive_after_seconds' (7776000, 90 days): the same for a metric sample, an SLA result and a",
+        "server's health, into metric_results_archive, sla_results_history and target_health_history.",
         "'scheduler_lease' is how the daemon knows it is the one that schedules: it takes a lease in this",
         "store and renews it. On one machine that is all there is to it. A second machine on the same",
         "store stands by and takes over when the first stops. Leave it out and the daemon starts nothing.",
     ],
     "backend": "sqlite",
     "job_runs_archive_after_seconds": 1296000,
+    "sql_runs_archive_after_seconds": 7776000,
+    "metric_results_archive_after_seconds": 2592000,
+    "sla_results_archive_after_seconds": 7776000,
+    "target_health_archive_after_seconds": 7776000,
     "scheduler_lease": dict(scheduler_lease_rule.SHIPPED_SETTINGS),
     "sqlite": {
         "path": "runtime/dbabrain.sqlite",
@@ -207,6 +216,10 @@ TELEGRAM_CONFIG = {
         "  Alerts are already on; that is all.",
         "",
         "level_chat_map routes a severity to a chat. Anything not mapped falls back to 'private'.",
+        "",
+        "pending_level_seconds: how long a level given to a @username before its owner wrote to the bot",
+        "waits for them (604800 is 7 days). It gives nothing of itself: their first message is told to",
+        "the admins, who give the level to the id that wrote.",
     ],
     # True since 2026-09-11, at the operator's direction: shipping it false made "store the token"
     # and "turn alerts on" two steps, and a node that had done the first answered commands while
@@ -234,6 +247,8 @@ TELEGRAM_CONFIG = {
     "bot_token": "",
     "api_url": "https://api.telegram.org",
     "timeout_seconds": 20,
+    # Stated, never assumed: a node without it gives no level to a username nobody has written from.
+    "pending_level_seconds": 604800,
     "groups_file": "data/telegram_groups.json",
     "level_chat_map": {},
 }
@@ -333,7 +348,10 @@ EMPTY_SQL_TARGETS = {
     "notes": [
         "Where each sql_command runs: sql_id + target_no, pointing at a server_id from",
         "db_instances.json. One command can have several targets.",
+        "stored_result.max_bytes: the largest result a run keeps in its row of the runtime store. A",
+        "larger one is left out and the row says its bytes, its rows and its file. Required to run.",
     ],
+    "stored_result": {"max_bytes": 131072},
     "sql_targets": [],
 }
 

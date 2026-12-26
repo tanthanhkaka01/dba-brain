@@ -43,9 +43,9 @@ def _warn(on_warning: Callable[[str], None] | None, warnings: Any) -> None:
 # dbabrain is a standalone repo root; keep REPO_ROOT as an alias so path resolution
 # never escapes the project (was TOOL_ROOT.parents[1] under the old repo/tools/dbabrain layout).
 # Rows an inline (`plain`) target fetches, when its config does not say otherwise. Was 100, which
-# was chosen when the message showed only the first 20 anyway; now that every fetched row is
-# rendered, 100 was the thing silently deciding how much of an answer an operator got. Raised to
-# 1000, and overridable per target with `output.max_rows`.
+# was chosen when the message showed only the first 20 anyway. The message shows the first 100 of each
+# result set and says how many there were (`sql_tasks.runner_output`), so what is fetched past them is what lets it
+# count: 1000, and overridable per target with `output.max_rows`.
 #
 # Not unbounded, and the reason is Telegram rather than memory: rows arrive as ~3900-character
 # messages, so roughly 30 rows per message, and Telegram rate-limits a group to about 20 messages

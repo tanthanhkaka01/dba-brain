@@ -59,7 +59,7 @@ def test_nothing_stands_before_or_after_the_one_select(batch):
 
 def test_a_semicolon_inside_a_string_or_a_comment_does_not_split_the_read():
     read = M.read_only_request({"server_id": "SRV", "sql_text": "SELECT 'a;b' AS s /* x;y */", "commit": False}, "sqlserver")
-    assert read == {"server_id": "SRV", "sql_text": "SELECT 'a;b' AS s /* x;y */"}
+    assert read == {"server_id": "SRV", "sql_text": "SELECT 'a;b' AS s /* x;y */", "read_only": True}
 
 
 def _plan_answer() -> dict:

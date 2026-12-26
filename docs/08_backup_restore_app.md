@@ -298,7 +298,11 @@ prints its fields.
   | `ORACLE_SID` | Oracle | Which instance `rman target /` connects to: the entry's `oracle_sid`, set by the loader on every job - a job naming another is refused. Exported *inside* the container after the profile has run, because a profile that sets `ORACLE_SID` would overwrite a `docker exec -e`. |
   | `ORACLE_OS_USER` | Oracle | The OS user inside the container. Unset means the image's own. The PostgreSQL script pins `-u postgres` because a backup written by the wrong user is owned `root:root` and `0700`, which `pg_verifybackup` cannot read and PostgreSQL will not start on a restore of. |
   | `RMAN_COMPRESSION` | Oracle RMAN | `basic` or `none`, **required** - the entry's `oracle_rman_compression`, set by the loader on every job; a job env naming another is refused, and the script stops before RMAN runs without it. `basic` writes every backup set `AS COMPRESSED BACKUPSET` after `SET COMPRESSION ALGORITHM 'BASIC'` for the session - the algorithm licensed with the database, smaller pieces for more CPU while the backup runs; a restore needs nothing, RMAN decompresses by itself. The first compressed runs are much smaller than the ones before them: the size-anomaly check compares a run with the entry's earlier ones, so its warning on those runs is expected and passes once `size_history_min` compressed runs are catalogued. `upgrade-config` writes `none`. |
-  | `RMAN_CONFIGURE` | Oracle | `apply` (default) or `skip`. The `CONFIGURE` statements are **persistent** database settings, not options for the run: RMAN stores them in the controlfile, they govern every later connection, and they decide what this script's own `DELETE NOPROMPT OBSOLETE` removes. `skip` is for a database whose retention policy is somebody else's to set. Either way `SHOW ALL` runs first, so the values as they were are in `stdout_tail`. |
+  | `RMAN_CONFIGURE` | Oracle | `apply` (default) or `skip`. The `CONFIGURE` statements are **persistent** database settings, not options for the run: RMAN stores them in the controlfile, they govern every later connection, and they decide what this script's own `DELETE NOPROMPT OBSOLETE` removes. `skip` is for a database whose retention policy is somebody else's to set. Either way `SHOW ALL` runs first, so the values as they were are in `stdout_tail`. **Neither value limits the deletes to this entry's pieces**: `DELETE NOPROMPT OBSOLETE` in every run, and `DELETE NOPROMPT BACKUP COMPLETED BEFORE` the window after a level 0, take every backup RMAN knows of the database, another job's too. |
+
+  **The folder.** After each run the Linux scripts open the whole `backup_dir` (`chmod -R a+rX`), so that the SSH user can copy the pieces: every account of the host that can enter
+  it reads them, and a PostgreSQL backup lies there unencrypted. Let only the engine's user and the SSH user into the folder above it. Give the entry a folder no other tool writes to:
+  on SQL Server the retention goes by the file's age and its ending (`.bak`, `.trn`) under `<backup_dir>/<database>`, not by who wrote it.
 
   `skip` is not free on the **archivelog** job. Its deletes name an age, but RMAN still consults the
   archivelog deletion policy before removing anything: under the policy the script sets
@@ -858,7 +862,7 @@ exceptions). The answer adds step 0's rows of the entry's kind, each named from 
 a row step 0 refuses among them. Nothing is written: no run row, no `run_steps`.
 `restore-workflow --restore-id <id> --dry-run` answers it per entry with one sentence (`said`) - or the
 refusal its entry action gives - and claims no run; `/spbot_restore_plan <restore_id> <LATEST|moment>`
-asks it from a chat (level 2: it changes nothing).
+asks it from a chat (level 10: it changes nothing).
 
 **The staging is prepared as a plain copy's is.** Before the first `.age` is decrypted,
 `prepare-staging` is given `incoming` - each file's plain name and bytes from the store - and makes,
@@ -989,6 +993,10 @@ applied where the script's request is built (`spec_builder`):
   refused by name before anything is shipped;
 - not releasing (no repository, or a copy that leaves the source as it is): the entry's own windows,
   per type, are the only deleter.
+
+`prune-backups --apply` holds the same rule file by file: on an entry that goes to a repository, a file past its window whose copy
+is not proven there yet is kept and named, with `--force` too. A file written before `offload_files_since` and a certificate never go
+there, so the window alone decides about them.
 
 **The source is released only on proof** (with `offload_delete_source`):
 - the repository copy is hashed **again** right before the delete; a copy that changed or vanished
@@ -1700,7 +1708,7 @@ writes, never read by a run.
 
 | Field | On | Written at | What it bounds |
 | --- | --- | --- | --- |
-| `size_anomaly_factor` | every backup entry | `3.0` | how many times bigger or smaller than its history's median a new file is reported |
+| `size_anomaly_factor` | every backup entry | `3.0` | how many times bigger or smaller than its history's median a new full backup's file is reported |
 | `size_history_min` | every backup entry | `5` | how many earlier files of a database and type make a history to judge a size by |
 | `backfill_settle_seconds` | every backup entry | `600` | how recently written a file `catalog-backfill` leaves alone - a backup running now |
 | `partial_settle_seconds` | a backup entry that offloads | `15` | how long apart the repository encryption lists a partial to see whether it still grows |
@@ -2017,6 +2025,7 @@ Every cleanup goes through `backup_restore.verified_cleanup` (the rules are
 | --- | --- |
 | a file the catalog knows | one item of `delete-verified-files`: its name, path, bytes and sha256 stated, deleted on the host only when all are true there. The facts are the catalog's - a backup's own row (`backup_files`) for a prune, the proven copy's run file (`restore_run_files`: what the copy gate measured ON the target) for a staged file - never the listing being cleaned |
 | a file the catalog does not know | **kept and named**, with the reason. `--force` (`prune-backups` - an operator, by hand; a scheduled run never forces) deletes each by its own `common.cli delete-file` with `"force": true`: measured on the host, deleted, its bytes and sha256 answered |
+| a file the repository has no proven copy of, on an entry that goes to one | kept and named with the state of its offload, never forced |
 | a file that is not what was recorded | not deleted, never forced: reported `refused` with what the host found |
 | an emptied backup set | its folders by `delete-empty-folders`, deepest first; a folder that still holds anything is refused by the command. A folder empty by design inside a set that still holds a file (`pg_tblspc`) stays |
 
@@ -2751,11 +2760,12 @@ backup folder is listed by `lib.integrity.RANSOM_MARKERS` only - `read-me*.txt`,
 `*.crypted` - through `file-checksum`'s folder form, so a clean folder costs one listing. A hit is
 not a backup: the alert is CRITICAL (`RANSOM MARKERS in <folder>: ...`), the names are in the run's
 metadata, and the lockdown is engaged. A folder that could not be listed is said, *backup folder not
-looked at for ransom markers: <why>* - never read as a clean one. And each file the run wrote is held to the sizes of the same
-database's and type's earlier backups: the entry's `size_anomaly_factor` times the median or that
+looked at for ransom markers: <why>* - never read as a clean one. And each file of a **full** backup is held to the sizes of the same
+database's and type's earlier ones: the entry's `size_anomaly_factor` times the median or that
 fraction of it (3 written) is a WARNING (`SIZE far from its history: ...`, `size_anomalies`) - encrypted
 data does not compress. Fewer earlier files than its `size_history_min` (5 written) is no history to
-judge by.
+judge by. A differential's and a log's size is the work done since the one before, so it is not judged; sizes that
+could not be compared are said, *file sizes not held to their history: <why>*.
 
 A verified run says so: `... finished: done - 3/3 file(s) hashed and verified`, and the run row's
 metadata carries `catalog` (`backup_run_id`, `files`, `verified`, `unverified`, `level`). A

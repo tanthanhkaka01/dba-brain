@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 
 from dbabrain.db import backend
+from dbabrain.lib.config import ARCHIVED_TABLES
 from dbabrain.db import mcp_requests as M
 from dbabrain.db import mcp_signing as K
 from dbabrain.db.store import DbaBrainStore
@@ -533,6 +534,7 @@ _ERASES = re.compile(r"\b(?:DELETE\s+FROM|TRUNCATE(?:\s+TABLE)?|DROP\s+TABLE(?:\
 _NAMED_AS_IT_RUNS = {
     "common/table_load.py",         # load-table: the target the operator names, on a database of the inventory
     "db/archive_keys.py",           # the extra copies of a row held twice in the history tables it lists
+    "db/history_move.py",           # old rows, copied into their history first; refuses a table not in ARCHIVED_TABLES
     "db/migrate_types.py",          # migrate-types --into: the new schema it just made, before the copy
     "db/sqlite_to_postgres.py",     # a SQLite store copied into a PostgreSQL one: the copy's own tables, before the load
 }
@@ -560,6 +562,7 @@ def test_no_source_file_erases_a_signing_key_or_a_signature():
     as_it_runs = {path.relative_to(DBABRAIN).as_posix() for path in sources
                   if {"{", ""} & set(_erased(_source(path))) and path.suffix == ".py"}
     assert as_it_runs <= _NAMED_AS_IT_RUNS, "read what tables it is given: never these two"
+    assert not set(ARCHIVED_TABLES) & set(TABLES), "what db/history_move.py may move"
     # Nor is any of them handed the two tables by a list: only their own module and the schema name them.
     naming = {path.relative_to(DBABRAIN).as_posix() for path in sources
               if any(name in path.read_text(encoding="utf-8") for name in (*TABLES, "MCP_TABLES"))}

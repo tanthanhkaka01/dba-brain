@@ -68,17 +68,15 @@ def check(command: str, request: Any, *,
     return model_rules.problems(name, request, where="request", reference=entries)
 
 
-#: A parenthesis that opens on one of the project's own marks - a work item, a rule (``R09``, ``rules R09``), a
-#: plan's decision - and whatever follows it inside: the history of a field, written for the people who keep the
-#: reference. A caller reads what the field is.
-INTERNAL_MARK = re.compile(
-    r"\s*\((?:rules\s+)?(?:\d\.\d{3}\b|ORD\s*\d+|R\d{2}\b|G\d+(?:\.\d+)+|D\d{1,2}\b)[^()]*\)")
+#: A parenthesis that opens on a rule of docs/rules.md (``R09``, ``rules R09``), and whatever follows it inside: why a
+#: field is as it is, for the people who keep the reference. A caller reads what the field is. No other mark of the
+#: project's stands in a text that ships (``tests/tree/test_no_text_dbabrain_shows_names_a_work_item.py``).
+RULE_MARK = re.compile(r"\s*\((?:rules\s+)?R\d{2}\b[^()]*\)")
 
 
 def readable(text: str) -> str:
-    """``text`` without the project's own marks in parentheses: a refusal over MCP read *"required (600
-    was the code's)"* - a default that no longer exists."""
-    return INTERNAL_MARK.sub("", str(text or ""))
+    """``text`` without the numbers of the project's rules, which a caller has no list of."""
+    return RULE_MARK.sub("", str(text or ""))
 
 
 def refusal(findings: list[dict[str, str]]) -> str:

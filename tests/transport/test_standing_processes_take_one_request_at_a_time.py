@@ -35,7 +35,7 @@ from pathlib import Path
 import pytest
 
 from dbabrain.lib import process_liveness
-from dbabrain.lib.common_cli import CommandSpec
+from dbabrain.lib.common_cli import CommandSpec, past_deadline
 from dbabrain.transport import common_cli, standing
 
 #: Not ``metric-batch``: the suite answers that command in the test's own process (``conftest.py``), and
@@ -285,8 +285,7 @@ def test_a_request_past_its_deadline_costs_that_request_and_ends_the_process_wit
     with pytest.raises(common_cli.CommonCliError) as raised:
         standing.run(COMMAND, {"id": "hangs", "do": "start-a-child", "then": "sleep"}, timeout_seconds=2)
 
-    assert str(raised.value) == f"{COMMAND} ran past its deadline of 2s and was stopped", (
-        "the sentence a one-shot past its deadline is said with")
+    assert str(raised.value) == f"{COMMAND} {past_deadline(2)}", "the sentence a one-shot past its deadline is said with"
     assert raised.value.kind == "internal"
     assert time.monotonic() - started < 15
     [[_, child]] = [entry for entry in _lines(kept.log, "child") if entry[0] == "hangs"]
@@ -427,7 +426,7 @@ def test_a_process_that_never_says_it_is_ready_is_ended_at_the_requests_deadline
     with pytest.raises(common_cli.CommonCliError) as raised:
         standing.run(COMMAND, {"id": "r0"}, timeout_seconds=2)
 
-    assert str(raised.value) == f"{COMMAND} ran past its deadline of 2s and was stopped"
+    assert str(raised.value) == f"{COMMAND} {past_deadline(2)}"
     assert time.monotonic() - started < 15
     assert _ran(kept.log, "r0") == []
 

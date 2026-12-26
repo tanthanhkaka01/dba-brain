@@ -25,6 +25,7 @@ from dbabrain.telegram.command_processor import (
 )
 from dbabrain.telegram.commands import save_command_messages_from_messages
 from dbabrain.lib import app_timeout
+from dbabrain.lib.stdout_lines import line_by_line
 from dbabrain.telegram.send_queue import (
     PAUSES_FILE_NAME,
     SEND_BUDGET_RATIO,
@@ -140,11 +141,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                                         "private chat for a user at N or above; 0 = public only.")
     user_level_parser.add_argument(
         "--pending", action="store_true",
-        help="Set the level for a @username that has NOT messaged this bot yet. The level waits "
-             "against the username and is adopted the moment they first message. Needed because "
-             "intake only runs under the daemon, so a node cannot clear its operator before the "
-             "daemon starts. Without this flag an unknown name is refused, because it is usually "
-             "a typo and a level is a permission.")
+        help="Have the level wait for a @username that has NOT messaged this bot yet. It gives nothing "
+             "of itself: the first message from that name is told to the admins, who give the level to "
+             "the id that wrote. It ends after pending_level_seconds of telegram_config.json; --level 0 "
+             "takes it back. Without this flag an unknown name is refused, because it is usually a typo.")
     user_level_parser.set_defaults(telegram_function=set_user_level, pending=False)
 
     command_level_parser = subparsers.add_parser(
@@ -318,6 +318,7 @@ def call_telegram_function(
         "send_per_chat": config.telegram.send_per_chat,
         "send_threads": config.telegram.send_threads,
         "question_timeout_seconds": config.telegram.question_timeout_seconds,
+        "pending_level_seconds": config.telegram.pending_level_seconds,
         "pauses_path": Path(config.runtime_dir) / PAUSES_FILE_NAME,
         # Half of the timeout the daemon will kill this process at, so a pass stops on its own
         # before it is cut off mid-row; None (no budget) when nothing will kill it.
@@ -372,6 +373,7 @@ def routing_levels() -> tuple[str, ...]:
 
 
 def main(argv: list[str]) -> int:
+    line_by_line()
     args = parse_args(argv)
     set_key_env(args.key, args.key_base64)
 

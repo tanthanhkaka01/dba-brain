@@ -15,6 +15,7 @@ from dbabrain.lib.secret_text import add_key_argument, set_key_env
 from dbabrain.db.metric_definitions import definition_supports_db_type
 from dbabrain.db.metric_results import rows_by_target
 from dbabrain.lib.config import DEFAULT_CONFIG_PATH, DbaBrainConfig, load_config, resolve_config_path
+from dbabrain.lib.stdout_lines import line_by_line
 from dbabrain.logging_ops import log_command_failure, log_event, log_function_call, setup_app_logger
 from dbabrain.logging_ops.runtime_stdout import patch_stdout
 from dbabrain.metrics.batch import Processes
@@ -45,8 +46,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
              "off in the inventory, such as a lab - and print every row they return. Nothing is "
              "written to the store and nothing is sent; the interval does not apply. How a metric "
              "is tested on an engine version the estate does not run yet.")
-    collect.add_argument("--archive-days", type=int, default=30,
-                         help="Before collecting, archive metric rows older than N days into metric_results_archive (default 30).")
+    collect.add_argument("--archive-days", type=int,
+                         help="For this run alone: move metric rows older than N days into metric_results_archive before "
+                              "collecting. Left out, the age is metric_results_archive_after_seconds of store_config.json.")
 
     latest = subparsers.add_parser("latest", help="Show latest metric results.")
     latest.add_argument("--limit", type=int, default=50)
@@ -157,7 +159,7 @@ def _collect(args: argparse.Namespace, *, config: DbaBrainConfig, logger: object
                 dry_run=bool(args.dry_run),
                 force=bool(args.force),
                 include_windowed=bool(args.include_windowed),
-                archive_days=int(args.archive_days),
+                archive_after_seconds=None if args.archive_days is None else int(args.archive_days) * 86400,
                 test_run=bool(args.test_run),
                 processes=processes,
             )
@@ -208,6 +210,7 @@ def _goes_on(config: DbaBrainConfig, summary: CollectSummary, pass_started: date
 
 
 def main(argv: list[str]) -> int:
+    line_by_line()
     args = parse_args(argv)
     set_key_env(args.key, args.key_base64)
     if args.command == "definition-active":

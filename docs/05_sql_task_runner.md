@@ -15,12 +15,13 @@ The SQL Task Runner runs scheduled SQL task workflows against configured targets
 ## Runtime Tables
 
 - Reads `sql_runs` to decide whether a target/task is due.
-- Writes `sql_runs` for each attempted task run.
+- Writes `sql_runs` for each attempted task run: what ran and how it ended, and its result only while that is small
+  ([*What a run's row keeps of its result*](#what-a-runs-row-keeps-of-its-result-stored_resultmax_bytes-29)).
 - May queue notifications in `telegram_send_messages` when configured.
 
 ## Config Files
 
-`data/sql_commands.json` defines SQL command IDs/codes and SQL script definitions using `script_type` plus `script_path` or `script_paths`. `data/sql_targets.json` maps commands to database targets, credentials, optional `database_name`, repeat intervals, time windows, timeout, and alert behavior.
+`data/sql_commands.json` defines SQL command IDs/codes and SQL script definitions using `script_type` plus `script_path` or `script_paths`. `data/sql_targets.json` maps commands to database targets, credentials, optional `database_name`, repeat intervals, time windows, timeout, and alert behavior, and states once for the whole file how large a result a run keeps in the store (`stored_result.max_bytes`).
 
 **Timezone**: `time_window` hours are the **configured timezone** (`config.json` → `timezone`), so `from_hour: 1` runs at 01:00 in that zone on every node, whatever clock the host keeps. Store rows (`sql_runs.created_at` etc.) are written in **UTC (+00)** on either backend and are unaffected; the CLI listings render them on the display clock and print its offset. See "Timezone convention" in [`docs/13_common.md`](./13_common.md).
 
@@ -563,8 +564,8 @@ statement timeout*, Oracle's `ORA-01013`) is said as *a statement ran past this 
 **A run cannot outlive twice its timeout (0.26.0).** The target's `timeout` reaches the driver as a
 query timeout, which is per call: it restarts on every batch and every `nextset()`, so a procedure
 answering a stream of small results never trips it. So the runner starts each `run-sql` child with a wall-clock deadline of **twice the timeout plus the
-connect timeout** (`run_deadline_seconds`), and kills it there; the run fails with *ran past its
-deadline of Ns and was stopped*. Twice, not once, because the timeout bounds the statements and a
+connect timeout** (`run_deadline_seconds`), and ends it there with what it had started; the run fails with *ran past its
+deadline of Ns and was stopped*, and says that what it started on another host may still be running there. Twice, not once, because the timeout bounds the statements and a
 task of several batches may legitimately take longer in total. Killing the child closes its
 connection; the next bullet still applies to what the server does with a statement in flight.
 
@@ -911,7 +912,7 @@ What a finished run does with its rows is a property of the **target**:
 | --- | --- |
 | `xlsx` `csv` `txt` `xml` `json` | The result sets are written to `runtime/output/sql_tasks/sql_<NNN>_<task>_<stamp>.<format>` and queued as **one Telegram document** message. The inline table is suppressed — it would only repeat the attachment. `txt`, `csv` and `json` hold every shape the script returned; `xlsx` and `xml` hold one table, and the run notes any set left out. |
 | `none` | The task runs and reports success/failure only. What a maintenance `UPDATE` wants. |
-| `plain` | The rows are rendered as a markdown table inside the run message. **Every fetched row is shown** — a body past Telegram's 4096-char limit is split across messages by `dbabrain.lib.telegram_text.split_telegram_message` rather than clipped, because the rows that used to fall off the end were the ones somebody ran the task to see. Still clipped to 8 columns × 24 characters per cell, so a row stays on one phone-width line. How many rows are fetched is `output.max_rows` — see below. |
+| `plain` | The rows are rendered as a markdown table inside the run message. **The first 100 rows of each result set are shown**, and a table that is not all of them says so: *100 of 250 row(s) shown; a file output (csv, txt, xlsx) of this target carries up to 50000* — *of more than 1000* when the run itself stopped fetching. A body past Telegram's 4096-char limit is split across messages by `dbabrain.lib.telegram_text.split_telegram_message` rather than clipped. Clipped to 8 columns × 24 characters per cell, so a row stays on one phone-width line. |
 
 **Result sets with the same columns are one table.** A task that runs its SQL once per batch
 returns one small set per batch — 69 one-row sets for one run of a ten-day load. Consecutive sets
@@ -932,11 +933,12 @@ on, and `false` turns it off for any task.
 `lib.task_output.parse_output`: the runner, `sql-target-add` and `check-objects` hold it to the
 same rule.
 
-### `output.max_rows` — how much of an answer reaches the chat
+### `output.max_rows` — how many rows a plain target fetches
 
-Inline output used to fetch a flat 100 rows, decided in the runner. That number was invisible and
-harmless only because the message showed the first 20 anyway; once every fetched row started being
-rendered, it became the thing silently deciding how complete an answer was. It is now config:
+It is how many rows of each result set the run fetches, and so how many it can count: the chat is shown the first 100 of
+them (`STORED_RESULT_MAX_ROWS`) and told how many there were. A number under 100 shows fewer; one over 100 makes the count
+truer, not the table longer. Until 2.9 this page said that every fetched row is shown, and the table said *100 row(s)*
+whatever there were.
 
 ```json
 "output": {"format": "plain", "telegram_chat": "sql", "max_rows": 250}
@@ -949,13 +951,11 @@ rendered, it became the thing silently deciding how complete an answer was. It i
 
 **The ceiling is Telegram, not memory.** Rows leave as ~3900-character messages, so roughly 30 rows
 per message, and Telegram rate-limits a group to about 20 messages a minute. A genuinely uncapped
-result would not simply be long — it would 429 partway through and arrive in pieces. Past a few
-hundred rows, `output.format: "xlsx"` is the right answer, not a bigger `max_rows`.
+result would not simply be long — it would 429 partway through and arrive in pieces. Past a hundred
+rows, `output.format: "xlsx"` is the right answer, not a bigger `max_rows`.
 
-`STORED_RESULT_MAX_ROWS` (100) is **separate** and unchanged: it bounds what goes into
-`sql_runs.result_json`. It used to be defined as `= MAX_RESULT_ROWS`, so raising what an operator
-sees in chat would have multiplied the size of every stored run row as a side effect. The store's
-budget and the reader's are different questions and now have different numbers.
+`STORED_RESULT_MAX_ROWS` (100) bounds what goes into `sql_runs.result_json` too, whatever `max_rows` says. Rows alone do
+not bound a row's size - one row can hold a 30 MB cell - so the node also states a number of bytes, below.
 
 **`output` and `notify` are required on every target, and a missing one is refused by name.**
 
@@ -995,11 +995,45 @@ line that belongs in the notify chat, the file is a deliverable that belongs whe
 for — and a target with `logging_on_run` disabled must still receive the export it configured.
 
 **Row cap.** A task normally fetches `output.max_rows` rows per result set (`DEFAULT_INLINE_MAX_ROWS`,
-1000, when unset) - what is pasted into the message. A target that exports a
+1000, when unset). A target that exports a
 **file** (any of `xlsx` / `csv` / `txt` / `xml` / `json`) raises it to `XLSX_MAX_ROWS` (50 000, the same ceiling `/spbot_sql_to_xlsx` uses) — otherwise the
 workbook holds the first rows of a larger answer and nothing says so, because the file
-looks complete. What lands in the store is trimmed back to `STORED_RESULT_MAX_ROWS` (100) rows plus a `rows_omitted` count,
-so one export does not become a multi-megabyte row in Postgres; `row_count` stays the real total.
+looks complete. What lands in the store is trimmed back to `STORED_RESULT_MAX_ROWS` (100) rows plus a `rows_omitted` count;
+`row_count` stays the real total.
+
+### What a run's row keeps of its result: `stored_result.max_bytes` (2.9)
+
+```json
+{ "stored_result": { "max_bytes": 131072 }, "sql_targets": [ ... ] }
+```
+
+A row of `sql_runs` is carried in every backup of the store, for as long as the table keeps it. Until 2.9 it held the
+result twice: every row the run had fetched in `metadata_json`, with no bound, and the first 100 of each set in
+`result_json`, with none in bytes. One task that returns a whole export in one cell left 60 MB in one row.
+
+| Column | Holds |
+| --- | --- |
+| `metadata_json` | what ran: each file's name, status, time, `row_count` and warnings, the program's input, the claim, and `connected_to` - the `host` and `port` of the inventory at that moment (its whole record, and the login's, until 2.9; the login's name is the row's `credential_name`). Under `result`, what the result was: `bytes`, `rows`, `truncated` (the server had more), `max_bytes`, `left_out`, `kept_bytes`, `kept_rows`, and `file` - `path`, `format`, `bytes`, `rows` of the file it was written to, `null` for a target that writes none. Never a row of the result |
+| `result_json` | the result: the first 100 rows of each set, while their JSON is `max_bytes` or less, in UTF-8. Over it, `{"files": [], "left_out": {"bytes", "rows", "max_bytes", "file"}, "row_count"}` - left out whole, never cut to fit |
+
+- **The number is the node's, and has no default.** A scan and a forced run, a rehearsal too, refuse to start without it
+  and name it; nothing else that reads the file asks for it - the bot's list, the SLA, `list-tasks`, a deploy's check.
+  `upgrade-config` (step `stored-result`) writes 131072, the shipped number: a result had no limit, so there is none a
+  node ran on. 0 keeps no result.
+- **One number for the file, not one a target.** What it bounds is the store, not a task, and no task needs its result kept
+  whole: a task whose result is wanted writes a file (`output`).
+- **The chat and the output file do not depend on it.** Neither is made from what the row kept.
+- **A run that failed** keeps what the files before the failure returned, in `result_json` and under the same number.
+- **`file` says where the file was written**, on the node of the row's `host_name`. Nothing holds it there for the row's sake:
+  `runtime/output` is swept after `output_retention_days`, and is memory on a sealed node, so a restart empties it.
+- **A program that reads the stored result** - a bot command with a `result_file`, which takes one cell of the newest run - is
+  refused when it was left out, with its size, the number and the file (`store.fetch_latest_sql_run_for_sql_id`). Raise the
+  number, or have the task write a `json` file.
+- **An earlier version reads a file with the block** and does not use it, so the configuration may reach a node before the
+  code; that way no scan is ever refused.
+
+Rows written before 2.9 stay as they were written. How long a run stays in `sql_runs` is the store's setting,
+`sql_runs_archive_after_seconds`: past it the run moves to `sql_runs_history`, whole; a node that states no age moves none ([01](./01_runtime_store.md), *Cleanup / Retention Queries*).
 
 A script that returns no result set produces no workbook (a one-empty-sheet file tells the
 operator nothing); the run still reports its own success. A failure to *write* the workbook never

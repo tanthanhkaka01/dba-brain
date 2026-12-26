@@ -471,6 +471,47 @@ def test_the_node_answers_server_discover_when_its_method_header_crosses_with_it
     assert json.loads(with_method["body"])["result"]["supportedVersions"] == ["2026-07-28"]
 
 
+@pytest.mark.parametrize("passed", [None, {}], ids=["none", "an empty one"])
+def test_a_frame_whose_caller_was_lost_on_the_way_runs_nothing(node, passed):
+    """A call with no pass is this machine's own, and that runs as the node's admin. In the process that answers dbabrain.dev there
+    is no such call: one that names nobody is a mistake somewhere before it, and until 2026-12-25 it would have run as the admin,
+    whoever had sent it. Asked through the SDK, as a frame is, on a node whose local user is that admin."""
+    pytest.importorskip("mcp.server")
+    from dbabrain.mcp.relay import LocalMcp
+
+    settings = json.loads((node.data / M.FILE_NAME).read_text(encoding="utf-8"))
+    (node.data / M.FILE_NAME).write_text(json.dumps({**settings, "local_user_id": "boss"}), encoding="utf-8")
+    local = LocalMcp(node.node)
+
+    def body(method: str, **params) -> str:
+        return json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+
+    async def scene() -> tuple[dict, dict]:
+        token = None if passed is None else S.PASS.set(passed)
+        try:
+            async with local.running():
+                return (await local.answer({"id": "f1", "body": body("tools/call", name="run-select", arguments=SELECT_ON("SQL-A"))}),
+                        await local.answer({"id": "f2", "body": body("tools/list")}))
+        finally:
+            if token is not None:
+                S.PASS.reset(token)
+
+    called, listed = asyncio.run(scene())
+
+    said = json.loads(json.loads(called["body"])["result"]["content"][0]["text"])
+    assert said["success"] is False and said["refused"] == "refused_no_caller"
+    assert node.ran.commands == [] and node.rows() == [], "nothing ran, and nobody's name is on it"
+    assert node.logged[-1]["verdict"] == "refused_no_caller"
+    assert json.loads(listed["body"])["result"]["tools"] == []
+
+
+def test_the_same_call_on_the_nodes_own_machine_still_runs_as_its_admin(node):
+    settings = json.loads((node.data / M.FILE_NAME).read_text(encoding="utf-8"))
+    (node.data / M.FILE_NAME).write_text(json.dumps({**settings, "local_user_id": "boss"}), encoding="utf-8")
+
+    assert json.loads(S.call_tool(node.node, "run-select", SELECT_ON("SQL-A")))["success"] is True
+
+
 def test_two_users_at_once_keep_their_own_rights(node):
     pytest.importorskip("mcp.server")
     from dbabrain.mcp.relay import LocalMcp

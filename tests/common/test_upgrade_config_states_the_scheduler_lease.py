@@ -56,7 +56,7 @@ def test_the_upgrade_writes_the_three_numbers_of_the_lease_and_says_so(tmp_path)
     _message, answer = _upgrade(data)
 
     assert _read(data, "store_config.json")["scheduler_lease"] == {
-        "lease_seconds": 60, "renew_seconds": 10, "handover_wait_seconds": 1800}
+        "lease_seconds": 60, "renew_seconds": 10, "handover_wait_seconds": 1800, "service_leave_seconds": 120}
     (step,) = answer["steps"]
     changes = [change for one in step["files"] for change in one["changes"]]
     assert [change["field"] for change in changes] == ["scheduler_lease"]
@@ -73,7 +73,7 @@ def test_what_it_writes_is_a_block_the_daemon_accepts(tmp_path):
 
 
 def test_a_node_that_states_its_own_lease_keeps_it_whole(tmp_path):
-    own = {"lease_seconds": 120, "renew_seconds": 20, "handover_wait_seconds": 600}
+    own = {"lease_seconds": 120, "renew_seconds": 20, "handover_wait_seconds": 600, "service_leave_seconds": 60}
     data = _data_dir(tmp_path, store={"scheduler_lease": own})
 
     _message, answer = _upgrade(data)
@@ -172,7 +172,8 @@ def test_a_node_that_schedules_on_the_built_in_store_is_given_the_file_holding_t
     _message, answer = _upgrade(data)
 
     assert _read(data, "store_config.json") == {
-        "scheduler_lease": {"lease_seconds": 60, "renew_seconds": 10, "handover_wait_seconds": 1800}}
+        "scheduler_lease": {"lease_seconds": 60, "renew_seconds": 10, "handover_wait_seconds": 1800,
+                            "service_leave_seconds": 120}}
     said = [change["value"] for step in answer["steps"] for one in step["files"] for change in one["changes"]
             if change["field"] == "scheduler_lease"]
     assert "the file is new" in said[0]

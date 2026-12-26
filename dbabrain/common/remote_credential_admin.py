@@ -31,8 +31,10 @@ from pathlib import Path
 from typing import Any
 
 from dbabrain.lib import data_sources
-from dbabrain.common.instance_admin import InstanceAdminError, _read, _store_secret, _write
+from dbabrain.common.instance_admin import InstanceAdminError, _as_written, _read, _served, _store_secret
+from dbabrain.lib import login_addresses
 from dbabrain.lib.cmd_access import SECRET_FIELDS, SUPPORTED_CMD_ACCESS_METHODS, SUPPORTED_PLATFORMS, WINRM_FIELDS
+from dbabrain.lib.json_io import atomic_write_text
 
 #: What each access method listens on when the caller does not say. The same numbers
 #: `dbabrain.lib.cmd_access.resolve_cmd_access` fills in, stated here so the file that is written
@@ -207,6 +209,7 @@ def add_remote_credential(request: dict[str, Any] | None = None, *,
             f"missing required field(s): {', '.join(missing)}. An OS login needs at least a "
             "server_id (the machine it belongs to) and a username.")
 
+    served = _served(root)
     instances_path = data_sources.db_instances_path(root)
     instances = _read(instances_path, "db_instances")
     instance = _instance_for(instances, server_id)
@@ -262,6 +265,12 @@ def add_remote_credential(request: dict[str, Any] | None = None, *,
                 "method 'local' runs the command inside the dbabrain container, so it would report "
                 f"the container's own CPU, disk and uptime under {host}'s name - a wrong answer "
                 "rather than a failure. Use ssh, winrm or wmi with this credential.")
+        if instance is None:
+            # Until 2.9 this was found once the secret and the login were stored.
+            raise InstanceAdminError(
+                f"a method was given but {server_id} is not in {instances_path.name}, so there is "
+                "no record to put a cmd_access block on. Register the machine with instance-add first, or leave "
+                "the method out to register the login alone. Nothing was written.")
         if method == "ssh" and has_secret and signs_in_by != "password":
             raise InstanceAdminError(
                 "a password was given for an ssh host and auth_type is not 'password'. auth_type "
@@ -303,14 +312,6 @@ def add_remote_credential(request: dict[str, Any] | None = None, *,
     ref = password_ref or (_default_password_ref(known_as or host, username) if password is not None
                            else str(was_login.get("password_ref") or ""))
 
-    written: list[str] = []
-    # The secret first, unlike `instance-add`, which writes users.json before it. A wrong
-    # passphrase is the likeliest failure of this whole command, and failing it after the
-    # credential entry is on disk leaves exactly the half-configured state `check-credentials`
-    # exists to find - reached by the command meant to prevent it.
-    if password is not None:
-        written.append(Path(_store_secret(root, ref, str(password), key)).name)
-
     credential = {
         **was_login,
         "credential_name": credential_name,
@@ -338,16 +339,8 @@ def add_remote_credential(request: dict[str, Any] | None = None, *,
     group["credentials"] = [item for item in (group.get("credentials") or [])
                             if str(item.get("credential_name") or "") != credential_name]
     group["credentials"].append(credential)
-    _write(users_path, users)
-    written.append(users_path.name)
 
-    wired = False
     if method:
-        if instance is None:
-            raise InstanceAdminError(
-                f"a method was given but {server_id} is not in {instances_path.name}, so there is "
-                "no record to put a cmd_access block on. The credential was written; register the "
-                "machine with instance-add and run this again with replace.")
         # A block that is there and OFF stays off, as every field the request does not name stays. Turning it on is a
         # decision somebody made in the other direction - on this estate two Windows hosts carry
         # `enabled: false` because their WinRM auth fails, and re-registering the credential put
@@ -364,9 +357,22 @@ def add_remote_credential(request: dict[str, Any] | None = None, *,
         if platform:
             replaced_fields += _replaced("db_instance", {"platform": instance.get("platform")}, {"platform": platform})
             instance["platform"] = platform
-        _write(instances_path, instances)
+
+    # Everything that may refuse has, both files are ready as they will be written, and only now is the first one touched.
+    users_text = _as_written(users_path, users)
+    instances_text = _as_written(instances_path, instances) if method else ""
+    written: list[str] = []
+    # The secret first, as `instance-add` does. A wrong passphrase is the likeliest failure of this
+    # whole command, and failing it after the credential entry is on disk leaves exactly the
+    # half-configured state `check-credentials` exists to find - reached by the command meant to
+    # prevent it.
+    if password is not None:
+        written.append(Path(_store_secret(root, ref, str(password), key)).name)
+    atomic_write_text(users_path, users_text)
+    written.append(users_path.name)
+    if method:
+        atomic_write_text(instances_path, instances_text)
         written.append(instances_path.name)
-        wired = True
 
     return {
         "server_id": server_id,
@@ -377,7 +383,9 @@ def add_remote_credential(request: dict[str, Any] | None = None, *,
         "password_stored_encrypted": bool(password is not None),
         "replaced": bool(existing_credential),
         "replaced_fields": replaced_fields,
-        "cmd_access_written": wired,
+        "logins_at_new_address": login_addresses.at_new_addresses(
+            served, _served(root), typed=[ref] if password is not None else []),
+        "cmd_access_written": bool(method),
         "method": method,
         "files_written": written,
         "next": [
@@ -385,7 +393,7 @@ def add_remote_credential(request: dict[str, Any] | None = None, *,
             # `python -m dbabrain.common.cli`; the console script is `dbabrain common`).
             f"dbabrain common check-secret '{{\"server_id\": \"{server_id}\"}}'",
             f"dbabrain common host-facts '{{\"server_id\": \"{server_id}\"}}'",
-        ] if wired else [
+        ] if method else [
             "no cmd_access block was written, so nothing reaches this host yet - "
             "run again with method (ssh | winrm | wmi) to wire it up",
         ],

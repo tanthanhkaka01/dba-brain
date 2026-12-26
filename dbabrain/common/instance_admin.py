@@ -31,6 +31,7 @@ from typing import Any
 from dbabrain.lib import data_sources
 from dbabrain.lib import field_names
 from dbabrain.lib import instance_fields
+from dbabrain.lib import login_addresses
 from dbabrain.lib import secret_text as _secret_text
 from dbabrain.lib import sql_access as _sql_access
 from dbabrain.lib import stated_facts
@@ -169,8 +170,18 @@ def _read(path: Path, root_key: str) -> dict[str, Any]:
     return data
 
 
-def _write(path: Path, data: dict[str, Any]) -> None:
-    atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+def _as_written(path: Path, data: dict[str, Any]) -> str:
+    """``data`` as ``path`` will hold it. Made for every file of a registration before the first one is written: half of a
+    character in the request (a lone ``\\ud800``) is what no file can hold, and it was found with the secret and the login
+    stored and the record that names them not."""
+    text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise InstanceAdminError(
+            f"a value of the request holds {ascii(text[exc.start])}, which is half of a character - {path.name} cannot "
+            "hold it. Nothing was written.") from None
+    return text
 
 
 def _default_credential_name(server_id: str, db_type: str) -> str:
@@ -256,10 +267,11 @@ def add_instance(request: dict[str, Any] | None = None, *,
             "a password was given but no passphrase is available to encrypt it. Export "
             "DBABRAIN_SECRET_KEY, or pass --key-base64. Nothing was written.")
 
+    served = _served(root)
     if payload.get("keep_default"):
         return _add_beside_default(
             payload, root, server_id=server_id, db_type=db_type, username=username,
-            password=password, password_ref=password_ref, key=key)
+            password=password, password_ref=password_ref, key=key, served=served)
 
     # Every engine but SQL Server connects to a NAMED database. Until 2.2 the target builder took
     # `service_name or instance_name or server_name or server_id` in its place - so a label, or
@@ -294,6 +306,10 @@ def add_instance(request: dict[str, Any] | None = None, *,
     }
     record["server_id"] = server_id
     record["db_type"] = db_type
+    wrong = instance_fields.misnamed(record)
+    if wrong:
+        # Not repeated: what does not fit a name is somebody's text.
+        raise InstanceAdminError("; ".join(f"{name} is a name - {may_be}" for name, may_be in wrong) + ". Nothing was written.")
     record.setdefault("port", DEFAULT_PORTS.get(db_type, 0) or None)
     record.setdefault("active", True)
     # A record that would leave a fact to a default is refused before anything is written (rules
@@ -320,6 +336,7 @@ def add_instance(request: dict[str, Any] | None = None, *,
 
     written: list[str] = [instances_path.name]
     secret_written = ""
+    instances_text = _as_written(instances_path, instances)
 
     if username:
         users_path, users, _ = _with_credential(root, server_id, db_type, {
@@ -328,18 +345,20 @@ def add_instance(request: dict[str, Any] | None = None, *,
             "password_ref": password_ref or credential_name,
             "role": str(payload.get("role") or "monitor"),
         })
+        users_text = _as_written(users_path, users)
         # The secret first: a store that will not open with this passphrase refuses here, and the
         # refusal says nothing was written - until 0.26.0 users.json already held the login by then.
+        # It is the last thing that may refuse: both files are ready as they will be written.
         if password is not None:
             secret_written = _store_secret(root, credential_name, str(password), str(key))
             written.append(Path(secret_written).name)
-        _write(users_path, users)
+        atomic_write_text(users_path, users_text)
         written.append(users_path.name)
 
     # The inventory is written last, so a failure encrypting the password does not leave a target
     # registered with a credential that has no value behind it - the exact half-configured state
     # `check-credentials` exists to find, arrived at by the command meant to prevent it.
-    _write(instances_path, instances)
+    atomic_write_text(instances_path, instances_text)
 
     return {
         "server_id": server_id,
@@ -349,6 +368,8 @@ def add_instance(request: dict[str, Any] | None = None, *,
         "password_ref": (password_ref or credential_name) if username else "",
         "password_stored_encrypted": bool(password is not None),
         "replaced": bool(existing),
+        "logins_at_new_address": login_addresses.at_new_addresses(
+            served, _served(root), typed=[credential_name] if password is not None else []),
         "files_written": written,
         "next": [
             "dbabrain check-credentials",
@@ -364,6 +385,12 @@ def add_instance(request: dict[str, Any] | None = None, *,
         ],
         "warnings": _unstated_version(db_type, record) + _unstated_access(record),
     }
+
+
+def _served(root: Path) -> login_addresses.Served:
+    """Where each stored password is sent, by the two files as they are now."""
+    return login_addresses.served(_read(data_sources.db_instances_path(root), "db_instances"),
+                                  _read(data_sources.users_path(root), "database_credentials"))
 
 
 def _unstated_access(record: dict[str, Any]) -> list[str]:
@@ -426,7 +453,7 @@ _BESIDE_DEFAULT_FIELDS: frozenset[str] = frozenset({
 
 def _add_beside_default(payload: dict[str, Any], root: Path, *, server_id: str, db_type: str,
                         username: str, password: Any, password_ref: str,
-                        key: str | None) -> dict[str, Any]:
+                        key: str | None, served: login_addresses.Served) -> dict[str, Any]:
     """A second database login on a registered server, its default left as it is.
 
     Until 0.26.0 the only way to write one was to register the server again with the new login -
@@ -487,9 +514,10 @@ def _add_beside_default(payload: dict[str, Any], root: Path, *, server_id: str, 
             "it - a silent overwrite of a login somebody else added is not something to guess at.")
 
     written: list[str] = []
+    users_text = _as_written(users_path, users)
     if password is not None:
         written.append(Path(_store_secret(root, credential_name, str(password), str(key))).name)
-    _write(users_path, users)
+    atomic_write_text(users_path, users_text)
     written.append(users_path.name)
     return {
         "server_id": server_id,
@@ -499,6 +527,8 @@ def _add_beside_default(payload: dict[str, Any], root: Path, *, server_id: str, 
         "password_ref": password_ref or credential_name,
         "password_stored_encrypted": password is not None,
         "replaced": had_it,
+        "logins_at_new_address": login_addresses.at_new_addresses(
+            served, _served(root), typed=[credential_name] if password is not None else []),
         "files_written": written,
         "next": [
             "dbabrain check-credentials",

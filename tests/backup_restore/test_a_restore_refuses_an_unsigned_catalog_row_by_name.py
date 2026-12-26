@@ -199,7 +199,7 @@ def test_an_unfinished_run_whose_plan_does_not_verify_is_not_gone_on_from(monkey
 def test_prune_names_a_file_whose_row_does_not_verify_and_never_deletes_it(catalog, monkeypatch):
     file_id = _file(catalog)
     _edit(catalog, "UPDATE backup_files SET row_sig = NULL WHERE file_id = ?", file_id)
-    facts = prune.catalog_facts(catalog, server_id="S1", paths=["/bk/APPDB_LOG_1.trn"])
+    facts = prune.catalog_facts(prune.catalog_rows(catalog, server_id="S1", paths=["/bk/APPDB_LOG_1.trn"]))
     sent = []
     monkeypatch.setattr(verified_cleanup.common_cli, "run_allowing_failure",
                         lambda command, request, **_k: sent.append((command, request)) or (True, {}, ""))
@@ -216,7 +216,7 @@ def test_prune_names_a_file_whose_row_does_not_verify_and_never_deletes_it(catal
 def test_a_signed_file_past_retention_goes_to_its_verified_delete(catalog):
     _file(catalog)
 
-    facts = prune.catalog_facts(catalog, server_id="S1", paths=["/bk/APPDB_LOG_1.trn"])
+    facts = prune.catalog_facts(prune.catalog_rows(catalog, server_id="S1", paths=["/bk/APPDB_LOG_1.trn"]))
 
     assert prune.unsigned_paths(catalog, facts) == {}
 

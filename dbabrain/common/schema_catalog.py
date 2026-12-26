@@ -281,6 +281,24 @@ def table_check_constraints(cursor: Any, schema: str, table: str) -> list[dict[s
             """)]
 
 
+def filtered_tables(cursor: Any, schema: str) -> dict[str, str]:
+    """Each table a security policy that is on filters the reads of, with the policy's name.
+
+    The policy's function runs for whoever reads such a table - to count its rows, too - and the rows it hides from this
+    login are missing from what is read, with nothing said. The view is SQL Server 2016's: asked for only where it is.
+    """
+    return {str(row["name"]): str(row["policy_name"]) for row in rows(cursor, f"""
+        IF OBJECT_ID(N'sys.security_predicates') IS NOT NULL
+        SELECT t.name, MIN(p.name) AS policy_name
+        FROM sys.security_predicates f
+        JOIN sys.security_policies p ON p.object_id = f.object_id
+        JOIN sys.tables t ON t.object_id = f.target_object_id
+        JOIN sys.schemas s ON s.schema_id = t.schema_id
+        WHERE s.name = {_s(schema)} AND p.is_enabled = 1 AND f.predicate_type_desc = 'FILTER'
+        GROUP BY t.name
+    """)}
+
+
 def foreign_keys(cursor: Any, schema: str) -> list[dict[str, Any]]:
     """Every foreign key whose *parent* table is in this schema, with both column lists.
 
@@ -534,6 +552,11 @@ UNSUPPORTED_PROBES: tuple[dict[str, str], ...] = (
      "note": "DML triggers on the schema's tables are not copied.",
      "sql": "SELECT tr.name FROM sys.triggers tr "
             "JOIN sys.tables t ON t.object_id = tr.parent_id "
+            "JOIN sys.schemas s ON s.schema_id = t.schema_id WHERE s.name = {schema}"},
+    {"feature": "security_policies",
+     "note": "row-level security is not carried: on the copy every row is read by whoever may read the table.",
+     "sql": "SELECT DISTINCT t.name FROM sys.security_predicates f "
+            "JOIN sys.tables t ON t.object_id = f.target_object_id "
             "JOIN sys.schemas s ON s.schema_id = t.schema_id WHERE s.name = {schema}"},
     {"feature": "extended_properties",
      "note": "descriptions and MS_Description properties are not carried.",

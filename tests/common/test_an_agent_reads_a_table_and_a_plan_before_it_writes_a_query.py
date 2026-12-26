@@ -393,3 +393,26 @@ def test_a_statement_with_a_second_one_is_refused_before_anything_runs(text, eng
     other two the DROP after ``EXPLAIN SELECT 1`` ran, kept by the COMMIT after it."""
     with pytest.raises(D.DbInspectError, match="one statement"):
         D._statement({"sql_text": text}, engine)
+
+
+@pytest.mark.parametrize("engine", ["sqlserver", "postgresql", "mysql"])
+def test_a_statement_that_does_not_compile_answers_the_compilers_words(monkeypatch, engine):
+    def refused(parsed, sql, **_kwargs):
+        raise D.DbInspectError("Invalid column name 'nmae'. (207)")
+
+    monkeypatch.setattr(D, "_setup", lambda request, command: ({"database": "app"}, {"server_id": "S"}, engine))
+    monkeypatch.setattr(D, "_run", refused)
+
+    with pytest.raises(D.DbInspectError, match="Invalid column name 'nmae'"):
+        D.query_plan({"server_id": "S", "sql_text": "SELECT nmae FROM people"})
+
+
+@pytest.mark.parametrize("view", ["requests", "blocking", "waits"])
+@pytest.mark.parametrize("answered", [[], [[]]], ids=["no result set", "an empty one"])
+def test_an_idle_server_answers_an_empty_list(monkeypatch, view, answered):
+    monkeypatch.setattr(D, "_setup", lambda request, command: ({"database": ""}, {"server_id": "S"}, "sqlserver"))
+    monkeypatch.setattr(D, "_run", lambda parsed, sql, **_kwargs: answered)
+
+    answer = D.db_activity({"server_id": "S", "view": view})
+
+    assert (answer["rows"], answer["count"], answer["view"]) == ([], 0, view)

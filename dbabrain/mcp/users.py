@@ -15,7 +15,8 @@ node's runtime view of them:
   stdio call is the machine owner's and still runs (plan 1.3).
 * **The relay's three callables**: :meth:`NodeUsers.accounts_of` (each active user tied to an email, with their
   tunnel key's lifetime and apps), :meth:`NodeUsers.redeem_invite` (the store ties the email, then Telegram says so) and
-  :meth:`NodeUsers.pending_invites` (the open invites by their token's SHA-256). :meth:`NodeUsers.check_linked_admin`
+  :meth:`NodeUsers.pending_invites` (the open invites by their token's SHA-256, and those taken whose yes still
+  stands). :meth:`NodeUsers.check_linked_admin`
   is the relay's gate: it does not start while the node's linked account is not an admin of the set.
 * **The tunnel key's lifetime** is the shorter of what the node states for the user and what dbabrain.dev last
   answered it routes for that account (dbabrain.dev caps every key at its policy maximum):
@@ -208,21 +209,25 @@ class NodeUsers(UsersOfNode):
 
     def pending_invites(self) -> list[dict[str, Any]]:
         """The open invites - ``[{token_sha256, expires_at}]``, ``expires_at`` in Unix seconds - for the relay to
-        state to dbabrain.dev. Never the token: the store keeps only its SHA-256."""
+        state to dbabrain.dev. Never the token: the store keeps only its SHA-256. With them, ``taken`` true, the ones
+        taken here whose yes would be said again: dbabrain.dev may not have heard it, so the relay does not withdraw
+        them there."""
         now = int(datetime.now(timezone.utc).timestamp())
-        found = []
-        for invite in R.open_invites(self.store()):
-            expires = _unix(invite["expires_at"])
-            if expires > now:
-                found.append({"token_sha256": invite["token_sha256"], "expires_at": expires})
-        return found
+        # The open ones read first: an invite taken between the two reads is then in both, and never in neither.
+        found = {invite["token_sha256"]: {"token_sha256": invite["token_sha256"], "expires_at": _unix(invite["expires_at"])}
+                 for invite in R.open_invites(self.store())}
+        for invite in R.taken_invites(self.store()):
+            found[invite["token_sha256"]] = {"token_sha256": invite["token_sha256"],
+                                             "expires_at": _unix(invite["expires_at"]), "taken": True}
+        return [invite for invite in found.values() if invite["expires_at"] > now]
 
     def redeem_invite(self, token_sha256: str, email: str, pass_: dict[str, Any] | None = None) -> dict[str, Any]:
         """Tie ``email`` (the one the person signed in with, from the signed pass) to the user of the invite holding
         ``token_sha256`` - once. The set as it would be after the tie is held first. An admin's invite ties nobody:
         it is taken only from the email that admin is tied to, its tie stays as it is, and dbabrain.dev makes the
-        route a redeemed invite gives. Answers ``{ok, why, user?, tunnel_key_seconds?, allowed_apps?}`` and never
-        raises."""
+        route a redeemed invite gives. Asked again by the email that took it, the answer is the same yes while that tie
+        holds (``R.invite_redeem``) and nothing changes, so nothing is said on Telegram. Answers ``{ok, why, user?,
+        tunnel_key_seconds?, allowed_apps?}`` and never raises."""
         try:
             account = normalise_account(email)
             invite = R.invite_by_token(self.store(), token_sha256)
@@ -245,7 +250,7 @@ class NodeUsers(UsersOfNode):
                 if item["user_id"] == user["user_id"]:
                     item["account"] = account
             held = self.proposed(after, settings=snapshot.settings, levels=levels).user_by_id(user["user_id"])
-            notice = self.notice(lambda tied: (
+            notice = None if invite["redeemed_at"] is not None else self.notice(lambda tied: (
                 f"MCP admin {tied['user_id']} opened invite {tied['invite_id']} with its own email {account} - its tie is "
                 "unchanged." if is_admin else
                 f"MCP user {tied['user_id']} is now tied to {account} - invite {tied['invite_id']} redeemed"

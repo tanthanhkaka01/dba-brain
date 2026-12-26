@@ -79,7 +79,7 @@ only `lib`, and nothing below it may import it.
 | `transport/common_cli.pyi` | **generated** (`lib.request_types.render_transport_stub`): one overload per command, so `run("restore-full", ...)` is typed `RestoreStepAnswer` and a key read from it that the answer does not carry is a mypy error - the class of the 0.22.0 rename that left every script-driven restore RESTORING. Changes no behaviour; `tests/transport/test_answers_are_read_by_the_keys_they_carry.py` runs mypy over the package and fails on that error alone |
 | `lib/common_cli.py` | `CommandSpec` - the executable, the arguments, the stdin bytes, the deadline, whether stderr streams; `build_command()`; `read_answer()` and `CommonCliError` - the envelope read back. Pure. `read_answer` returns `(success, data, error)` as before, unpacked as three, with the answer's `error_kind` on `.kind`; `CommonCliError.kind` carries it into the app (`internal` when the command gave no answer at all). For a process that stays: `build_standing_command()` - the command line `<command> - --standing`, which carries no request |
 | `lib/standing_form.py` | What the two ends of a standing form spell the same way, and neither may import from the other (`common` never imports the client of its own CLI - `tests/tree/test_import_boundaries.py`): `FLAG` (`--standing`); `request_line()` - one request as one line of strict UTF-8; `state_line()` / `read_state()` - the line a standing process writes about itself, written and read. Pure |
-| `transport/process.py` | `execute(spec, *, stay=False)` -> `ProcessResult(returncode, stdout, stderr, error, process)`. The one `subprocess.Popen`. A one-shot is handed its request, waited for and read; a process that could not start or ran past its deadline comes back with `error` set, never as an exception the caller has to know the type of. `stay=True` returns the process running, in `process`, with nothing written to it and no deadline on it. `reap(process, seconds)` waits for one to end |
+| `transport/process.py` | `execute(spec, *, stay=False)` -> `ProcessResult(returncode, stdout, stderr, error, process)`. The one `subprocess.Popen`. A one-shot is handed its request, waited for and read; a process that could not start or ran past its deadline comes back with `error` set, never as an exception the caller has to know the type of. One past its deadline is ended with everything under it (`lib.process_liveness.stop_and_collect`: the `ssh`, the client or the script it was waiting for), and so is one whose caller is interrupted. `stay=True` returns the process running, in `process`, with nothing written to it and no deadline on it. `reap(process, seconds)` waits for one to end |
 | `transport/common_cli.py` | `run()`, `run_allowing_failure()`, `spawn()` - one request to one process of its own |
 | `transport/standing.py` | `keep(command, processes=, max_requests=, leave_seconds=)` -> `Standing`; `run()`, `run_allowing_failure()` - one request to one kept process; `kept(command)`; `NothingKept`. Processes that stay, below |
 | `lib/telegram_route.py` | `telegram_route()`, `telegram_groups()`, `chat_id_for_level()`, `clear_cache()` - routing read from the configuration in-process, cached for a minute. No process: nothing in it is `transport`'s any more |
@@ -125,11 +125,11 @@ end of its stdin is its end.
 - The request's deadline runs from the moment it is handed a process - from the start, when it
   started the process itself.
 - **A request that got no answer costs only itself, and is said as a one-shot's is**:
-  `ran past its deadline of Ns and was stopped`, `exited N without a JSON response: <stderr>`,
+  `ran past its deadline of Ns and was stopped, with everything under it on this node; what it started on another host may
+  still be running there` (`lib.common_cli.past_deadline`; a pid that could not be ended is named instead), `exited N without a JSON response: <stderr>`,
   `could not run: <why>`; a process still running that wrote something else is
   `answered without a JSON response and was stopped`. The process is ended **with everything it
-  started** (`lib.process_liveness.stop_process_and_children`, by the start marker read when it was
-  started) and the next caller that finds none free starts another.
+  started** (`lib.process_liveness.stop_started`, as a one-shot is) and the next caller that finds none free starts another.
 - **Nothing is sent twice.** A request that reached a process is never given to a second one,
   whatever happened to the first: the command may have changed something. A process found dead
   while free was sent nothing, so it is replaced and no request fails for it.

@@ -24,7 +24,7 @@ What the node's commands and runtime call, each on a store with ``connect()`` an
 * :func:`request_received` **before** a verdict, then :func:`request_verdict`, :func:`request_running`,
   :func:`request_finished`. A row that cannot be written raises :class:`McpRequestNotStored`: the caller refuses
   the call (*every request must be stored*).
-* reads for the admin's commands and the relay - :func:`open_invites`, :func:`invite_by_token`,
+* reads for the admin's commands and the relay - :func:`open_invites`, :func:`taken_invites`, :func:`invite_by_token`,
   :func:`invites_listed`, :func:`requests_of`.
 * :func:`unknown_account_frame` - a frame whose email is no user's, kept apart (no user, so no foreign key).
 * :func:`close_interrupted` - rows a crash left ``received`` / ``running`` on this host closed ``interrupted``;
@@ -104,7 +104,8 @@ class McpUsersRefused(errors.Refused):
 
 
 class McpInviteRefused(McpUsersRefused):
-    """An invite that cannot be made, redeemed or revoked; ``reason`` adds ``expired``, ``redeemed``, ``revoked``."""
+    """An invite that cannot be made, redeemed or revoked; ``reason`` adds ``expired``, ``redeemed``, ``revoked``,
+    ``other_email`` and ``user_off``."""
 
 
 @dataclass(frozen=True)
@@ -119,6 +120,7 @@ class Notice:
     text_of: Callable[[Any], str | None]
     note: str = "MCP users change"
     source_type: str = "mcp_users"
+    message_type: str = "plain"
     sent: list[int] = dataclasses.field(default_factory=list)
 
 
@@ -143,7 +145,7 @@ def _notify(conn: Any, notice: Notice | None, result: Any) -> None:
     from dbabrain.db.store_telegram import insert_send_message
 
     notice.sent.append(insert_send_message(conn, tlgchat_id=notice.chat_id, message_text=text[:3900], note=notice.note,
-                                           source_type=notice.source_type, message_type="plain"))
+                                           source_type=notice.source_type, message_type=notice.message_type))
 
 
 # --------------------------------------------------------------------------- #
@@ -774,13 +776,37 @@ def _tie_as_it_is(conn: Any, user_id: str, account: str) -> dict[str, Any]:
     return {"user_id": user_id, "account": account, "binding_id": live["binding_id"], "previous_account": None}
 
 
+def _redeemed_before(conn: Any, invite: Any, email: str, *, moment: datetime) -> dict[str, Any]:
+    """The yes of an invite redeemed already, said again to the person who redeemed it - or :class:`McpInviteRefused`.
+
+    The yes can be lost: the node ties the email, the link to dbabrain.dev closes, and no route is made. Until 2.9 the
+    person's second try was then refused as a used invite, and the admin had to make another. It is said to that email
+    alone and only while what it said still holds: within the invite's term, the very tie it made (or, an admin's,
+    confirmed) live, its user there and switched on. Nothing is written: nothing changes."""
+    invite_id = invite["invite_id"]
+    if invite["redeemed_account"] != email:
+        raise McpInviteRefused("redeemed", f"invite {invite_id} was redeemed already - an invite ties once.")
+    if moment >= _utc(invite["expires_at"]):
+        raise McpInviteRefused("expired", f"invite {invite_id} ended at {invite['expires_at']}.")
+    held = conn.execute("SELECT a.unbound_at, u.active, u.deleted_at FROM mcp_user_accounts a "
+                        "JOIN mcp_users u ON u.user_id = a.user_id WHERE a.binding_id = ?",
+                        (invite["binding_id"],)).fetchone()
+    if held["unbound_at"] is not None or held["deleted_at"] is not None:
+        raise McpInviteRefused("redeemed", f"invite {invite_id} was redeemed already, and the tie it made has ended - "
+                                           "ask for a new one.")
+    if not held["active"]:
+        raise McpInviteRefused("user_off", f"invite {invite_id} was redeemed already, and its user is switched off.")
+    return {"user_id": invite["user_id"], "account": email, "binding_id": invite["binding_id"], "previous_account": None}
+
+
 def invite_redeem(store: Any, *, token_sha256: str, account: str, now: Any = None,
                   notice: Notice | None = None, keep_tie: bool = False) -> dict[str, Any]:
     """Tie the email a person signed in with to the user of the invite whose token they hold - once.
 
-    Refused (:class:`McpInviteRefused`, nothing written, the live tie as it was) when no invite has that token, it
-    has ended, it was redeemed or revoked, it was made for another email (``other_email``: it stays open for that
-    one), its user is removed, or the email is tied to another user. Otherwise the
+    Redeemed again by the same email it answers the same and writes nothing (:func:`_redeemed_before`): the person may
+    not have heard the first yes. Refused (:class:`McpInviteRefused`, nothing written, the live tie as it was) when no
+    invite has that token, it has ended, it was revoked or redeemed by another email, it was made for another email
+    (``other_email``: it stays open for that one), its user is removed, or the email is tied to another user. Otherwise the
     user's tie before it (and its live keys, ``revoked``) ends and the new one is made, both by ``invite <id>``.
     ``keep_tie`` (an admin's invite): refused unless the email is the one the user is tied to already, and that tie
     and its keys stay as they are - the invite is marked redeemed and nothing else changes.
@@ -796,10 +822,10 @@ def invite_redeem(store: Any, *, token_sha256: str, account: str, now: Any = Non
             if invite is None:
                 raise McpInviteRefused("unknown", "no invite has this token.")
             invite_id, user_id = invite["invite_id"], invite["user_id"]
-            if invite["redeemed_at"] is not None:
-                raise McpInviteRefused("redeemed", f"invite {invite_id} was redeemed already - an invite ties once.")
             if invite["revoked_at"] is not None:
                 raise McpInviteRefused("revoked", f"invite {invite_id} was revoked.")
+            if invite["redeemed_at"] is not None:
+                return {"invite_id": invite_id, **_redeemed_before(conn, invite, email, moment=moment)}
             if moment >= _utc(invite["expires_at"]):
                 raise McpInviteRefused("expired", f"invite {invite_id} ended at {invite['expires_at']}.")
             if invite["expected_account"] is not None and invite["expected_account"] != email:
@@ -859,6 +885,20 @@ def open_invites(store: Any) -> list[dict[str, Any]]:
     with store.connect() as conn:
         rows = conn.execute("SELECT invite_id, user_id, token_sha256, expires_at FROM mcp_user_invites "
                             "WHERE redeemed_at IS NULL AND revoked_at IS NULL ORDER BY created_at").fetchall()
+    return [dict(row) for row in rows]
+
+
+def taken_invites(store: Any) -> list[dict[str, Any]]:
+    """The redeemed invites whose yes would be said again (:func:`_redeemed_before`) - ``{invite_id, user_id, token_sha256,
+    expires_at}``, whether or not their moment has passed (the caller holds the clock). What a node does not withdraw at
+    dbabrain.dev, though it is no longer open here."""
+    store.initialize()
+    with store.connect() as conn:
+        rows = conn.execute("SELECT i.invite_id, i.user_id, i.token_sha256, i.expires_at FROM mcp_user_invites i "
+                            "JOIN mcp_user_accounts a ON a.binding_id = i.binding_id "
+                            "JOIN mcp_users u ON u.user_id = i.user_id WHERE i.redeemed_at IS NOT NULL "
+                            "AND a.unbound_at IS NULL AND u.deleted_at IS NULL AND u.active = TRUE "
+                            "ORDER BY i.created_at").fetchall()
     return [dict(row) for row in rows]
 
 

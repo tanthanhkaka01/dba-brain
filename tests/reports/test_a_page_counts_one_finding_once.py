@@ -136,7 +136,7 @@ def test_a_summary_the_definitions_name_is_an_item_its_collector_writes():
                 named += 1
                 literal = f"{name[1:]}'" if name.startswith("*") else f"'{name}'"
                 assert any(literal in text for text in texts), f"{path}: {metric['metric_code']}: {name}"
-        assert named == 11, path
+        assert named == 17, path
 
 
 def collector_file(name: str) -> Path:
@@ -153,7 +153,7 @@ def test_a_node_s_own_definitions_are_given_the_names_and_a_node_that_states_the
     changes = report_texts.state_metric_texts(node, shipped)
     stated = {metric["metric_code"]: (metric.get("report_policy") or {}).get("summary_items") for metric in node["metrics"]}
     assert stated["SECURITY_CERTIFICATE_EXPIRY"] == ["certificates :: summary"] and stated["DATABASE_SAFETY_SETTINGS"] == []
-    assert {change["field"] for change in changes} == {"report_policy.summary_items"} and len(changes) == 9
+    assert {change["field"] for change in changes} == {"report_policy.summary_items"} and len(changes) == 15
     assert report_texts.state_metric_texts(node, shipped) == [], "a second run writes nothing"
 
 

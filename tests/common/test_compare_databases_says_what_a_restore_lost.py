@@ -116,3 +116,13 @@ def test_a_source_without_its_login_is_refused_before_anything_connects(monkeypa
 def test_a_counted_name_is_quoted_the_engine_s_way(engine, quoted):
     name = {"sqlserver": "a]b", "mysql": "a`b"}.get(engine, 'a"b')
     assert database_compare._quoted(engine, name) == quoted
+
+
+def test_a_database_that_is_not_there_is_named(monkeypatch):
+    def connect(resolved, **_):
+        raise sql_run.SqlRunError(f"Cannot open database \"{resolved.get('database_name')}\" requested by the login")
+
+    monkeypatch.setattr(sql_run, "connect_target", connect)
+
+    with pytest.raises(Exception, match="SALES_gone"):
+        compare_databases({**_request(), "source": {"connection": _LOGIN, "database_name": "SALES_gone"}})

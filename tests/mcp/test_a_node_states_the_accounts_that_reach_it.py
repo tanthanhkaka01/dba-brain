@@ -320,6 +320,30 @@ def test_live_invitations_are_stated_by_hash_and_a_withdrawn_one_is_revoked(work
     assert socket.of_type("invite-revoke") == [{"type": "invite-revoke", "token_sha256": "d" * 64}]
 
 
+def test_an_invitation_taken_here_is_not_withdrawn_there_until_its_yes_stands_no_more():
+    """dbabrain.dev may not have heard the yes. Withdrawn there, the link of the person who has to open it again is dead."""
+    later = int(time.time()) + 3600
+    live = [{"token_sha256": HASH, "expires_at": later}]
+    statements = relay.Statements(pending_invites=lambda: live)
+    assert statements.due(connected=True) == [{"type": "invite", "token_sha256": HASH, "expires_at": later}]
+
+    live[0]["taken"] = True
+    assert statements.due() == [], "taken: dbabrain.dev is not told that it ended"
+    assert statements.due(connected=True) == [], "nor on the next connection, nor is it stated as a new one"
+    live.clear()
+    assert statements.due() == [{"type": "invite-revoke", "token_sha256": HASH}], "the tie it made has ended"
+
+
+def test_a_node_started_again_withdraws_a_taken_invitation_too_once_its_yes_stands_no_more():
+    live = [{"token_sha256": HASH, "expires_at": int(time.time()) + 3600, "taken": True}]
+    statements = relay.Statements(pending_invites=lambda: live)
+    assert statements.due(connected=True) == []
+
+    live.clear()
+
+    assert statements.due() == [{"type": "invite-revoke", "token_sha256": HASH}]
+
+
 def test_an_invitation_made_in_this_process_goes_onto_the_socket(worker, local, tmp_path):
     control = relay.RelayControl()
     control.send_control({"type": "invite", "token_sha256": HASH, "expires_at": 1})

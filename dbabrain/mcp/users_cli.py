@@ -69,6 +69,9 @@ from dbabrain.mcp.users import NodeUsers, NoticeRouteMissing, by_whom, set_docum
 REGISTER_FIELDS = ("user_id", "account", "allowed_apps", "tunnel_key_seconds", "note")
 #: What a registration that hands the node to another account states besides: the admin it takes the place of.
 REPLACES = "replaces_admin"
+#: What the registration of a machine that dbabrain.dev does not know as this node states besides, ``true``: that its
+#: admin is to be asked, on dbabrain.dev's page, whether this machine takes the node's place.
+REPLACES_NODE = "replaces_node"
 USER_FIELDS = ("user_id", "level", "roles", "grants", "allowed_apps", "tunnel_key_seconds", "active", "note")
 ROLE_FIELDS = ("role_id", "grants", "note")
 TIE_FIELDS = ("user_id", "account")
@@ -134,6 +137,13 @@ def _register_node(node: Any, admin_account: str) -> dict[str, Any]:
     return relay.register_node(node, admin_account=admin_account)
 
 
+def _ask_replacement(node: Any) -> dict[str, Any]:
+    """The page on which the node's admin says that this machine takes the node's place (``relay.ask_replacement``)."""
+    from dbabrain.mcp import relay
+
+    return relay.ask_replacement(node)
+
+
 def _store_registration(node: Any, certificate: dict[str, Any]) -> None:
     """The certificate dbabrain.dev answered and its server record, kept where ``registration_of`` reads them -
     before the admin is written, so a node never holds an admin that its registration does not name."""
@@ -173,7 +183,9 @@ def add_arguments(subparsers: Any) -> None:
     """Add every command to ``dbabrain mcp``'s subparsers; each parsed namespace carries ``users_command``."""
     helps = {
         "register": "register this node with dbabrain.dev with its admin (the linked account) - first of all; linked "
-                    "again for another account, the request names the admin before as replaces_admin",
+                    "again for another account, the request names the admin before as replaces_admin; a machine that "
+                    "dbabrain.dev does not know as this node states replaces_node true, and its admin says yes on "
+                    "the page the answer names",
         "user-set": "add or change one MCP user (a JSON request, every field stated)",
         "user-remove": "take one MCP user away (soft delete; its requests stay)",
         "user-list": "the MCP users, their ties and their tunnel key lifetimes",
@@ -378,7 +390,7 @@ def _hold(users: NodeUsers, document: dict[str, Any], linked: str) -> Any:
     held = users.proposed(document)
     check_admins(held, linked)
     if held.beyond_level:
-        # What was above its user's level before this change is not this change's to refuse; what it adds is.
+        # What a grant named and did not give before this change is not this change's to refuse; what it adds is.
         try:
             before = set(users.proposed(_after(users)).beyond_level)
         except McpUsersError:
@@ -426,9 +438,21 @@ def register(node: Any, users: NodeUsers, request: dict[str, Any]) -> dict[str, 
     write anything. The request then names that admin as ``replaces_admin``: it is taken away as ``user-remove`` does
     (its tie, its keys and its invitations end, its requests stay), and everybody it had added is the new one's - a user
     is always one an admin of the set gives. Named, never taken for granted: without it the registration is refused as
-    before."""
+    before.
+
+    **A machine dbabrain.dev does not know as this node**: a node linked again names, by itself, the token it registered
+    with, and keeps its node_id. One that cannot - its store restored from a backup older than its last registration,
+    or linked again by a dbabrain that kept no such token - is refused: a link made with the account's key is not
+    enough to take a node's id. The request then states ``"replaces_node": true``, and the answer names a page of
+    dbabrain.dev and a code: the node's admin signs in there, reads which node is replaced and what that does, and
+    says yes; this command run again within ten minutes is then registered. The field only lets the command ask -
+    what moves the id is the admin's yes, recorded by dbabrain.dev and said to the node that held it."""
     replaced = str(request.get(REPLACES) or "").strip() if isinstance(request, dict) else ""
-    stated = _stated({key: value for key, value in request.items() if key != REPLACES}, REGISTER_FIELDS, "register")
+    replaces_node = request.get(REPLACES_NODE, False) if isinstance(request, dict) else False
+    if not isinstance(replaces_node, bool):
+        raise Refused("invalid", f"{REPLACES_NODE} is true or false - nothing is written.")
+    stated = _stated({key: value for key, value in request.items() if key not in (REPLACES, REPLACES_NODE)},
+                     REGISTER_FIELDS, "register")
     linked_text = _linked_account(node)
     if not linked_text:
         raise Refused("not_linked", "this node is not linked to dbabrain.dev - run `dbabrain mcp connect` first; the "
@@ -477,6 +501,8 @@ def register(node: Any, users: NodeUsers, request: dict[str, Any]) -> dict[str, 
     try:
         certificate = _register_node(node, account)
     except Exception as exc:  # noqa: BLE001 - dbabrain.dev said no, or could not be reached: nothing is written
+        if replaces_node and _node_id_held(exc):
+            raise _replacement_asked(node) from exc
         raise Refused("registration_refused", f"dbabrain.dev did not register this node ({type(exc).__name__}: "
                                               f"{exc}) - nothing is written.") from exc
     _store_registration(node, certificate)
@@ -508,6 +534,30 @@ def register(node: Any, users: NodeUsers, request: dict[str, Any]) -> dict[str, 
             "registered_at": certificate.get("registered_at"), "status": status.get("state"),
             "user_id": record["user_id"], "account": account, "action": changed["action"],
             "tunnel_key_seconds": seconds, **told, "telegram": _told(notice)}
+
+
+def _node_id_held(exc: BaseException) -> bool:
+    """Did dbabrain.dev refuse the registration because it knows the node_id by another token (``relay.NodeIdHeld``)?"""
+    from dbabrain.mcp import relay
+
+    return isinstance(exc, relay.NodeIdHeld)
+
+
+def _replacement_asked(node: Any) -> Refused:
+    """The refusal of a registration that asked for its admin's yes instead: where to say it, and what to run after.
+    Nothing was written and nothing is changed at dbabrain.dev - a page that could not be asked for is said as that."""
+    try:
+        asked = _ask_replacement(node)
+    except Exception as exc:  # noqa: BLE001 - dbabrain.dev said no, or could not be reached: said, nothing is written
+        return Refused("registration_refused", f"dbabrain.dev knows this node_id by another node token, and the page for "
+                                               f"its admin's yes could not be asked for ({type(exc).__name__}: {exc}) - "
+                                               "nothing is written.")
+    return Refused("replacement_asked",
+                   f"dbabrain.dev knows this node_id by another node token: this machine is not the node to it. Its admin "
+                   f"opens {asked['verification_uri']} (code {asked['user_code']}), signs in as the account the node is "
+                   f"linked for, reads what the page says is replaced, and says yes - within {asked['expires_in']} s. "
+                   "Then run this command again. The machine that was the node is the node no longer after that, and is "
+                   "told. Nothing is written.")
 
 
 def _without_the_former_admin(document: dict[str, Any], replaced: str, record: dict[str, Any],

@@ -114,6 +114,36 @@ def test_the_two_reports_build_their_database_rows_from_one_function():
     assert rows[0]["logAgeHours"] == 3480.0
 
 
+def _postgresql(*states):
+    """An instance the inventory calls pg_store: its databases, and the backup of its whole cluster."""
+    return _code_map(
+        *(_row("DATABASE_STATUS", name, state, f"database={name}, size=36 MB, database_id={n}")
+          for n, (name, state) in enumerate(states, 5)),
+        *(_row("POSTGRES_BACKUP_LAST_RESULT", f"pg_store / {kind}", hours,
+               f"database=pg_store, recovery_model=FULL, backup_type={kind}, backup_finish_date=2026-08-13 13:00:00Z")
+          for kind, hours in (("FULL", "12"), ("LOG", "0"))))
+
+
+def test_a_backup_of_the_whole_cluster_is_each_databases_and_no_database_of_its_own():
+    """A PostgreSQL base backup is graded under the instance's name. Joined by name that made a database nobody has:
+    in red, with no state and no size, while the real ones beside it read as never backed up."""
+    section = build_databases(_postgresql(("sales", "ONLINE"), ("reports", "ONLINE")),
+                              {"databases": [{"database": "pg_store", "status": "OK"}]})
+
+    rows = {row["name"]: row for row in section["databases"]}
+    assert sorted(rows) == ["reports", "sales"]
+    for row in rows.values():
+        assert (row["state"], row["fullAgeHours"], row["logAgeHours"], row["backupStatus"]) == ("ONLINE", 12.0, 0.0, "OK")
+    summary = section["summary"]
+    assert (summary["count"], summary["online"], summary["backupOk"], summary["backupGraded"]) == (2, 2, 2, 2)
+
+
+def test_a_clusters_backup_keeps_its_row_while_its_databases_were_not_read():
+    """With no list of databases to give it to, the backup is still said - under the only name there is."""
+    (row,) = build_databases(_postgresql())["databases"]
+    assert (row["name"], row["fullAgeHours"]) == ("pg_store", 12.0)
+
+
 def test_databases_are_listed_in_catalog_order_not_alphabetically():
     """`database_id` order — master, tempdb, model, msdb, then user databases as created. It is
     how a DBA reads a database list and how every other tool shows it; alphabetical put `SALESDB`

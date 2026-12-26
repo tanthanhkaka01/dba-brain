@@ -276,10 +276,16 @@ def read_only_sql_request(request: dict[str, Any], *, db_type: str, reads_files:
 
 
 def answers_a_secret(envelope: dict[str, Any], secrets: dict[str, str]) -> bool:
-    """``read-file``'s bytes travel as base64, where the redactor matches nothing: read them."""
+    """``read-file``'s bytes travel as base64, where the redactor matches nothing: read them. A file that holds the
+    passphrase of the store, as typed or as the base64 a command line takes, holds every one of its values."""
     import base64
     import binascii
 
+    from dbabrain.lib.redaction import encodings
+    from dbabrain.lib.secret_text import passphrase_in_process
+
+    own = passphrase_in_process()
+    secrets = {**secrets, **{f"(passphrase {n})": spelled for n, spelled in enumerate((own, *encodings(own)))}}
     data = envelope.get("data")
     try:
         content = base64.b64decode(str((data or {}).get("base64") or "") if isinstance(data, dict) else "")

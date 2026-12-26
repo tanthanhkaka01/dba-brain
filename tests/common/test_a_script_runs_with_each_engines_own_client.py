@@ -135,3 +135,12 @@ def test_the_answer_names_the_client_that_ran(ran, capsys):
     code = cli_sqlcmd.run(["-"], read_request=lambda source, usage: (dict(ORA), 0))
     answer = json.loads(capsys.readouterr().out)
     assert code == 0 and answer["message"] == "sqlplus via local: exit 0"
+
+
+def test_a_request_on_the_command_line_is_refused_for_the_passwords_it_carries(capsys):
+    from dbabrain.common import cli
+
+    assert cli.main(["run-sqlcmd", '{"sql": "SELECT 1", "instance": "localhost", "username": "sa", "password": "S3cret-1"}']) != 0
+
+    said = capsys.readouterr()
+    assert "must arrive on stdin" in said.out and "S3cret-1" not in said.out + said.err

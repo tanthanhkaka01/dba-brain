@@ -112,6 +112,21 @@ _COMMENTS = re.compile(r"--[^\n]*|/\*.*?\*/", re.DOTALL)
 _EXECUTED_COMMENT = re.compile(r"/\*\s*!")
 
 
+#: How an engine opens a transaction in which it refuses every write, a function's that a SELECT calls among them. Tried on
+#: PostgreSQL 18, MySQL 8.4 and Oracle 23 (2026-12-25): without it a sequence's next number and a row of a MyISAM table
+#: outlived the rollback. SQL Server has no such transaction. **Oracle's is left out, for it holds nothing here**: a query's
+#: function may write nothing there anyway (ORA-14551), and an autonomous transaction, the one that may, commits inside a
+#: read-only one as outside it - *held by the engine* would have been said of a run that had just written. Stopped nowhere: what a
+#: function does outside the transaction - ``COPY ... TO PROGRAM``, ``dblink``, a UDF.
+READ_ONLY_TRANSACTION = {"postgresql": "SET TRANSACTION READ ONLY", "mysql": "START TRANSACTION READ ONLY"}
+
+
+def read_only_by(asked: bool, engine: str) -> dict[str, str]:
+    """What an answer says a read-only run was held by: ``engine`` where it opened such a transaction, ``rollback`` where
+    there is none to open; nothing for a run that did not ask."""
+    return {"read_only_by": "engine" if engine in READ_ONLY_TRANSACTION else "rollback"} if asked else {}
+
+
 class ReadOnlyRefusal(errors.RequestError):
     """A statement that is not one plain read."""
 

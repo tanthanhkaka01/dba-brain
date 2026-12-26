@@ -6,7 +6,12 @@
   vars_files:
     - ../group_vars/postgresql.yml
   vars:
-    postgresql_primary_inventory_host: "{{ groups['postgresql'][0] }}"
+    # The primary is the host whose inventory entry says so. It was the first of the list: a node added above the others, or a
+    # promoted replica moved up, made the node that holds the data a replica, and its data directory was emptied.
+    postgresql_primaries: >-
+      {{ groups['postgresql'] | map('extract', hostvars) | selectattr('postgresql_role', 'defined')
+         | selectattr('postgresql_role', 'equalto', 'primary') | map(attribute='inventory_hostname') | list }}
+    postgresql_primary_inventory_host: "{{ postgresql_primaries | first }}"
     postgresql_primary_host: "{{ hostvars[postgresql_primary_inventory_host].ansible_host }}"
     postgresql_is_primary: "{{ inventory_hostname == postgresql_primary_inventory_host }}"
   handlers:
@@ -20,6 +25,15 @@
       ansible.builtin.include_tasks: ../tasks/refuse-shipped-passwords.yml
       vars:
         passwords: [postgresql_admin_password, postgresql_replication_password]
+
+    - name: One host is the primary
+      ansible.builtin.assert:
+        that: postgresql_primaries | length == 1
+        fail_msg: >-
+          postgresql_role must be primary on exactly one host of the inventory; it is on
+          {{ postgresql_primaries | join(', ') | default('none', true) }}. The others are emptied and seeded from that one.
+        quiet: true
+      run_once: true
 
   tasks:
     - name: Update apt metadata
@@ -80,7 +94,9 @@
 
     - name: Set postgres superuser password
       ansible.builtin.shell:
-        cmd: sudo -u postgres psql -v ON_ERROR_STOP=1 -d postgres
+        # Every psql here looks its names up in the server's catalog alone. The login's own path ends in `public`, and a function
+        # or an operator somebody made there whose types fit more closely runs in place of the server's, as the superuser.
+        cmd: sudo -u postgres env PGOPTIONS=-csearch_path=pg_catalog psql -v ON_ERROR_STOP=1 -d postgres
         # The SQL on stdin, not in the command: there the node's process list shows it, the password in it. A quote in the
         # password is doubled - else the rest of it is SQL.
         stdin: |
@@ -91,7 +107,7 @@
 
     - name: Ensure replication user exists on primary
       ansible.builtin.shell:
-        cmd: sudo -u postgres psql -v ON_ERROR_STOP=1 -d postgres
+        cmd: sudo -u postgres env PGOPTIONS=-csearch_path=pg_catalog psql -v ON_ERROR_STOP=1 -d postgres
         # No DO block: its body stands between two $$, and a password with $$ in it ended it.
         stdin: |
           SELECT 'CREATE ROLE {{ postgresql_replication_user }}'
@@ -103,7 +119,8 @@
       changed_when: false
 
     - name: Verify PostgreSQL version
-      ansible.builtin.command: sudo -u postgres psql -tAc "SELECT version();"
+      ansible.builtin.command:
+        cmd: sudo -u postgres env PGOPTIONS=-csearch_path=pg_catalog psql -tAc "SELECT version();"
       register: postgresql_version
       changed_when: false
 
@@ -116,7 +133,12 @@
   vars:
     # A name for the character: inside {{ }} Ansible doubles the backslashes of a text, so none stands there for one of them.
     backslash: '\'
-    postgresql_primary_inventory_host: "{{ groups['postgresql'][0] }}"
+    # The primary is the host whose inventory entry says so. It was the first of the list: a node added above the others, or a
+    # promoted replica moved up, made the node that holds the data a replica, and its data directory was emptied.
+    postgresql_primaries: >-
+      {{ groups['postgresql'] | map('extract', hostvars) | selectattr('postgresql_role', 'defined')
+         | selectattr('postgresql_role', 'equalto', 'primary') | map(attribute='inventory_hostname') | list }}
+    postgresql_primary_inventory_host: "{{ postgresql_primaries | first }}"
     postgresql_primary_host: "{{ hostvars[postgresql_primary_inventory_host].ansible_host }}"
     postgresql_is_primary: "{{ inventory_hostname == postgresql_primary_inventory_host }}"
 
@@ -138,6 +160,38 @@
         path: "{{ postgresql_data_dir }}/.db-sre-replica-ready"
       register: postgresql_replica_marker
       when: not postgresql_is_primary
+
+    # A server just installed holds none of what is asked for here. One that does, and is no standby, is a primary: the old one
+    # after a failover, or a role written on the wrong host. A standby holds its primary's data and answers nothing.
+    - name: Ask a node that is to be emptied what it holds of its own
+      ansible.builtin.shell:
+        cmd: sudo -u postgres env PGOPTIONS=-csearch_path=pg_catalog psql -v ON_ERROR_STOP=1 -tA -d postgres
+        stdin: |
+          SELECT held FROM (
+            SELECT 'database ' || datname AS held FROM pg_database WHERE NOT datistemplate AND datname <> 'postgres'
+            UNION ALL SELECT 'role ' || rolname FROM pg_roles WHERE rolname <> 'postgres' AND left(rolname, 3) <> 'pg_'
+            UNION ALL SELECT 'table ' || c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+              WHERE c.relkind IN ('r', 'p') AND n.nspname <> 'information_schema' AND left(n.nspname, 3) <> 'pg_'
+          ) AS found WHERE NOT pg_is_in_recovery() ORDER BY held;
+      register: postgresql_held
+      changed_when: false
+      when:
+        - not postgresql_is_primary
+        - not postgresql_force_reseed
+        - not postgresql_replica_marker.stat.exists
+
+    - name: Refuse to empty a node that holds data of its own
+      ansible.builtin.assert:
+        that: postgresql_held.stdout | trim | length == 0
+        fail_msg: >-
+          {{ inventory_hostname }} is a replica in the inventory, is no standby, and holds
+          {{ postgresql_held.stdout_lines | default([]) | join(', ') }}. Nothing was removed. If it is the primary, say so in
+          postgresql_role; to empty it and seed it from {{ postgresql_primary_inventory_host }}, set postgresql_force_reseed to true.
+        quiet: true
+      when:
+        - not postgresql_is_primary
+        - not postgresql_force_reseed
+        - not postgresql_replica_marker.stat.exists
 
     - name: Stop postgresql on replica before reseed
       ansible.builtin.service:

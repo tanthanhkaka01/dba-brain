@@ -132,6 +132,9 @@ class TelegramConfig:
     send_threads: int = 10
     # How long a question of a command waits for its answer - see `telegram.command_processor`.
     question_timeout_seconds: int = 3600
+    # How long a level given to a username waits for its owner to write - see `telegram.pending_levels`.
+    # None where the file states none: nothing is assumed, and no level is given to a name then.
+    pending_level_seconds: int | None = None
     update_offset: int | None = None
     groups_file: Path | None = None
     # level -> chat_id. **The** routing table: a level with a chat sends there, a level with
@@ -276,11 +279,12 @@ class PostgresStoreConfig:
         return template.replace("{password}", quote(self.resolved_password(key), safe=""))
 
 
-#: The store's field naming how old a job_runs row is before it moves (2.3) - defined beside
-#: the upgrade step that states it: ``earlier_defaults`` importing this module made every ``common`` module
-#: reaching ``json_io`` count as reading the config (tests/tree/test_common_layers.py).
-from dbabrain.lib.earlier_defaults import JOB_RUNS_ARCHIVE_FIELD  # noqa: E402 - one definition
 from dbabrain.lib import scheduler_lease as scheduler_lease_rule  # noqa: E402 - beside the field above
+
+#: The store's tables whose old rows move, each to the table beside it: ``<table>_archive_after_seconds`` of
+#: ``store_config.json`` says how old, in seconds.
+ARCHIVED_TABLES = {"job_runs": "job_runs_history", "sql_runs": "sql_runs_history", "metric_results": "metric_results_archive",
+                   "sla_results": "sla_results_history", "target_health": "target_health_history"}
 
 
 @dataclass(frozen=True)
@@ -301,6 +305,15 @@ class StoreConfig:
     # it was a constant of 15 days in jobs/daemon.py). None is "not configured":
     # nothing moves. `upgrade-config` (step job-runs-archive) writes 1296000, what ran before.
     job_runs_archive_after_seconds: int | None = None
+    # How old a SQL task run is before the daemon moves it to sql_runs_history, whole. None is "not configured":
+    # nothing moves. No upgrade writes a number: until 2.9 no run moved, and how long is the node's to say.
+    sql_runs_archive_after_seconds: int | None = None
+    # The same of a metric sample, which a collect pass moves to metric_results_archive (until 2.9 at 30 days, a default of
+    # its command line; `upgrade-config`, step metric-results-archive, writes 2592000), of an SLA result and of a
+    # server's health, which the daemon moves to sla_results_history and target_health_history (until 2.9 never).
+    metric_results_archive_after_seconds: int | None = None
+    sla_results_archive_after_seconds: int | None = None
+    target_health_archive_after_seconds: int | None = None
     # Which node schedules is decided by a lease in this store: how long it lasts, how often
     # it is renewed, how long a node that lost it lets its runs finish. None is "not stated": the store
     # still opens - a console, a status, a hand-run command need no lease - and the daemon refuses to
@@ -713,6 +726,7 @@ def parse_config(raw: dict[str, Any], *, base_dir: Path) -> DbaBrainConfig:
         send_per_chat=_send_per_chat(telegram_raw.get("send_per_chat")),
         send_threads=_whole_number_or(telegram_raw.get("send_threads"), 10),
         question_timeout_seconds=_whole_number_or(telegram_raw.get("question_timeout_seconds"), 3600),
+        pending_level_seconds=_parse_optional_int(telegram_raw.get("pending_level_seconds")),
         update_offset=_parse_optional_int(telegram_raw.get("update_offset")),
         groups_file=groups_file,
         level_chat_map=level_chat_map,
@@ -858,7 +872,8 @@ def _load_store_config(
         sqlite=sqlite,
         postgresql=_parse_postgres_store(settings.get(POSTGRESQL_BACKEND), store_dir=store_path.parent),
         config_file=store_path if file_settings else None,
-        job_runs_archive_after_seconds=_job_runs_archive_after_seconds(settings, source=store_path),
+        **{f"{table}_archive_after_seconds": _archive_after_seconds(settings, table, history=history, source=store_path)
+           for table, history in ARCHIVED_TABLES.items()},
         scheduler_lease=_scheduler_lease(settings, source=store_path),
     )
 
@@ -872,15 +887,16 @@ def _scheduler_lease(settings: dict[str, Any], *, source: Path) -> scheduler_lea
     return scheduler_lease_rule.parse_settings(settings[scheduler_lease_rule.CONFIG_BLOCK], source=str(source))
 
 
-def _job_runs_archive_after_seconds(settings: dict[str, Any], *, source: Path) -> int | None:
-    """``job_runs_archive_after_seconds``: absent is None (not configured, named by the daemon); anything but
-    a whole number of seconds above 0 is refused - a word or 0 would otherwise stop or flood the move unseen."""
-    if JOB_RUNS_ARCHIVE_FIELD not in settings:
+def _archive_after_seconds(settings: dict[str, Any], table: str, *, history: str, source: Path) -> int | None:
+    """``<table>_archive_after_seconds``: absent is None (not configured, named by the daemon); anything but a whole number of
+    seconds above 0 is refused - a word or 0 would otherwise stop or flood the move unseen."""
+    field_name = f"{table}_archive_after_seconds"
+    if field_name not in settings:
         return None
-    value = settings[JOB_RUNS_ARCHIVE_FIELD]
+    value = settings[field_name]
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-        raise ValueError(f"{source}: {JOB_RUNS_ARCHIVE_FIELD} must be a whole number of seconds above 0 "
-                         f"(how old a job_runs row is before the daemon moves it to job_runs_history); "
+        raise ValueError(f"{source}: {field_name} must be a whole number of seconds above 0 "
+                         f"(how old a {table} row is before it moves to {history}); "
                          f"got {value!r}. Leave it out for no move.")
     return value
 

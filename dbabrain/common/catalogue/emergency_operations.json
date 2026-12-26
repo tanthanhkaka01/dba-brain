@@ -89,6 +89,13 @@
         "a run already in progress is NOT stopped"
       ]
     },
+    "rotate-password": {
+      "level": 50,
+      "effects": [
+        "the password changes on the server now, and in this node's secret store",
+        "whatever else signs in with the login - an application, a job, a linked server - is refused from then on"
+      ]
+    },
     "run-sql-task": {
       "level": 50,
       "effects": [

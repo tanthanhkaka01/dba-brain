@@ -8,10 +8,12 @@ from __future__ import annotations
 from dbabrain.lib.json_io import load_json_file
 import json
 import sys
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 from dbabrain.lib import data_sources, errors
 from dbabrain.lib.data_sources.target_resolve import TargetResolveError, resolve_target_instance
+from dbabrain.lib.earlier_defaults import FREE_SQL_ACTIONS, STORE_ADMIN_ONLY
 from dbabrain.lib.mcp_rights import shipped_admin_level
 from dbabrain.lib.mcp_users import protected_ids, records_and_node
 from dbabrain.lib.file_lock import FileLock
@@ -42,24 +44,35 @@ from dbabrain.lib.paths import DEFAULT_DATA_DIR, REPO_ROOT, TOOL_ROOT  # noqa: F
 from dbabrain.telegram.command_base import DEFAULT_COMMANDS_PATH, SupportCommand, TelegramCommandError
 
 
-#: The level an action that runs free SQL should be configured at. `add_sql_task` registers SQL the
+#: The actions that run free SQL. `add_sql_task` registers SQL the
 #: scheduler later runs *with commit* on the target's own credential, and `sql_to_xlsx` runs any text
 #: a rollback does not undo (KILL, RECONFIGURE, xp_cmdshell, DDL on Oracle/MySQL) - both sat at level
-#: 10, below the level-50/100 commands they can emulate. The shipped catalogue
-#: says so; a node file set lower is **used as written** (the file is the truth) and warned about.
-ACTION_LEVEL_RECOMMENDED = {"add_sql_task": 100, "sql_to_xlsx": 50}
+#: 10, below the commands they can emulate. A node file that states less than the shipped one does for
+#: such an action is **used as written** (the file is the truth) and warned about.
+WARNED_ACTIONS = frozenset({"add_sql_task", "sql_to_xlsx"})
 _WARNED_LEVELS: set[str] = set()
 
 
 def warn_low_level(command_text: str, action_type: str, configured: int) -> str:
-    """The warning for a command set below :data:`ACTION_LEVEL_RECOMMENDED`, or ``""``."""
-    recommended = ACTION_LEVEL_RECOMMENDED.get(str(action_type or ""))
-    if recommended is None or configured < 0 or configured >= recommended:
+    """The warning for a command of :data:`WARNED_ACTIONS` set below what the shipped file states for it, or ``""``."""
+    if action_type not in WARNED_ACTIONS or configured < 0:
+        return ""
+    recommended = _shipped_action_levels()[action_type]
+    if configured >= recommended:
         return ""
     return (f"telegram: /{command_text} is level {configured}; it runs free SQL ({action_type}), "
             f"which can do what level-{recommended} commands do - set command_type to {recommended} "
             "in telegram_support_commands.json: python -m dbabrain.telegram.cli command-level "
             f"--bot-command {command_text} --level {recommended}")
+
+
+@lru_cache(maxsize=1)
+def _shipped_action_levels() -> dict[str, int]:
+    """What this version's own commands file states for each of :data:`WARNED_ACTIONS`; the package does not change
+    while a process runs."""
+    records = load_json_file(SHIPPED_COMMANDS_PATH)["telegram_support_commands"]
+    return {action: min(int(record["command_type"]) for record in records if record.get("action_type") == action)
+            for action in WARNED_ACTIONS}
 
 
 def load_support_commands(path: str | Path = DEFAULT_COMMANDS_PATH) -> list[SupportCommand]:
@@ -253,17 +266,16 @@ def command_permission(*, row: Any, command: SupportCommand, data_dir: Path) -> 
     }
 
 
-#: The actions that hand a server SQL, or a table, of the sender's own.
-FREE_SQL_ACTIONS = frozenset({"sql_to_xlsx", "create_table_from_xlsx"})
-
-
 def refuse_the_nodes_own_server(*, command: SupportCommand, args: list[str], level: int, data_dir: Path) -> None:
-    """Refuse a free-SQL command below the admin's level on the node's own store, and on the host the node runs on.
+    """Refuse a free-SQL command below the admin's level on the node's own store, and on the host the node runs on, where
+    its ``action_config`` states ``store_admin_only`` true. False: ``command_type`` alone decides there too. A command that
+    states neither is refused there by the field's name - which of the two holds is the node's to say.
 
     The store holds the console's accounts and everything the daemon runs, and its login owns it: what somebody of level
     50 wrote there made them an admin of the node. Over the MCP the same servers are the admin's
     (``lib.mcp_users.protected_ids``). Asked of the record the text resolves to: a server is also named by its address."""
-    if command.action_type not in FREE_SQL_ACTIONS or level >= shipped_admin_level():
+    stated = (command.action_config or {}).get(STORE_ADMIN_ONLY)
+    if command.action_type not in FREE_SQL_ACTIONS or stated is False or level >= shipped_admin_level():
         return
     path = data_sources.db_instances_path(data_dir)
     node = records_and_node(load_json_file(path))[1] if path.exists() else None
@@ -274,10 +286,17 @@ def refuse_the_nodes_own_server(*, command: SupportCommand, args: list[str], lev
         server_id = str(resolve_target_instance(target, data_dir=data_dir).get("server_id") or "")
     except TargetResolveError:
         return  # The command itself says that no server is named so.
-    if server_id in protected_ids(node):
+    if server_id not in protected_ids(node):
+        return
+    if stated is not True:
         raise TelegramCommandError(
-            f"/{command.command_text} is not run on {server_id}: this dbabrain keeps its own data there, and SQL of one's own "
-            f"on it is an admin's (level {shipped_admin_level()}).", exit_code=2)
+            f"/{command.command_text} is not run on {server_id}: this dbabrain keeps its own data there, and the command's "
+            f"action_config in data/telegram_support_commands.json does not state {STORE_ADMIN_ONLY}, true or false. "
+            "`python -m dbabrain.common.cli upgrade-config '{\"steps\": [\"store-admin-only\"], \"dry_run\": false}'` "
+            "writes true.", exit_code=2)
+    raise TelegramCommandError(
+        f"/{command.command_text} is not run on {server_id}: this dbabrain keeps its own data there, and the command states "
+        f"{STORE_ADMIN_ONLY}: an admin's alone (level {shipped_admin_level()}).", exit_code=2)
 
 
 def telegram_group_allow_command(path: Path, *, chat_id: str) -> int:
@@ -289,6 +308,9 @@ def telegram_group_allow_command(path: Path, *, chat_id: str) -> int:
 
 
 def telegram_user_type(path: Path, *, user_id: str) -> int:
+    if not user_id:
+        # A channel's own post has no sender, and a level that waits for a username stands on a record with no id.
+        return 0
     for item in data_sources.load_telegram_users(path):
         if str(item.get("user_id", "")) == user_id and is_record_active(item):
             return int(item.get("user_type", 0))

@@ -30,13 +30,12 @@ from pathlib import Path
 
 import pytest
 import yaml
-from conftest import worker_compose_file
+from conftest import console_settings, worker_compose_file
 
 from dbabrain.control import _support, cli, node_compose, proxy_compose
 from dbabrain.lib import config as config_lib
 from dbabrain.lib import web_proxy
 from dbabrain.lib.config import ClusterNode, WorkerProxy
-from dbabrain.webhost.app import WebSettings
 
 FIRST = ClusterNode(node_id="worker-a", host="192.0.2.115", container="dbabrain", remote_dir="/opt/dbabrain",
                     unlock_dir="/run/dbabrain", network="db_ops_default", network_external=False,
@@ -402,7 +401,7 @@ def test_the_files_of_one_host_agree_with_each_other_and_with_what_the_console_r
     servers = dict(line.split()[1:3] for line in _lines(files["haproxy.cfg"]) if line.startswith("server "))
     assert servers == {name: f"{address}:8080" for name, address in pinned.items()}
 
-    console = WebSettings.from_payload(json.loads((root / "data" / "webhost_config.json").read_text("utf-8")))
+    console = console_settings(**json.loads((root / "data" / "webhost_config.json").read_text("utf-8"))["web"])
     proxy_at = files["proxy"]["services"]["proxy"]["networks"]["default"]["ipv4_address"]
     assert proxy_at == console.proxy_address == ADDRESS
     assert proxy_at not in pinned.values()

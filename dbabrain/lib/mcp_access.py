@@ -16,7 +16,8 @@ machine* (rules R21), and the MCP schema offers it on every command the node com
 
 **The decision.** Refused unless: the user is active, calls from an app they may use, and is an admin - or their level
 reaches the operation's level **and** a grant names that operation on **each** server the call names, and on the
-node's own record, its host or its store the operation only reads. The operation is the one the call **runs** - its by-object
+node's own record, its host or its store the operation only reads - unless the node states ``store_admin_only`` false
+(``mcp_tools.json``), when a grant by ``server_id`` decides there too. The operation is the one the call **runs** - its by-object
 home - never the name it was sent under. A refusal names the user, the tool, the server_ids the call sent and
 the rule, and nothing else: never the servers or grants the user has.
 
@@ -38,7 +39,8 @@ from typing import Any
 from dbabrain.lib import errors
 from dbabrain.lib import mcp_tools as M
 from dbabrain.lib.mcp_rights import ToolLevels
-from dbabrain.lib.mcp_users import McpUser, McpUsers, needed_level, protected_ids, records_and_node
+from dbabrain.lib.mcp_users import (OWN_SERVERS_FIELD, McpUser, McpUsers, needed_level, protected_ids,
+                                    records_and_node)
 
 #: The reference's field key, and its values.
 MARKER = "names_server"
@@ -191,13 +193,16 @@ def _level(homes: list[tuple[str, str]], levels: ToolLevels) -> int | None:
     return max(found) if found else None
 
 
-def _node_host_rule(node: Any, tool: str, operation: M.Operation, server_ids: Sequence[str]) -> str:
+def _node_host_rule(node: Any, tool: str, operation: M.Operation, server_ids: Sequence[str], *, stated: bool) -> str:
     """Why a call on the node's own record, its host or its store is refused below admin, in a plain sentence: which
     of the three each server named is, that only the tools that only read run there, and that this one is not one.
 
     A trial run read "below the admin level, on the node's own record, the host it runs on or its store only what
     only reads runs" - true, and the reader had to work out which of the three it was and why run-select, whose name
-    says select, does not count as reading."""
+    says select, does not count as reading.
+
+    ``stated`` - whether ``mcp_tools.json`` says so (``store_admin_only`` true) or says nothing: then nobody decided, and
+    the refusal names the field and what writes it."""
     what = {node.store_server_id: "this node's store", node.host_server_id: "the host this node runs on",
             node.server_id: "this node's own record"}
     named = [server_id for server_id in server_ids if server_id in what]
@@ -206,6 +211,10 @@ def _node_host_rule(node: Any, tool: str, operation: M.Operation, server_ids: Se
     # run-select is checked for one SELECT and rolled back, and still runs with the stored login's rights - which is
     # why it is not marked as only reading (its catalogue's readOnlyHint is false).
     why = " (it runs with the login's rights, and those decide what it does)" if operation.command == "run-sql" else ""
+    if not stated:
+        return (f"{said}, and {M.FILE_NAME} does not state {OWN_SERVERS_FIELD}, true or false: whether a user below the admin "
+                f"level may run {tool} there is this node's admin's to say (`upgrade-config`, step stated-mcp-tools, "
+                "writes true: the admin's alone).")
     return (f"{said}; below the admin level only tools that only read run there, and {tool} is not one{why}.")
 
 
@@ -248,8 +257,10 @@ def decide(users: McpUsers, user: McpUser | None, *, tool: str, operation: M.Ope
         return _refused(REFUSED_LEVEL, user.user_id, tool, server_ids,
                         f"it needs level {needed}; the user's level is {user.level}.")
     records, node = records_and_node(inventory_document)
-    if protected_ids(node) & set(server_ids) and not M.operation_read_only(held, set(users.operations)):
-        return _refused(REFUSED_NODE_HOST, user.user_id, tool, server_ids, _node_host_rule(node, tool, held, server_ids))
+    if (users.store_admin_only is not False and protected_ids(node) & set(server_ids)
+            and not M.operation_read_only(held, set(users.operations))):
+        return _refused(REFUSED_NODE_HOST, user.user_id, tool, server_ids,
+                        _node_host_rule(node, tool, held, server_ids, stated=users.store_admin_only is not None))
     missing = [server_id for server_id in server_ids
                if not any(grant.names_any(homes) and grant.reaches(server_id, records=records, node=node)
                           for grant in user.grants)]

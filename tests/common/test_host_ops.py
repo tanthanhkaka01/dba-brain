@@ -686,3 +686,44 @@ def test_a_path_with_dot_segments_is_refused(path, fence):
     host = parse_host({"runtime": "windows" if ":" in path else "linux", "host": "h"})
     with pytest.raises(deleteverified.DeleteVerifiedError, match="'.' or '..'"):
         deleteverified._validated_path({"path": path, "must_be_under": fence}, host=host)
+
+
+def _restart(session, data_dir, monkeypatch, *, answers):
+    """A confirmed restart of a host whose port answers ``answers`` in turn: ``(as asked, seconds)``."""
+    seen = iter(answers)
+    monkeypatch.setattr(host_ops, "open_host_session", lambda *a, **k: session)
+    monkeypatch.setattr(host_ops, "wait_for_port", lambda *a, **k: next(seen))
+    monkeypatch.setattr(host_ops.confirm, "is_interactive", lambda: False)
+    return host_ops.restart_host(_filled("host-restart", {
+        "target": "TEST-10-0-0-5", "confirm": True, "assume_yes": True, "evidence": False}, data_dir))
+
+
+def test_a_host_that_does_not_come_back_is_said_after_the_wait(data_dir, monkeypatch):
+    session = FakeSession([_windows_facts()])
+
+    result = _restart(session, data_dir, monkeypatch, answers=[(True, 20.0), (False, 900.0)])
+
+    gates = {gate["name"]: gate for gate in result["gates"]}
+    assert result["ok"] is False
+    assert gates["restart.back_online"]["status"] == "FAIL" and "did not answer within" in gates["restart.back_online"]["detail"]
+    assert "restart.uptime" not in gates, "nothing is said of a host that was not read again"
+
+
+def test_the_session_a_restart_closes_under_itself_is_no_failure(data_dir, monkeypatch):
+    """A restart ends its own connection before it answers. Read as an error, it stopped the wait - the one part that
+    proves whether the host came back."""
+    class Closing(FakeSession):
+        def _next(self, command):
+            if "shutdown" in command:
+                self.commands.append(command)
+                raise host_ops.RemoteExecError("the session was closed by the host")
+            return super()._next(command)
+
+    session = Closing([_windows_facts()])
+
+    result = _restart(session, data_dir, monkeypatch, answers=[(True, 20.0), (True, 60.0)])
+
+    gates = {gate["name"]: gate for gate in result["gates"]}
+    assert any("shutdown" in command for command in session.commands)
+    assert gates["restart.requested"]["status"] == "OK" and "normal for a shutdown" in gates["restart.requested"]["detail"]
+    assert gates["restart.back_online"]["status"] == "OK" and result["ok"] is True

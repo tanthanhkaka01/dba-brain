@@ -271,41 +271,6 @@ def test_a_normal_run_writes_both_names(tmp_path):
     assert (out / "20260803_server-metrics.html").read_text(encoding="utf-8") == "TODAY"
 
 
-def test_the_fleet_linked_server_table_tags_each_row_with_its_instance(tmp_path):
-    """The fleet asks a question no per-server page can: a dead target is usually referenced from
-    several instances at once, and the drop list is work somebody schedules once."""
-    import dbabrain.reports.inventory_report as inventory_report
-
-    rows_by_server = [
-        {"server_id": "ACME-2", "metric_code": "LINKED_SERVER_STATUS", "metric_item": "DEAD",
-         "metric_value": "UNREACHABLE", "collected_at": "2026-08-03T00:00:00Z",
-         "message": "linked_server=DEAD, usable=no, failure=UNREACHABLE, "
-                    "referenced_by_procedures=0, referenced_by_objects=0, databases_referencing=0"},
-        {"server_id": "ACME-1", "metric_code": "LINKED_SERVER_STATUS", "metric_item": "BROKEN",
-         "metric_value": "UNREACHABLE", "collected_at": "2026-08-03T00:00:00Z",
-         "message": "linked_server=BROKEN, usable=no, failure=UNREACHABLE, "
-                    "referenced_by_procedures=2, referenced_by_objects=2, databases_referencing=1"},
-    ]
-
-    class _Store:
-        def __init__(self, *a, **kw): pass
-        def fetch_newest_collections(self, **_kw): return rows_by_server
-
-    original = inventory_report.__dict__.get("MetricStore")
-    import dbabrain.db.metric_store as ms
-    saved = ms.MetricStore
-    ms.MetricStore = _Store
-    try:
-        rows = inventory_report.build_fleet_linked_servers(tmp_path / "x.sqlite", days=7)
-    finally:
-        ms.MetricStore = saved
-        if original is not None:
-            inventory_report.MetricStore = original
-
-    assert [r["server_id"] for r in rows] == ["ACME-1", "ACME-2"]   # FIX before DROP
-    assert [r["verdict"] for r in rows] == ["FIX", "DROP"]
-
-
 # --------------------------------------------------------------------------------------------- #
 # When the platform refuses a symlink
 # --------------------------------------------------------------------------------------------- #
@@ -494,3 +459,44 @@ def test_the_mount_is_a_symlink_where_the_platform_allows_one(tmp_path):
 
     entry = webroot / "report_dba"
     assert entry.is_symlink() and entry.resolve() == root.resolve()
+
+
+# --------------------------------------------------------------------------- #
+# What the server serves, and what it does when it cannot start
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("path", [
+    "/report_dba/../secret.json", "/../secret.json", "/report_dba/%2e%2e/secret.json", "/report_dba/..%2fsecret.json",
+    "/report_dba/..%5csecret.json", "/report_dba/....//secret.json", "/report_dba/../../secret.json"])
+@pytest.mark.parametrize("how", ["serving", "serving_without_a_mount_symlink"])
+def test_no_path_reaches_a_file_outside_the_report_folder(request, tmp_path, how, path):
+    """Sent as it is written: a browser and `urllib` tidy a `..` away before it leaves."""
+    import http.client
+
+    fetch, root = request.getfixturevalue(how)
+    (tmp_path / "secret.json").write_text("PASSWORD", encoding="utf-8")   # beside what is served, one folder up or two
+    port = fetch.__closure__[0].cell_contents
+
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    connection.putrequest("GET", path, skip_host=False)
+    connection.endheaders()
+    answer = connection.getresponse()
+
+    assert b"PASSWORD" not in answer.read()
+    assert answer.status != 200
+    connection.close()
+
+
+def test_a_port_another_program_holds_is_named(tmp_path, monkeypatch):
+    """Two services on one node, or yesterday's still running: the message says which port, not a bare errno."""
+    import socket
+
+    from dbabrain.webhost import server
+
+    monkeypatch.setattr(server.ThreadingHTTPServer, "allow_reuse_address", False)
+    with socket.socket() as held:
+        held.bind(("127.0.0.1", 0))
+        held.listen()
+        port = held.getsockname()[1]
+        with pytest.raises(Exception, match=str(port)):
+            server.serve(root=tmp_path / "reports", mount="report_dba", port=port, bind="127.0.0.1", webroot=tmp_path / "webroot",
+                         latest=LATEST, latest_glob=LATEST_GLOB)

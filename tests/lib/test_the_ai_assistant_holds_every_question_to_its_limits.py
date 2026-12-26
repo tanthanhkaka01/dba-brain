@@ -1,6 +1,6 @@
 """The AI assistant's settings and limits (0.34.0, 1.256 / 1.258).
 
-The operator, 2026-10-31: *like petweb - set for the whole system and per Telegram user, a JSON
+The operator, 2026-10-31: *set for the whole system and per Telegram user, a JSON
 config, every field mandatory, $10 a month for the system and $5 for a user by default; refuse
 duplicates; refuse questions that come too fast; a user is off unless switched on in the list.*
 Money is the one thing a wrong default spends without asking, so every rule is held here without a

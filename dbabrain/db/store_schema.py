@@ -174,6 +174,46 @@ CREATE INDEX IF NOT EXISTS ix_sql_runs_sql_code_created_at
 CREATE INDEX IF NOT EXISTS ix_sql_runs_status_created_at
     ON sql_runs (status, created_at DESC);
 
+-- Aged SQL task runs: sql_runs' own columns and archived_at, as job_runs_history is to job_runs. Moved, never dropped.
+--
+-- Two readers look here beside sql_runs, each on its own index: an SLA graded from a task's runs, whose window must
+-- not end where the move age does, and the history of one task (sql-run-history).
+CREATE TABLE IF NOT EXISTS sql_runs_history
+(
+    sql_run_id INTEGER PRIMARY KEY,
+    created_at TIMESTAMPTZ NOT NULL,
+    run_key VARCHAR(4000) NOT NULL,
+    sql_id INTEGER NOT NULL,
+    sql_code VARCHAR(4000) NOT NULL,
+    target_no INTEGER NOT NULL,
+    server_id VARCHAR(4000) NOT NULL,
+    db_type VARCHAR(4000) NOT NULL,
+    service_name VARCHAR(4000) NOT NULL,
+    instance_name VARCHAR(4000) NOT NULL,
+    database_name VARCHAR(4000) NULL,
+    credential_name VARCHAR(4000) NOT NULL,
+    status VARCHAR(4000) NOT NULL,
+    level VARCHAR(4000) NOT NULL,
+    message TEXT NOT NULL,
+    started_at TIMESTAMPTZ NULL,
+    finished_at TIMESTAMPTZ NULL,
+    duration_ms INTEGER NULL,
+    row_count INTEGER NULL,
+    result_json JSON NOT NULL DEFAULT '{}',
+    error_text TEXT NULL,
+    host_name VARCHAR(4000) NULL,
+    metadata_json JSON NOT NULL DEFAULT '{}',
+    archived_at TIMESTAMPTZ NOT NULL,
+    CHECK (json_valid(result_json)),
+    CHECK (json_valid(metadata_json))
+);
+
+CREATE INDEX IF NOT EXISTS ix_sql_runs_history_sql_code_started_at
+    ON sql_runs_history (sql_code, started_at);
+
+CREATE INDEX IF NOT EXISTS ix_sql_runs_history_sql_id_run_id
+    ON sql_runs_history (sql_id, sql_run_id DESC);
+
 CREATE TABLE IF NOT EXISTS telegram_messages
 (
     telegram_message_id INTEGER PRIMARY KEY AUTOINCREMENT,

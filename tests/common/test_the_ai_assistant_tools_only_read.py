@@ -134,6 +134,23 @@ def _query(context: T.ToolContext, sql: str, **extra) -> T.ToolOutput:
     return T.run_tool(context, "read-store", {"view": "query", "sql": sql, **extra})
 
 
+@pytest.mark.parametrize("message, said", [
+    ("password: no", "password: no"),
+    ("the DBA said password 'cause\nit's late", "the DBA said password 'cause\nit's late"),
+    ('{"password":"made up"}', '{"password":"***"}'),
+])
+def test_an_answer_is_redacted_string_by_string_and_never_again_as_one_text(tmp_path, message, said):
+    """The assistant's answer was redacted twice more as one text, where the value after ``password:`` runs on over the
+    quote and the braces that close the row: the model got a row with no end."""
+    context = _context(tmp_path)
+    with sqlite3.connect(tmp_path / "store.sqlite") as conn:
+        conn.execute("UPDATE job_runs SET message = ? WHERE job_code = 'A'", (message,))
+
+    output = _query(context, "SELECT message FROM job_runs WHERE job_code = 'A'")
+
+    assert json.loads(output.content)["rows"] == [[said]]
+
+
 def test_read_store_reads_and_caps_its_rows_at_the_nodes_mcp_limit(tmp_path):
     context = _context(tmp_path, mcp_changes={"store_query_max_rows": 2})
     output = _query(context, "SELECT job_code, status FROM job_runs ORDER BY job_code")

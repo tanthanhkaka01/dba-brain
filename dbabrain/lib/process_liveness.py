@@ -138,6 +138,47 @@ def child_start_marker(pid: int) -> str | None:
     return process_start_marker(pid)
 
 
+#: What a POSIX command line runs under when its shell does not hand its own process over to it.
+_SHELLS = frozenset({"sh", "dash", "bash", "ash"})
+
+
+def ask_process_to_stop(pid: int, *, started: str | None) -> bool:
+    """Ask the program started as ``pid`` to end by itself, and nothing under it. ``False``: it cannot be asked.
+
+    :func:`stop_process_tree` signals the whole group, which ends what the program is working on together with
+    it: a service told so to leave would have nothing left to answer. So SIGTERM goes to the program alone -
+    where a shell stands before it (``sh -c "python -m ..."``), to what the shell runs: a shell signalled itself
+    ends at once and leaves the program behind, with nobody watching it. The caller waits, and ends the tree
+    when its time is over.
+
+    ``started`` is the head's start marker (:func:`child_start_marker`); a pid that does not carry it is somebody
+    else's and is not signalled. Windows has no such signal: ``False``, and the caller stops the tree.
+    """
+    if sys.platform == "win32" or not started or process_start_marker(pid) != str(started):
+        return False
+    import signal
+
+    asked = [pid]
+    if _command_name(pid) in _SHELLS:
+        asked = [child for child in _posix_tree(pid)[1:] if _parent_pid(child) == pid] or asked
+    sent = False
+    for member in asked:
+        try:
+            os.kill(member, signal.SIGTERM)
+            sent = True
+        except OSError:
+            pass
+    return sent
+
+
+def _command_name(pid: int) -> str:
+    try:
+        with open(f"/proc/{pid}/comm", "r", encoding="utf-8") as handle:
+            return handle.read().strip()
+    except OSError:
+        return ""
+
+
 def stop_process_tree(pid: int, *, started: str | None, process=None,
                       grace_seconds: float = 5.0) -> None:
     """Stop ``pid`` and every process under it - a child started with :func:`own_group_kwargs`.
@@ -195,10 +236,54 @@ def stop_process_and_children(pid: int, *, started: str | None, grace_seconds: f
         return True
     if not started or process_start_marker(pid) != str(started) or pid == os.getpid():
         return False
-    members = _windows_tree(pid) if sys.platform == "win32" else _posix_tree(pid)
+    members = _tree(pid)
     if os.getpid() in members:
         # The overdue run is an ancestor of the process asking: stopping it would stop the asker.
         return False
+    return _end_members(members, grace_seconds)
+
+
+def stop_started(process, *, grace_seconds: float = 5.0) -> list[int]:
+    """End a process this one started, through its ``Popen``, with everything under it, and collect it.
+
+    The one way a run stopped at its deadline is ended. ``kill()`` ends the command and leaves what the command started:
+    the ``ssh`` it was waiting for, a database client, a script - working on for an answer nobody reads any more, and
+    holding the pipes the caller then waits on. It needs no start marker: the number of a process nobody has collected is
+    not handed out again, so the pid of a ``Popen`` that has not been waited for is that process and no other. One that
+    was collected is not walked.
+
+    Answers the pids still running once the grace is spent - for the caller to say; empty when all of it is gone. What had
+    left the tree before (a daemon that detached itself) is under nobody and is not found. Never raises.
+    """
+    members: list[int] = []
+    if process.returncode is None:
+        members = _tree(process.pid)
+        _end_members(members, grace_seconds)
+        # The head through its own handle too, whatever the tree said of it.
+        _stop_head(process, grace_seconds)
+    return [pid for pid in members if is_pid_alive(pid)]
+
+
+def stop_and_collect(process, *, grace_seconds: float = 5.0) -> list[int]:
+    """:func:`stop_started` for a process its caller was reading (``communicate``), and what is left in its pipes.
+
+    A pipe that is still open after that is held by something outside the tree, and is left to whoever reads it: waiting
+    for its end is waiting for that process, however long it runs, and closing it under a read blocks for good on Windows.
+    """
+    still_running = stop_started(process, grace_seconds=grace_seconds)
+    try:
+        process.communicate(timeout=grace_seconds)
+    except Exception:  # noqa: BLE001 - TimeoutExpired; `lib` does not import subprocess.
+        pass
+    return still_running
+
+
+def _tree(pid: int) -> list[int]:
+    return _windows_tree(pid) if sys.platform == "win32" else _posix_tree(pid)
+
+
+def _end_members(members: list[int], grace_seconds: float) -> bool:
+    """End each of ``members``: ``True`` when none is left. POSIX: asked, and killed once the grace is spent."""
     if sys.platform == "win32":
         for member in members:
             _windows_terminate(member)
@@ -226,8 +311,7 @@ def stop_own_children() -> list[int]:
     because nobody is left to read what a child would say on its way out. Never raises.
     """
     own = os.getpid()
-    members = [pid for pid in (_windows_tree(own) if sys.platform == "win32" else _posix_tree(own))
-               if pid != own]
+    members = [pid for pid in _tree(own) if pid != own]
     if sys.platform == "win32":
         for member in members:
             _windows_terminate(member)

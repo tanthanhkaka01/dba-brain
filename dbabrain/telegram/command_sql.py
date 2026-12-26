@@ -130,7 +130,7 @@ def execute_sql_to_xlsx_command(
     The connection is never committed: :mod:`dbabrain.common.sql_run` rolls back and reports
     ``affected_rows``, it does not reject them. A rollback does not undo everything (KILL,
     RECONFIGURE, xp_cmdshell, an explicit COMMIT, DDL on Oracle/MySQL), which is why the shipped
-    catalogue puts this action at level 50 (:data:`ACTION_LEVEL_RECOMMENDED`). A known failure raises
+    catalogue states the level it does for this action (:data:`WARNED_ACTIONS`). A known failure raises
     :class:`TelegramCommandError` so the reply template echoes it to the user; the document is
     queued only on success.
     """

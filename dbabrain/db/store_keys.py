@@ -38,7 +38,8 @@ quiet hour; it lets reads and writes go on while it reads.
 
 Nothing in the code deletes a row of a parent here (``metric_runs``, ``restore_runs``, ``backup_files``,
 ``repository_keys``, ``telegram_*``); only ``metric_results`` and ``target_health`` - children - are
-deleted, by the archive move and retention.
+taken out, by the move into their history, which names the same run. **So ``metric_runs`` has no history of its own**: a run
+that moved would leave the archive's rows naming nothing.
 """
 
 from __future__ import annotations
@@ -71,6 +72,7 @@ FOREIGN_KEYS: tuple[ForeignKey, ...] = (
     ForeignKey("fk_metric_results_run", "metric_results", "run_id", "metric_runs", "run_id"),
     ForeignKey("fk_metric_results_archive_run", "metric_results_archive", "run_id", "metric_runs", "run_id"),
     ForeignKey("fk_target_health_run", "target_health", "run_id", "metric_runs", "run_id"),
+    ForeignKey("fk_target_health_history_run", "target_health_history", "run_id", "metric_runs", "run_id"),
     # A backup file and the restore that last used it / the offload run that put it in the repository.
     ForeignKey("fk_backup_files_last_restore_run", "backup_files", "last_restore_run_id",
                "restore_runs", "restore_run_id"),
@@ -105,7 +107,7 @@ FOREIGN_KEYS: tuple[ForeignKey, ...] = (
 )
 
 #: The tables each store builds, as it passes them to :func:`hold_foreign_keys`.
-METRIC_TABLES = ("metric_runs", "metric_results", "metric_results_archive", "target_health")
+METRIC_TABLES = ("metric_runs", "metric_results", "metric_results_archive", "target_health", "target_health_history")
 CATALOG_TABLES = ("backup_files", "restore_runs")
 REPOSITORY_TABLES = ("repository_keys", "repository_encrypted_files", "repository_encrypted_rows")
 MAIN_TABLES = ("reports", "telegram_send_messages", "telegram_conversation_states", "telegram_command_messages",

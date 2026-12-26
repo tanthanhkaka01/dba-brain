@@ -34,6 +34,7 @@
             WHEN r.wait_type IS NOT NULL
              AND r.wait_type NOT IN (
                 'SP_SERVER_DIAGNOSTICS_SLEEP',
+                'PREEMPTIVE_SP_SERVER_DIAGNOSTICS',
                 'WAITFOR',
                 'BROKER_RECEIVE_WAITFOR',
                 'BROKER_TASK_STOP',
@@ -70,6 +71,7 @@
         -- exclude known harmless/system-like long waits
         AND ISNULL(r.wait_type, '') NOT IN (
             'SP_SERVER_DIAGNOSTICS_SLEEP',
+            'PREEMPTIVE_SP_SERVER_DIAGNOSTICS',
             'WAITFOR',
             'BROKER_RECEIVE_WAITFOR',
             'BROKER_TASK_STOP',

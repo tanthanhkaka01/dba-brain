@@ -1,7 +1,7 @@
 """The assistant's job answers the report pages' corner box, and keeps all of it (2.1, 1.569).
 
-The operator, 2026-12-11: *attach petweb's AI Q&A to the report pages, keep the name, keep full logs like
-petweb.* The console never runs the assistant - it holds no key, no limits, no tools, and never starts a
+The operator, 2026-12-11: *attach the AI Q&A to the report pages, keep the name, keep full
+logs.* The console never runs the assistant - it holds no key, no limits, no tools, and never starts a
 process - so a question asked in the box is a row (``ai_web_questions``) the job takes and answers like a
 Telegram message. What has to hold:
 
@@ -107,3 +107,18 @@ def test_with_the_box_switched_off_the_job_leaves_its_rows_alone(tmp_path):
     counts = _run(root)
     assert "web_questions" not in counts
     assert _question(root, asked)["status"] == "queued"
+
+
+def test_a_question_a_dead_run_had_taken_is_closed_and_not_left_as_running(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    root = _root(tmp_path)
+    store = AiAssistStore(str(root / "store.sqlite"))
+    asked = _ask(root, "how full is the disk?")
+    assert store.take_web_question(asked)
+
+    assert _run(root)["web_closed_stale"] == 0, "a run that is still at it is left to answer"
+    assert _run(root, now=datetime.now(timezone.utc) + timedelta(days=1))["web_closed_stale"] == 1
+
+    row = _question(root, asked)
+    assert row["status"] == "failed" and "ended before it answered" in row["reason"]

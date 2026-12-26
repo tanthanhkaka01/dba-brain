@@ -337,6 +337,37 @@ def test_a_command_that_ran_reports_its_own_exit_code(monkeypatch):
     assert sent[0][0] == "run-cmd"
 
 
+@pytest.fixture
+def scripts(tmp_path):
+    """A scripts folder with one script, and one of the same kind beside it."""
+    folder = tmp_path / "automation" / "powershell"
+    folder.mkdir(parents=True)
+    (folder / "03-start-vms.ps1").write_text("Write-Output 'started'", encoding="utf-8")
+    (tmp_path / "other.ps1").write_text("Write-Output 'not one of them'", encoding="utf-8")
+    return SreOperationalConfig(root_dir=tmp_path, inventory=_SHARED_INVENTORY, credentials=_BASE_CREDENTIALS,
+                                database_defaults=_MYSQL_DEFAULTS, vmware=_BASE_VMWARE,
+                                automation={"powershell_dir": "automation/powershell"})
+
+
+def test_a_script_of_the_folder_runs_by_its_name(scripts, monkeypatch):
+    from dbabrain.sre import service
+
+    ran = []
+    monkeypatch.setattr(service, "_run_streaming", lambda command: ran.append(command) or "its output")
+
+    assert service.run_powershell_script(scripts, script_name="03-start-vms", args=["--", "-Group", "shared"]) == "its output"
+    assert ran[0][ran[0].index("-File") + 1].endswith("03-start-vms.ps1") and ran[0][-2:] == ["-Group", "shared"]
+
+
+@pytest.mark.parametrize("name", ["../../other", "../../other.ps1", "absolute"])
+def test_a_script_outside_the_folder_is_not_run_though_it_is_there(scripts, tmp_path, monkeypatch, name):
+    from dbabrain.sre import service
+
+    monkeypatch.setattr(service, "_run_streaming", lambda command: pytest.fail("it ran"))
+    with pytest.raises(ValueError, match="not in the scripts folder"):
+        service.run_powershell_script(scripts, script_name=str(tmp_path / "other.ps1") if name == "absolute" else name)
+
+
 def test_the_cli_dry_run_masks_the_powershell_payload():
     """The payload is base64 of the resolved credentials - encoded, not hidden."""
     from dbabrain.sre.cli import _dry_run_text

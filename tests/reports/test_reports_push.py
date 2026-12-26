@@ -808,7 +808,7 @@ def test_create_metrics_reports_skips_latest_rows_already_marked_daily_report(tm
     assert len(queued) == 1
 
 
-def test_create_metrics_reports_marks_previous_collect_rows_as_reported(tmp_path, monkeypatch):
+def test_create_metrics_reports_leaves_an_earlier_collection_it_did_not_show_unmarked(tmp_path, monkeypatch):
     sqlite_path = tmp_path / "runtime.sqlite"
     target = MetricTarget(
         target_id="server/sqlserver/db",
@@ -876,8 +876,8 @@ def test_create_metrics_reports_marks_previous_collect_rows_as_reported(tmp_path
     report = report_store.fetch_reports_for_push(limit=10)[0]
 
     assert result["created"] == 1
-    assert result["marked_daily_report_rows"] == 2
-    assert [row["daily_report_created"] for row in rows] == [1, 1]
+    assert result["marked_daily_report_rows"] == 1
+    assert {row["message"]: bool(row["daily_report_created"]) for row in rows} == {"latest collect": True, "old collect": False}
     assert "latest collect" in report["report_text"]
     assert "old collect" not in report["report_text"]
 

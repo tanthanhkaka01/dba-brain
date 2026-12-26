@@ -22,7 +22,7 @@
 | daemon (`jobs`) - runs every scheduled app | `data/app_commands.json` (each job's `time_window`: `repeat_interval`, `timeout`) | `job_runs` (one row per run: `job_code`, `status` START/DONE/ERROR/TIMEOUT/END, `message`, `error_text`, `started_at`, `duration_ms`), `job_runs_history` (older) |
 | metrics (`metrics`) | `data/db_instances.json`, `data/metric_definitions.json` | `metric_runs`, `metric_results` (`server_id`, `metric_code`, `metric_item`, `metric_value`, `status`, `message`, `collected_at`) - **the largest table: always filter on `collected_at` and `server_id`**; `metric_results_archive`, `target_health` |
 | reports (`reports`) | `data/reports_config.json` | `reports`, `report_types`, `report_send_state` |
-| SQL tasks (`sql_tasks`) | `data/sql_commands.json`, `data/sql_targets.json` | `sql_runs` |
+| SQL tasks (`sql_tasks`) | `data/sql_commands.json`, `data/sql_targets.json` | `sql_runs`, older ones in `sql_runs_history` |
 | SLA (`sla`) | `data/sla_policies.json` | `sla_runs`, `sla_results` |
 | backup / restore (`backup_restore`) | `data/restore_config.json` (`backup_restore.backups[]` entries and their `jobs`, `restores[]`) | the catalog: `backup_runs`, `backup_files` (every file: `server_id`, `database_name`, `file_type`, `file_path`, `size_bytes`, `checksum_after_backup`, `state`, `offload_state`), `backup_file_checks`, `restore_runs`, `restore_run_files`, `copy_attempts`; `backup_restore_history` |
 | Telegram (`telegram`) | `data/telegram_config.json`, `data/telegram_groups.json`, `data/telegram_users.json`, `data/telegram_support_commands.json` | `telegram_messages` (received), `telegram_send_messages` (sent, `send_status` 1 sent / -1 failed), `telegram_command_messages` |

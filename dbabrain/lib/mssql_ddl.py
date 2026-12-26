@@ -431,6 +431,25 @@ def with_the_callers_rights(definition: str) -> str:
     return f"{text[:found.start()]}EXECUTE AS CALLER{text[found.end():]}"
 
 
+#: ``[schema].[function](``: a user's scalar function is called by two names at the least, the server's own by one.
+_CALLED = re.compile(r"((?:\[[^\]]*\]|\"[^\"]*\"|[\w$#@]+)\s*\.\s*(?:\[[^\]]*\]|\"[^\"]*\"|[\w$#@]+))\s*\(")
+
+
+def functions_called(expression: str) -> list[str]:
+    """The functions of a user that a constraint's stored expression calls, as it writes them, each once.
+
+    Read from the text, which SQL Server writes itself out of what it parsed, every name in brackets:
+    ``sys.sql_expression_dependencies`` says the same to a ``db_owner`` only, and a copy is best run by less. The method of
+    a column's own type (``[place].[STIsValid]()``) reads the same and is answered too: an answer too many makes a
+    check last, one too few runs it. A text that cannot be read answers with itself.
+    """
+    text = str(expression or "")
+    code = _code_alone(text)
+    if not code.strip() and text.strip():
+        return [text]
+    return list(dict.fromkeys(text[found.start(1):found.end(1)] for found in _CALLED.finditer(code)))
+
+
 # --------------------------------------------------------------------------------------- guards
 
 

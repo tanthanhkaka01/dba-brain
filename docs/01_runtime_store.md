@@ -114,7 +114,7 @@ data/store_config.json
 | `sqlite.connection_string` | `sqlite:///<path>` URL. Authoritative when set — the path is read back out of it, so the file cannot name two destinations. |
 | `postgresql.*` | Host, port, database, schema, username, `password_ref`, sslmode, connect timeout, application name. `sslmode` means what libpq means (`lib/pg_tls.py`): `disable` is a plain socket; `prefer` (the default) and `allow` take TLS where the server offers it and go on without where it does not, checking nothing; `require` insists on it; `verify-ca` checks the chain, `verify-full` the chain and the name. With `prefer` the first connection of a process asks the server, and the ones after it are opened as that one was; a server that changed fails one connection, and the next asks again. |
 | `postgresql.connection_string` | Full URL with a `{password}` placeholder. Authoritative when set; otherwise built from the fields above. |
-| `scheduler_lease` | `{lease_seconds, renew_seconds, handover_wait_seconds}` - the three numbers of the scheduler lease, each required, whole seconds, `lease_seconds` at least three times `renew_seconds`. **No number of it is in the code**: a daemon whose node states no block refuses to start, naming it. `init` writes 60 / 10 / 1800 into a new node's file and `upgrade-config` (step `scheduler-lease`) into one from before 2.7. Both nodes of an estate state the same. See "The scheduler lease" below and [03_app_command_daemon.md](03_app_command_daemon.md). |
+| `scheduler_lease` | `{lease_seconds, renew_seconds, handover_wait_seconds, service_leave_seconds}` - the numbers of the scheduler lease, each required, whole seconds, `lease_seconds` at least three times `renew_seconds`. **No number of it is in the code**: a daemon whose node states no block refuses to start, naming it. `init` writes 60 / 10 / 1800 / 120 into a new node's file and `upgrade-config` (step `scheduler-lease`) into one from before 2.7; into a block from before 2.9 its step `service-leave` writes the last, at 5. Both nodes of an estate state the same. See "The scheduler lease" below and [03_app_command_daemon.md](03_app_command_daemon.md). |
 
 No password is ever written to this file. `password_ref` names a key in `data/encrypted_secret_text.json`, decrypted at runtime with `DBABRAIN_SECRET_KEY` and substituted into `{password}` by `StoreConfig.resolved_connection_string()`. The `connection_string` property is the password-free form and is what gets logged.
 
@@ -331,7 +331,7 @@ Windows are compared against a cutoff computed in Python (`db.metric_store.cutof
 | `init` | Creates/upgrades the schema on the **active** backend, by running `initialize(force=True)` on all eight store classes `db.cli` composes (`STORE_CLASSES`). `force` bypasses the memo and version guards, so it also re-runs repairs (identity-sequence resync). |
 | `check [--counts]` | Connects to the **active** backend and reports table count, `schema_version`, and optionally rows per table. |
 | `create-store-database` | Creates the PostgreSQL database + schema on the primary. Idempotent. Refuses a standby unless `--allow-standby`. |
-| `create-app-login --role R --schema S --role-password-file F --role-password-ref K` | Gives **another tool** its own login and schema in the store's database. It creates the role (`LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE`) and schema `S`, owned by the role; grants `CONNECT` on the database; and sets the role's `search_path` to `S`. The role gets **nothing** on the store's own schema. Idempotent. The password is read from a JSON file, never from the command line, and is printed as `'***'`. An existing role keeps its password unless `--reset-password` is given. A superuser role, the store's schema, or `public` is refused. `--dry-run` prints the statements without running them. First use: `daily_assists` for `dba-runbooks/tools/daily-assists`. |
+| `create-app-login --role R --schema S --role-password-file F --role-password-ref K` | Gives **another tool** its own login and schema in the store's database. It creates the role (`LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE`) and schema `S`, owned by the role; grants `CONNECT` on the database; and sets the role's `search_path` to `S`. The role gets **nothing** on the store's own schema. Idempotent. The password is read from a JSON file, never from the command line, and is printed as `'***'`. An existing role keeps its password unless `--reset-password` is given. A superuser role, the store's schema, or `public` is refused. `--dry-run` prints the statements without running them. First use: `another_app` for `dba-runbooks/tools/another app`. |
 | `migrate-sqlite-to-postgres` | Copies the SQLite store into it. `--dry-run` prints the generated DDL and per-table row counts without writing; `--delta` brings an existing target up to date instead of reloading; `--skip-data` resumes after a failure in the index phase. |
 | `verify-migration` | Compares row counts per table between SQLite and PostgreSQL. |
 | `snapshot-sqlite --output PATH` | `VACUUM INTO` copy of the live store — a consistent source for a migration. |
@@ -553,6 +553,9 @@ The path form is deliberate: ~20 call sites in `dbabrain/` and the whole test su
 | `job_runs` | Runtime Store / App Command Daemon | App command starts, finishes, failures, timeouts, and manual CLI job events. |
 | `job_runs_history` | Runtime Store | Rows of `job_runs` older than `job_runs_archive_after_seconds`. Moved, not deleted — same trade as `metric_results_archive`. Keyed by the `log_id` each row kept. The requests that point at them (`app_command_requests.job_run_id`, a real foreign key) move first, in the same transaction. |
 | `sql_runs` | SQL Task Runner | SQL task execution history and interval checks. |
+| `sql_runs_history` | Runtime Store | (schema 16) `sql_runs` rows older than `sql_runs_archive_after_seconds`, moved whole. Keyed by the `sql_run_id` they had. See *Cleanup / Retention Queries*. |
+| `sla_results_history` | Runtime Store | `sla_results` rows of runs older than `sla_results_archive_after_seconds`, moved whole. Each names its run in `sla_runs`. |
+| `target_health_history` | Runtime Store | `target_health` rows older than `target_health_archive_after_seconds`, moved whole. Each names its run in `metric_runs`. |
 | `metric_runs` | Metrics Engine | One row per metrics collection run. |
 | `metric_results` | Metrics Engine | Raw metric results; Reports and SLA read this table. |
 | `metric_results_archive` | Metrics Engine | Rows aged out of `metric_results` — same columns plus `archived_at`. Kept, not deleted; the largest table after `metric_results`. |
@@ -722,6 +725,9 @@ Key columns, read from the live PostgreSQL store's `information_schema.columns`.
 | `reports` | `report_id`, `report_code`, `report_name`, `report_type`, `report_level`, `status`, `report_text`, `source_type`, `source_id`, `created_at`, `pushed_at`, `telegram_send_message_id`, `metadata_json`. |
 | `telegram_send_messages` | `send_tlgmsg_id`, `row_ins_date`, `tlgchat_id`, `message_text`, `send_status`, `send_date`, `message_id`, `reply_message_id`, `source_type`, `source_id`, `message_type`, `metadata_json`. |
 | `job_runs_history` | Every `job_runs` column, plus `archived_at`. |
+| `sql_runs_history` | Every `sql_runs` column, plus `archived_at`. |
+| `sla_results_history` | Every `sla_results` column, plus `archived_at`. |
+| `target_health_history` | Every `target_health` column, plus `archived_at`. |
 | `app_command_requests_history` | Every `app_command_requests` column, plus `archived_at`. No foreign key and no constraints: an archive that can refuse a row is one that can block the sweep. |
 | `backup_restore_history` | `restore_id`, `database_name`, `backup_file`, `restore_start`, `restore_end`, `duration_seconds`, `status`, `error_message`, `created_at`. |
 | `sla_runs` | `sla_run_id`, `started_at`, `finished_at`, `status`, `policy_count`, `result_count`, `passed_count`, `at_risk_count`, `failed_count`, `no_data_count`, `window_end`, `message`. |
@@ -743,6 +749,7 @@ High-use indexes include:
 
 - `ix_job_runs_job_code_created_at`, `ix_job_runs_status_created_at`
 - `ix_sql_runs_run_key_created_at`, `ix_sql_runs_sql_code_created_at`, `ix_sql_runs_status_created_at`
+- `ix_sql_runs_history_sql_code_started_at` (the SLA's window), `ix_sql_runs_history_sql_id_run_id` (one task's history)
 - `ix_metric_results_target_metric_time`, `ix_metric_results_server_metric_time`, `ix_metric_results_server_metric_time_status`, `ix_metric_results_collected_at`, `ix_metric_results_status` (`ix_metric_results_daily_report_created` retired 2.2)
 - `ux_target_health_run_target`, `ix_target_health_status`, `ix_target_health_collected_at`
 - `ix_reports_status_created`, `ix_reports_code_created`, `ix_report_send_state_updated`
@@ -1309,7 +1316,10 @@ left `received` / `running` - only this host's: master and worker share one stor
 **Ties.** A live tie ends only by a redeemed invite of that user or the explicit `account_untie` - and with the user
 on `user_remove` (which also revokes its open invites); every tie that ends revokes its live keys. `tie_account` ties
 only a user tied to no email: a user already tied is refused (`already_tied`) until it is untied. Making,
-revoking or letting an invite end, or a refused redemption, never touches it. A moment that would end a tie before it
+revoking or letting an invite end, or a refused redemption, never touches it. An invite redeemed again by the email that
+redeemed it answers the same yes and writes nothing - within its term, while the tie it made is live and its user switched
+on: the first yes may have been lost on its way to dbabrain.dev, which then holds no route. `taken_invites` lists those, so
+the relay does not withdraw them there. A moment that would end a tie before it
 began (the worker's clock steps back a minute a day) ends it at its `bound_at`.
 
 **Signing keys (schema 14).** A key is added at the node only (`dbabrain mcp signing-key-add`), and is the user's, not the
@@ -1436,10 +1446,38 @@ The pass's mechanics stay in `dbabrain/jobs/daemon.py` (`JOB_RUNS_SWEEP_INTERVAL
 `JOB_RUNS_SWEEP_BATCH_SIZE`, `JOB_RUNS_SWEEP_MAX_BATCHES`).
 A sweep that moved anything logs `app.daemon.job_runs_sweep`.
 
+**`sql_runs` is swept the same way since 2.9, by its own field.** `sql_runs_archive_after_seconds` in `data/store_config.json` says how
+old a SQL task run is, in seconds, before the daemon moves it to `sql_runs_history` (`DbaBrainStore.archive_old_sql_runs`, 1,000 rows in
+one transaction every 300 s, by the node that holds the scheduler lease; a sweep that moved anything logs
+`app.daemon.sql_runs_sweep`). **A move: every row is kept whole**, its result with it, plus `archived_at`.
+
+- **Three runs of each task and target never move**, whatever their age: one still `running`, the newest, and the newest that
+  is `done`. The schedule is read off the newest: a task that runs once a quarter would otherwise be due the moment its
+  last run aged. A task that was removed leaves its last run there too.
+- **No reader's window ends at the age.** An SLA graded from SQL task runs and `sql-run-history` read both tables, so an age
+  shorter than a policy's window changes no grade. The age is therefore not checked against the policies: they are the SLA
+  app's file, and neither app reads the other's.
+- **A node that states no age moves nothing**, as every node did until 2.9, and its daemon logs
+  `app.daemon.sql_runs_sweep|status=not_configured` once, naming the field. `init` writes `7776000` (90 days) for a new node;
+  `upgrade-config` writes nothing here: how long is the node's to say.
+- **`sla_results` and `target_health` move the same way**, by `sla_results_archive_after_seconds` and `target_health_archive_after_seconds`,
+  into `sla_results_history` and `target_health_history`: 5,000 rows a pass, whole. The newest SLA run's results never move -
+  the next run is compared with them to say what changed - and `sla history --run-id` answers a run from whichever table it is in.
+- **`metric_runs` and `sla_runs` stay where they are**: the results name their run by a foreign key, in the history too, so a run that
+  moved would leave them naming nothing.
+- **The file goes to a node after its code.** An earlier version refuses a `store_config.json` with a field it does not know,
+  and that file is what opens the store. The daemon reads it when it starts.
+- **Moving rows does not make the table's file smaller.** PostgreSQL gives the room to new rows; the disk gets it back only when
+  the table is rewritten (`VACUUM FULL sql_runs`, which locks it for as long as it takes, or `pg_repack`). On SQLite, `VACUUM`.
+- A row of another table may name a run that has moved: `telegram_send_messages.source_id` says `sql_runs` and its id as text,
+  with no foreign key. The id is the same in `sql_runs_history`.
+
 **Metric retention is automatic — do not hand-delete `metric_results`.** Every `metrics collect`
-run starts by calling `MetricStore.archive_old_results(retention_days=archive_days)`
-(`metrics/collector.py`, default 30 days, `--archive-days` on the CLI). It **moves** aged rows into
-`metric_results_archive` in one transaction; nothing is dropped. A manual `DELETE` here destroys
+run starts by calling `MetricStore.archive_old_results`, which **moves** rows older than
+`metric_results_archive_after_seconds` of `data/store_config.json` into `metric_results_archive`, 20,000 a pass in one transaction; nothing
+is dropped. `upgrade-config` (step `metric-results-archive`) writes 2592000, the 30 days that were the default of
+`metrics collect --archive-days` until 2.9; that flag states another age for one run by hand. An SLA is graded from
+`metric_results` alone: an age under the longest window of `sla_policies.json` cuts that window. A manual `DELETE` here destroys
 history the archive was built to keep, and it is why `metric_results_archive` is the second-largest
 table in the store.
 
@@ -1466,7 +1504,7 @@ DELETE FROM telegram_messages WHERE created_at < now() - interval '30 days';
 
 `job_runs` is deliberately **not** in that list any more: the daemon sweep owns it, and a manual
 `DELETE` there destroys history the archive exists to keep. To read archived runs, query
-`job_runs_history` — same columns, plus `archived_at`.
+`job_runs_history` — same columns, plus `archived_at`. The same holds for `sql_runs` and `sql_runs_history`.
 
 Count first with the same predicate, run inside a transaction, and confirm local retention
 requirements before committing. On a SQLite store the equivalent cutoff is

@@ -117,10 +117,12 @@ def summary_line(cleanup: Mapping[str, Any]) -> str:
         parts.append(f"{len(cleanup['already_gone'])} already gone")
     if cleanup.get("would_delete"):
         parts.append(f"{len(cleanup['would_delete'])} would be deleted (dry run)")
-    if cleanup.get("kept"):
-        names = ", ".join(rules.last_part(one["path"]) for one in cleanup["kept"][:3])
-        parts.append(f"{len(cleanup['kept'])} kept - not in the catalog ({names}"
-                     f"{', ...' if len(cleanup['kept']) > 3 else ''})")
+    by_reason: dict[str, list[str]] = {}
+    for one in cleanup.get("kept") or []:
+        by_reason.setdefault(str(one["reason"]), []).append(rules.last_part(one["path"]))
+    for reason, names in by_reason.items():
+        said = "not in the catalog" if reason == rules.NOT_IN_THE_CATALOG else reason
+        parts.append(f"{len(names)} kept - {said} ({', '.join(names[:3])}{', ...' if len(names) > 3 else ''})")
     if cleanup.get("not_deleted"):
         first = cleanup["not_deleted"][0]
         parts.append(f"{len(cleanup['not_deleted'])} not deleted (first: {rules.last_part(first['path'])} "

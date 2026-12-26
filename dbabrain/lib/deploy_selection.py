@@ -54,7 +54,8 @@ PUSHABLE_DIRS: tuple[str, ...] = ("assets", "data/ssh_keys")
 #: clock reference of 2.1 - could not go out one file at a time like every other configuration. A
 #: sealed worker seals it on the way (``control.sealed_worker``, ``config.json`` is in its tree); it is
 #: read when the daemon opens its tree, at the next unlock - a ``deploy-code`` restarts and unlocks.
-ROOT_FILES: tuple[str, ...] = ("config.json",)
+#: Each with who reads it once, at a start; a ``data/`` file's is the manifest's ``read_at_start_by``.
+ROOT_FILES: dict[str, str] = {"config.json": "the daemon (a sealed node opens it at its next unlock)"}
 
 #: Never uploaded, whatever a pattern matches. Build litter and editor droppings.
 SKIP_NAMES: frozenset[str] = frozenset({".DS_Store", "Thumbs.db"})

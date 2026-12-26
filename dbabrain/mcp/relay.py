@@ -36,18 +36,29 @@ relay per account.
   token's until the node registers again. **No registration, no relay**: the node connects only once registered, sends
   its node_id with every connection, and answers a frame only while its registration holds - checked again for each
   frame.
+* **The node_id stays the node's** (2.9): a link is made with the account's dbabrain key, so whoever holds that key
+  can link another machine - which must not thereby become the node and read its calls. dbabrain.dev moves a node_id
+  to a new token only for a registration that names the token it knows the node by; the node keeps that token, sealed,
+  from its relink until its next registration is stored (``store_token``, ``register_node``). A machine that cannot
+  name it is refused (:class:`NodeIdHeld`) and takes the node's place only by the admin's own yes on dbabrain.dev's
+  page (``ask_replacement``, ``dbabrain mcp register`` with ``replaces_node``); the node it happened to asks, while
+  it waits for a link, and says it on its chat (``replaced_told``).
 * **Several accounts, one node**: another person reaches this node only by redeeming one of its invitations. The
   node states each live invitation by its token's SHA-256 (``pending_invites``, or ``RelayControl.send_control`` in
   this process); the person opens ``<dbabrain.dev>/invite/<node_id>/<token>`` (``invite_url``) and signs
   in, and dbabrain.dev asks this node, in a signed frame, whether to take it (``redeem_invite``) - one-time is the
-  node's to hold. A node given ``accounts_of`` states its accounts (``{"type": "accounts", ...}``) at connect, when
-  they change and at least daily: that sets each routed email's key term and apps and drops the emails it no longer
-  lists - it never routes one. ``accounts_of`` and ``accounts_answered`` are required: dbabrain.dev's term for each
+  node's to hold. The yes can be lost with the connection: the same person is told it again, and until dbabrain.dev has
+  heard it the node does not withdraw the invitation it took. A node given ``accounts_of`` states its accounts
+  (``{"type": "accounts", ...}``) at connect, when they change and at least daily: that sets each routed email's key
+  term and apps and drops the emails it no longer lists - it never routes one. ``accounts_of`` and ``accounts_answered`` are required: dbabrain.dev's term for each
   account is what a key is held to, and a term the node cannot keep stops the relay. Each frame's pass names who
   asked (``user``) apart from whose node it is (``account``) and the node_id; the verified pass is the frame's
   ``server.PASS`` and what each user may do is the server's to decide.
 * **The connection** is kept: a dropped one is opened again after a back-off (1 s doubling to 60 s);
   a token the Worker refuses ends the process with the sentence that says so.
+* **It leaves, it is not cut** (2.9): told to stop by its daemon (SIGTERM), or by dbabrain.dev that a newer link of this
+  node takes the calls now, a connection says ``leaving``, answers what it holds and closes (:class:`_Departure`). On an estate
+  of two nodes the link moves with the scheduler's lease, and until then each move cut every call in flight.
 * **As a service** (``--wait-for-link``, 0.40.0): the daemon keeps it running, so it never starts a
   device link itself - a code nobody is looking at expires every ten minutes and is asked for again.
   With no token it says once that the node is not linked and reads the store again every
@@ -58,20 +69,23 @@ relay per account.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import re
+import signal
 import socket
 import sys
 import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from collections import deque
 from collections.abc import Callable, Coroutine, Mapping
 from contextlib import asynccontextmanager
 from typing import Any
 
-from dbabrain.lib import dbabrain_key, errors, frame_pass, node_registration
+from dbabrain.lib import app_timeout, dbabrain_key, errors, frame_pass, node_registration, scheduler_lease
 
 #: The frames a node takes at once - more wait their turn, so one person cannot flood their own node.
 MAX_IN_FLIGHT = 8
@@ -90,6 +104,9 @@ BACKOFF_KEPT_SECONDS = 60.0
 ACCOUNTS_RESEND_SECONDS = 86_400
 #: After an invitation is taken here, how long the accounts are stated again each turn until dbabrain.dev routes it.
 ROUTE_AWAITED_SECONDS = 300
+#: The header that says which process opened a connection, and so that it can leave: dbabrain.dev lets the older link of another
+#: process answer what it holds; one of the same process, or of a version that says nothing, it replaces at once.
+PROCESS_HEADER = "x-dbabrain-link-process"
 _HASH = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -225,10 +242,17 @@ def stored_account(node: Any) -> str:
 
 def store_token(node: Any, token: str, account: str, server_record: str) -> None:
     """A link kept: the token, the account it is for and dbabrain.dev's server record, in one write of the node's row
-    (read back and compared) - never one of them without the others."""
+    (read back and compared) - never one of them without the others.
+
+    A node linked again keeps, in that same write, the token it held before: dbabrain.dev knows the node's id by that
+    token, and moves the id to the new one only for a registration that names it (:func:`register_node`). Linked twice
+    before it registers, it keeps the first of them - the one dbabrain.dev still knows it by."""
     if not token or not account or not server_record:
         raise RelayError("a link is kept whole - its token, its account and its server record; nothing was stored.")
-    node.hold(node_token=token, account=account.lower(), server_record=server_record)
+    before = held(node)
+    previous = before.previous_node_token or before.node_token
+    kept = {"previous_node_token": previous} if previous and previous != token else {}
+    node.hold(node_token=token, account=account.lower(), server_record=server_record, **kept)
 
 
 def server_of(node: Any, *, public_keys: Any = None) -> str:
@@ -284,6 +308,8 @@ class LocalMcp:
 
         from dbabrain.mcp.server import build_server
 
+        # From here on this node object answers frames: a call with no caller runs nothing (server.call_tool).
+        node.frames_alone = True
         self.server = build_server(node)
         # Called in this process, never over a network: the Host-header check (DNS rebinding) has
         # nothing to protect here, and on it every frame was refused 421.
@@ -393,7 +419,10 @@ class Statements:
     """What the node tells dbabrain.dev of itself, and when (2.3): its accounts and its live invitations.
 
     ``due(connected=True)`` - just connected: everything again. Otherwise only what changed, and the accounts at least
-    every ``ACCOUNTS_RESEND_SECONDS``. A callable that fails is said once and sends nothing - never a guess.
+    every ``ACCOUNTS_RESEND_SECONDS``. An invitation that is no longer live is withdrawn - but not one that was ``taken``:
+    dbabrain.dev closes it by itself once it has heard the node's yes, and until 2.9 a yes lost with the connection was
+    followed by that withdrawal, so the person who opened the link again was told that it was not valid. A callable that
+    fails is said once and sends nothing - never a guess.
     """
 
     def __init__(self, accounts_of: Callable[[], list[dict]] | None = None,
@@ -445,14 +474,15 @@ class Statements:
                     self._accounts, self._accounts_at = accounts, now
         if self.pending_invites is not None:
             try:
-                live = {str(i.get("token_sha256")): int(i.get("expires_at"))
-                        for i in (self.pending_invites() or [])
-                        if _HASH.match(str(i.get("token_sha256") or "")) and int(i.get("expires_at") or 0) > now}
+                stated = [i for i in (self.pending_invites() or [])
+                          if _HASH.match(str(i.get("token_sha256") or "")) and int(i.get("expires_at") or 0) > now]
+                live = {str(i.get("token_sha256")): int(i.get("expires_at")) for i in stated}
+                taken = {str(i.get("token_sha256")) for i in stated if i.get("taken") is True}
             except Exception as exc:  # noqa: BLE001
                 self._once(f"dbabrain node: its invitations could not be read ({type(exc).__name__}: {exc}); none stated")
             else:
                 for digest, expires in live.items():
-                    if connected or self._invites.get(digest) != expires:
+                    if digest not in taken and (connected or self._invites.get(digest) != expires):
                         out.append({"type": "invite", "token_sha256": digest, "expires_at": expires})
                 for digest, expires in self._invites.items():
                     if digest not in live and expires > now:
@@ -632,7 +662,11 @@ def register_node(node: Any, admin_account: str, *, post: Any = _post, public_ke
     stated (its operator compares it with the published release) and refuses nothing for it - and the node's data
     recipient (``db.data_keys``, made the first time it is asked). The certificate must sign the build as stated and
     carry a data key wrapped to this node's recipient, which its identity opens to the key its dkid names; anything else
-    refuses the whole registration, and nothing is stored."""
+    refuses the whole registration, and nothing is stored.
+
+    A node linked again since it last registered names the token it held before (``previous``, kept by
+    :func:`store_token`): that is how dbabrain.dev knows the request comes from the node its id belongs to, and not from
+    another machine linked with the account's key. Refused for want of it: :class:`NodeIdHeld`."""
     from dbabrain.db import data_keys
     from dbabrain.lib import build_digest
 
@@ -667,7 +701,14 @@ def register_node(node: Any, admin_account: str, *, post: Any = _post, public_ke
         raise RelayError(f"this node's data identity cannot be read or made ({exc}) - nothing was sent.") from None
     asked = {"node_id": node_id, "admin_account": admin, **({"cert_seconds": cert_seconds} if cert_seconds else {}),
              "build": build.as_dict(with_files=True), "data_recipient": recipient}
+    if record.previous_node_token and record.previous_node_token != token:
+        # Under the one name dbabrain.dev's request log has always kept as a SHA-256 only, at any depth - so also the log
+        # of a dbabrain.dev older than this field, which would have written any other name as it came.
+        asked["previous"] = {"node_token": record.previous_node_token}
     status, answer = post(f"{server}/node/register", asked, {"authorization": f"Bearer {token}"})
+    if status == 409 and answer.get("state") == "held":
+        raise NodeIdHeld(f"dbabrain.dev did not register this node (409: {answer.get('error') or 'held'}). Nothing was "
+                         "stored.")
     if status != 200:
         raise RelayError(f"dbabrain.dev did not register this node ({status}: {answer.get('error') or answer}). "
                          "Nothing was stored.")
@@ -701,12 +742,46 @@ def store_registration(node: Any, certificate: str, server_record: str) -> None:
     """The checked certificate and the server record it came with, kept in one write of the node's row (read back and
     compared), where ``registration_of`` and :func:`server_of` read them - after its data key went into the node's
     keyring: a certificate held with its key missing would close the gate (``no_data_key``), and a key kept with no
-    certificate held is only a key that signs nothing."""
+    certificate held is only a key that signs nothing.
+
+    The token from before a relink is held no longer after the same write: dbabrain.dev knows the node by its present
+    token now, and the one before proves nothing any more."""
     if not certificate or not server_record:
         raise RelayError("a registration is kept whole - its certificate and its server record; run `dbabrain mcp "
                          "register` again.")
     node.keep_data_key(certificate)
-    node.hold(certificate=certificate, server_record=server_record)
+    node.hold(certificate=certificate, server_record=server_record, previous_node_token="")
+
+
+def ask_replacement(node: Any, *, post: Any = _post, public_keys: Any = None, name: str = "") -> dict[str, Any]:
+    """Ask dbabrain.dev for the page on which this node's admin says that this machine takes the node's place - for a
+    node that cannot name the token dbabrain.dev knows it by (:class:`NodeIdHeld`): its store restored from a backup
+    older than its last registration, or linked again by a dbabrain that kept none. Answers ``{user_code,
+    verification_uri, expires_in}``; nothing is changed by the ask, here or there - the admin's yes on that page lets
+    this token register as the node once, and ``dbabrain mcp register`` run again is that registration.
+
+    The page is opened only at the address this node's server record names: an answer that sends the admin anywhere
+    else is refused, for it is where they sign in."""
+    record = held(node)
+    if not record.node_token:
+        raise RelayError("this node is not linked - run `dbabrain mcp connect` first, then register.")
+    server = server_of(node, public_keys=public_keys)
+    not_ours = service_why(node, public_keys=public_keys)
+    if not_ours:
+        raise RelayError(f"{not_ours} Nothing was sent.")
+    status, answer = post(f"{server}/node/replace", {"node_id": node_id_of(node), "node": name or machine_name()},
+                          {"authorization": f"Bearer {record.node_token}"})
+    if status in (404, 405):
+        raise RelayError(f"{server} has no /node/replace ({status}) - a machine is put in a node's place only on "
+                         "dbabrain.dev's own page; nothing was changed.")
+    if status != 200:
+        raise RelayError(f"dbabrain.dev did not take this machine's ask to replace the node ({status}: "
+                         f"{answer.get('error') or answer}). Nothing was changed.")
+    code, page = str(answer.get("user_code") or ""), str(answer.get("verification_uri") or "")
+    if not code or page != f"{server}/link/replace?code={code}":
+        raise RelayError(f"dbabrain.dev's answer names no page of its own for the admin's yes ({page[:120] or 'none'}) "
+                         "- refused; nothing was changed.")
+    return {"user_code": code, "verification_uri": page, "expires_in": answer.get("expires_in")}
 
 
 def invite_url(server: str, node_id: str, token: str) -> str:
@@ -727,6 +802,13 @@ class RegistrationRefused(RelayError):
     token; 409: not the account's current node - its certificate revoked, ended, or another one live). Trying again
     changes nothing until the node holds another certificate or another token, so the service waits for one in its
     store (:func:`wait_for_new_registration`) and never asks dbabrain.dev meanwhile."""
+
+
+class NodeIdHeld(RelayError):
+    """dbabrain.dev knows this node_id by another node token, and the registration did not name it (409 ``held``): a
+    machine linked with the account's key is not thereby the node. The node itself names it (:func:`register_node`);
+    one that cannot is put in the node's place by its admin's own yes (:func:`ask_replacement`) - never by trying
+    again."""
 
 
 def refused_why(exc: BaseException) -> str:
@@ -797,13 +879,138 @@ def frame_answered(node: Any, frame_id: str) -> bool:
     return mcp_requests.frame_recorded(node.users().store(), frame_id)
 
 
+def lease_moved(node: Any) -> bool:
+    """Does the scheduler's lease name another node than the one this process was started under?
+
+    A link that dbabrain.dev gave up for a newer one would connect again within a second and take the calls back from the
+    node that holds the lease now - each closing the other until this node's daemon learned of the move, up to
+    ``renew_seconds`` later. A process a person started is under no lease, and a store that cannot be read says nothing: no."""
+    token = scheduler_lease.token_from_env()
+    if token is None:
+        return False
+    try:
+        return not node.users().store().scheduler_lease_names(token)
+    except Exception:  # noqa: BLE001 - see the docstring
+        return False
+
+
+#: How long after it was said that the link was taken it is not said again: two connections with one token close each other
+#: in turn, and the chat would hear of each.
+TAKEN_SAID_AGAIN_SECONDS = 3600
+_taken_said: list[float] = []
+
+
+def link_taken(node: Any, where: str) -> None:
+    """A newer link of this node takes its calls: said on the node's chat, unless this node handed them over itself - the
+    scheduler's lease went to another node, and its link with it.
+
+    The node token and the node_id are all a connection shows dbabrain.dev, so whoever took them connects as this node, reads
+    every call and answers it. Until 2.9 the node said one line in its own log."""
+    from dbabrain.mcp import told
+
+    if lease_moved(node) or (_taken_said and time.monotonic() - _taken_said[-1] < TAKEN_SAID_AGAIN_SECONDS):
+        return
+    _taken_said[:] = [time.monotonic()]
+    told.link_taken(node, where)
+
+
+def _leave_on_sigterm(stopping: asyncio.Event, leave_seconds: int | None) -> None:
+    """SIGTERM sets ``stopping`` where a daemon said how long this process may go on - for as long as this loop runs.
+
+    A process nobody gave a time ends on the signal, as it always did. So does one on Windows, which knows no such signal."""
+    if leave_seconds is None:
+        return
+    try:
+        asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stopping.set)
+    except (NotImplementedError, RuntimeError, ValueError):  # Windows; a loop outside the main thread
+        return
+
+
+async def _until_set(event: asyncio.Event, seconds: float) -> bool:
+    """Whether ``event`` was set within ``seconds`` - a wait that ends the moment it is."""
+    try:
+        await asyncio.wait_for(event.wait(), seconds)
+    except (asyncio.TimeoutError, TimeoutError):
+        return False
+    return True
+
+
+class _Departure:
+    """One connection that leaves: it says so, is told that nothing more is on its way, answers what it holds, and closes.
+
+    ``stopping`` - this process was asked to stop: at most ``leave_seconds`` from then. ``superseded`` - dbabrain.dev said that a
+    newer link of this node takes its calls: as long as the answers take, unless the process is asked to stop meanwhile.
+
+    The word ``leaving-ok`` matters: a call may be on its way here when ``leaving`` is said, and a connection closed on it would
+    lose it. A dbabrain.dev from before 2.9 never says it and goes on sending: each of those calls is answered too, until
+    the newer link replaces this one or the time is over - no worse than a link that was cut."""
+
+    def __init__(self, socket: Any, tasks: set[asyncio.Task], *, stopping: asyncio.Event,
+                 leave_seconds: int | None, taken: Callable[[str], Any] = lambda _where: None) -> None:
+        self.socket, self.tasks, self.stopping, self.leave_seconds = socket, tasks, stopping, leave_seconds
+        #: Asked, off the loop, when a newer link takes over: given where dbabrain.dev says it came from.
+        self.taken, self.newer_from = taken, ""
+        self.superseded = asyncio.Event()
+        self.nothing_more = asyncio.Event()
+
+    async def run(self, on_begin: Callable[[], Any]) -> None:
+        asked = [asyncio.create_task(event.wait()) for event in (self.stopping, self.superseded)]
+        try:
+            await asyncio.wait(asked, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for one in asked:
+                one.cancel()
+        on_begin()
+        _say("dbabrain node: " + ("told to stop" if self.stopping.is_set() else "a newer link of this node takes its calls")
+             + f" - this connection takes nothing new and answers the {len(self.tasks)} request(s) it holds.")
+        saying = None if self.stopping.is_set() else asyncio.create_task(asyncio.to_thread(self.taken, self.newer_from))
+        answered = asyncio.create_task(self._answered())
+        over = asyncio.create_task(self._time_over())
+        try:
+            await asyncio.wait({answered, over}, return_when=asyncio.FIRST_COMPLETED)
+            if not answered.done() and self.tasks:
+                _say(f"dbabrain node: {len(self.tasks)} request(s) still ran after {self.leave_seconds} s - their answers are "
+                     "not sent; what they did is in the node's store.")
+        finally:
+            answered.cancel()
+            over.cancel()
+        if saying is not None:
+            await saying
+        await self.socket.close()
+
+    async def _answered(self) -> None:
+        try:
+            await self.socket.send(json.dumps({"type": "leaving"}))
+        except Exception:  # noqa: BLE001 - closed from the other side: nothing can be answered on it any more
+            return
+        await self.nothing_more.wait()
+        while self.tasks:
+            await asyncio.wait(set(self.tasks))
+
+    async def _time_over(self) -> None:
+        await self.stopping.wait()
+        await asyncio.sleep(float(self.leave_seconds or 0))
+
+    def told(self, frame: dict[str, Any]) -> bool:
+        """dbabrain.dev's two words about a connection that leaves - never taken for a request."""
+        if frame.get("type") == "leaving-ok":
+            self.nothing_more.set()
+        elif frame.get("type") == "leave":
+            self.newer_from = str(frame.get("from") or "")[:80]
+            self.superseded.set()
+        else:
+            return False
+        return True
+
+
 async def serve(node: Any, *, server: str, token: str, accounts_of: Callable[[], list[dict]],
                 accounts_answered: Callable[[list], None], connect: Any = None, once: bool = False,
                 clock: Any = time.time, public_keys: Any = None,
                 redeem_invite: Callable[[str, str, dict], dict] | None = None,
                 pending_invites: Callable[[], list[dict]] | None = None,
                 control: RelayControl | None = None, state_every: float = STATE_EVERY_SECONDS,
-                clock_slack_seconds: int | None = None) -> None:
+                clock_slack_seconds: int | None = None, stopping: asyncio.Event | None = None,
+                leave_seconds: int | None = None) -> None:
     """Answer frames until the Worker refuses the node; a dropped connection is opened again.
 
     Refused at connect: 401 - the token (:class:`TokenRefused`); 403 / 409 - the registration, said with dbabrain.dev's
@@ -816,9 +1023,14 @@ async def serve(node: Any, *, server: str, token: str, accounts_of: Callable[[],
     tunnel_key_seconds_stated, tunnel_key_seconds}]``), so the node holds each key to the shorter of the two words; a
     term it cannot keep **stops the relay** with the reason (:class:`RelayError`) - until 2.3 it was said and the socket
     went on. ``redeem_invite(token_sha256, email, pass)`` answers ``{"ok", "why", "user"?}``; None takes no invitation.
-    ``pending_invites`` - the live invitations, ``[{"token_sha256", "expires_at"}]``, stated at connect and when they
-    change; ``control`` - messages put on the socket from this process. ``clock_slack_seconds`` - the pass's clock
-    slack, read from the node's ``mcp_tools.json`` when not given.
+    ``pending_invites`` - the live invitations, ``[{"token_sha256", "expires_at", "taken"?}]``, stated at connect and when
+    they change (``taken``: one this node took already - not stated, and not withdrawn); ``control`` - messages put on the
+    socket from this process. ``clock_slack_seconds`` - the pass's clock slack, read from the node's ``mcp_tools.json``
+    when not given. ``stopping`` - set when this process is to stop: it leaves (:class:`_Departure`) within ``leave_seconds`` and returns; both the daemon's when not given (SIGTERM, and
+    ``lib.app_timeout.leave_seconds``).
+
+    A process under the scheduler's lease does not connect again once the lease names another node (:func:`lease_moved`): it
+    waits for its daemon to end it.
 
     Every frame - a call or an invitation - is answered only while the node's registration holds
     (:func:`registration_of`, read again for each): a registration that lapses mid-run refuses each frame with why.
@@ -839,6 +1051,9 @@ async def serve(node: Any, *, server: str, token: str, accounts_of: Callable[[],
     statements = Statements(accounts_of, pending_invites, clock=clock)
     heard: set[str] = set()
     stopped: list[RelayError] = []
+    stopping = asyncio.Event() if stopping is None else stopping
+    leave_seconds = app_timeout.leave_seconds() if leave_seconds is None else leave_seconds
+    process = str(uuid.uuid4())
 
     # The key and the address of the link this connection runs on; `linked_again` ends the loop with that link.
     bound = bound_keys(node, public_keys=public_keys)
@@ -921,13 +1136,21 @@ async def serve(node: Any, *, server: str, token: str, accounts_of: Callable[[],
     gate = asyncio.Semaphore(MAX_IN_FLIGHT)
     backoff = 1.0
     refused: RelayError | None = None
+    _leave_on_sigterm(stopping, leave_seconds)
     async with local.running(), _beside(keep_contact()):
-        while refused is None:
+        while refused is None and not stopping.is_set():
+            if await asyncio.to_thread(lease_moved, node):
+                hear("dbabrain node: another node holds the scheduler's lease, and its link takes the calls - this one stays "
+                     "closed until its daemon ends it.")
+                await _until_set(stopping, state_every)
+                continue
             try:
                 # The node_id goes with every connection; dbabrain.dev counts it only when registered for this token.
-                headers = {"authorization": f"Bearer {token}", "x-dbabrain-node-id": node_id}
+                headers = {"authorization": f"Bearer {token}", "x-dbabrain-node-id": node_id, PROCESS_HEADER: process}
                 async with connect(socket_url(server), additional_headers=headers,
                                    ping_interval=20, ping_timeout=20, max_size=8 * 1024 * 1024) as socket:
+                    if stopping.is_set():
+                        break   # asked to stop while it connected: it states nothing, so no call is given to it
                     _say(f"dbabrain node connected to {server} - Claude can reach this machine's dbabrain now.")
                     opened = time.monotonic()
 
@@ -959,11 +1182,14 @@ async def serve(node: Any, *, server: str, token: str, accounts_of: Callable[[],
                             "body": frame_pass.refusal_body(str(frame.get("body") or ""), why)}))
 
                     async def handle(raw: str) -> None:
+                        try:
+                            frame = json.loads(raw)
+                        except ValueError:
+                            return
+                        # Before the turn: these two words are about the requests that may be holding every place in it.
+                        if departure.told(frame):
+                            return
                         async with gate:
-                            try:
-                                frame = json.loads(raw)
-                            except ValueError:
-                                return
                             if frame.get("type") == "ping":
                                 await socket.send(json.dumps({"type": "pong"}))
                                 return
@@ -1016,7 +1242,10 @@ async def serve(node: Any, *, server: str, token: str, accounts_of: Callable[[],
                             await socket.send(json.dumps({**reply, "node_request_id": node_request_id(rows)}))
 
                     tasks: set[asyncio.Task] = set()
+                    departure = _Departure(socket, tasks, stopping=stopping, leave_seconds=leave_seconds,
+                                           taken=functools.partial(link_taken, node))
                     stating = asyncio.create_task(keep_stating())
+                    departing = asyncio.create_task(departure.run(stating.cancel))
                     try:
                         async for raw in socket:
                             task = asyncio.create_task(handle(raw))
@@ -1024,6 +1253,7 @@ async def serve(node: Any, *, server: str, token: str, accounts_of: Callable[[],
                             task.add_done_callback(tasks.discard)
                     finally:
                         stating.cancel()
+                        departing.cancel()
                         # A frame's task ends with its socket: its answer has nowhere to go, and the next connection
                         # must not share the loop with what the last one left. Only the waiting ends - a tool
                         # already running in a thread finishes there and is recorded as it ends.
@@ -1060,7 +1290,7 @@ async def serve(node: Any, *, server: str, token: str, accounts_of: Callable[[],
                      f"again in {int(backoff)} s")
             if once:
                 break
-            await asyncio.sleep(backoff)
+            await _until_set(stopping, backoff)
             backoff = min(backoff * 2, BACKOFF_MOST_SECONDS)
     if refused is not None:
         raise refused
@@ -1075,11 +1305,48 @@ def _token_or_why(node: Any) -> tuple[str, str]:
                     "store's passphrase is DBABRAIN_SECRET_KEY")
 
 
+#: How often a node waiting on a token dbabrain.dev takes no more asks it whether another machine was put in its place
+#: (:func:`replaced_told`). Each ask is a request on dbabrain.dev, and the answer changes once, if ever.
+REPLACED_ASK_SECONDS = 3600
+
+
+def replaced_told(node: Any, record: Any, *, get: Any = None, public_keys: Any = None) -> bool:
+    """Was another machine put in this node's place? Asked of dbabrain.dev with the token it takes no more - ``record``,
+    what the node held when it was refused - and said on the node's chat when it was (``told.node_replaced``): True
+    then, and the asking is over.
+
+    dbabrain.dev ends a node's token when another machine is linked with its account, and that machine takes the
+    node's id only by the admin's yes on dbabrain.dev's page - minutes later, or days. The node it happened to holds
+    nothing dbabrain.dev still takes, so nobody can tell it: it asks. Anything but that answer is not one - a token
+    that merely ended, dbabrain.dev out of reach, a server record that does not hold - and is asked again later, the
+    reason said here; nothing is raised, for the wait for a new link goes on beside this."""
+    from dbabrain.db import node_certificate
+    from dbabrain.mcp import told
+
+    try:
+        server = node_certificate.server_of(record, public_keys=public_keys)
+        status, answer = (get or node_certificate._get)(f"{server}/node/status",
+                                                        {"authorization": f"Bearer {record.node_token}"})
+    except Exception as exc:  # noqa: BLE001 - said; not an answer, so asked again
+        _say(f"dbabrain node: dbabrain.dev was not asked whether another machine took this node's place "
+             f"({type(exc).__name__}: {exc}) - asked again in {REPLACED_ASK_SECONDS} s.")
+        return False
+    if status != 401 or not isinstance(answer, Mapping) or answer.get("state") != "replaced":
+        return False
+    told.node_replaced(node, str(answer.get("node_id") or ""), answer.get("approved_at"), answer.get("replaced_at"))
+    return True
+
+
 def wait_for_token(node: Any, *, refused: str = "", sleep: Any = time.sleep,
-                   wait: int = LINK_WAIT_SECONDS) -> str:
+                   wait: int = LINK_WAIT_SECONDS, replaced: Callable[[], bool] | None = None) -> str:
     """The node token, waited for rather than asked for: the store is read again on every turn (the
-    token arrives from another process), and a token the Worker refused is not one to connect with."""
+    token arrives from another process), and a token the Worker refused is not one to connect with.
+
+    ``replaced`` - a refused token's :func:`replaced_told` - is asked on the first turn and then once in every
+    :data:`REPLACED_ASK_SECONDS` of the wait, until it answers that it was said: the one thing dbabrain.dev is asked
+    while a node waits for its link."""
     said = False
+    waited = 0
     while True:
         token, unreadable = _token_or_why(node)
         if token and token != refused:
@@ -1093,16 +1360,24 @@ def wait_for_token(node: Any, *, refused: str = "", sleep: Any = time.sleep,
                 why = "it is not linked - link it once by hand: `dbabrain mcp connect`"
             _say(f"dbabrain node: {why}; waiting for a token (read again every {wait} s).")
             said = True
+        if replaced is not None and waited % REPLACED_ASK_SECONDS < wait and replaced():
+            replaced = None
         sleep(wait)
+        waited += wait
+
+
+def _held_now(node: Any) -> Any:
+    """What the store holds for this node now (:func:`held`); None when it cannot be read."""
+    try:
+        return held(node)
+    except Exception:  # noqa: BLE001 - the caller says it
+        return None
 
 
 def _registration_held(node: Any) -> tuple[str, str] | None:
     """``(node token, certificate)`` as the store holds them now; None when it cannot be read."""
-    try:
-        record = held(node)
-    except Exception:  # noqa: BLE001 - the caller says it
-        return None
-    return record.node_token, record.certificate
+    record = _held_now(node)
+    return None if record is None else (record.node_token, record.certificate)
 
 
 def wait_for_new_registration(node: Any, *, refused: tuple[str, str] | None, sleep: Any = time.sleep,
@@ -1142,12 +1417,14 @@ def connect_node(node: Any, *, accounts_of: Callable[[], list[dict]], accounts_a
                  post: Any = _post, public_keys: Any = None,
                  redeem_invite: Callable[[str, str, dict], dict] | None = None,
                  pending_invites: Callable[[], list[dict]] | None = None,
-                 control: RelayControl | None = None) -> None:
+                 control: RelayControl | None = None, get: Any = None) -> None:
     """``dbabrain mcp connect``: link this machine once (with its dbabrain key, at the address the key names - there
     is no other way), then - only once it holds a server record that holds and ``ready()`` answers '' (its linked
     account an admin of its users, its registration holding) - keep its node connected to the record's address
     (``serve`` says the rest). Linking needs nothing of ``ready``: a node is linked before it registers. By hand a node
-    not ready ends saying why; as a service (``wait_for_link``) it waits, saying why once."""
+    not ready ends saying why; as a service (``wait_for_link``) it waits, saying why once - and while it waits on a
+    token dbabrain.dev takes no more, it asks now and then whether another machine was put in its place
+    (:func:`replaced_told`, with ``get``)."""
     run = run or (lambda token: asyncio.run(serve(node, server=server_of(node, public_keys=public_keys), token=token,
                                                   accounts_of=accounts_of, redeem_invite=redeem_invite,
                                                   pending_invites=pending_invites, control=control,
@@ -1160,16 +1437,28 @@ def connect_node(node: Any, *, accounts_of: Callable[[], list[dict]], accounts_a
 
     if wait_for_link:
         refused = ""
+        replaced = None
         while True:
-            token = wait_for_token(node, refused=refused, sleep=sleep)
+            token = wait_for_token(node, refused=refused, sleep=sleep, replaced=replaced)
             wait_until_ready(ready_here, sleep=sleep)
-            connected_with = _registration_held(node)
+            record = _held_now(node)
+            connected_with = None if record is None else (record.node_token, record.certificate)
             try:
                 run(token)
                 return
             except TokenRefused as exc:
                 _say(str(exc))
                 refused = token
+                replaced = None
+                if not linked_again(node, token):
+                    # Not this node's own new link: somebody linked another machine with its account or key, or it was unlinked.
+                    from dbabrain.mcp import told
+
+                    told.link_ended(node)
+                    if record is not None and record.node_token == token:
+                        # Whether that machine then took this node's id is asked with what the node held when it was
+                        # refused: nothing more is read of the store for it.
+                        replaced = functools.partial(replaced_told, node, record, get=get, public_keys=public_keys)
             except RegistrationRefused as exc:
                 # Said once; then only the store is read until it holds another certificate (or token) - trying the
                 # same one again cannot pass, and each try is a request on dbabrain.dev.

@@ -249,13 +249,10 @@ def test_the_block_survives_the_merge_into_the_inventory_and_reaches_both_models
     assert "Data files not encrypted at rest on 1 server(s)" in titles
 
 
-def test_both_pages_render_the_block():
+def test_the_server_page_renders_the_block():
     server_page = Path(server_report.TEMPLATE_HTML).read_text(encoding="utf-8")
-    fleet_page = Path(inventory_report.TEMPLATE_HTML).read_text(encoding="utf-8")
     assert "function protectionBlock(p)" in server_page
     assert "protectionBlock((d.serverDetail || {}).protection)" in server_page
-    assert "const protectionBlock = s =>" in fleet_page
-    assert "${protectionBlock(s)}" in fleet_page
 
 
 # ------------------------------------------------------------------------------- the metrics as shipped

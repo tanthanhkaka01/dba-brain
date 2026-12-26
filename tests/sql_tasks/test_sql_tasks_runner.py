@@ -84,7 +84,7 @@ def run_command(command, data_dir, monkeypatch):
         inventory=inventory,
         credentials=credentials,
         secrets={},
-        logger=object(),
+        logger=object(), stored_result_max_bytes=100_000,
     )
 
     assert success is True
@@ -129,6 +129,7 @@ def test_run_sql_id_force_selects_inactive_targets(tmp_path, capsys):
     (data_dir / "sql_targets.json").write_text(
         json.dumps(
             {
+                "stored_result": {"max_bytes": 100_000},
                 "sql_targets": [
                     {
                         "sql_id": 9,
@@ -597,6 +598,7 @@ def test_run_sql_id_dry_run_prints_folder_file_order(tmp_path, capsys):
     (data_dir / "sql_targets.json").write_text(
         json.dumps(
             {
+                "stored_result": {"max_bytes": 100_000},
                 "sql_targets": [
                     {
                         "sql_id": 9,
@@ -738,7 +740,7 @@ def test_a_due_task_actually_reaches_the_executor_on_a_scheduled_scan(tmp_path, 
         encoding="utf-8",
     )
     (data_dir / "sql_targets.json").write_text(
-        json.dumps({"sql_targets": [{
+        json.dumps({"stored_result": {"max_bytes": 100_000}, "sql_targets": [{
             "sql_id": 9, "target_no": 1,
             "output": {"format": "plain", "telegram_chat": "sql", "chat_id": ""},
             "notify": {"logging_on_run": {"enabled": True, "telegram_chat": "sql"},
@@ -835,3 +837,13 @@ def test_progress_per_file_can_be_forced_either_way_in_config():
     assert commands[1].progress_per_file is True
     assert commands[2].progress_per_file is False
     assert commands[3].progress_per_file is None      # automatic
+
+
+def test_run_sql_id_of_a_task_that_is_not_there_is_refused_by_its_number(tmp_path):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    (data_dir / "sql_commands.json").write_text('{"sql_commands": []}', encoding="utf-8")
+    (data_dir / "sql_targets.json").write_text('{"sql_targets": []}', encoding="utf-8")
+
+    with pytest.raises(Exception, match="404"):
+        run_sql_id_tasks(store=object(), data_dir=data_dir, sql_id=404, force=True, dry_run=False, telegram_groups={}, logger=None)

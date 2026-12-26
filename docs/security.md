@@ -206,8 +206,10 @@ they leave.
   keys (`repository_keys`, the private half of each) and the SQL Server backup certificates
   (`backup_certificates`, `.cer` + `.pvk`). No password, no token. Changing the passphrase therefore
   has to re-seal those rows too - see *Changing the passphrase* below.
-- **Not in metric output.** The collectors deliberately do not emit SQL text, `archive_command`,
-  passwords or connection strings.
+- **Not in metric output.** No collector reads a password, a password hash or a connection string, nor `archive_command`. Some do carry the
+  **first characters of a statement or of a job's command** - blocking and lock holders, the top queries, the Agent, scheduler and
+  `DBMS_JOB` inventories - as the engine shows them: a password somebody wrote into one is in the store with it. Keep it out of
+  the statement (a proxy, a credential, an environment variable).
 - **Not in the image.** The container carries the code. Configuration, `data/` and the passphrase
   arrive at run time, which is what lets one image serve several estates and means an image is not
   a copy of your credentials.
@@ -334,10 +336,12 @@ need the node's registration certificate, confirmed by dbabrain.dev within the l
   `"enabled": false` turns it off. It reaches `api.anthropic.com` on your own key (`provider: anthropic`, set by
   `ai-key`), or `mcp.dbabrain.dev` for the accounts dbabrain.dev offers it to (`provider: dbabrain`), **outward only**. What
   leaves is the question, its context, the conversation so far and what the read-only tools returned - **redacted of every
-  value in the encrypted secret store** and of password and token shapes. Rows that `read-store` or `read-instance` return
+  value in the encrypted secret store**, of its passphrase and of password, token and private key shapes. Rows that `read-store` or `read-instance` return
   do leave: that is the tool's purpose, and `mcp_read_tools_enabled` switches them all off. Its tools are the MCP tools
   that only read, and each call runs **as the MCP user the asker is**, named in `ai_assist.json`, decided by that user's
-  level and grants and recorded in `mcp_requests`; a person named as nobody is answered without tools.
+  level and grants and recorded in `mcp_requests`; a person named as nobody is answered without tools. What other people
+  wrote - the message a question replies to, names, a chat's title, a file - goes to the model marked `untrusted`, apart from
+  the question and from what dbabrain says itself ([07](./07_telegram_app.md)).
 - **No public IP, no inbound port, no server of yours** for any way a model reaches the estate. The assistant: outbound
   HTTPS (through `http_proxy` of `ai_assist.json` if you need one). Telegram: polled outbound, no webhook. An MCP app on the
   same machine: stdin and stdout of a child process. An app through `https://mcp.dbabrain.dev/mcp`: one WebSocket your node
@@ -376,6 +380,13 @@ But `assume_yes` exists for automation, so whoever can run `python -m dbabrain.c
 node's data and passphrase can do what the tool can do. The boundary is who can run it: OS
 accounts on the node, the console's levels, the bot's levels (free-SQL bot actions are level 50
 and 100).
+
+**The servers dbabrain itself lives on are the admin's.** Whoever writes to its store writes its accounts and its users, and
+whoever runs a command on its host reads what the daemon runs with: either is admin in effect. So over MCP and for the bot's free
+SQL a user below the admin changes nothing there. Both say so in their own file - `store_admin_only` of `mcp_tools.json`, and of each such
+command in `telegram_support_commands.json` - `true` as shipped. The file is followed as it is written: `false` leaves it to the user's
+level, and over MCP to a grant that names the server by its `server_id`. What that opens, level by level, is in
+[the MCP server](./16_mcp_app.md#the-nodes-own-servers).
 
 **Transport: the defaults trust whatever answers; a switch per hop verifies it.** The defaults are what a lab
 connects with; for production turn the switches on:

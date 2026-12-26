@@ -147,8 +147,9 @@ def test_the_fleet_page_carries_its_servers_without_the_spaces_of_a_layout():
     """A build is kept for every half hour, and a third of each page was the indentation of its data."""
     import re
 
-    models = [{"server_id": "ACME-1", "disks": [{"m": "C:", "free": 7.5}], "note": "two  spaces: kept"}]
-    page = render_html({"servers": 1}, models, [{"title": "A", "tags": ["x", "y"]}], "2026-07-22")
+    models = [{"server_id": "ACME-1", "disks": [{"m": "C:", "free": 7.5}], "platform": "two  spaces: kept"}]
+    page = render_html({"servers": 1}, models, [{"key": "x", "sev": "crit", "title": "A", "tags": ["x", "y"]}], "2026-07-22")
     [servers] = re.findall(r"const SERVERS = (.*);", page)
-    assert json.loads(servers) == models
-    assert servers == json.dumps(models, separators=(",", ":"))
+    [row] = json.loads(servers)
+    assert row["disks"] == models[0]["disks"] and row["platform"] == "two  spaces: kept"
+    assert servers == json.dumps([row], separators=(",", ":"))

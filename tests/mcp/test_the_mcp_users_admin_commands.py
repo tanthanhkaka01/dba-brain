@@ -722,3 +722,39 @@ def test_a_change_adds_nothing_above_the_level_beside_what_was_there(node, relay
 
     assert (code, answer["written"]) == (1, False) and "names run-cmd, which needs level 80" in answer["error"]
     nothing_written(node, before)
+
+
+def _states(node, value: bool) -> None:
+    """``store_admin_only`` of the node's own mcp_tools.json."""
+    path = node.data / "mcp_tools.json"
+    path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), "store_admin_only": value}), encoding="utf-8")
+
+
+OPENED = {**ANA, "user_id": "opened", "grants": [grant(["run-sql-write"], server_id=["STORE"])]}
+
+
+def test_a_grant_that_changes_the_nodes_own_servers_is_written_only_where_the_node_states_false(node, relay):
+    registered(node, relay)
+    before = R.users_version(node.store)
+
+    code, answer = run(node, "user-set", json.dumps(OPENED))
+    assert (code, answer["written"]) == (1, False), answer
+    assert "run-sql-write does not only read" in answer["error"] and "store_admin_only of mcp_tools.json is true" in answer["error"]
+    nothing_written(node, before)
+
+    _states(node, False)
+    assert run(node, "user-set", json.dumps(OPENED))[0] == 0
+
+
+def test_a_node_that_states_true_again_goes_on_with_such_a_grant_named_and_worth_nothing(node, relay):
+    """Refused whole, the set would have answered nobody - the admin neither - because of one line in a file."""
+    registered(node, relay)
+    _states(node, False)
+    assert run(node, "user-set", json.dumps(OPENED))[0] == 0
+    _states(node, True)
+
+    code, listed = run(node, "user-list")
+
+    assert (code, listed["holds"]) == (0, True)
+    assert "run-sql-write does not only read" in listed["why"], "and the admin reads which grant gives nothing"
+    assert run(node, "user-set", json.dumps(ANA))[0] == 0, "every other change is open"

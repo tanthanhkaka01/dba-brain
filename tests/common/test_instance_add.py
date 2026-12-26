@@ -242,6 +242,21 @@ def test_a_password_with_no_passphrase_writes_nothing(tmp_path):
     assert _credentials(root) == []
 
 
+@pytest.mark.parametrize("field", ["note", "username"])
+def test_a_value_no_file_can_hold_is_refused_before_the_first_file_is_written(tmp_path, field):
+    """Half of a character is valid in a JSON request and in no UTF-8 file. It was found at the write: a half in the note
+    left the secret and the login stored and the server not registered, and the answer was the codec's."""
+    root = _root(tmp_path)
+    before = {path.name: path.read_bytes() for path in root.iterdir()}
+    request = machine({"server_id": "LAB-1", "db_type": "sqlserver", "ip": "192.0.2.10", "site": "LAB", "environment": "lab",
+                       "username": "sa", "password": "x", field: "half \ud800"})
+
+    with pytest.raises(instance_admin.InstanceAdminError, match="Nothing was written"):
+        instance_admin.add_instance(request, data_dir=root, key=KEY)
+
+    assert {path.name: path.read_bytes() for path in root.iterdir()} == before
+
+
 def test_a_wrong_passphrase_refuses_rather_than_replacing_the_store(tmp_path):
     # Overwriting would lose every secret already in it, and the operator would not find out until
     # the next connection attempt.

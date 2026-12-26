@@ -559,12 +559,15 @@ def build_security_health(code_map) -> dict:
 
     failed_total = None
     failed_total_status = None
+    failed_unread = ""
     principals: list[dict] = []
     for item, row in items_for(code_map, "SECURITY_FAILED_LOGINS"):
         value = as_float(row["metric_value"])
         if str(item).startswith("failed_logins"):
             failed_total = value
             failed_total_status = verdict(row)
+            if value is None:  # the log was not read, or no failed login is written to it: not a zero
+                failed_unread = f"{row['metric_value']}: {row['message'] or ''}".strip()
             continue
         login = str(item).partition("\\")[2] or str(item)
         principals.append({"login": login, "attempts": value, "status": verdict(row)})
@@ -599,6 +602,7 @@ def build_security_health(code_map) -> dict:
     return {
         "failed_logins_24h": failed_total,
         "failed_logins_24h_status": failed_total_status,
+        "failed_logins_24h_unread": failed_unread,
         "failed_login_principals": principals[:10],
         "passwords_over_threshold": passwords[:20],
         "password_threshold_days": _to_int((summary_kv or {}).get("threshold")) or 180,
@@ -727,6 +731,8 @@ def build_backup_by_database(code_map, policy_result=None):
     for item, row in items_for_any(code_map, backup_policy.BACKUP_LAST_RESULT_CODES):
         db = (item.split(" / ")[0]).strip()
         last_by_db.setdefault(db, []).append(row)
+    whole_cluster = {(item.split(" / ")[0]).strip()
+                     for item, _row in items_for_any(code_map, backup_policy.WHOLE_CLUSTER_BACKUP_CODES)}
     for db in sorted(set(age_by_db) | set(last_by_db)):
         finish = {"FULL": None, "DIFF": None, "LOG": None}
         ages = {"FULL": None, "DIFF": None, "LOG": None}
@@ -748,6 +754,8 @@ def build_backup_by_database(code_map, policy_result=None):
         types = verdict.get("types") or {}
         out.append({
             "database_name": db,
+            # The name is the instance's and the backup holds every database of it (pg_basebackup).
+            "whole_cluster": db in whole_cluster,
             "recovery_model": recovery or verdict.get("recovery_model") or "",
             "last_full_backup": finish["FULL"] or "",
             "last_diff_backup": finish["DIFF"] or "",
@@ -791,9 +799,16 @@ def build_database_rows(health_block, backup_block, *, static_sizes=None) -> lis
     canonical inventory for a size the live metrics did not carry; the per-server page has no such
     file and passes nothing. A row filled from it is marked ``staticSize`` so a stale number is
     visible as stale instead of passing for today's.
+
+    A backup of the whole cluster is each database's backup. Its row carries the instance's name, and joined by name it
+    was a database nobody has - no state, no size, badged red - while the real ones read as never backed up.
     """
     health = {str(d.get("database_name")): d for d in (health_block or [])}
     backup = {str(b.get("database_name")): b for b in (backup_block or [])}
+    if health:
+        for label in [name for name, b in backup.items() if b.get("whole_cluster")]:
+            of_the_cluster = backup.pop(label)
+            backup = {**{name: of_the_cluster for name in health}, **backup}
     static_sizes = static_sizes or {}
 
     def in_catalog_order(name):

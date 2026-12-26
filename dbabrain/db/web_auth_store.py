@@ -41,6 +41,8 @@ no sweeper job has to be running for a stale session to stop working.
 
 from __future__ import annotations
 
+import hashlib
+
 from dbabrain.lib import errors
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -228,6 +230,13 @@ class WebAuthStore:
         if revoke_sessions:
             self.revoke_user_sessions(int(user["web_user_id"]), reason="password changed")
         return int(user["web_user_id"])
+
+    def set_password_ref(self, *, username: str, password_ref: str) -> None:
+        """Say where the readable copy of this account's password is, once it is there."""
+        user = self._require_user(web_auth.normalize_username(username))
+        with self.connect() as conn:
+            conn.execute("UPDATE web_users SET password_ref = ? WHERE web_user_id = ?",
+                         (str(password_ref), int(user["web_user_id"])))
 
     def set_level(self, *, username: str, level: int, actor: str = "") -> int:
         self.initialize()
@@ -625,15 +634,16 @@ class WebAuthStore:
 
 
 def secret_ref_for(username: str) -> str:
-    """The secret-store entry that holds one console account's password.
+    """The secret-store entry a console account's password is written under: of that account and no other.
 
-    Derived from the username rather than stored first and looked up later, so the ref is
-    predictable from a psql prompt and from a runbook — and so renaming nothing is required when
-    an account is created before anyone thinks about the secret store.
+    Derived from the username, so a runbook can say it. A name with a sign a ref cannot carry gets a piece of its own
+    digest behind it: ``a.b`` and ``a_b`` were both ``WEB_CONSOLE_A_B``, and each wrote over the other's password. Where a
+    copy **is** is the account's ``password_ref``, never this.
     """
     name = web_auth.normalize_username(username)
-    safe = "".join(char if char.isalnum() else "_" for char in name).strip("_").upper()
-    return f"WEB_CONSOLE_{safe}"
+    safe = "".join(char if char.isascii() and char.isalnum() else "_" for char in name).strip("_")
+    own = "" if safe == name else "_" + hashlib.sha256(name.encode("utf-8")).hexdigest()[:8]
+    return f"WEB_CONSOLE_{safe}{own}".upper()
 
 
 def remember_password(username: str, password: str, *, data_dir: Any = None,
@@ -655,8 +665,12 @@ def remember_password(username: str, password: str, *, data_dir: Any = None,
     return ref
 
 
-def recall_password(username: str, *, data_dir: Any = None, key: str | None = None) -> str:
-    """Read a console password back out of the secret store, or ``""`` when it was never kept.
+def recall_password(password_ref: str, *, data_dir: Any = None, key: str | None = None) -> str:
+    """Read a console password back out of the secret store by its account's ``password_ref``, or ``""`` when it is not there.
+
+    By the ref the account's row states, never by one made from its name: a name given to somebody else after the first
+    account was disabled, or a password changed without a copy, left the earlier password under that name, and it was
+    answered as this account's.
 
     Deliberately **not** used by :meth:`WebAuthStore.authenticate`: the hash is what a login is
     checked against, and a fallback here would make the secret store a second, softer credential
@@ -667,7 +681,7 @@ def recall_password(username: str, *, data_dir: Any = None, key: str | None = No
 
     resolved_dir = Path(data_dir) if data_dir else Path(DEFAULT_DATA_DIR)
     secrets = load_secret_text(resolved_dir, key=key)
-    return str(secrets.get(secret_ref_for(username), "") or "")
+    return str(secrets.get(str(password_ref), "") or "") if password_ref else ""
 
 
 #: A real PBKDF2 encoding of a value nobody knows, used only to spend the same time on an unknown

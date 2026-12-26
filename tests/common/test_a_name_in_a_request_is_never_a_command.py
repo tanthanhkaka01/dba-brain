@@ -86,6 +86,39 @@ def test_mysql_text_is_read_with_the_backslash_both_ways(sql):
         H.check_client_text("mysql", sql)
 
 
+@pytest.mark.parametrize("sql", [r"\! id", r"\! printenv PGPASSWORD | rev", " \n\\copy t TO PROGRAM 'id'", r"\i /etc/passwd"])
+def test_a_statement_psql_would_take_for_its_own_command_is_refused(sql):
+    """A -c that opens with a backslash is psql's: a shell on the server's host for whoever may run SQL there, with the
+    stored password in its environment (W-01 of the review of 2026-12-25)."""
+    with pytest.raises(H.HostSqlError, match="psql would read"):
+        H.check_client_text("postgresql", sql)
+
+
+@pytest.mark.parametrize("sql", [r"SELECT E'a\nb'", r"SELECT '\! id'", "SELECT 1\n\\! id", "SELECT 'x' -- \\! id"])
+def test_a_backslash_further_in_is_the_servers_to_read(sql):
+    H.check_client_text("postgresql", sql)
+
+
+@pytest.mark.parametrize("sql", [r"SELECT 1--\! id > /tmp/x", r"/*! \! id > /tmp/x */ SELECT 1", r"/*+ \! id */ SELECT 1", "SELECT 1 # '\n\\! id '",
+                                 "SELECT '--', 'a\\nb'"])
+def test_a_backslash_beside_what_may_open_a_comment_is_refused_to_the_mysql_client(sql):
+    """The check and the client do not agree on where a comment begins, and what the one blanked the other ran."""
+    with pytest.raises(H.HostSqlError, match="not both"):
+        H.check_client_text("mysql", sql)
+
+
+@pytest.mark.parametrize("sql", ["/*!\nsystem id\n*/ SELECT 1", "SELECT 1 --x\nsystem id"])
+def test_a_client_word_in_what_the_client_takes_for_no_comment_is_refused(sql):
+    with pytest.raises(H.HostSqlError, match="mysql client"):
+        H.check_client_text("mysql", sql)
+
+
+def test_the_mysql_client_is_started_with_its_own_commands_off():
+    words, _env = H._client("mysql", {"port": 3306, "username": "u"}, {"login": "database", "client_path": "", "oracle_sid": ""}, database="d")
+
+    assert "--binary-mode" in words
+
+
 @pytest.mark.parametrize("sql", [r"SELECT 'C:\\data\\x'", "SELECT 'it''s'", r"SELECT 'a\nb', `c`", "SELECT 1 -- system"])
 def test_an_ordinary_mysql_statement_still_runs(sql):
     H.check_client_text("mysql", sql)

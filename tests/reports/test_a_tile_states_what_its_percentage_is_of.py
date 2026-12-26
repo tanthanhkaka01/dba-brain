@@ -153,15 +153,11 @@ def test_a_tile_whose_collector_wrote_no_totals_says_nothing_rather_than_guessin
 
 
 def test_the_workload_sections_print_the_pair_wherever_the_engine_said_it():
-    """The tile prints `32 / 32` since 0.30.0's 1.185; the Workload sections of both pages still
-    printed the pair only when the counts differed, so the same server read `32 / 32` on its tile
-    and `32 CPUs` two sections below (0.31.0)."""
-    from dbabrain.reports.inventory_report import TEMPLATE_HTML as INVENTORY
+    """The tile prints `32 / 32` since 0.30.0's 1.185; the Workload section still printed the pair only when the counts
+    differed, so the same server read `32 / 32` on its tile and `32 CPUs` two sections below (0.31.0)."""
     from dbabrain.reports.server_report import TEMPLATE_HTML as SERVER
 
     server = SERVER.read_text(encoding="utf-8")
-    inventory = INVENTORY.read_text(encoding="utf-8")
     assert "c.online ? ` · ${c.online} of ${c.total} CPUs online`" in server
-    assert "c.online ? `, ${c.online} of ${total} CPUs online`" in inventory
-    assert "c.online < c.total ?" not in server and "c.online < total ?" not in inventory
+    assert "c.online < c.total ?" not in server
 

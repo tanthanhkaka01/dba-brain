@@ -25,8 +25,7 @@ def test_the_helper_escapes_what_can_start_a_tag_and_stays_json():
 
 def test_the_inventory_page_carries_no_closing_script_tag_from_the_data():
     page = inventory_report.render_html(
-        {"name": EVIL}, [{"name": EVIL, "server": EVIL}], [{"title": EVIL}], "2026-10-01",
-        linked_servers=[{"name": EVIL}])
+        {"name": EVIL}, [{"role": EVIL, "server_id": EVIL}], [{"key": "x", "sev": "crit", "tags": [EVIL], "title": EVIL}], "2026-10-01")
 
     assert EVIL not in page
     assert "</script><script>fetch" not in page
