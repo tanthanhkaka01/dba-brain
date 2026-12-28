@@ -32,12 +32,14 @@ def _run(tmp_path, **env):
 
 
 def _engine(tmp_path, body):
-    """A made-up ``docker`` first on the path."""
-    fake = tmp_path / "bin" / "docker"
-    fake.parent.mkdir()
-    fake.write_bytes(b"#!/bin/bash\n" + body.encode())
-    fake.chmod(0o755)
-    return {"PATH": str(fake.parent) + os.pathsep + os.environ.get("PATH", "")}
+    """A made-up ``docker`` first on the path, and a ``sudo`` that refuses: the script asks again through it, and where the
+    machine's own sudo takes no password (GitHub's) the real Docker answered in place of this one."""
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    for name, text in (("docker", body), ("sudo", "exit 1\n")):
+        (folder / name).write_bytes(b"#!/bin/bash\n" + text.encode())
+        (folder / name).chmod(0o755)
+    return {"PATH": str(folder) + os.pathsep + os.environ.get("PATH", "")}
 
 
 def test_every_container_is_a_row_running_or_not_and_the_count_says_of_how_many(tmp_path):
