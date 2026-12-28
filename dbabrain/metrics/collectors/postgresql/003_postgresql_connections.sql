@@ -56,4 +56,10 @@ SELECT
         || ', hidden_sessions=' || s.hidden
         || ', warning_at_pct=' || p.warning_pct
         || ', critical_at_pct=' || p.critical_pct AS message
-FROM sessions AS s, limits AS l, usable AS u, params AS p;
+FROM sessions AS s, limits AS l, usable AS u, params AS p
+UNION ALL
+-- Without pg_read_all_stats the sessions of other roles are there with empty columns, and no error: every metric that looks
+-- for a long query or an open transaction found none (2.10.0). Said once, here; no row where the right is there.
+SELECT 'sees_other_sessions', 'no', 'right', 'WARNING',
+       'must be superuser or a member of pg_read_all_stats to see the sessions of other roles: sessions, blocking, long and waiting queries, open transactions and lock holders of others are read as none. GRANT pg_monitor to it.'
+WHERE NOT pg_has_role(current_user, 'pg_read_all_stats', 'usage');

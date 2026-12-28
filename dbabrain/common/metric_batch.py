@@ -30,8 +30,9 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
-from dbabrain.common import db_catalog, db_connect, oracle_bridge, remote_exec, sql_run
+from dbabrain.common import db_catalog, db_connect, oracle_bridge, remote_exec, run_as, sql_run
 from dbabrain.lib import sql_access as sql_access_rules
+from dbabrain.lib.cmd_access import RUN_AS_LOGIN, RUN_AS_ROOT
 from dbabrain.lib.coerce import as_text, json_safe
 from dbabrain.lib.event_policy import PHASE_CONNECT, PHASE_EXECUTE
 from dbabrain.lib.sql_text import MAX_RESULT_ROWS
@@ -50,6 +51,16 @@ KINDS = ("sql", "script", "local")
 #: attempts a pass - ODBC, then pymssql, each to its timeout - over a minute for the same answer.
 #: The failure is said again for each item, with the same message, so each row is graded as before.
 _CONNECT_FAILED: ContextVar[dict[str, "ItemFailure"] | None] = ContextVar("metric_batch_connect_failed", default=None)
+
+
+#: How this batch's host let its login be whom ``cmd_access.run_as`` names, by login - or why it did not: asked once, and a
+#: refusal is every script's answer (``common.run_as``).
+_RUN_AS: ContextVar[dict[str, Any] | None] = ContextVar("metric_batch_run_as", default=None)
+
+
+#: The hosts that turned this batch's login away, with their answer. Each script opens a session of its own: a wrong password was
+#: offered some 25 times in a row, and a domain locks an account sooner than that.
+_TURNED_AWAY: ContextVar[dict[str, remote_exec.RemoteAuthError] | None] = ContextVar("metric_batch_turned_away", default=None)
 
 
 class ItemFailure(errors.OperationFailed):
@@ -77,12 +88,14 @@ def run(request: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
         raise ValueError('metric-batch needs "items": a list of objects, one per metric to run.')
     secrets = {str(key): str(value) for key, value in (request.get("secrets") or {}).items()}
-    token = _CONNECT_FAILED.set({})
+    token, asked, away = _CONNECT_FAILED.set({}), _RUN_AS.set({}), _TURNED_AWAY.set({})
     try:
         return {"target_id": str(target.get("target_id") or ""),
                 "items": [_run_item(item, target, secrets) for item in items]}
     finally:
         _CONNECT_FAILED.reset(token)
+        _RUN_AS.reset(asked)
+        _TURNED_AWAY.reset(away)
 
 
 def _run_item(item: dict[str, Any], target: dict[str, Any], secrets: dict[str, str]) -> dict[str, Any]:
@@ -288,14 +301,26 @@ def _script(item: dict[str, Any], secrets: dict[str, str]) -> dict[str, Any]:
     # A clock script (OS_CLOCK) is timed around its whole run - the session, the upload and the
     # script: the host's reading lies somewhere inside, and the metric's grader grades beyond that.
     sent_at = time.time()
+    access, credential = dict(item.get("access") or {}), item.get("credential") or {}
+    host = f"{access.get('host')}|{credential.get('username') or access.get('username')}"
+    turned_away = _TURNED_AWAY.get()
     try:
-        result = remote_exec.run_script(
-            dict(item.get("access") or {}), str(item.get("script") or ""),
-            credential=item.get("credential") or {}, secrets=secrets,
-            shell=str(item.get("shell") or "") or None, timeout_seconds=timeout,
-            env=item.get("env") or {}, default_timeout_seconds=timeout,
-        )
+        if turned_away is not None and host in turned_away:
+            raise turned_away[host]
+        how = _run_as(access, credential, secrets, timeout)
+        if str(access.get("run_as") or "") == RUN_AS_ROOT and how != run_as.ITSELF:
+            result = run_as.run_script(access, str(item.get("script") or ""), how=how, credential=credential, secrets=secrets,
+                                       timeout_seconds=timeout, env=item.get("env") or {})
+        else:
+            result = remote_exec.run_script(
+                access, str(item.get("script") or ""),
+                credential=credential, secrets=secrets,
+                shell=str(item.get("shell") or "") or None, timeout_seconds=timeout,
+                env=item.get("env") or {}, default_timeout_seconds=timeout,
+            )
     except remote_exec.RemoteExecError as exc:
+        if isinstance(exc, remote_exec.RemoteAuthError) and turned_away is not None:
+            turned_away[host] = exc
         raise ItemFailure(
             str(exc), phase=_remote_failure_phase(exc), kind="remote", stdout=exc.stdout,
             stderr=exc.stderr,
@@ -307,6 +332,23 @@ def _script(item: dict[str, Any], secrets: dict[str, str]) -> dict[str, Any]:
         answer["clock"] = _clock_reading(item["clock"], {"sent_at": sent_at, "received_at": time.time()},
                                          around=CALL)
     return answer
+
+
+def _run_as(access: dict[str, Any], credential: dict[str, Any], secrets: dict[str, str], timeout: int) -> str:
+    """:func:`run_as.ask` once for the batch's host and login. A refusal is said again for each script, and not asked again."""
+    if str(access.get("run_as") or RUN_AS_LOGIN) == RUN_AS_LOGIN:
+        return run_as.ITSELF
+    known = _RUN_AS.get()
+    known = {} if known is None else known
+    key = f"{access.get('host')}|{credential.get('username') or access.get('username')}|{access.get('run_as')}"
+    if key not in known:
+        try:
+            known[key] = run_as.ask(access, credential=credential, secrets=secrets, timeout_seconds=timeout)
+        except run_as.RunAsRefused as refused:
+            known[key] = refused
+    if isinstance(known[key], run_as.RunAsRefused):
+        raise known[key]
+    return known[key]
 
 
 def _remote_failure_phase(exc: remote_exec.RemoteExecError) -> str:

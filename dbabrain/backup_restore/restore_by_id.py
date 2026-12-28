@@ -1047,7 +1047,9 @@ def _plan_postgresql(job: Any, secrets: dict[str, str], *, point_in_time: str,
               "staging_dir": staging,
               # The entry's own limits: the steps have no default.
               "timeout_seconds": job.restore_timeout_seconds,
-              "recovery_timeout_seconds": job.recovery_timeout_seconds}
+              "recovery_timeout_seconds": job.recovery_timeout_seconds,
+              # The entry's word (2.10.0): false starts the copy with the source's own work held.
+              "source_jobs_enabled": bool(getattr(job, "source_jobs_enabled", True))}
     # Every incremental after the full, together: pg_combinebackup reads them as one, and a chain
     # missing its middle produces a data directory that starts and is incomplete.
     step = ({"op": "restore-diff", "request": {**common, "backup_paths": chain}} if len(chain) > 1

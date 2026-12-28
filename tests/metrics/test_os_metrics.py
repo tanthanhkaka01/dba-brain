@@ -90,7 +90,8 @@ def test_os_metrics_have_windows_and_linux_variants_that_exist():
     # and lock pages in memory are SQL Server's setting, not the host's).
     # OS_MEMORY_COUNTERS (2.1.0) stores /proc/vmstat's oom_kill and swap totals for OS_OOM_KILLS_INTERVAL; a
     # Windows host's memory events are OS_MEMORY_PRESSURE's low_memory_events, read from its event log.
-    linux_only = {"OS_CPU_SATURATION", "OS_FILE_LIMITS", "OS_KERNEL_DB_SETTINGS", "OS_MEMORY_COUNTERS"}
+    # OS_CONTAINER_INVENTORY (2.10.0) lists the containers of a Docker or Podman host; dbabrain reads those of Linux alone.
+    linux_only = {"OS_CPU_SATURATION", "OS_FILE_LIMITS", "OS_KERNEL_DB_SETTINGS", "OS_MEMORY_COUNTERS", "OS_CONTAINER_INVENTORY"}
     # OS_CERTIFICATE_EXPIRY (2.1.0) reads Windows' machine certificate store and the certificate SQL
     # Server's network configuration names; a Linux host keeps its certificates in files of no fixed place.
     windows_only = {"OS_CERTIFICATE_EXPIRY"}

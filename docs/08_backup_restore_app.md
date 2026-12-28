@@ -225,6 +225,9 @@ prints its fields.
 * **`cleanup_retention` is required** - on a backup entry (seconds, or per file type) and on every
   restore entry (seconds). Neither command supplies a default: an absent field reads exactly like a
   considered one. Given alike on every job of a backup it is moved to the entry; different values are refused.
+* **`backup_files_readable_by` (a Linux host) and `oracle_rman_configure` (Oracle RMAN) are asked for** (2.10): the entry
+  is refused without them, with what to choose from. `upgrade-config` writes what an old entry ran on, but a new one has
+  run on nothing yet. Read `SHOW ALL` in RMAN before `apply`: it replaces four lasting settings of the database.
 * **`time_window` is required** — on a restore entry, and on every job of a backup entry. Both go
   through the same `schedule.is_due`, where a unit of work carrying no window gets an always-open
   window and `DEFAULT_REPEAT_SECONDS`. Absent is therefore not "unscheduled": it is **every 300
@@ -298,11 +301,28 @@ prints its fields.
   | `ORACLE_SID` | Oracle | Which instance `rman target /` connects to: the entry's `oracle_sid`, set by the loader on every job - a job naming another is refused. Exported *inside* the container after the profile has run, because a profile that sets `ORACLE_SID` would overwrite a `docker exec -e`. |
   | `ORACLE_OS_USER` | Oracle | The OS user inside the container. Unset means the image's own. The PostgreSQL script pins `-u postgres` because a backup written by the wrong user is owned `root:root` and `0700`, which `pg_verifybackup` cannot read and PostgreSQL will not start on a restore of. |
   | `RMAN_COMPRESSION` | Oracle RMAN | `basic` or `none`, **required** - the entry's `oracle_rman_compression`, set by the loader on every job; a job env naming another is refused, and the script stops before RMAN runs without it. `basic` writes every backup set `AS COMPRESSED BACKUPSET` after `SET COMPRESSION ALGORITHM 'BASIC'` for the session - the algorithm licensed with the database, smaller pieces for more CPU while the backup runs; a restore needs nothing, RMAN decompresses by itself. The first compressed runs are much smaller than the ones before them: the size-anomaly check compares a run with the entry's earlier ones, so its warning on those runs is expected and passes once `size_history_min` compressed runs are catalogued. `upgrade-config` writes `none`. |
-  | `RMAN_CONFIGURE` | Oracle | `apply` (default) or `skip`. The `CONFIGURE` statements are **persistent** database settings, not options for the run: RMAN stores them in the controlfile, they govern every later connection, and they decide what this script's own `DELETE NOPROMPT OBSOLETE` removes. `skip` is for a database whose retention policy is somebody else's to set. Either way `SHOW ALL` runs first, so the values as they were are in `stdout_tail`. **Neither value limits the deletes to this entry's pieces**: `DELETE NOPROMPT OBSOLETE` in every run, and `DELETE NOPROMPT BACKUP COMPLETED BEFORE` the window after a level 0, take every backup RMAN knows of the database, another job's too. |
+  | `RMAN_CONFIGURE` | Oracle RMAN | `apply` or `skip`, **required** (2.10) - the entry's `oracle_rman_configure`, set by the loader on every job; a job env naming another is refused. The `CONFIGURE` statements are **persistent** database settings, not options for the run: RMAN stores them in the controlfile, they govern every later connection, and they decide what RMAN calls obsolete. `skip` is for a database whose policy is somebody else's to set. Either way `SHOW ALL` runs first, so the values as they were are in `stdout_tail`. `apply` is refused, before anything is backed up, on a database whose `ARCHIVELOG DELETION POLICY` keeps logs for a standby. `upgrade-config` writes what the jobs' env said, `apply` where none did. |
+  | `BACKUP_FILES_READABLE_BY` | Linux, every engine | `owner`, `group` or `everyone`, **required** (2.10) - the entry's `backup_files_readable_by`; see *The folder* below. |
 
-  **The folder.** After each run the Linux scripts open the whole `backup_dir` (`chmod -R a+rX`), so that the SSH user can copy the pieces: every account of the host that can enter
-  it reads them, and a PostgreSQL backup lies there unencrypted. Let only the engine's user and the SSH user into the folder above it. Give the entry a folder no other tool writes to:
-  on SQL Server the retention goes by the file's age and its ending (`.bak`, `.trn`) under `<backup_dir>/<database>`, not by who wrote it.
+  **The folder, and who may read it** (2.10). After each run the Linux scripts set who may read the whole `backup_dir`, by the entry's own `backup_files_readable_by`. Until then each run
+  opened it to every account of the host (`chmod -R a+rX`), who could then take the database with them; a PostgreSQL backup lies there unencrypted.
+
+  | Value | Mode | When it is enough |
+  | --- | --- | --- |
+  | `owner` | `go-rwx` | the engine is in a container (its files are copied through it), or the entry's host login is the account the engine writes them as |
+  | `group` | `g+rX,o-rwx` | the host login is in the group of the files |
+  | `everyone` | `a+rX` | what every entry ran on; `upgrade-config` writes it |
+
+  Nothing is installed and no account or group is made. A run whose own login can no longer read what it wrote says so at once: the copy would be refused by the host. A restore that reads
+  straight from a server's folder still asks `sudo -n chmod -R a+rX` where its login cannot read (`prepare-staging`, `make_readable`).
+
+  **What a run removes is its own** (2.10). SQL Server: files named `<DB>_<FULL|DIFF|LOG>_<YYYYMMDD_HHMMSS>Z` alone; a `.bak` somebody took by hand stays, and is never the newest full. Oracle: RMAN says what is
+  obsolete, and of that the sets with this tool's tags (`DBOPS_...`), the controlfile autobackups in `backup_dir` and the archived logs of that list (the archived-log job removes one by age only once it is backed up); another job's sets, datafile copies and controlfile
+  copies stay. PostgreSQL: the folders under `base/` named `<YYYYMMDDTHHMMSS>Z_<FULL|INCR>`, and in the WAL archive the files with PostgreSQL's segment names, none in a folder below. **A file that somebody else put there is
+  never removed by dbabrain**, whatever its age: a person decides about it and removes it by hand (`prune-backups` names what the catalog does not know).
+
+  **Beside another backup tool.** A SQL Server entry takes ordinary FULL and LOG backups, never `COPY_ONLY`: a FULL of dbabrain becomes the base of the other tool's next differential, and a LOG of either is a gap
+  in the other's log chain. Let one of the two take the logs.
 
   `skip` is not free on the **archivelog** job. Its deletes name an age, but RMAN still consults the
   archivelog deletion policy before removing anything: under the policy the script sets
@@ -379,6 +399,13 @@ catalog -> copied to the target's staging and proven there (decrypted on its way
 instance metadata before -> the backup's certificate (SQL Server) -> the chain applied -> the databases opened
 and checked -> instance metadata after -> the plain files cleared -> the run recorded. Each step is a row of
 `run_steps`; a copy-only run stops after the copy.
+
+### A SQL Server backup that finds no database is not `done` (2.10.0)
+
+An entry that names no database takes every online, writable user database. With none there the run was `ok`: an instance whose
+databases were all SUSPECT was backed up every night, by its record. It fails now, and names each database it passed over with its
+state - or says that the instance has none, or this login sees none. Two cases still end ok with nothing taken: a retry whose
+databases were all taken before it, and a LOG job where every online database keeps no log chain (SIMPLE, read-only).
 
 ### A restore is not `done` until the databases open
 
@@ -1277,7 +1304,7 @@ no RMAN chain. `cleanup_retention` and `offload_retention` in the per-type form 
 only (`EXP_DUMP` on an `exp` entry, never `RMAN_L0`). An export's dump is a whole backup, level `full`
 (`lib.integrity.LEVEL_OF_FILE_TYPE`): it restores alone. `upgrade-config` writes `rman` on an entry that
 leaves it out. An RMAN entry also states `oracle_rman_compression` (`basic` or `none`; `upgrade-config` writes
-`none`). Held by `tests/tree/test_an_oracle_entry_states_rman_or_export_and_its_files_carry_that_type.py`.
+`none`) and `oracle_rman_configure` (`apply` or `skip`, 2.10). Held by `tests/tree/test_an_oracle_entry_states_rman_or_export_and_its_files_carry_that_type.py`.
 
 #### How an Oracle entry restores: `oracle_restore_method` (2.1)
 
@@ -1620,7 +1647,8 @@ on, its **run refuses it** by name with what each field decides (a restore in `_
 `restore-by-id`; a backup job in `run_backup` before anything reaches its host - a dry run lists it as
 `refused` - and a backup entry's own fields in its jobs' runs and its offload pass), and **`upgrade-config`
 (`stated-integrity`) writes the value it ran on**, so an upgraded node runs as it did. `restore-add`
-and `backup-add` write every one into a new record (a new staging folder gets this version's marker).
+and `backup-add` write every one into a new record (a new staging folder gets this version's marker), except the two
+that `backup-add` asks for: `backup_files_readable_by` and `oracle_rman_configure` (2.10).
 
 | Record | Field | An unstated record ran on |
 | --- | --- | --- |
@@ -1637,6 +1665,8 @@ and `backup-add` write every one into a new record (a new staging folder gets th
 | backup entry, script-driven restore | `env_secrets` | `{}` |
 | backup entry | `active`, `scrub_files_per_run` | `true`, `20` |
 | Oracle backup entry | `record_chain`, `oracle_backup_method`, `oracle_rman_compression` (RMAN) | `true` where it offloads, else `false`; `rman`; `none` |
+| Oracle RMAN backup entry | `oracle_rman_configure` | what its jobs' `env.RMAN_CONFIGURE` said, `apply` where none did; nothing where they differ |
+| backup entry of a Linux host | `backup_files_readable_by` | `everyone` |
 | Oracle backup entry | `oracle_sid` | nothing - it is never written for the entry |
 | backup entry, restore entry (every engine; PostgreSQL / Oracle only `false`) | `server_metadata.enabled` | `false` |
 | restore entry replaying metadata | `server_metadata.source` (`node` / `server` / `repository`); `server_id` for `server`; `path` for `server` and `repository` | `node` (what it ran on); none for `server_id` / `path` |
@@ -1661,7 +1691,7 @@ only. `timeout` `0` means no limit: the run is not closed for its age, and a bac
 
 **Each field in one place.** A backup field has one home, and it is read there only: `backup_dir`,
 `cleanup_retention`, `env_secrets`, `server_metadata`, `scrub_files_per_run`, `record_chain`, `oracle_sid`,
-`oracle_backup_method` and `oracle_rman_compression` on the **entry**; `notify`, `env`, `time_window`,
+`oracle_backup_method`, `oracle_rman_compression`, `oracle_rman_configure` and `backup_files_readable_by` on the **entry**; `notify`, `env`, `time_window`,
 `script`, `databases`, `all_databases` and `level` on the **job**.
 
 - a field on the wrong kind of record loads and is refused inside that job's run, naming where it goes
@@ -1728,6 +1758,7 @@ without them:
 | --- | --- | --- | --- |
 | `restore_timeout_seconds` | Oracle RMAN, PostgreSQL | `7200` | `restore-full` / `-diff` / `-log`'s `timeout_seconds` (RMAN, the rebuild, the combine) |
 | `recovery_timeout_seconds` | PostgreSQL | `1800` | their `recovery_timeout_seconds` (the WAL replay, in a container or on the host itself; a question the host does not answer meanwhile is asked again until this deadline, never the end of the run) |
+| `source_jobs_enabled` | PostgreSQL | `true` | their `source_jobs_enabled`: whether the copy runs what came with the source's data (*A restored PostgreSQL runs the source's own jobs*, below) |
 | `verify_timeout_seconds` | Oracle RMAN, PostgreSQL | `300` | `verify-restore`'s `timeout_seconds` (the state query) |
 | `env.IMP_TIMEOUT_SECONDS` | Oracle `imp` | `7200` | the import step's `timeout_seconds` (and its copy into a container) |
 | `env.IMP_LENGTH_SEMANTICS` | Oracle `imp` | `BYTE` | its `length_semantics` (`CHAR`: a pre-9i single-byte dump loaded in two passes) |
@@ -2592,6 +2623,25 @@ The entry's `server_metadata` block says it:
 - `dbabrain.backup_restore.instance_bundle_store`; held by
   `tests/backup_restore/test_a_restores_metadata_comes_from_where_its_entry_says.py` and
   `test_an_instance_bundle_is_replayed_only_as_this_node_exported_it.py` there.
+
+## A Restored PostgreSQL Runs the Source's Own Jobs, Unless Its Entry Says No (2.10.0)
+
+A base backup is the source whole: its subscriptions, its `pg_cron` jobs and its `archive_command` come with the data, and a
+copy started as it is runs them against the real servers. Tried in a lab: the copy ran the source's job, and while the source
+was stopped for a moment it took a row from the publisher that the source, started again, never received.
+
+`source_jobs_enabled` on the entry says which it is, and every PostgreSQL entry states it:
+
+| Value | For | What it does |
+| --- | --- | --- |
+| `false` | a drill, a copy to look at | before the first start `postgresql.auto.conf` takes `max_logical_replication_workers = 0`, `cron.launch_active_jobs = off` and `archive_mode = off`. The jobs and subscriptions stay defined |
+| `true` | a restore that takes the source's place | nothing is written: the copy starts with all of it, as every restore did before. With `false` a production cluster would come back with its WAL archiving off |
+
+`upgrade-config` writes `true`, what each entry ran on: **set your drills to `false`**. A setting given on the target's own command
+line (`postgres -c archive_mode=on`) is taken before the file's. An extension that starts workers of its own is not held.
+
+SQL Server's `RESTORE` brings no Agent job, and those the entry replays have `server_metadata.agent_jobs_enabled`. Oracle's scheduler
+jobs come with an RMAN restore and are not held: an entry that states the field there is refused, not read over.
 
 ## A Physical Restore Brings the Source's Logins With It
 
@@ -3946,9 +3996,9 @@ two environment variables, neither a second setting — both are read-only views
 
 | Engine | Its own way | Under a day |
 | --- | --- | --- |
-| SQL Server | file age, and never past the newest FULL of that database (`find … ! -newer <newest full>`; the PowerShell twin on Windows); each run prints `retention: <db> removed N file(s) past the window (<window>), below its newest full <file>` | the age is counted in minutes (`-mmin`) on the host's own clock |
+| SQL Server | the age of its own files, by their names (2.10), and never past the newest FULL of that database (`find … ! -newer <newest full>`; the PowerShell twin on Windows); each run prints `retention: <db> removed N file(s) past the window (<window>), below its newest full <file>` | the age is counted in minutes (`-mmin`) on the host's own clock |
 | PostgreSQL | **whole chains**: a `_FULL` and the `_INCR`s after it go together, once the newest member is past the cutoff, judged on the UTC stamps in their names. The WAL archive is trimmed by `pg_archivecleanup` against the oldest base backup that remains, its backup-history files (`<segment>.<offset>.backup`) with it - `-b` from PostgreSQL 17, the same name-ordered cut by hand before - and the run prints `backup_history_removed=` | the same sweep with a nearer cutoff; the WAL follows on the WAL job's next run |
-| Oracle | RMAN: `CONFIGURE RETENTION POLICY TO RECOVERY WINDOW OF n DAYS` and `DELETE OBSOLETE` | RMAN's window is whole days, so the policy is **1 day** and the window itself is applied by `DELETE BACKUP COMPLETED BEFORE 'SYSDATE-<RETENTION_SECONDS>/86400-<this run so far>/86400'` - the configured window, never a literal - whole backup sets and their catalogue records together. **Only after a level 0 that succeeded in the same run**, and counted back from the start of that run: the newest level 0 is always newer than what is removed, and a level 0 that takes longer than the window keeps its own first sets; a level 1 run removes nothing. Archived logs leave the disk on the same window once backed up; their *backups* wait for that level 0 sweep |
+| Oracle | RMAN: `CONFIGURE RETENTION POLICY TO RECOVERY WINDOW OF n DAYS` and `REPORT OBSOLETE`; of what it names, this tool's own sets and the archived logs are deleted by their numbers (2.10) | RMAN's window is whole days, so the policy is **1 day** and the window itself is applied to this tool's sets that were completed before `sysdate - <RETENTION_SECONDS>/86400 - <this run so far>/86400` - the configured window, never a literal - whole backup sets and their catalogue records together. **Only after a level 0 that succeeded in the same run**, and counted back from the start of that run: the newest level 0 is always newer than what is removed, and a level 0 that takes longer than the window keeps its own first sets; a level 1 run removes nothing. Archived logs leave the disk on the same window once backed up; their *backups* wait for that level 0 sweep |
 
 Why not delete the files from outside, with one rule for all three: an RMAN level 0 is several
 backup sets finishing seconds apart, and a PostgreSQL base backup is a directory in a chain. A

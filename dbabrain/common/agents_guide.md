@@ -319,10 +319,10 @@ dbabrain backup-restore backup --backup-id <id> --job <job> --force    # one run
 - One entry, several **jobs** (`full`, `diff`, `log`, ...) with their own `time_window`; `backup_dir` and
   `cleanup_retention` (**seconds**) on the entry - each field in one place, stated, no code default.
 - A PostgreSQL full and incremental stay in **one** entry: the incremental chains onto its newest backup.
-- The engine may run in a container (`DOCKER_CONTAINER`, taken from the instance's
-  `container_name`) or directly on the host.
-- Oracle entries take ownership of the database's RMAN retention policy unless `RMAN_CONFIGURE`
-  is `skip`.
+- The engine may run in a container (`DOCKER_CONTAINER`, the instance's `container_name`) or on the host.
+- An Oracle RMAN entry states `oracle_rman_configure`: `apply` sets four lasting RMAN settings on the
+  database, `skip` leaves its own. Look at `SHOW ALL` first where somebody else administers it.
+- On a Linux host it states `backup_files_readable_by`: the least of `owner`, `group`, `everyone` that the copy needs.
 - A restore names its machines as `server_id` (read from) and `target_server_id` (restored onto),
   both server_ids in `db_instances.json` - `check-references` fails one that names neither. A target
   nobody monitors is registered anyway, switched off: `instance-add` with `"active": false`.

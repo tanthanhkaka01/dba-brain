@@ -58,6 +58,15 @@ class RegistrationError(errors.DbaBrainError, RuntimeError):
     kind = errors.KIND_REQUEST
 
 
+#: The fields of a backup entry that ``backup-add`` asks for and never writes by itself, with what to choose from.
+CHOSEN_BY_WHO_REGISTERS = {
+    "backup_files_readable_by": "owner, group or everyone - who may read the folder on that host after each run; owner where the engine is in "
+                                "a container or the login that copies the files is the account that writes them",
+    "oracle_rman_configure": "apply or skip - apply sets RMAN's retention policy, controlfile autobackup and archived-log deletion policy on "
+                             "the database for good; read SHOW ALL in RMAN first, and state skip where somebody else set them",
+}
+
+
 BACKUP_ADD_USAGE = r"""usage: python -m dbabrain.backup_restore.cli backup-add <json>|@<file>|- [--key-base64 ...]
 
 Registers ONE backup entry in data/restore_config.json: the entry, its jobs, and any secret its
@@ -68,6 +77,15 @@ scripts read as an environment variable. The secret never reaches the disk in th
                  all come from db_instances.json through this
   db_type        optional; taken from that server_id's record when absent
   backup_dir     required, on the entry: the folder every job of it writes
+  backup_files_readable_by
+                 required on a Linux host: owner | group | everyone - who may read that
+                 folder after each run. The login that copies the files has to be one of
+                 them, or the engine is in a container; everyone is every account there
+  oracle_rman_configure
+                 required for Oracle RMAN: apply | skip. apply sets four LASTING settings on
+                 the database - retention policy, controlfile autobackup and its place, when
+                 an archived log may go. Read `SHOW ALL` in RMAN first: where another job or
+                 another person set them, state skip
   jobs           required, non-empty. One object per level:
                    job                 database | log | archivelog | wal | ...
                    script              e.g. assets/backup/sqlserver/mssql_backup_database.sh
@@ -427,6 +445,12 @@ def add_backup(request: dict[str, Any] | None = None, *,
     _placed, conflicts = restore_stated.place_fields({"backup_restore": {"backups": [entry]}})
     if conflicts:
         raise RegistrationError("; ".join(conflicts))
+    # Two of them a new entry says itself (2.10): what an old one ran on - every account of the host may read the files, and RMAN's
+    # lasting settings of the database are replaced - is nothing to give a server nobody has backed up yet.
+    unsaid = [name for name in CHOSEN_BY_WHO_REGISTERS if name in restore_stated.unstated(entry, kind=restore_stated.BACKUP_ENTRY)]
+    if unsaid:
+        raise RegistrationError(f"{backup_id} does not state " + "; nor ".join(f"{name}: {CHOSEN_BY_WHO_REGISTERS[name]}" for name in unsaid)
+                                + ". Nothing was written.")
     # Every field that decides its runs (0.39.0), at the value a record that says nothing had run on:
     # each job's switch, window, notify rules and env, and the entry's switch, secrets, scrub and
     # server metadata.

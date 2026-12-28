@@ -8,7 +8,8 @@
 -- metric_value is what a change is told of: open / locked, or 'role' for a grantee that is one. Always LOGGING: an
 -- inventory, and the comparison of two reads is SECURITY_PRIVILEGED_ACCESS_CHANGE.
 -- These versions do not say which accounts are Oracle's own, so nothing is hidden but what SYS, and the roles the database is
--- made with, hold by themselves. 8i knows no ANSI join, no WITH and no CASE in every place: (+) and DECODE.
+-- made with, hold by themselves. A role given to a role is followed two steps up, each such row with through= (2.10.0): 8i
+-- refuses CONNECT BY over a view that joins (ORA-01437), so the steps are written out. 8i knows no ANSI join, no WITH and no CASE in every place: (+) and DECODE.
 SELECT metric_item, metric_value, metric_unit, status, message
 FROM (
     SELECT 'role:' || p.granted_role || ':' || p.grantee AS metric_item,
@@ -21,6 +22,27 @@ FROM (
     WHERE u.username (+) = p.grantee
       AND p.granted_role IN ('DBA', 'IMP_FULL_DATABASE', 'JAVA_ADMIN')
       AND p.grantee <> 'SYS'
+    UNION ALL
+    SELECT 'role:' || c.held || ':' || c.grantee,
+           DECODE(u.username, NULL, 'role', DECODE(INSTR(u.account_status, 'LOCKED'), 0, 'open', 'locked')),
+           'privilege', 'LOGGING',
+           'kind=role | right=' || c.held || ' | through=' || c.through || ' | holder=' || c.grantee
+               || ' | type=' || DECODE(u.username, NULL, 'role', 'user') || ' | created=' || TO_CHAR(u.created, 'YYYY-MM-DD') || ' | note='
+    FROM (SELECT held, grantee, MIN(through) AS through
+          FROM (SELECT a.granted_role AS held, b.grantee AS grantee, a.grantee AS through
+                FROM dba_role_privs a, dba_role_privs b
+                WHERE b.granted_role = a.grantee AND a.granted_role IN ('DBA', 'IMP_FULL_DATABASE', 'JAVA_ADMIN')
+                  AND a.grantee NOT IN ('DBA', 'IMP_FULL_DATABASE', 'JAVA_ADMIN')
+                UNION ALL
+                SELECT a.granted_role, d.grantee, b.grantee
+                FROM dba_role_privs a, dba_role_privs b, dba_role_privs d
+                WHERE b.granted_role = a.grantee AND d.granted_role = b.grantee
+                  AND a.granted_role IN ('DBA', 'IMP_FULL_DATABASE', 'JAVA_ADMIN')
+                  AND a.grantee NOT IN ('DBA', 'IMP_FULL_DATABASE', 'JAVA_ADMIN')
+                  AND b.grantee NOT IN ('DBA', 'IMP_FULL_DATABASE', 'JAVA_ADMIN'))
+          GROUP BY held, grantee) c, dba_users u
+    WHERE u.username (+) = c.grantee AND c.grantee <> 'SYS'
+      AND NOT EXISTS (SELECT 1 FROM dba_role_privs e WHERE e.grantee = c.grantee AND e.granted_role = c.held)
     UNION ALL
     SELECT 'sys_privilege:' || p.privilege || ':' || p.grantee,
            DECODE(u.username, NULL, 'role', DECODE(INSTR(u.account_status, 'LOCKED'), 0, 'open', 'locked')),

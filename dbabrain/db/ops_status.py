@@ -76,10 +76,16 @@ SHUTDOWN_MARKER = "was interrupted: the daemon stopped"
 #: alert that fires on every deploy is an alert people turn off.
 STALE_RECOVERY_MARKER = "recovered from stale RUNNING state on daemon startup"
 
-#: Messages that mean "the daemon restarted", not "the app failed". Matched on the message text
+#: A service - the link to dbabrain.dev is one - runs on the node that holds the scheduler lease, so when the lease moves it is
+#: stopped there and started here: ``daemon.close_run_outside_the_lease`` closes its row as ``timeout``. Each deploy of two nodes
+#: moves the lease, and the summary of a day with six read "APP-MCP-CONNECT 6/7 failed" of a link that had never been away. The
+#: words are ``jobs/scheduler_lease.py``'s, said of a service alone: a run that was cut because its time was up stays a failure.
+MOVED_SERVICE_MARKER = "a service runs on the lease holder only"
+
+#: Messages that mean "the daemon restarted" or "the service moved", not "the app failed". Matched on the message text
 #: because that is what both the store and a person reading job_runs can see; the rows also carry
 #: ``stale_recovery`` in their metadata JSON, which no supported backend can filter on portably.
-NON_FAULT_MARKERS = (SHUTDOWN_MARKER, STALE_RECOVERY_MARKER)
+NON_FAULT_MARKERS = (SHUTDOWN_MARKER, STALE_RECOVERY_MARKER, MOVED_SERVICE_MARKER)
 
 #: How far past its own interval an app command may drift before it is called overdue. A scan
 #: that takes longer than its interval, or a daemon that is busy, must not be reported as stopped:

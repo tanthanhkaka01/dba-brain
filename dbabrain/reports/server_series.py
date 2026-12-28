@@ -448,8 +448,18 @@ def _catalog_entries(path: Path | None = None) -> list[dict]:
 _METRIC_CATALOG: list[dict] | None = None
 
 
+def _hosts(definition: dict) -> list[tuple[str, str]]:
+    """``(platform, db_type)`` of each kind of host a metric read on the host is for, ``""`` for any. A variant for one way of
+    reaching a host alone (``method``: the Windows 2003 hosts, over WMI) is no kind of host: a server that has it shows it."""
+    declared = str(definition.get("db_type") or "").lower()
+    return sorted({(str(variant.get("platform") or "").lower(),
+                    str(variant.get("db_type") or ("" if declared == "multi" else declared)).lower())
+                   for variant in (definition.get("variants") or [])
+                   if variant.get("supported", True) is not False and not variant.get("method")})
+
+
 def metric_catalog(path: Path | None = None) -> list[dict]:
-    """``[{code, active, collector_type, db_types, cadence}]`` from the metric catalog, cached.
+    """``[{code, active, collector_type, db_types, hosts, cadence}]`` from the metric catalog, cached.
 
     Only what "should this target have this metric?" needs. Best-effort like
     :func:`metric_intervals`: without the catalog the coverage section simply reports nothing
@@ -481,6 +491,7 @@ def metric_catalog(path: Path | None = None) -> list[dict]:
                 "active": bool(definition.get("active", True)),
                 "collector_type": str(definition.get("collector_type") or ""),
                 "db_types": sorted(db_types),
+                "hosts": _hosts(definition),
                 "cadence": _cadence(definition, code),
             })
     except (OSError, ValueError, AttributeError):
@@ -490,7 +501,7 @@ def metric_catalog(path: Path | None = None) -> list[dict]:
     return catalog
 
 
-def build_freshness(rows: list[dict], *, now: int, days: int) -> dict:
+def build_freshness(rows: list[dict], *, now: int, days: int, platform: str = "") -> dict:
     """Per-metric recency and coverage for one server — the answer the page-wide "data age" is not.
 
     ``server-metrics.html`` reported an overall age near three minutes for 192.0.2.250 while
@@ -504,6 +515,9 @@ def build_freshness(rows: list[dict], *, now: int, days: int) -> dict:
     metrics that fit this target's engine but produced nothing in the window — deliberately
     phrased as "no evidence", because a metric can also be switched off for one target through
     ``/spbot_metric_toggle``, and the report cannot see that from the store.
+
+    ``platform`` is the host's (``linux``, ``windows``), as it was read: a metric of the other one is not missing here. Not
+    known, every metric read on a host is counted.
     """
     # Late once this many of its own cadences have passed without an attempt: one missed run is a busy scheduler, three
     # in a row is the collector not reaching this metric. The floor stops a 60-second metric flapping on clock skew.
@@ -551,10 +565,14 @@ def build_freshness(rows: list[dict], *, now: int, days: int) -> dict:
         if entry["active"]
         and (
             (entry["collector_type"] == "sql" and db_types.intersection(entry["db_types"]))
-            # A cmd/docker metric applies when this target is collected that way at all; which of
-            # them are enabled per target lives in db_instances.json, not in the store.
-            or (entry["collector_type"] in ("cmd", "docker")
-                and entry["collector_type"] in collector_types)
+            # A cmd/docker metric applies when this target is collected that way at all, and has a
+            # script for its platform; which of them are enabled per target lives in
+            # db_instances.json, not in the store.
+            or (entry["collector_type"] == "docker" and "docker" in collector_types)
+            or (entry["collector_type"] == "cmd" and "cmd" in collector_types
+                and any((not platform or not its_platform or its_platform == platform.lower())
+                        and (not its_engine or its_engine in db_types)
+                        for its_platform, its_engine in entry["hosts"]))
         )
     ]
     not_collected = sorted(set(expected) - set(seen))
@@ -605,6 +623,10 @@ def load_fleet_series(source: Any, *, days: int, as_of: str | None = None) -> di
     return MetricStore(source).fetch_fleet_series(
         days=int(days), as_of=as_of, summary_only_codes=_chart_summary_only_metric_codes(),
         message_codes={*DATABASE_SIZE_CODES, *counters})
+
+
+#: The status of a sample another metric judges in the place of (``_give_way``): stored, and no finding.
+NOT_JUDGED = "LOGGING"
 
 
 class _Samples:
@@ -778,7 +800,29 @@ def load_server_series(stored: list[dict], *, days: int) -> tuple[list[dict], li
             entry["lowCadence"] = low_cadence
             _apply_report_window(entry, by_code[code], per_code)
             series.append(entry)
+    _give_way(series)
     return series, omitted
+
+
+def _give_way(series: list[dict]) -> None:
+    """A sample its rule says is superseded (``page_rules.superseded_by``) is shown and judges nothing where the server has a
+    reading of the other metric: neither a tile, nor a problem, nor an incident of its samples. One second of a host's CPU,
+    taken while dbabrain's own collection ran, was 76 % beside the 42 % of the hour, and most of a page's incidents."""
+    rules = page_rules()
+    newest: dict[str, dict] = {}
+    for entry in series:
+        if not entry.get("unread") and (entry["lastAt"] or 0) >= (newest.get(entry["code"], {}).get("lastAt") or 0):
+            newest[entry["code"]] = entry
+    for entry in series:
+        other = newest.get(rules_table.superseded_by(rules, entry["code"], str(entry["item"] or "")))
+        if other is None or entry.get("unread") or not report_windows.gives_way(entry["lastAt"], other["lastAt"], rules):
+            continue
+        entry.update({
+            "status": NOT_JUDGED, "points": [[epoch, value, NOT_JUDGED if severity_of(status) != "OK" else status]
+                                             for epoch, value, status in entry["points"]],
+            "supersededBy": other["label"],
+            "windowSummary": f"Shown, not judged: {other['label']} reads the whole time between two collections, and is what is graded.",
+        })
 
 
 def _apply_report_window(entry: dict, code_items: dict[str, _Samples],

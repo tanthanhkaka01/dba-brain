@@ -20,6 +20,12 @@ WITH last_backup AS
     LEFT JOIN msdb.dbo.backupmediafamily bmf
         ON bs.media_set_id = bmf.media_set_id
     WHERE bs.type IN ('D', 'I', 'L')
+      -- Not a snapshot of the VM, nor a row a RESTORE copied from another server: 005 has why.
+      AND bs.is_snapshot = 0
+      AND NOT EXISTS (SELECT 1 FROM msdb.dbo.restorehistory AS rh
+                      WHERE rh.backup_set_id = bs.backup_set_id
+                        AND bs.server_name COLLATE DATABASE_DEFAULT
+                            <> CAST(SERVERPROPERTY('ServerName') AS nvarchar(128)) COLLATE DATABASE_DEFAULT)
 ),
 db_list AS
 (

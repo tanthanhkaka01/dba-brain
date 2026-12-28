@@ -8,6 +8,7 @@ from typing import Any, NamedTuple
 
 from dbabrain.lib import data_sources
 from dbabrain.lib import integrity, metric_status
+from dbabrain.lib.earlier_defaults import REFUSED_LOGIN_FIELD
 from dbabrain.lib.json_io import load_json_file
 from dbabrain.lib.target_flags import OS_COLLECTOR_TYPE
 from dbabrain.lib.time_window import parse_time_window_config
@@ -314,6 +315,13 @@ def load_batch_workers(path: str | Path = DEFAULT_DEFINITIONS_PATH) -> BatchWork
         values.append(value)
     return BatchWorkers(*values)
 
+
+def load_refused_login_sign_ins(path: str | Path = DEFAULT_DEFINITIONS_PATH) -> int | None:
+    """``collection.refused_login_sign_ins``: how many sign-ins a server may refuse before its login is left alone until what is
+    stored for it changes. ``None`` where the node does not state it: every pass offers it again, as until 2.10. A value that is
+    no such number is refused by the file's reader, by the field's name."""
+    settings = load_json_file(Path(path)).get("collection")
+    return settings.get(REFUSED_LOGIN_FIELD) if isinstance(settings, dict) else None
 
 
 def _resolve_metric_file(sql_root: Path, file: str) -> Path:

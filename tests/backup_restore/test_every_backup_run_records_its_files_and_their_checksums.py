@@ -382,9 +382,9 @@ def test_rman_pieces_are_typed_by_their_tag_hashed_and_validated(tmp_path):
     harness = "\n".join([
         'die() { echo "DIE $1"; exit 1; }',
         'run_db() { bash -c "$1" </dev/null; }', _json_helpers("oracle/oracle_rman_database.sh"),
-        # A fake RMAN: the summary lists two sets of this run, the validation is clean.
+        # A fake database: two sets hold this run's two pieces, the validation is clean.
         "run_rman() { input=$(cat); case \"$input\" in "
-        "LIST*) printf '12      B  0  A DISK  29-OCT-26  1  1  NO  DBOPS_L0\\n13      B  A  A DISK  29-OCT-26  1  1  NO  DBOPS_ARCH\\n';; "
+        f"*\"'SET|'\"*) printf 'SET|{tmp_path.as_posix()}/ORCL_L0_a.bkp|12\\nSET|{tmp_path.as_posix()}/arch_ORCL_b.bkp|13\\n';; "
         "VALIDATE*) printf 'Finished validate\\n';; esac; }",
         "run_started=$(date +%s); sid_export=''; oracle_sid=ORCL; container=''", block,
         f"emit_pieces '{rman_out}'"])
@@ -416,13 +416,38 @@ def test_a_piece_rman_only_crosschecked_or_deleted_is_not_this_runs(tmp_path, sc
         'die() { echo "DIE $1"; exit 1; }',
         'run_db() { bash -c "$1" </dev/null; }', _json_helpers(script),
         "run_rman() { input=$(cat); case \"$input\" in "
-        "LIST*) printf '14      B  0  A DISK  16-NOV-26  1  1  NO  DBOPS_L0\\n';; "
+        f"*\"'SET|'\"*) printf 'SET|{tmp_path.as_posix()}/ORCL_L0_new.bkp|14\\n';; "
         "VALIDATE*) printf 'Finished validate\\n';; esac; }",
         "run_started=$(date +%s); sid_export=''; oracle_sid=ORCL; container=''; enc_line=''", block,
         f"emit_pieces '{rman_out}'"])
     out = subprocess.run([BASH, "-s"], input=harness.encode(), capture_output=True, timeout=60).stdout.decode()
 
     assert [f["file_name"] for f in I.parse_file_lines(out)] == ["ORCL_L0_new.bkp"]
+
+
+@pytest.mark.skipif(BASH is None, reason="needs bash")
+@pytest.mark.parametrize("script", ["oracle/oracle_rman_database.sh", "oracle/oracle_rman_archivelog.sh"])
+@pytest.mark.parametrize("unusable, verdict", [("77", "passed"), ("12", "failed")])
+def test_a_run_is_judged_by_its_own_sets_and_not_by_one_another_job_wrote_meanwhile(tmp_path, script, unusable, verdict):
+    """A lab drill, 2026-12-26: a piece written beside a level 0 was gone from the disk - copied away and removed, as an offload does -
+    when the level 0 validated every set completed in its time. All its own pieces were good, and the run ended as unusable."""
+    (tmp_path / "ORCL_L0_a.bkp").write_bytes(b"level 0")
+    mine, other = f"{tmp_path.as_posix()}/ORCL_L0_a.bkp", f"{tmp_path.as_posix()}/arch_ORCL_gone.bkp"
+    harness = "\n".join([
+        'die() { echo "DIE $1"; exit 1; }',
+        'run_db() { bash -c "$1" </dev/null; }', _json_helpers(script),
+        "run_rman() { input=$(cat); case \"$input\" in "
+        f"*\"'SET|'\"*) printf 'SET|{mine}|12\\nSET|{other}|77\\n';; "
+        f"VALIDATE*[\\ ,]{unusable}[\\;,]*) printf 'RMAN-00569: error stack\\nORA-19505: failed to identify file\\n';; "
+        "VALIDATE*) printf 'Finished validate\\n';; esac; }",
+        "run_started=$(date +%s); sid_export=''; oracle_sid=ORCL; container=''; enc_line=''",
+        _bash_block(script, "# The file's path on this server, not inside the container (0.34.0)", "RMAN_IN="),
+        f"emit_pieces 'piece handle={mine} tag=DBOPS_L0 comment=NONE'"])
+    out = subprocess.run([BASH, "-s"], input=harness.encode(), capture_output=True, timeout=60).stdout.decode()
+
+    [piece] = I.parse_file_lines(out)
+    assert piece["engine_verify"] == verdict and "VALIDATE BACKUPSET 12" in piece["engine_verify_text"] and "77" not in piece["engine_verify_text"]
+    assert ("DIE RMAN VALIDATE found a backup set of this run unusable." in out) is (verdict == "failed")
 
 
 # --------------------------------------------------------------------------- #

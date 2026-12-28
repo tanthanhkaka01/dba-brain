@@ -9,6 +9,10 @@
 -- free space across all data files in dba_data_files, joined with dba_free_space per tablespace.
 -- An outer join ensures a tablespace with zero free extents is not silently dropped from the result.
 --
+-- A bigfile tablespace that extends by itself and states no MAXSIZE has a limit of 4,294,967,293 blocks - 32 TB at 8 KB -
+-- so the disk fills long before it, and its percentage says nothing of that (2.10.0). The row says so in limit=, and stays
+-- graded by the only limit Oracle states: how full the disk is, is STORAGE_DISK_FREE_SPACE's to say.
+--
 -- Thresholds: >= 95% used CRITICAL, >= 85% used WARNING against effective tablespace capacity.
 -- All thresholds are declared in the top-level params CTE so every number appears once.
 
@@ -27,7 +31,8 @@ files_summary AS (
             ELSE df.bytes
         END) AS capacity_bytes,
         COUNT(*) AS file_count,
-        SUM(CASE WHEN df.autoextensible = 'YES' THEN 1 ELSE 0 END) AS autoext_files
+        SUM(CASE WHEN df.autoextensible = 'YES' THEN 1 ELSE 0 END) AS autoext_files,
+        SUM(CASE WHEN df.autoextensible = 'YES' AND df.maxblocks >= 4294967293 THEN 1 ELSE 0 END) AS unlimited_files
     FROM dba_data_files df
     GROUP BY df.tablespace_name
 ),
@@ -46,6 +51,7 @@ tablespace_usage AS (
         f.capacity_bytes,
         f.file_count,
         f.autoext_files,
+        f.unlimited_files,
         NVL(s.free_bytes, 0) AS free_bytes,
         NVL(s.largest_free_bytes, 0) AS largest_free_bytes,
         -- Total used space = current allocation minus current free space within datafiles
@@ -108,7 +114,9 @@ FROM (
             ', max_mb=' || TO_CHAR(ROUND(t.capacity_bytes / 1048576, 2)) ||
             ', used_pct_of_current_size=' || TO_CHAR(t.used_pct_of_current) ||
             ', datafiles=' || TO_CHAR(t.file_count) ||
-            ', autoextend_files=' || TO_CHAR(t.autoext_files) AS message
+            ', autoextend_files=' || TO_CHAR(t.autoext_files) ||
+            CASE WHEN t.unlimited_files > 0
+                 THEN ', limit=the disk (a bigfile with no MAXSIZE - used_pct is of what Oracle would allow)' END AS message
     FROM tablespace_usage t
     CROSS JOIN params p
     UNION ALL

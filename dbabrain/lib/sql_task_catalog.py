@@ -211,6 +211,15 @@ class SqlTarget:
         return "|".join(parts)
 
 
+def run_words(run_key: str) -> str:
+    """A run's key as a person reads it: ``SQL task 36 on ACME-192-0-2-250, database APPDB``. The key ends with the name of a login,
+    which no message needs; a text that is no such key is given back as it is."""
+    parts = str(run_key or "").split("|")
+    if len(parts) != 8 or not parts[0].isdecimal():
+        return str(run_key or "")
+    return f"SQL task {parts[0]} on {parts[2]}" + (f", database {parts[6]}" if parts[6] else "")
+
+
 def collect_sql_tasks(
     data_dir: Path, *, sql_id: int | None = None, include_inactive: bool = False,
 ) -> dict[str, Any]:

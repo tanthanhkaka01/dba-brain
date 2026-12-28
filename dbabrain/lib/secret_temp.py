@@ -10,8 +10,8 @@ So such a file goes to a ``tmpfs``: ``DBABRAIN_SECRET_TMPDIR`` when a node names
 ``/dev/shm`` (every Linux has it, a container included - its own, private to it), else the default
 temp folder. The last is a Windows master, which may run clear.
 A ``tmpfs`` is gone with the
-container and with a reboot; what keeps it off a swap device is the host's swap being off or
-encrypted (``jobs.memory_guard`` says so at unlock).
+container and with a reboot; what keeps it off a swap device is the host's swap being off
+(``jobs.memory_guard`` says at unlock when it is not).
 """
 
 from __future__ import annotations

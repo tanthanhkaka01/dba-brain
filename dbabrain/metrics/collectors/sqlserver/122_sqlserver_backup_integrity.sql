@@ -17,6 +17,8 @@
 --   a version without the column says so on the summary row.
 -- * summary - always: the counts, so a clean instance reads OK rather than NO_DATA.
 -- Every database but tempdb, system databases included.
+-- damaged and no_checksum read this server's own backups (2.10.0): not a row a RESTORE copied from another
+-- server, and no snapshot of the VM as the newest FULL, which never carries checksums (005 has the rule).
 SET NOCOUNT ON;
 DECLARE @lookback_days int = 30;
 
@@ -44,6 +46,10 @@ FROM msdb.dbo.backupset AS bs
 WHERE bs.backup_finish_date >= @since
   AND bs.is_damaged = 1
   AND bs.database_name <> 'tempdb'
+  AND NOT EXISTS (SELECT 1 FROM msdb.dbo.restorehistory AS rh
+                      WHERE rh.backup_set_id = bs.backup_set_id
+                        AND bs.server_name COLLATE DATABASE_DEFAULT
+                            <> CAST(SERVERPROPERTY('ServerName') AS nvarchar(128)) COLLATE DATABASE_DEFAULT)
 GROUP BY bs.database_name COLLATE DATABASE_DEFAULT;
 
 ;WITH newest_full AS
@@ -57,6 +63,11 @@ GROUP BY bs.database_name COLLATE DATABASE_DEFAULT;
     WHERE bs.type = 'D'
       AND bs.backup_finish_date >= @since
       AND bs.database_name <> 'tempdb'
+      AND bs.is_snapshot = 0
+      AND NOT EXISTS (SELECT 1 FROM msdb.dbo.restorehistory AS rh
+                      WHERE rh.backup_set_id = bs.backup_set_id
+                        AND bs.server_name COLLATE DATABASE_DEFAULT
+                            <> CAST(SERVERPROPERTY('ServerName') AS nvarchar(128)) COLLATE DATABASE_DEFAULT)
 )
 INSERT INTO @results (metric_item, metric_value, metric_unit, status, message)
 SELECT

@@ -70,7 +70,10 @@ def test_sql_server_2005_on_runs_the_file_and_every_other_engine_says_why_not(de
 def test_a_row_a_restore_wrote_is_never_a_backup_of_this_server(code):
     # The lab case: every FULL in its msdb was a RESTORE's copy of 1.248's header.
     taken_here = code[code.index("taken_here AS"):code.index("last_full AS")]
-    assert "NOT EXISTS (SELECT 1 FROM msdb.dbo.restorehistory AS rh WHERE rh.backup_set_id = bs.backup_set_id)" in taken_here
+    rule = re.sub(r"\s+", " ", taken_here)
+    assert "NOT EXISTS (SELECT 1 FROM msdb.dbo.restorehistory AS rh WHERE rh.backup_set_id = bs.backup_set_id AND " in rule
+    # Of another server's alone: a backup taken here and restored here has one row, the BACKUP's own (2.10.0).
+    assert "bs.server_name COLLATE DATABASE_DEFAULT <> CAST(SERVERPROPERTY('ServerName') AS nvarchar(128))" in rule
     for cte in ("last_full AS", "last_log AS"):
         block = code[code.index(cte):]
         assert block.index("FROM taken_here") < block.index("),")

@@ -11,13 +11,14 @@ from dbabrain.lib.data_sources.metric_targets import _server_id_from_ip  # noqa:
 from pathlib import Path
 from typing import Any
 
-from dbabrain.lib import sql_access
+from dbabrain.lib import errors, sql_access
 from dbabrain.lib import data_sources
 from dbabrain.lib import stated_facts
 from dbabrain.lib.cmd_access import (
     SUPPORTED_CMD_ACCESS_METHODS,
     SUPPORTED_PLATFORMS,
     resolve_cmd_access as _resolve_cmd_access,
+    run_as_refusal,
     resolve_cmd_credential as _resolve_cmd_credential,
     resolve_platform as _resolve_platform,
 )
@@ -132,6 +133,8 @@ def load_metric_targets(
             if host_gaps:
                 raise stated_facts.FactNotStated(stated_facts.sentence(host_gaps))
             cmd_access = _resolve_cmd_access(item, platform=platform, host=ip)
+            if refused := run_as_refusal(cmd_access, platform=platform):
+                raise errors.InvalidConfig(refused)
             cmd_credential = _resolve_cmd_credential(cmd_access, remote_credentials)
         except RuntimeError as exc:
             cmd_access_error = str(exc)

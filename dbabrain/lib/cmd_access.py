@@ -72,7 +72,13 @@ CMD_ACCESS_FIELDS: tuple[str, ...] = (
     "password",
     "password_ref",
     "key_passphrase",
+    # As whom the host's metrics are read (``common.run_as``): the login itself, root through sudo, or an administrator.
+    "run_as",
 )
+
+#: What ``run_as`` may say. ``login`` where it says nothing: the account that signs in.
+RUN_AS_LOGIN, RUN_AS_ROOT, RUN_AS_ADMINISTRATOR = "login", "root", "administrator"
+RUN_AS = (RUN_AS_LOGIN, RUN_AS_ROOT, RUN_AS_ADMINISTRATOR)
 
 #: The fields whose value is itself a secret: resolved into a request, never stated in a file, and shown nowhere - no
 #: evidence, no dry run, no log line. One list, read by everything that prints a block: a copy that named the key's
@@ -83,6 +89,10 @@ __all__ = [
     "CMD_ACCESS_FIELDS",
     "PLATFORM_LINUX",
     "PLATFORM_WINDOWS",
+    "RUN_AS",
+    "RUN_AS_ADMINISTRATOR",
+    "RUN_AS_LOGIN",
+    "RUN_AS_ROOT",
     "SECRET_FIELDS",
     "SUPPORTED_CMD_ACCESS_METHODS",
     "SUPPORTED_PLATFORMS",
@@ -90,6 +100,7 @@ __all__ = [
     "resolve_cmd_access",
     "resolve_cmd_credential",
     "resolve_platform",
+    "run_as_refusal",
     "script_refusal",
     "script_shell",
     "script_minimum_version",
@@ -255,6 +266,23 @@ def resolve_cmd_access(item: dict[str, Any], *, platform: str, host: str) -> dic
         if key_file:
             resolved["key_file"] = key_file
     return resolved
+
+
+def run_as_refusal(cmd_access: Any, *, platform: str) -> str:
+    """Why ``cmd_access.run_as`` cannot be on this host, or ``""``. Asked by what reads metrics alone: a backup that reaches
+    the same host does not become anybody by this field, and is not refused for it."""
+    if not isinstance(cmd_access, dict):
+        return ""
+    wanted, method = str(cmd_access.get("run_as") or RUN_AS_LOGIN), str(cmd_access.get("method") or "").strip().lower()
+    if wanted not in RUN_AS:
+        return f"cmd_access.run_as must be one of: {', '.join(RUN_AS)}, got {wanted!r}"
+    if wanted == RUN_AS_ROOT and (platform != PLATFORM_LINUX or method != "ssh"):
+        return (f"cmd_access.run_as root is for a Linux host reached over ssh; this one is {platform or 'of no stated platform'} over "
+                f"{method or 'no method'}" + (" - administrator is Windows' word" if platform == PLATFORM_WINDOWS else ""))
+    if wanted == RUN_AS_ADMINISTRATOR and (platform != PLATFORM_WINDOWS or method == "local"):
+        return (f"cmd_access.run_as administrator is for a Windows host reached from here; this one is {platform or 'of no stated platform'} "
+                f"over {method or 'no method'}" + (" - root is Linux' word" if platform == PLATFORM_LINUX else ""))
+    return ""
 
 
 def resolve_cmd_credential(

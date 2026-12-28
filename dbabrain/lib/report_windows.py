@@ -516,6 +516,14 @@ def rejudge(code: str, rows: list[Any], *, rules: dict[str, Any], item: str = ""
             "line": sustained_window_line(windows, unit, rules)}
 
 
+def gives_way(at: Any, reading_at: Any, rules: dict[str, Any]) -> bool:
+    """Whether a sample taken ``at`` is judged by the newest reading of the metric that supersedes it, taken
+    ``reading_at`` (seconds, or the store's text). A reading much older than the sample is of a metric that runs no more,
+    and supersedes nothing."""
+    sample, reading = (moment if isinstance(moment, (int, float)) else as_epoch(moment) for moment in (at, reading_at))
+    return sample is not None and reading is not None and reading >= sample - rules["stale_after_seconds"]["server"]
+
+
 def judged_status(newest_status: Any, judged: dict[str, Any]) -> str:
     """The status a page shows: the hour's, or for a sampled code the lower of the two."""
     held = judged.get("status")

@@ -16,7 +16,8 @@ network_mounts() {
   awk '$3 ~ /^(nfs|nfs4|cifs|smb3|smbfs|fuse\.sshfs|glusterfs|fuse\.glusterfs|ceph|fuse\.ceph)$/ && !seen[$2]++ { print $2 }' "$proc/mounts"
 }
 df_rows() {
-  df -PT -l -x tmpfs -x devtmpfs -x overlay -x squashfs 2>/dev/null | tail -n +2
+  # efivarfs is the firmware's variables, 128 KB of them, and no volume anybody fills (2.10.0).
+  df -PT -l -x tmpfs -x devtmpfs -x overlay -x squashfs -x efivarfs 2>/dev/null | tail -n +2
   while IFS= read -r raw; do
     [ -n "$raw" ] || continue
     mount=$(printf '%b' "$raw")

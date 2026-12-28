@@ -38,9 +38,12 @@ from typing import Any, Callable, Iterable
 from dbabrain.db import scheduler_lease as lease_store
 from dbabrain.lib import errors, node_identity, process_liveness, run_claim
 from dbabrain.lib import scheduler_lease as rule
+from dbabrain.lib.sql_task_catalog import run_words
 
 #: How many of its lines an alert lists before it says how many more there are.
 ALERT_LINES = 10
+#: The same for the jobs a silent node holds: each is work that stands still, and what a message leaves out nobody looks for.
+HELD_LINES = 30
 
 
 @dataclass
@@ -98,11 +101,13 @@ class LeaseKeeper:
         self._registered = False
         self._next_tick: float | None = None
         self._live_nodes: set[str] = set()
+        self._node_hosts: dict[str, str] = {}
         self._open_runs: list[dict[str, Any]] = []
         self._others_open: dict[str, list[dict[str, Any]]] = {}
         self._stale_since: dict[str, float] = {}
         self._said: set[tuple[str, str]] = set()
-        self._orphans_said: set[tuple[str, int]] = set()
+        #: node -> the runs of it that were told of, and when by this process's clock.
+        self._orphans_said: dict[str, tuple[frozenset[tuple[str, int]], float]] = {}
         self.holder_node = ""
         self.holder_host = ""
 
@@ -328,6 +333,7 @@ class LeaseKeeper:
     def _look_around(self) -> None:
         """Which nodes are reporting, and which runs of other nodes are open."""
         nodes = self.store.scheduler_nodes()
+        self._node_hosts = {str(one["node_identity"]): str(one["host_name"] or "") for one in nodes}
         self._live_nodes = {
             one["node_identity"] for one in nodes
             if one["node_identity"] != self.node
@@ -343,30 +349,56 @@ class LeaseKeeper:
 
     def _say_runs_nobody_can_close(self, open_runs: list[dict[str, Any]]) -> None:
         """Runs of a node that no longer reports: they stay open - nothing here proves their processes ended -
-        and the same units are not started while they are. Said once per run, to the people who can say the
-        node is gone."""
-        orphans = [run for run in open_runs
-                   if run["node"] and run["node"] != self.node and run["node"] not in self._live_nodes]
-        fresh = [run for run in orphans if (run["table"], int(run["run_id"])) not in self._orphans_said]
-        if not fresh:
+        and what they hold is not started while they are. Told to the people who can free it, and again every
+        ``held_runs_again_seconds`` while it is held.
+
+        **What holds is told apart from what does not.** A unit - a backup, an offload, a SQL task on a server - is
+        not started again while a run of it is open. An app command is the estate's: this node runs it, and a
+        silent node's open run of it holds nothing (:meth:`plan`). On 2026-12-26 the message listed ten of 22 runs,
+        nine of them app commands, under *not started here*: the six jobs that did stand were *12 more*, and
+        nobody saw that they stood for 29 minutes.
+        """
+        silent: dict[str, list[dict[str, Any]]] = {}
+        for run in open_runs:
+            if run["node"] and run["node"] != self.node and run["node"] not in self._live_nodes:
+                silent.setdefault(run["node"], []).append(run)
+        for node in set(self._orphans_said) - set(silent):
+            del self._orphans_said[node]
+        for node, runs in sorted(silent.items()):
+            keys = frozenset((run["table"], int(run["run_id"])) for run in runs)
+            held = [run for run in runs if not run["app_command"]]
+            told, told_at = self._orphans_said.get(node, (frozenset(), 0.0))
+            again = self.settings.held_runs_again_seconds
+            fresh = bool(keys - told)
+            due = bool(held) and again is not None and self._clock() - told_at >= again
+            if not fresh and not due:
+                continue
+            self._orphans_said[node] = (keys | told, self._clock())
+            self._tell_of_a_silent_node(node, held, commands=len(runs) - len(held), again=not fresh)
+
+    def _tell_of_a_silent_node(self, node: str, held: list[dict[str, Any]], *, commands: int, again: bool) -> None:
+        """One message on what a silent node left open. ``error`` where a job stands still; else it is only news."""
+        self._say("app.daemon.lease.runs_of_a_silent_node", status="warning", level="warning",
+                  silent_node=node, runs=len(held) + commands, held=len(held), again=again)
+        host = self._node_hosts.get(node, "")
+        name = f"node {node}" + (f" (host {host})" if host else "")
+        beside = (f"{commands} open run(s) of app commands hold nothing: this node runs those commands." if commands else "")
+        if not held:
+            self._push("warning", f"Scheduler lease: {name} is not reporting. No job waits for it. {beside}".rstrip())
             return
-        self._orphans_said.update((run["table"], int(run["run_id"])) for run in fresh)
-        by_node: dict[str, list[dict[str, Any]]] = {}
-        for run in fresh:
-            by_node.setdefault(run["node"], []).append(run)
-        for node, runs in sorted(by_node.items()):
-            shown = [f"{run['code']} (started {run['started_at']}, {run['table']} {run['run_id']})"
-                     for run in runs[:ALERT_LINES]]
-            more = f"\n...and {len(runs) - len(shown)} more" if len(runs) > len(shown) else ""
-            self._say("app.daemon.lease.runs_of_a_silent_node", status="warning", level="warning",
-                      silent_node=node, runs=len(runs))
-            self._push("warning",
-                       f"Scheduler lease: node {node} is not reporting and has {len(runs)} run(s) open:\n"
-                       + "\n".join(shown) + more
-                       + "\nThey stay open and the same entries are not started here: nothing proves their "
-                         "processes ended. They close when that node's daemon starts again, or when you say the "
-                         f"node is gone: dbabrain db scheduler-node-gone '{{\"node\": \"{node}\", \"reason\": "
-                         "\"...\", \"confirm\": \"yes\"}'.")
+        shown = [f"- {run_words(run['code'])}, since {run['started_at']} ({run['table']} {run['run_id']})" for run in held[:HELD_LINES]]
+        if len(held) > len(shown):
+            shown.append(f"...and {len(held) - len(shown)} more: dbabrain db scheduler-status")
+        self._push("error",
+                   f"Scheduler lease: {len(held)} job(s) {'still ' if again else ''}stand still. {name[:1].upper()}{name[1:]} is not reporting and left "
+                   "them open; nothing proves their processes ended, so they are not started here:\n"
+                   + "\n".join(shown)
+                   + "\nTo free them:\n"
+                     "1. The node was restarted and waits locked: dbabrain control unlock-worker --node <its node_id in config.json>. "
+                     "It then closes them itself.\n"
+                     "2. It will not come back: dbabrain db scheduler-node-gone "
+                     f"'{{\"node\": \"{node}\", \"reason\": \"...\", \"confirm\": \"yes\"}}'"
+                   + (f"\n{beside}" if beside else ""))
 
     def _close_own_ended_runs(self, tracked: set[int]) -> None:
         """While this node stands by: close its own runs whose process is proven gone.

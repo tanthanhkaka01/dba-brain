@@ -10,6 +10,10 @@
 -- The privileges Oracle gives its own accounts and roles are counted in the 'holders' row and not listed: a hundred of
 -- them, the same on every database. A role given to one of them is listed: nobody but a person does that.
 -- The rows are of the container the login connects to.
+--
+-- A role given to a role is followed to everyone it reaches (2.10.0): who holds DBA through a role of one's own was no row,
+-- only that role was. Such a row says through=, the role it came by. The same for a role that somebody made and gave one of
+-- these privileges to; Oracle's own roles are not followed for those, or every DBA would stand once more under each of them.
 WITH privileged_role AS (
     SELECT 'DBA' AS name FROM dual UNION ALL SELECT 'CDB_DBA' FROM dual UNION ALL SELECT 'PDB_DBA' FROM dual
     UNION ALL SELECT 'IMP_FULL_DATABASE' FROM dual UNION ALL SELECT 'DATAPUMP_IMP_FULL_DATABASE' FROM dual
@@ -32,6 +36,25 @@ WITH privileged_role AS (
                || CASE WHEN p.admin_option = 'YES' THEN ' WITH ADMIN OPTION' END AS said, p.grantee, 1 AS listed
     FROM dba_role_privs p JOIN privileged_role r ON r.name = p.granted_role
     WHERE p.grantee NOT IN ('SYS')
+    UNION ALL
+    SELECT 'role:' || c.held || ':' || c.grantee, 'kind=role | right=' || c.held || ' | through=' || MIN(c.through), c.grantee, 1
+    FROM (SELECT CONNECT_BY_ROOT granted_role AS held, grantee, granted_role AS through, LEVEL AS steps FROM dba_role_privs
+          START WITH granted_role IN (SELECT name FROM privileged_role)
+          -- Not on through another of them: who holds DBA would stand once more under each role DBA holds.
+          CONNECT BY PRIOR grantee = granted_role AND granted_role NOT IN (SELECT name FROM privileged_role)) c
+    WHERE c.steps > 1 AND c.grantee <> 'SYS'
+      AND NOT EXISTS (SELECT 1 FROM dba_role_privs d WHERE d.grantee = c.grantee AND d.granted_role = c.held)
+    GROUP BY c.held, c.grantee
+    UNION ALL
+    SELECT 'sys_privilege:' || s.privilege || ':' || c.grantee, 'kind=privilege | right=' || s.privilege || ' | through=' || MIN(c.through),
+           c.grantee, 1
+    FROM (SELECT CONNECT_BY_ROOT granted_role AS first_role, grantee, granted_role AS through FROM dba_role_privs
+          START WITH granted_role IN (SELECT role FROM dba_roles WHERE oracle_maintained = 'N') CONNECT BY PRIOR grantee = granted_role) c
+    JOIN dba_sys_privs s ON s.grantee = c.first_role
+    JOIN privileged_right r ON r.name = s.privilege
+    WHERE c.grantee <> 'SYS'
+      AND NOT EXISTS (SELECT 1 FROM dba_sys_privs d WHERE d.grantee = c.grantee AND d.privilege = s.privilege)
+    GROUP BY s.privilege, c.grantee
     UNION ALL
     SELECT 'sys_privilege:' || p.privilege || ':' || p.grantee, 'kind=privilege | right=' || p.privilege
                || CASE WHEN p.admin_option = 'YES' THEN ' WITH ADMIN OPTION' END, p.grantee,

@@ -103,9 +103,10 @@ def _rule_values() -> dict[str, Any]:
 
 
 def _engine(db_type: object) -> str:
-    """The engine's key as the texts spell it (``postgres`` -> ``postgresql``); ``""`` for a bare host."""
+    """The engine's key as the texts spell it (``postgres`` -> ``postgresql``), ``host`` for a server registered with no
+    database; ``""`` when nobody said."""
     key = engine_sections.section_of(db_type) if str(db_type or "").strip() else ""
-    return key if key not in ("host", "other") else ""
+    return key if key != "other" else ""
 
 
 def area_text(key: str, field: str, *, db_type: object = "", platform: object = "") -> str:

@@ -81,7 +81,7 @@ class World:
         self.on_sleep()
 
     def keeper(self, node: str, *, host: str | None = None, **more) -> LeaseKeeper:
-        return LeaseKeeper(store=self.store, settings=SETTINGS, node=node, host=host or f"host-of-{node}",
+        return LeaseKeeper(store=self.store, settings=more.pop("settings", SETTINGS), node=node, host=host or f"host-of-{node}",
                            version="2.7.0", node_role="worker", clock=lambda: self.mono, sleep=self.sleep,
                            say=lambda event, **fields: self.said.append((event, fields)),
                            push=lambda level, text: self.pushed.append((level, text)), pid=4321, **more)
@@ -304,11 +304,79 @@ def test_a_silent_nodes_open_runs_stay_open_and_the_people_who_can_close_them_ar
     world.pass_time(10)
     standby.tick()
 
-    told = [text for _level, text in world.pushed if "is not reporting and has 1 run(s) open" in text]
-    assert len(told) == 1 and "scheduler-node-gone" in told[0] and "nothing proves" in told[0]
+    told = [(level, text) for level, text in world.pushed if "is not reporting" in text]
+    assert len(told) == 1 and told[0][0] == "warning"
+    assert "No job waits for it" in told[0][1] and "1 open run(s) of app commands hold nothing" in told[0][1], (
+        "it said that the command was not started here, and the next line of this test is that it is")
     assert len(world.store.fetch_running_job_runs()) == 1, "a lost lease is not proof its process ended"
     assert "APP-METRICS" in _planned(standby, latest=world.store.fetch_latest_job_runs_by_job_code()), (
         "the command is the estate's: a node that died mid-run must not keep it from its successor")
+
+
+def _left_open(world, holder, *, commands=9):
+    """What a node that hung left behind on 2026-12-26: its app commands' runs, a backup's and a SQL task's."""
+    for n in range(commands):
+        world.store.insert_job_run(JobRun(job_code=f"APP-{n}", level="logging", status="running", message="m", host_name="host-of-node-a",
+                                          metadata={"app_command_id": f"APP-{n}", "pid": 9}), lease=holder.token())
+    world.store.insert_job_run(JobRun(
+        job_code="backup_restore.backup_job.SRV_LOG.log", level="logging", status="RUNNING", message="m", host_name="host-of-node-a",
+        claim_key="backup_restore.backup_job.SRV_LOG.log", metadata=run_claim.claim_fields(pid=77, host="host-of-node-a", node="node-a", started="s1")))
+
+
+def test_the_jobs_a_silent_node_holds_are_what_the_alert_names_with_how_to_free_them(world, monkeypatch):
+    """The case that failed: ten of 22 runs were listed, nine of them app commands that held nothing, and the jobs were *12 more*."""
+    monkeypatch.setenv("DBABRAIN_NODE_IDENTITY", "node-a")
+    holder, standby = _two(world)
+    _left_open(world, holder, commands=12)
+    world.pass_time(61)
+    standby.tick()
+
+    [(level, text)] = [(level, text) for level, text in world.pushed if "is not reporting" in text]
+    assert level == "error" and "1 job(s) stand still" in text and "backup_restore.backup_job.SRV_LOG.log" in text
+    assert "APP-" not in text and "12 open run(s) of app commands hold nothing" in text
+    assert text.index("unlock-worker") < text.index("scheduler-node-gone"), "a node that was restarted waits locked: that first"
+    assert "host-of-node-a" in text, "the node by its host too: an identity is 32 letters nobody knows"
+
+
+def test_they_are_named_again_while_they_are_held_and_no_more_once_they_are_not(world, monkeypatch):
+    monkeypatch.setenv("DBABRAIN_NODE_IDENTITY", "node-a")
+    holder, _ = _two(world)
+    standby = world.keeper("node-c", settings=rule.LeaseSettings(60, 10, 1800, 120, held_runs_again_seconds=900))
+    standby.start()
+    _left_open(world, holder)
+    told = lambda: [text for _level, text in world.pushed if "stand still" in text]
+    world.pass_time(61)
+    standby.tick()
+    for _ in range(8):
+        world.pass_time(100)
+        standby.tick()
+    assert len(told()) == 1, "800 seconds later: not yet"
+    world.pass_time(110)
+    standby.tick()
+    assert len(told()) == 2 and "1 job(s) still stand still" in told()[1]
+
+    world.store.scheduler_node_gone(node="node-a", by="the test", reason="gone")
+    world.pass_time(2000)
+    standby.tick()
+    assert len(told()) == 2, "closed: nothing stands"
+
+
+def test_a_node_that_states_no_repeat_is_told_once(world, monkeypatch):
+    monkeypatch.setenv("DBABRAIN_NODE_IDENTITY", "node-a")
+    holder, standby = _two(world)
+    _left_open(world, holder)
+    for _ in range(4):
+        world.pass_time(2000)
+        standby.tick()
+    assert len([text for _level, text in world.pushed if "stand still" in text]) == 1
+
+
+def test_a_sql_task_is_named_by_its_number_and_server_and_never_by_its_login(world):
+    from dbabrain.lib.sql_task_catalog import run_words
+
+    assert run_words("36|1|ACME-192-0-2-250|sqlserver|HR-PROD|HR|HR_Main|sqlserver_2.250_dba") == "SQL task 36 on ACME-192-0-2-250, database HR_Main"
+    assert run_words("7|1|ACME-ORA|oracle|ORCL|||login") == "SQL task 7 on ACME-ORA"
+    assert run_words("offload ACME_PG_WAL") == "offload ACME_PG_WAL"
 
 
 def test_a_standby_closes_its_own_run_whose_process_is_proven_gone(world, monkeypatch):
@@ -378,8 +446,8 @@ def test_a_holder_leaves_another_nodes_catalog_run_open_and_says_so_once(world, 
     standby.tick()
 
     assert [row["restore_run_id"] for row in catalog.open_restore_runs()] == [run_id]
-    said = [text for _level, text in world.pushed if "node node-a is not reporting" in text]
-    assert len(said) == 1 and f"restore_runs {run_id}" in said[0] and "scheduler-node-gone" in said[0]
+    said = [text for _level, text in world.pushed if "Node node-a (host host-of-node-a) is not reporting" in text]
+    assert len(said) == 1 and f"offload ACME_PG_WAL, since 2026-12-20T03:00:30Z (restore_runs {run_id})" in said[0] and "scheduler-node-gone" in said[0]
 
 
 def test_a_catalog_run_that_cannot_be_closed_does_not_stop_the_node_standing_by(world, monkeypatch):

@@ -149,7 +149,8 @@ SELECT
             -- Configured read-write but actually read-only, or in error: it stopped capturing on
             -- its own and nothing said so. This is the case is_query_store_on cannot see.
             WHEN o.actual_state_desc = 'ERROR' THEN 'WARNING'
-            WHEN o.desired_state_desc = 'READ_WRITE' AND o.actual_state_desc <> 'READ_WRITE' THEN 'WARNING'
+            -- READ_CAPTURE_SECONDARY is the state a readable secondary is meant to be in (2022 on), and captures.
+            WHEN o.desired_state_desc = 'READ_WRITE' AND o.actual_state_desc NOT IN ('READ_WRITE', 'READ_CAPTURE_SECONDARY') THEN 'WARNING'
             ELSE 'OK'
         END AS varchar(32)
     ) AS status,
@@ -166,7 +167,7 @@ SELECT
                 WHEN c.skip_reason = 'AG_SECONDARY' THEN 'AG_SECONDARY'
                 WHEN o.actual_state_desc = 'ERROR' THEN 'ERROR_STATE'
                 WHEN o.readonly_reason & 65536 = 65536 THEN 'SIZE_LIMIT_REACHED'
-                WHEN o.actual_state_desc = 'READ_WRITE' THEN NULL
+                WHEN o.actual_state_desc IN ('READ_WRITE', 'READ_CAPTURE_SECONDARY') THEN NULL
                 WHEN o.desired_state_desc = 'OFF' AND o.actual_state_desc = 'OFF' THEN 'TURNED_OFF'
                 WHEN o.desired_state_desc <> 'OFF' AND o.actual_state_desc = 'OFF'
                     THEN 'STOPPED_WHILE_ENABLED'

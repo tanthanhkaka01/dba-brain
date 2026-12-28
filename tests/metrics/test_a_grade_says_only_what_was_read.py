@@ -50,6 +50,7 @@ def _server() -> sqlite3.Connection:
     server.create_function("REVERSE", 1, lambda text: None if text is None else str(text)[::-1])
     server.create_function("PATINDEX", 2, lambda _pattern, text: next(
         (at for at, letter in enumerate(str(text), 1) if letter in "/\\"), 0))
+    server.create_function("SERVERPROPERTY", 1, lambda name: {"ServerName": "HERE"}[name])
     # A connection cannot run a statement inside its own function: the names are read before each batch (:func:`_rows`).
     server.create_function("DB_NAME", 1, lambda number: NAMES.get(number))
     server.executescript("""
@@ -59,7 +60,9 @@ def _server() -> sqlite3.Connection:
           log_reuse_wait_desc DEFAULT 'NOTHING');
         CREATE TABLE master_files (database_id, file_id, type_desc, physical_name);
         CREATE TABLE dm_os_volume_stats (database_id, file_id, volume_mount_point, available_bytes, total_bytes);
-        CREATE TABLE backupset (media_set_id, database_name, type, backup_finish_date DEFAULT '2026-12-22');
+        CREATE TABLE backupset (backup_set_id INTEGER PRIMARY KEY, media_set_id, database_name, type,
+          backup_finish_date DEFAULT '2026-12-22', server_name DEFAULT 'HERE');
+        CREATE TABLE restorehistory (backup_set_id);
         CREATE TABLE backupmediafamily (media_set_id, device_type, physical_device_name);""")
     return server
 
@@ -133,6 +136,24 @@ def test_a_log_backup_elsewhere_is_no_copy_of_a_full_that_lies_beside_the_data()
         row = _placed(BESIDE, ("L", 2, elsewhere))
         assert (row["status"], row["metric_value"]) == ("CRITICAL", "same drive"), elsewhere
         assert "judged_on=FULL" in row["message"]
+
+
+@pytest.mark.parametrize(("taken_on", "status"), [("ELSEWHERE", "WARNING"), ("HERE", "CRITICAL")])
+def test_a_backup_another_server_took_is_no_copy_of_this_servers_database(taken_on, status):
+    """Restored here, its row says where the file lay for the restore. One taken here and restored here still counts."""
+    server = _server()
+    server.execute("INSERT INTO databases (database_id, name) VALUES (5, 'AMS')")
+    server.execute("INSERT INTO master_files VALUES (5, 1, 'ROWS', 'C:\\DATA\\AMS.mdf')")
+    server.execute("INSERT INTO backupset (backup_set_id, media_set_id, database_name, type) VALUES (1, 1, 'AMS', 'D')")
+    server.execute("INSERT INTO backupmediafamily VALUES (1, 2, 'E:\\Backups\\AMS.bak')")
+    server.execute("INSERT INTO backupset (backup_set_id, media_set_id, database_name, type, server_name) "
+                   "VALUES (2, 2, 'AMS', 'I', ?)", (taken_on,))
+    server.execute("INSERT INTO backupmediafamily VALUES (2, 2, 'C:\\Restore\\AMS.bak')")
+    server.execute("INSERT INTO restorehistory VALUES (2)")
+
+    rows = _rows(server, (SQL / "055_sqlserver_file_placement.sql").read_text(encoding="utf-8"))
+
+    assert rows["PLACEMENT | AMS"]["status"] == status
 
 
 def test_a_backup_to_nul_is_a_copy_of_nothing():

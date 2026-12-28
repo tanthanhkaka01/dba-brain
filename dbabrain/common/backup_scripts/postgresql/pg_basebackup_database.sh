@@ -47,6 +47,7 @@
 set -u
 
 container="${DOCKER_CONTAINER:-}"
+readable_by="${BACKUP_FILES_READABLE_BY:-}"
 backup_dir="${BACKUP_DIR:-}"
 retention_days="${RETENTION_DAYS:-14}"
 retention_seconds="${RETENTION_SECONDS:-}"
@@ -97,6 +98,11 @@ if [ -n "${DBABRAIN_RUN_TAG:-}" ]; then
 fi
 
 [ -n "$backup_dir" ] || die "BACKUP_DIR is not set."
+case "$readable_by" in
+    owner|group|everyone) ;;
+    "") die "BACKUP_FILES_READABLE_BY is not set - the entry states backup_files_readable_by (owner, group or everyone)." ;;
+    *)  die "BACKUP_FILES_READABLE_BY must be owner, group or everyone: '${readable_by}'." ;;
+esac
 case "$retention_days" in
     ''|*[!0-9]*) die "RETENTION_DAYS must be a whole number of days: '${retention_days}'." ;;
 esac
@@ -173,6 +179,9 @@ fi
 printf 'reaching the cluster: %s\n' "$where"
 
 base_dir="${backup_dir}/base"
+# The folders this script makes, by the name it gives them (2.10). One that somebody else put beside them is no backup of this entry: it is
+# never swept, whatever its age, and never the backup an incremental is built on. Who put it there decides about it.
+own_base='[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z'
 # Root where the database runs, for the one thing its own user cannot do: take over a backup
 # folder someone else made (see "writable by the database user" below). On a host it never
 # prompts - a sudo that wants a password fails, and the folder is named.
@@ -215,7 +224,7 @@ fi
 printf 'backup format: %s\n' "$format_name"
 
 # The newest existing backup is what an incremental chains onto.
-latest="$(run_db "ls -1d ${base_dir}/*_FULL ${base_dir}/*_INCR 2>/dev/null | sort | tail -1" | tr -d '\r')"
+latest="$(run_db "ls -1d ${base_dir}/${own_base}_FULL ${base_dir}/${own_base}_INCR 2>/dev/null | sort | tail -1" | tr -d '\r')"
 
 # The level is the SCHEDULER's decision and arrives in $BACKUP_LEVEL. It used to be made here,
 # with `[ "${DBABRAIN_WEEKDAY:-$(date +%u)}" = "7" ]`, and that was the bug: dbabrain only began
@@ -454,6 +463,9 @@ done
 # --- Retention: drop whole chains, newest-member-first ---------------------------------------
 # A chain runs from a _FULL up to (not including) the next _FULL. Keep the chain if any member
 # is within the window; the directory names sort chronologically, so one pass is enough.
+# drop_chain goes by a name of its own, `old`: a function of sh shares its caller's variables, and with the
+# loop's `d` in it the next chain began with a folder already removed and lost its own FULL - at most one
+# old chain went in a run.
 cleanup=$(cat <<CLEANUP
 set -u
 cutoff=\$(date -u -d "${retention_window}" +%Y%m%dT%H%M%SZ 2>/dev/null) || exit 0
@@ -462,13 +474,13 @@ newest=""
 drop_chain() {
     [ -n "\$chain" ] || return 0
     if [ "\$newest" \< "\$cutoff" ]; then
-        for d in \$chain; do
-            echo "retention: removing \$d"
-            rm -rf "\$d"
+        for old in \$chain; do
+            echo "retention: removing \$old"
+            rm -rf "\$old"
         done
     fi
 }
-for d in \$(ls -1d ${base_dir}/*_FULL ${base_dir}/*_INCR 2>/dev/null | sort); do
+for d in \$(ls -1d ${base_dir}/${own_base}_FULL ${base_dir}/${own_base}_INCR 2>/dev/null | sort); do
     case "\$d" in
         *_FULL) drop_chain; chain="\$d"; newest=\$(basename "\$d" | cut -d_ -f1) ;;
         *_INCR) chain="\$chain \$d"; newest=\$(basename "\$d" | cut -d_ -f1) ;;
@@ -483,15 +495,23 @@ else
     printf 'retention: base chains kept (keep)\n'
 fi
 
-# Make the pieces readable to the host's SSH user. They are written 0600 by the database user,
-# which is right for a local backup but blocks the cross-machine restore: the transfer reads the
-# source over SFTP as an ordinary account that is neither the owner nor in its group, so a
-# freshly written file is unreadable and the copy fails part-way with "Permission denied".
-# Group ownership cannot fix it (the group is the database user's own), so this opens read to
-# others. That is a deliberate trade: these are lab backups on a private host, and the
-# alternative is a transfer that breaks every time the job writes a new file.
-run_db "chmod -R a+rX '${backup_dir}'"     || printf 'warning: could not relax permissions on %s
-' "${backup_dir}" >&2
+# --- Who may read what lies there -----------------------------------------------------------------
+# The entry's own word (2.10, backup_files_readable_by). Every run opened the whole folder to every account of the host, so that the
+# login that copies the files could read them: whoever may sign in to the host could then take the database with them, and a backup of
+# PostgreSQL is not encrypted there. The copy reads as the account that owns them, or inside the container; where its login is neither,
+# the entry says group or everyone. Set again by every run: each writes new files.
+case "$readable_by" in
+    owner) read_modes='go-rwx' ;;
+    group) read_modes='g+rX,o-rwx' ;;
+    everyone) read_modes='a+rX' ;;
+esac
+run_db "chmod -R ${read_modes} '${backup_dir}'" </dev/null \
+    || printf 'warning: could not set who may read %s\n' "$backup_dir" >&2
+if [ -z "$container" ] && [ "$readable_by" != everyone ] \
+        && [ -n "$(find "$backup_dir" ! -readable -print -quit 2>/dev/null)" ]; then
+    printf 'warning: %s, the login that copies from here, cannot read all of %s: state group or everyone in backup_files_readable_by\n' \
+        "$(id -un 2>/dev/null)" "$backup_dir" >&2
+fi
 
 # Its size in bytes, a number (2.2: it was du -h's "1.2G", text no reader could compare); null unread.
 size="$(run_db "du -sb '${target}' 2>/dev/null | cut -f1" | tr -d '\r')"

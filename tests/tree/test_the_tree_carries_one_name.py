@@ -88,6 +88,8 @@ KEPT_VALUES = [
     (r"DBOPS_(?:ARCH|CTL|SPFILE)\b|DBOPS_L(?=[0-9$])",
      "the tag RMAN records on a backup - the name a backup carries in the Oracle catalogue and in "
      "its pieces, where a DBA reads it; the name of a backup is not changed"),
+    (r"DBOPS_(?=\.\.\.|')",
+     "what those tags begin with: the retention asks the Oracle catalogue for the backup sets that carry it (2.10.0.3)"),
     (r"SQLBK_DBOPS", "the backup share and its folder on the Windows SQL Servers"),
     (r"(?i:svc_dbops)", "a service login on a database host, and the secret ref named after it"),
     (r"dbops_monitor|dbops_(?:app|report|disabled)_user", "roles and logins on database servers"),

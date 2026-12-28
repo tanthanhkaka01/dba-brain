@@ -91,9 +91,11 @@ def test_the_vacuum_horizon_names_all_four_holders_and_grades_the_oldest_by_xid_
     assert "WHEN COALESCE(o.xid_age, 0) >= f.freeze_max_age * p.warning_pct / 100.0 THEN 'WARNING'" in code
 
 
-def test_autovacuum_workers_do_not_hold_the_horizon_and_the_holders_are_logging_detail():
+def test_a_vacuum_at_work_does_not_hold_the_horizon_and_the_holders_are_logging_detail():
     code = _code("084_postgresql_vacuum_horizon.sql")
-    assert "a.backend_type IS DISTINCT FROM 'autovacuum worker'" in code
+    # Known by what it does, not by who runs it: a worker that runs ANALYZE holds the horizon (2.10.0.17).
+    assert "'autovacuum worker'" not in code
+    assert "NOT EXISTS (SELECT 1 FROM pg_stat_progress_vacuum AS v WHERE v.pid = a.pid OR" in code
     assert "'LOGGING'" in code and "LIMIT 10" in code
     assert "SELECT 'vacuum_horizon' AS metric_item" in code
     assert "LEFT JOIN oldest AS o ON true" in code, "a cluster with no holder still answers, OK"

@@ -22,6 +22,7 @@ not carry it. One reader and one writer, in the module named for the file format
 from __future__ import annotations
 
 from dbabrain.lib import errors
+import errno
 import json
 import os
 import stat
@@ -165,7 +166,23 @@ def _umask() -> int:
     return 0o022
 
 
-def atomic_write_text(path: Path, text: str, *, private: bool = False) -> None:
+def folder_to_disk(folder: Path) -> None:
+    """The names in ``folder`` asked of the disk: a file renamed into place is under its new name after a power cut only then.
+    Windows keeps them with the file's own write and opens no folder."""
+    if os.name == "nt":
+        return
+    handle = os.open(folder, os.O_RDONLY)
+    try:
+        os.fsync(handle)
+    except OSError as exc:
+        # A share that has no such call: the file itself is asked of it all the same.
+        if exc.errno not in (errno.EINVAL, errno.ENOTSUP):
+            raise
+    finally:
+        os.close(handle)
+
+
+def atomic_write_text(path: Path, text: str, *, private: bool = False, made_again: bool = False) -> None:
     """Write ``text`` to ``path`` atomically (temp file in the same dir + replace).
 
     The replacement inherits the **original file's mode and owner**, and that is not cosmetic.
@@ -190,6 +207,11 @@ def atomic_write_text(path: Path, text: str, *, private: bool = False) -> None:
     registration the bot made is sealed before its command answers. A link is written through to
     its target - ``config.json`` is a link into memory there, and replacing the link would put the
     configuration on the container's disk.
+
+    **What is written here outlives a power cut from the moment this returns** (2.10): the file, and its name in the
+    folder, are asked of the disk. Until then a registration that had been answered was still in the host's memory for
+    some seconds, and a cut took it (tried on 2026-12-26). ``made_again`` is for a file its writer makes again by itself -
+    a report page, a daemon's state - which nobody misses after a cut, and there are hundreds of them an hour.
     """
     sealed = bool(os.environ.get("DBABRAIN_SEALED_TREE"))
     if sealed and path.is_symlink():
@@ -203,6 +225,9 @@ def atomic_write_text(path: Path, text: str, *, private: bool = False) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(text)
+            if not made_again:
+                handle.flush()
+                os.fsync(handle.fileno())
         if original is not None:
             os.chmod(tmp_name, stat.S_IMODE(original.st_mode))
             # Only root can give a file away, which is exactly the case that breaks things;
@@ -221,6 +246,8 @@ def atomic_write_text(path: Path, text: str, *, private: bool = False) -> None:
         except OSError:
             pass
         raise
+    if not made_again:
+        folder_to_disk(path.parent)
     if sealed:
         from dbabrain.lib import sealed_tree
 

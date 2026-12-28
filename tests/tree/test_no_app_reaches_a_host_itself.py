@@ -42,8 +42,8 @@ NOT_A_HOST_REACH: dict[str, tuple[int, str]] = {
     "mcp/entry_restore.py": (1, "the plan of a restore entry asked over MCP: this node's own backup_restore CLI, waited for "
                                 "and ended with what it started"),
     "control/export_public.py": (2, "git over the maintainers' own tree, while exporting it"),
-    "control/config_gate.py": (1, "git show HEAD over this master's own data/, to say whose edit a "
-                                  "config drift is (1.555)"),
+    "control/config_gate.py": (3, "git over this master's own data/ - show HEAD, the file's last commits, and each of "
+                                  "them - to say whose edit a config drift is"),
     "control/_support.py": (1, "the deploy tool building the image on this machine (docker build / save)"),
     "control/deploy_code.py": (1, "deploy-code reading the id of the image it built, on this machine "
                                   "(docker image inspect) - the worker is reached through its client"),

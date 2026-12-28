@@ -10,13 +10,14 @@
 # with $DOCKER_CONTAINER set it
 # `docker exec`s into $DOCKER_CONTAINER, mirroring the metrics docker collector.
 #
-# Retention is a recovery window: DELETE OBSOLETE removes only what is no longer needed
+# Retention is a recovery window: RMAN's own REPORT OBSOLETE says what is no longer needed
 # to restore to any point inside $RETENTION_DAYS. It is never a blind "delete older than",
-# which would happily drop the level 0 that the newer level 1s depend on.
+# which would happily drop the level 0 that the newer level 1s depend on. Of what it names, only this
+# tool's own backups are removed (2.10), and the archived logs on disk: another job's backups stay.
 #
 # A window under a day: RMAN's recovery window is whole days, so the policy is set to one day -
 # the smallest there is - and the window itself ($RETENTION_SECONDS) is applied by RMAN's own
-# `DELETE BACKUP COMPLETED BEFORE`, which removes whole backup sets and their catalogue records
+# DELETE BACKUPSET, which removes whole backup sets and their catalogue records
 # together. Only after a level 0 that succeeded in this run, and never anything from this run:
 # the newest level 0 is then always newer than what is removed. Deleting pieces by file age from
 # outside RMAN would cut a backup in half - one level 0 is several backup sets finishing seconds
@@ -31,8 +32,8 @@
 #      ORACLE_OS_USER (optional OS user inside the container; the image default when
 #      unset - the PostgreSQL script pins its own because a backup written by the wrong
 #      user is unrestorable),
-#      RMAN_CONFIGURE (apply|skip, default apply; `skip` leaves the database's own persistent
-#      RMAN configuration untouched - see the block that builds the CONFIGURE lines).
+#      RMAN_CONFIGURE (required: apply|skip - the entry's oracle_rman_configure; `skip` leaves the database's
+#      own persistent RMAN configuration untouched - see the block that builds the CONFIGURE lines).
 #      RMAN_COMPRESSION (required: basic|none - the entry's oracle_rman_compression; basic
 #      writes AS COMPRESSED BACKUPSET with the BASIC algorithm, the one that needs no Advanced
 #      Compression licence; RMAN decompresses on RESTORE and DUPLICATE by itself).
@@ -43,6 +44,7 @@
 set -u
 
 container="${DOCKER_CONTAINER:-}"
+readable_by="${BACKUP_FILES_READABLE_BY:-}"
 backup_dir="${BACKUP_DIR:-}"
 retention_days="${RETENTION_DAYS:-14}"
 retention_seconds="${RETENTION_SECONDS:-}"
@@ -54,7 +56,7 @@ run_started="$(date +%s)"
 run_started_utc="$(date -u -d "@${run_started}" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ)"
 level_override="${BACKUP_LEVEL:-}"
 oracle_sid="${ORACLE_SID:-}"
-rman_configure="${RMAN_CONFIGURE:-apply}"
+rman_configure="${RMAN_CONFIGURE:-}"
 rman_compression="${RMAN_COMPRESSION:-}"
 oracle_os_user="${ORACLE_OS_USER:-}"
 
@@ -103,6 +105,11 @@ if [ -n "${DBABRAIN_RUN_TAG:-}" ]; then
 fi
 
 [ -n "$backup_dir" ] || die "BACKUP_DIR is not set."
+case "$readable_by" in
+    owner|group|everyone) ;;
+    "") die "BACKUP_FILES_READABLE_BY is not set - the entry states backup_files_readable_by (owner, group or everyone)." ;;
+    *)  die "BACKUP_FILES_READABLE_BY must be owner, group or everyone: '${readable_by}'." ;;
+esac
 
 case "$retention_days" in
     ''|*[!0-9]*) die "RETENTION_DAYS must be a whole number of days: '${retention_days}'." ;;
@@ -160,6 +167,7 @@ esac
 
 case "$rman_configure" in
     apply|skip) ;;
+    "") die "RMAN_CONFIGURE is not set - the entry states oracle_rman_configure (apply or skip)." ;;
     *) die "RMAN_CONFIGURE must be apply or skip: '${rman_configure}'." ;;
 esac
 
@@ -280,29 +288,28 @@ fi
 
 # These four are PERSISTENT database settings, not options for this run: RMAN stores them in the
 # controlfile and they outlive the backup, apply to every other tool that connects, and change what
-# `DELETE NOPROMPT OBSOLETE` below deletes. On the lab database dbabrain owns that is the point - the
+# REPORT OBSOLETE below calls obsolete. On the lab database dbabrain owns that is the point - the
 # retention window is the job's configuration. On a database adopted into dbabrain that somebody else
 # administers it is not: a job would quietly overwrite their retention policy and their archivelog
 # deletion policy on its first run, and nothing in the output would say it had happened.
 #
 # So: `SHOW ALL` first, unconditionally, which puts the values as they were into stdout_tail where
-# `DELETE OBSOLETE` can be read against them and where a wrong one can be put back. And
-# RMAN_CONFIGURE=skip for a database whose policy is not dbabrain's to set. The default stays `apply`
-# because that is what every entry written before it relies on, and changing a default silently is
-# the same class of fault as setting the policy silently.
+# what is removed can be read against them and where a wrong one can be put back. And
+# RMAN_CONFIGURE=skip for a database whose policy is not dbabrain's to set. It is stated by every entry
+# (2.10, upgrade-config writes the apply they ran on): whose settings a database runs on is its owner's word.
 if [ "$rman_configure" = "apply" ]; then
     configure_lines="CONFIGURE RETENTION POLICY TO RECOVERY WINDOW OF ${retention_days} DAYS;
 CONFIGURE CONTROLFILE AUTOBACKUP ON;
 CONFIGURE CONTROLFILE AUTOBACKUP FORMAT FOR DEVICE TYPE DISK TO '${backup_dir}/autobackup_%F';
 CONFIGURE ARCHIVELOG DELETION POLICY TO BACKED UP 1 TIMES TO DISK;"
 else
-    # Not "nothing": DELETE NOPROMPT OBSOLETE still runs, and it obeys whatever policy the database
+    # Not "nothing": what is obsolete is still removed, and it obeys whatever policy the database
     # already has. Saying so in the log is the difference between a deliberate choice and a
     # retention sweep nobody can account for.
     # No apostrophe in the text: it is emitted into the RMAN script as a comment, and there is no
     # reason to hand a quote to another tool lexer to be lenient about.
     configure_lines="# RMAN_CONFIGURE=skip: the database keeps the persistent configuration it has,
-# and DELETE NOPROMPT OBSOLETE below acts on THAT policy, not on RETENTION_DAYS=${retention_days}."
+# and what is obsolete below is judged by THAT policy, not by RETENTION_DAYS=${retention_days}."
 fi
 
 # The file's path on this server, not inside the container (0.34.0): through the container's
@@ -360,7 +367,7 @@ chain_of() {
 
 # --- The receipt (0.34.0): one backup_file line per backup piece this run wrote -----------------
 # RMAN names every piece it writes - `piece handle=<file> tag=<TAG>` - and the tag says what it is.
-# RMAN then validates the backup sets this run completed (VALIDATE BACKUPSET reads every block of
+# RMAN then validates the backup sets of those pieces (VALIDATE BACKUPSET reads every block of
 # every piece, the RMAN analogue of SQL Server's RESTORE VERIFYONLY), and each piece is hashed
 # where it lies. A validation that fails fails the run: the pieces are on disk and unusable.
 emit_pieces() {
@@ -371,9 +378,14 @@ emit_pieces() {
     pieces="$(printf '%s\n' "$1" | grep -v 'RECID=' | sed -n 's/.*piece handle=\([^ ]*\).*/\1/p' | sort -u)"
     [ -n "$pieces" ] || return 0
     elapsed=$(( $(date +%s) - run_started + 60 ))
-    keys="$(printf 'LIST BACKUP SUMMARY COMPLETED AFTER %s;\nEXIT;\n' "'SYSDATE-${elapsed}/86400'" \
-        | run_rman "${sid_export}rman target / log /dev/stdout 2>&1" \
-        | awk '$1 ~ /^[0-9]+$/ && $2 == "B" {print $1}' | sort -un | tr '\n' ',' | sed 's/,$//')"
+    # The sets of this run's own pieces, by their names (2.10). RMAN's list by time holds what another job wrote meanwhile too, and a
+    # piece of that may be gone already - copied away and removed here - which failed a level 0 whose own pieces were all good.
+    keys="$({ printf '%s\n' "$pieces" | sed 's/^/MINE|/'
+        printf '%s\n' 'set heading off feedback off pagesize 0 linesize 2000 trimspool on tab off' \
+            "select 'SET|'||p.handle||'|'||s.recid from v\$backup_set s, v\$backup_piece p where p.set_stamp = s.set_stamp and p.set_count = s.set_count and p.status <> 'D' and s.completion_time > sysdate - ${elapsed}/86400;" \
+            'exit;' | run_rman "${sid_export}sqlplus -s / as sysdba" 2>/dev/null | tr -d '\r'; } \
+        | awk -F'|' '$1 == "MINE" { mine[$2] = 1; next } $1 == "SET" && ($2 in mine) && $3 ~ /^[0-9]+$/ { print $3 }' \
+        | sort -un | tr '\n' ',' | sed 's/,$//')"
     verify=not_run
     verify_note="no backup set of this run found to validate"
     if [ -n "$keys" ]; then
@@ -437,9 +449,6 @@ RUN {
   BACKUP CURRENT CONTROLFILE TAG 'DBOPS_CTL';
   RELEASE CHANNEL c1;
 }
-CROSSCHECK BACKUP;
-DELETE NOPROMPT EXPIRED BACKUP;
-DELETE NOPROMPT OBSOLETE;
 EXIT;
 RMANEOF
 )"
@@ -474,6 +483,16 @@ if [ "$(printf '%s' "$answered" | tr '[:lower:]' '[:upper:]')" != "$(printf '%s'
     die "ORACLE_SID ${oracle_sid} is not the instance that answers here: v\$instance says '${answered}'."
 fi
 
+# What a standby still needs is kept by the database's ARCHIVELOG DELETION POLICY (APPLIED ON ALL STANDBY), and apply would replace it.
+if [ "$rman_configure" = "apply" ]; then
+    deletion_policy="$(printf '%s\n' 'set heading off feedback off pagesize 0 linesize 400' \
+        "select value from v\$rman_configuration where name = 'ARCHIVELOG DELETION POLICY';" 'exit;' \
+        | run_rman "${sid_export}sqlplus -s / as sysdba" 2>/dev/null | tr -d '\r')"
+    case "$deletion_policy" in
+        *STANDBY*) die "the archivelog deletion policy of ${oracle_sid} keeps logs for a standby (${deletion_policy}), and oracle_rman_configure apply would replace it: an archived log could go before the standby has it. State skip on this entry. Nothing was backed up." ;;
+    esac
+fi
+
 rman_out="$(printf '%s\n' "$RMAN_IN" | run_rman "${sid_export}rman target / log /dev/stdout 2>&1")"
 rman_rc=$?
 
@@ -495,6 +514,51 @@ fi
 
 emit_pieces "$rman_out"
 
+# --- What this tool wrote, told from what others did (2.10) --------------------------------------
+# RMAN knows every backup of the database, whoever took it, and its deletes went by age or by its policy over all of them: the first run
+# on a database that another job backed up removed that job's backups past the window. So the sets are picked here - by the tags this
+# tool gives (DBOPS_...), and the controlfile's autobackup by the folder and name it is written under - and removed by their numbers.
+own_set_keys() {  # $1: a condition more, on the set s or its piece p
+    printf '%s\n' 'set heading off feedback off pagesize 0 linesize 200 trimspool on tab off' \
+        "select distinct 'OWN '||s.recid from v\$backup_set s, v\$backup_piece p where p.set_stamp = s.set_stamp and p.set_count = s.set_count and p.status <> 'D' and (substr(p.tag, 1, 6) = 'DBOPS_' or instr(p.handle, '${backup_dir}/autobackup_') = 1) and ($1);" \
+        'exit;' | run_rman "${sid_export}sqlplus -s / as sysdba" 2>/dev/null | tr -d '\r' | awk '$1 == "OWN" && $2 ~ /^[0-9]+$/ {print $2}' | sort -un
+}
+# "$1 1,2,3;" for the numbers on stdin, a hundred a command: nothing for none.
+by_number() {
+    awk -v what="$1" '{ line = line (line == "" ? "" : ",") $1; if (++n % 100 == 0) { print what " " line ";"; line = "" } } END { if (line != "") print what " " line ";" }'
+}
+# Never the backup's verdict: it is taken and good, and what could not be removed is removed by the next run.
+remove_own() {  # $1: what it is, for the log; the RMAN commands on stdin
+    local commands out
+    commands="$(cat)"
+    [ -n "$commands" ] || { printf 'retention: %s: nothing\n' "$1"; return 0; }
+    out="$(printf '%s\nEXIT;\n' "$commands" | run_rman "${sid_export}rman target / log /dev/stdout 2>&1")" \
+        || printf 'warning: %s: RMAN exited non-zero\n' "$1" >&2
+    printf 'retention: %s\n%s\n' "$1" "$out"
+    if printf '%s\n' "$out" | grep -qE 'RMAN-00569'; then printf 'warning: %s: RMAN reported an error\n' "$1" >&2; fi
+}
+# The sets whose numbers are on stdin, looked at first: one whose piece is gone from the disk is then a record to remove, not an error.
+remove_sets() {  # $1: what they are, for the log
+    local keys
+    keys="$(cat)"
+    [ -z "$keys" ] || { printf '%s\n' "$keys" | by_number 'CROSSCHECK BACKUPSET'; printf '%s\n' "$keys" | by_number 'DELETE NOPROMPT BACKUPSET'; } \
+        | remove_own "$1"
+    [ -n "$keys" ] || printf 'retention: %s: nothing\n' "$1"
+}
+
+# --- The recovery window ---------------------------------------------------------------------------
+# The records of this tool's pieces that are gone from the disk first, then what RMAN calls obsolete by its policy: its judgement of
+# what a restore still needs, over every backup it knows - and of that list, this tool's sets and the archived logs alone.
+for tag in DBOPS_L0 DBOPS_L1 DBOPS_ARCH DBOPS_CTL DBOPS_SPFILE; do printf "CROSSCHECK BACKUP TAG '%s';\n" "$tag"; done \
+    | remove_own "crosscheck of this tool's backups"
+own_set_keys "p.status = 'X'" | by_number 'DELETE NOPROMPT EXPIRED BACKUPSET' | remove_own "records whose piece is gone"
+obsolete="$(printf 'REPORT OBSOLETE;\nEXIT;\n' | run_rman "${sid_export}rman target / log /dev/stdout 2>&1")"
+printf '%s\n' "$obsolete"
+{ own_set_keys '1 = 1' | sed 's/^/own /'; printf '%s\n' "$obsolete" | awk '$1 == "Backup" && $2 == "Set" && $3 ~ /^[0-9]+$/ {print "old", $3}'; } \
+    | awk '$1 == "own" { mine[$2] = 1; next } $2 in mine { print $2 }' | sort -un | remove_sets "obsolete by the recovery window"
+printf '%s\n' "$obsolete" | awk '$1 == "Archive" && $2 == "Log" && $3 ~ /^[0-9]+$/ {print $3}' | sort -un \
+    | by_number 'DELETE NOPROMPT ARCHIVELOG' | remove_own "archived logs obsolete by the recovery window"
+
 # --- A window under a day ---------------------------------------------------------------------
 # Reached only when the backup above succeeded. After a level 0: every backup set completed before
 # (the start of this run - the window) goes, through RMAN. After a level 1 nothing is removed -
@@ -506,50 +570,45 @@ emit_pieces "$rman_out"
 # the window cannot have its own first backup sets removed.
 if [ -n "$retention_seconds" ] && [ "$level" = "0" ]; then
     run_elapsed=$(( $(date +%s) - run_started ))
-    sweep_in="$(cat <<RMANEOF
-DELETE NOPROMPT BACKUP COMPLETED BEFORE 'SYSDATE-${retention_seconds}/86400-${run_elapsed}/86400';
-EXIT;
-RMANEOF
-)"
     printf 'retention_sweep=SYSDATE-%s/86400-%s/86400 (the window, then this run so far)\n' \
         "$retention_seconds" "$run_elapsed"
-    sweep_out="$(printf '%s\n' "$sweep_in" | run_rman "${sid_export}rman target / log /dev/stdout 2>&1")" \
-        || printf 'warning: the retention sweep exited non-zero\n' >&2
-    printf '%s\n' "$sweep_out"
-    # Never the backup's verdict: the backup is taken and good, and a sweep that could not run is
-    # a warning the next level 0 gets to try again.
-    printf '%s\n' "$sweep_out" | grep -qE 'RMAN-00569' \
-        && printf 'warning: the retention sweep reported an RMAN error\n' >&2
+    own_set_keys "s.completion_time < sysdate - ${retention_seconds}/86400 - ${run_elapsed}/86400" \
+        | remove_sets "past the window of ${retention_seconds} s"
 fi
 
 # --- The controlfile and spfile backups by their own windows ---------------------------
 # Only after a backup that succeeded, and never reaching into this run: the cutoff is the window,
 # then the time this run has taken - the controlfile this run just backed up always stays. Each
 # run backs them up again, so a short window keeps the newest; a window longer than the recovery
-# window changes nothing, DELETE OBSOLETE has already judged them.
-piece_sweep=""
+# window changes nothing, the recovery window has already judged them. The autobackup, which holds
+# both, is the controlfile's.
 run_elapsed=$(( $(date +%s) - run_started ))
 for kind in CONTROLFILE SPFILE; do
     eval "window=\${RETENTION_${kind}_SECONDS:-}"
     case "$window" in ''|keep) continue ;; esac
-    piece_sweep="${piece_sweep}DELETE NOPROMPT BACKUP OF ${kind} COMPLETED BEFORE 'SYSDATE-${window}/86400-${run_elapsed}/86400';
-"
+    which="p.tag = 'DBOPS_SPFILE'"
+    [ "$kind" = CONTROLFILE ] && which="(p.tag = 'DBOPS_CTL' or instr(p.handle, '${backup_dir}/autobackup_') = 1)"
+    own_set_keys "${which} and s.completion_time < sysdate - ${window}/86400 - ${run_elapsed}/86400" \
+        | remove_sets "${kind} past its window of ${window} s"
 done
-if [ -n "$piece_sweep" ]; then
-    printf 'piece_sweep=%s\n' "$(printf '%s' "$piece_sweep" | tr '\n' ' ')"
-    piece_out="$(printf '%sEXIT;\n' "$piece_sweep" | run_rman "${sid_export}rman target / log /dev/stdout 2>&1")" \
-        || printf 'warning: the controlfile / spfile sweep exited non-zero\n' >&2
-    printf '%s\n' "$piece_out"
-    printf '%s\n' "$piece_out" | grep -qE 'RMAN-00569' \
-        && printf 'warning: the controlfile / spfile sweep reported an RMAN error\n' >&2
-fi
 
-# Keep the pieces readable to the host's SSH user, for the same reason the PostgreSQL backup
-# does: a cross-machine restore reads this directory over SFTP as an ordinary account that
-# neither owns the files nor shares their group, and RMAN writes them 0640. Re-applied on every
-# run because each run creates new pieces - a one-off chmod stops being true within minutes.
-run_db "chmod -R a+rX '${backup_dir}'" </dev/null     || printf 'warning: could not relax permissions on %s
-' "${backup_dir}" >&2
+# --- Who may read what lies there -----------------------------------------------------------------
+# The entry's own word (2.10, backup_files_readable_by). Every run opened the whole folder to every account of the host, so that the
+# login that copies the files could read them: whoever may sign in to the host could then take the database with them, and a backup of
+# PostgreSQL is not encrypted there. The copy reads as the account that owns them, or inside the container; where its login is neither,
+# the entry says group or everyone. Set again by every run: each writes new files.
+case "$readable_by" in
+    owner) read_modes='go-rwx' ;;
+    group) read_modes='g+rX,o-rwx' ;;
+    everyone) read_modes='a+rX' ;;
+esac
+run_db "chmod -R ${read_modes} '${backup_dir}'" </dev/null \
+    || printf 'warning: could not set who may read %s\n' "$backup_dir" >&2
+if [ -z "$container" ] && [ "$readable_by" != everyone ] \
+        && [ -n "$(find "$backup_dir" ! -readable -print -quit 2>/dev/null)" ]; then
+    printf 'warning: %s, the login that copies from here, cannot read all of %s: state group or everyone in backup_files_readable_by\n' \
+        "$(id -un 2>/dev/null)" "$backup_dir" >&2
+fi
 
 printf '{"result":{"status":"ok","level":%s,"retention_days":%s,"retention_seconds":%s}}\n' \
     "$(json_text "$level")" "$(json_int "$retention_days")" "$(json_int "${retention_seconds:-}")"

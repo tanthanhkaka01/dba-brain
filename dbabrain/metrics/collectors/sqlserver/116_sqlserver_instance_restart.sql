@@ -62,6 +62,9 @@ BEGIN
             UPDATE @lines SET archive = @n, kind = 'stop' WHERE archive IS NULL;
             INSERT INTO @lines (at_, process_info, txt) EXEC master.dbo.xp_readerrorlog @n, 1, N'shutdown has been initiated', NULL, @stop_from, @stop_to;
             UPDATE @lines SET archive = @n, kind = 'stop' WHERE archive IS NULL;
+            -- A SHUTDOWN typed in T-SQL, WITH NOWAIT too: "Server shut down by request from login sa." (2.10.0). It names who.
+            INSERT INTO @lines (at_, process_info, txt) EXEC master.dbo.xp_readerrorlog @n, 1, N'Server shut down by', NULL, @stop_from, @stop_to;
+            UPDATE @lines SET archive = @n, kind = 'stop' WHERE archive IS NULL;
             SET @n = @n + 1;
         END;
     END TRY

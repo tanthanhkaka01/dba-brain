@@ -173,6 +173,8 @@ class _Worker:
 
     def run(self, command):
         self.commands.append(command)
+        if "/proc/swaps" in command:
+            return _Run("swaps-read\n")
         if "rm -f" in command:
             self.file = None
             return _Run()

@@ -14,7 +14,8 @@
 --   unarchived_logs    online redo groups already filled but not yet archived - the backlog that
 --                      turns into a freeze when it reaches the number of groups
 --
--- v$archive_dest.status is VALID while writing normally; anything else with a non-null ERROR is
+-- v$archive_dest.status is VALID while writing normally. INACTIVE is unused, DEFERRED was switched off by a person and
+-- ALTERNATE stands by until another destination fails: none is a failure, on any release (2.10.0). Anything else is
 -- ARCH failing right now. In NOARCHIVELOG mode the destinations are inactive and reporting them
 -- as failures would be noise, so they are skipped by the WHERE clause.
 SELECT
@@ -32,12 +33,12 @@ SELECT
     'archive_dest_' || TO_CHAR(dest_id) AS metric_item,
     status AS metric_value,
     'state' AS metric_unit,
-    CASE WHEN status = 'VALID' THEN 'OK' ELSE 'CRITICAL' END AS status,
+    CASE WHEN status IN ('VALID', 'INACTIVE', 'DEFERRED', 'ALTERNATE') THEN 'OK' ELSE 'CRITICAL' END AS status,
     'destination=' || SUBSTR(destination, 1, 200) ||
         ', status=' || status ||
         ', binding=' || binding ||
         ', error=' || NVL(SUBSTR(error, 1, 200), 'none') ||
-        DECODE(status, 'VALID', '',
+        DECODE(status, 'VALID', '', 'INACTIVE', '', 'DEFERRED', '', 'ALTERNATE', '; it stands by for another destination.',
                '; ARCH cannot write here - when the online redo groups fill, the instance stops.')
         AS message
 FROM v$archive_dest

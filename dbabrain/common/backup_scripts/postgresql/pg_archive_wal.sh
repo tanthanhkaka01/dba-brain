@@ -27,6 +27,7 @@
 set -u
 
 container="${DOCKER_CONTAINER:-}"
+readable_by="${BACKUP_FILES_READABLE_BY:-}"
 backup_dir="${BACKUP_DIR:-}"
 retention_days="${RETENTION_DAYS:-7}"
 retention_seconds="${RETENTION_SECONDS:-}"
@@ -64,6 +65,11 @@ if [ -n "${DBABRAIN_RUN_TAG:-}" ]; then
 fi
 
 [ -n "$backup_dir" ] || die "BACKUP_DIR is not set."
+case "$readable_by" in
+    owner|group|everyone) ;;
+    "") die "BACKUP_FILES_READABLE_BY is not set - the entry states backup_files_readable_by (owner, group or everyone)." ;;
+    *)  die "BACKUP_FILES_READABLE_BY must be owner, group or everyone: '${readable_by}'." ;;
+esac
 case "$retention_days" in
     ''|*[!0-9]*) die "RETENTION_DAYS must be a whole number of days: '${retention_days}'." ;;
 esac
@@ -129,6 +135,11 @@ psql_1() { run_db "env PGOPTIONS=-csearch_path=pg_catalog psql -U '${pg_user}' -
 
 wal_dir="${backup_dir}/wal"
 base_dir="${backup_dir}/base"
+# What this entry's own backups are named (2.10): the base folders by their moment, the archive's files by PostgreSQL's segment name, 24
+# hexadecimal digits. A folder or a file that somebody else put beside them is never counted and never removed. Who put it there decides.
+own_base='[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z'
+own_wal="$(printf '[0-9A-F]%.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24)"
+own_history='^[0-9A-F]{24}[.][0-9A-F]{8}[.]backup$'
 # Root where the database runs, for the one thing its own user cannot do: take over a backup
 # folder someone else made (see "writable by the database user" below). On a host it never
 # prompts - a sudo that wants a password fails, and the folder is named.
@@ -282,14 +293,14 @@ fi
 # --- 3. Remove WAL no retained base backup needs ------------------------------------------------
 # The oldest base backup's START WAL is the cut line. pg_archivecleanup deletes everything
 # strictly older and nothing that is still required.
-oldest_base="$(run_db "ls -1d ${base_dir}/*_FULL 2>/dev/null | sort | head -1" | tr -d '\r')"
+oldest_base="$(run_db "ls -1d ${base_dir}/${own_base}_FULL 2>/dev/null | sort | head -1" | tr -d '\r')"
 # >>> wal floor (tests/lib/test_postgresql_wal_and_bases_keep_their_own_windows.py runs this block)
 if [ -n "$wal_window" ] && [ "$wal_window" != keep ] && [ -n "$oldest_base" ]; then
     wal_cutoff="$(date -u -d "${wal_window} seconds ago" +%Y%m%dT%H%M%SZ)"
-    floor_base="$(run_db "ls -1d ${base_dir}/*_FULL 2>/dev/null | sort" | tr -d '\r' \
+    floor_base="$(run_db "ls -1d ${base_dir}/${own_base}_FULL 2>/dev/null | sort" | tr -d '\r' \
         | awk -v cut="$wal_cutoff" '{ n = $0; sub(".*/", "", n); split(n, p, "_"); if (p[1] >= cut) { print; exit } }')"
     [ -n "$floor_base" ] \
-        || floor_base="$(run_db "ls -1d ${base_dir}/*_FULL 2>/dev/null | sort | tail -1" | tr -d '\r')"
+        || floor_base="$(run_db "ls -1d ${base_dir}/${own_base}_FULL 2>/dev/null | sort | tail -1" | tr -d '\r')"
     oldest_base="$floor_base"
 fi
 # <<< wal floor
@@ -327,17 +338,17 @@ elif [ -n "$oldest_base" ]; then
         # count below read as WAL growing when only they were (0.27.0). pg_archivecleanup removes
         # them itself from PostgreSQL 17 (-b); before that, the same name-ordered cut by hand,
         # compared without the timeline as the tool compares.
-        history_before="$(run_db "ls -1 '${wal_dir}' 2>/dev/null | grep -c '\.backup\$'" | tr -d '[:space:]')"
+        history_before="$(run_db "ls -1 '${wal_dir}' 2>/dev/null | grep -cE '${own_history}'" | tr -d '[:space:]')"
         if run_db "pg_archivecleanup --help 2>&1 | grep -q -- --clean-backup-history"; then
             run_db "pg_archivecleanup -b '${wal_dir}' '${start_wal}' 2>&1" \
                 || printf 'warning: pg_archivecleanup reported an error\n' >&2
         else
             run_db "pg_archivecleanup '${wal_dir}' '${start_wal}' 2>&1" \
                 || printf 'warning: pg_archivecleanup reported an error\n' >&2
-            run_db "cd '${wal_dir}' && ls -1 | grep '\.backup\$' | awk -v cut='${start_wal}' 'substr(\$0, 9, 16) < substr(cut, 9, 16)' | xargs -r rm -f --" \
+            run_db "cd '${wal_dir}' && ls -1 | grep -E '${own_history}' | awk -v cut='${start_wal}' 'substr(\$0, 9, 16) < substr(cut, 9, 16)' | xargs -r rm -f --" \
                 || printf 'warning: removing old backup-history files reported an error\n' >&2
         fi
-        history_after="$(run_db "ls -1 '${wal_dir}' 2>/dev/null | grep -c '\.backup\$'" | tr -d '[:space:]')"
+        history_after="$(run_db "ls -1 '${wal_dir}' 2>/dev/null | grep -cE '${own_history}'" | tr -d '[:space:]')"
         printf 'backup_history_removed=%s backup_history_kept=%s\n' \
             "$(( ${history_before:-0} - ${history_after:-0} ))" "${history_after:-0}"
     else
@@ -345,21 +356,30 @@ elif [ -n "$oldest_base" ]; then
     fi
 else
     # Nothing to protect yet, but do not let the archive grow without bound while the first
-    # base backup has not run: fall back to the age floor.
+    # base backup has not run: fall back to the age floor. The archive's own files alone, and none in a folder below: every file there
+    # past the age went, whoever had put it there (until 2.10).
     printf 'no base backup yet; falling back to age-based WAL cleanup (%s)\n' "$age_test"
-    run_db "find '${wal_dir}' -type f ${age_test} -delete" \
+    run_db "find '${wal_dir}' -maxdepth 1 -type f \( -name '${own_wal}' -o -name '${own_wal}.*' \) ${age_test} -delete" \
         || printf 'warning: age-based WAL cleanup reported an error\n' >&2
 fi
 
-# Make the pieces readable to the host's SSH user. They are written 0600 by the database user,
-# which is right for a local backup but blocks the cross-machine restore: the transfer reads the
-# source over SFTP as an ordinary account that is neither the owner nor in its group, so a
-# freshly written file is unreadable and the copy fails part-way with "Permission denied".
-# Group ownership cannot fix it (the group is the database user's own), so this opens read to
-# others. That is a deliberate trade: these are lab backups on a private host, and the
-# alternative is a transfer that breaks every time the job writes a new file.
-run_db "chmod -R a+rX '${backup_dir}'"     || printf 'warning: could not relax permissions on %s
-' "${backup_dir}" >&2
+# --- Who may read what lies there -----------------------------------------------------------------
+# The entry's own word (2.10, backup_files_readable_by). Every run opened the whole folder to every account of the host, so that the
+# login that copies the files could read them: whoever may sign in to the host could then take the database with them, and a backup of
+# PostgreSQL is not encrypted there. The copy reads as the account that owns them, or inside the container; where its login is neither,
+# the entry says group or everyone. Set again by every run: each writes new files.
+case "$readable_by" in
+    owner) read_modes='go-rwx' ;;
+    group) read_modes='g+rX,o-rwx' ;;
+    everyone) read_modes='a+rX' ;;
+esac
+run_db "chmod -R ${read_modes} '${backup_dir}'" </dev/null \
+    || printf 'warning: could not set who may read %s\n' "$backup_dir" >&2
+if [ -z "$container" ] && [ "$readable_by" != everyone ] \
+        && [ -n "$(find "$backup_dir" ! -readable -print -quit 2>/dev/null)" ]; then
+    printf 'warning: %s, the login that copies from here, cannot read all of %s: state group or everyone in backup_files_readable_by\n' \
+        "$(id -un 2>/dev/null)" "$backup_dir" >&2
+fi
 
 wal_count="$(run_db "ls -1 '${wal_dir}' 2>/dev/null | wc -l" | tr -d '\r')"
 # archived_wal is the last segment the server archived (pg_stat_archiver), null for none yet.

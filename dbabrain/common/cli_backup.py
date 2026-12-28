@@ -30,7 +30,9 @@ the values.
    "script": "#!/bin/bash\\n...",      // or the text inline; give exactly one of the two
    "env": {"DOCKER_CONTAINER": "ora_dg_lab-primary",
            "BACKUP_DIR": "/opt/oracle/backup/dbops",
-           "RETENTION_DAYS": "14",
+           "RETENTION_DAYS": "14", "ORACLE_SID": "ORCL", "ORACLE_BACKUP_METHOD": "rman", "RMAN_COMPRESSION": "none",
+           "RMAN_CONFIGURE": "skip",           // Oracle RMAN: apply | skip - whose settings the database runs on
+           "BACKUP_FILES_READABLE_BY": "owner", // Linux: owner | group | everyone, after the run
            "BACKUP_ENCRYPTION_PASSWORD": "..."},   // RESOLVED values, never secret refs
    "host": {"runtime": "linux",       // windows | linux | docker | k8s
             "access": "ssh",          // ssh (default) | winrm - HOW it is reached, which is a

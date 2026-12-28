@@ -405,7 +405,7 @@ def main(argv: list[str]) -> int:
             swapped_to = memory_guard.swap_devices()
             if swapped_to:
                 # Paged-out memory stays on the device after the daemon stops: the host's to turn
-                # off or encrypt, said once a passphrase is held.
+                # off (never to encrypt: control.host_swap), said once a passphrase is held.
                 log_app_event(logger, "app.daemon.swap_on", status="warning", devices=", ".join(swapped_to),
                               reason="the passphrase held in memory can be paged out to swap")
         store = DbaBrainStore.from_config(config)

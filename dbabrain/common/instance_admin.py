@@ -209,8 +209,9 @@ def add_instance(request: dict[str, Any] | None = None, *,
     ``service_name``, ``active``, ``note`` and anything else are passed through to the inventory
     record, under the standard names (``lib.field_names``) whatever spelling the request used.
     ``username`` plus either ``password`` or ``password_ref`` supply the login; ``credential_name``
-    is derived from the target when it is not given. ``replace`` allows overwriting an existing
-    ``server_id``. ``keep_default`` adds the login beside a registered server's default instead
+    is derived from the target when it is not given. ``replace`` allows writing over an existing
+    ``server_id``: what the request names is written, what it does not name is kept (:func:`_kept_from`).
+    ``keep_default`` adds the login beside a registered server's default instead
     (:func:`_add_beside_default`).
     """
     payload, _renamed, conflicts = field_names.standardize(dict(request or {}), "db_instance")
@@ -306,6 +307,8 @@ def add_instance(request: dict[str, Any] | None = None, *,
     }
     record["server_id"] = server_id
     record["db_type"] = db_type
+    kept, said_of_replacing = _kept_from(existing[0], record) if existing else ({}, [])
+    record = {**kept, **{name: value for name, value in record.items() if not existing or value is not None}}
     wrong = instance_fields.misnamed(record)
     if wrong:
         # Not repeated: what does not fit a name is somebody's text.
@@ -383,8 +386,33 @@ def add_instance(request: dict[str, Any] | None = None, *,
             "dbabrain common check-secret '{}'",
             "dbabrain metrics collect --dry-run",
         ],
-        "warnings": _unstated_version(db_type, record) + _unstated_access(record),
+        "warnings": said_of_replacing + _unstated_version(db_type, record) + _unstated_access(record),
     }
+
+
+def _kept_from(old: dict[str, Any], named: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """What a record written over an older one keeps of it, and the sentences that say so.
+
+    Until 2.10 ``replace`` wrote the request alone, and the answer said nothing: a server re-registered to change its address lost
+    its ``cmd_access``, so its host was read no more; its ``metrics`` block, so every alert somebody had lowered was back; and
+    ``active: false``, so a server that was switched off was asked again. A field the request does not name is kept; one it states as
+    null is taken off. An entry that becomes another engine's keeps nothing: its fields were the other engine's."""
+    missing = sorted(name for name in old if name not in named)
+    if not missing:
+        return {}, []
+    was, becomes = str(old.get("db_type") or ""), str(named.get("db_type") or "")
+    if was != becomes:
+        return {}, [f"the record was a {was} server's and is a {becomes} one's now: its {', '.join(missing)} went with it - name in the "
+                    "request what still holds"]
+    kept = {name: old[name] for name in missing}
+    # What a new record would hold as well is no news: its port, and that it is active.
+    worth_saying = [name for name in missing if old[name] != {"active": True, "port": DEFAULT_PORTS.get(was)}.get(name, object())]
+    if not worth_saying:
+        return kept, []
+    off = " active stays false: the server is still switched off." if old.get("active") is False and "active" in kept else ""
+    return kept, [
+        f"kept from the record that was there, because the request does not name it: {', '.join(worth_saying)}. Name a field to "
+        f"change it, or state it as null to take it off.{off}"]
 
 
 def _served(root: Path) -> login_addresses.Served:

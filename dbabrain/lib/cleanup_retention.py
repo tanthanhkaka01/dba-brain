@@ -119,6 +119,14 @@ ORACLE_BACKUP_METHODS = ("rman", "exp", "expdp")
 #: ``basic`` (``AS COMPRESSED BACKUPSET``, the algorithm that needs no Advanced Compression licence) or
 #: ``none``. LOW / MEDIUM / HIGH are not offered: each needs that licence.
 ORACLE_RMAN_COMPRESSIONS = ("basic", "none")
+
+#: Whose RMAN settings the database runs on - ``oracle_rman_configure`` (2.10): ``apply`` sets this tool's four, for good; ``skip``
+#: leaves the database's own.
+ORACLE_RMAN_CONFIGURES = ("apply", "skip")
+
+#: Who may read the files of a Linux entry after a run - ``backup_files_readable_by`` (2.10): the engine's own account, its group, or
+#: every account of the host, as each run opened them until then.
+BACKUP_FILES_READERS = ("owner", "group", "everyone")
 #: What each method writes. An entry that states no method ran on RMAN, the only one there was.
 ORACLE_METHOD_FILE_TYPES: dict[str, tuple[str, ...]] = {
     "rman": ("RMAN_L0", "RMAN_L1", "ARCHIVELOG", "CONTROLFILE", "SPFILE"),

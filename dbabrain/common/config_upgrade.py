@@ -94,7 +94,8 @@ Steps, in order (each one idempotent - a file already moved plans nothing):
                       and no staging_marker is told the name its folder already carries. And the
                       two folders lab databases live in, which were constants in the code and
                       are a node's to state since 0.29.0: written into sre_config.json
-                      (sre.docker_db) where it states none
+                      (sre.docker_db) where it states none. And (2.10.0) as whom each host is
+                      read: cmd_access.run_as "login", the account that signs in
                       (the rules: dbabrain/lib/earlier_defaults.py)
   telegram-active    a Telegram group's or user's status "active" -> active true (anything else ->
                       false), the switch every other record carries
@@ -137,7 +138,10 @@ Steps, in order (each one idempotent - a file already moved plans nothing):
                       timeouts; a backup entry's active, env_secrets {}, scrub_files_per_run 20;
                       a job's active, env {} and notify (its entry's rules); every one's
                       time_window repeat_interval 300, retry_interval its repeat interval (else
-                      60) and timeout 0 - no limit, never reaped. What is stated is left as it is
+                      60) and timeout 0 - no limit, never reaped; since 2.10 a Linux backup entry's
+                      backup_files_readable_by everyone and an Oracle RMAN one's
+                      oracle_rman_configure (its jobs' env.RMAN_CONFIGURE, else apply): choose the
+                      least that serves afterwards. What is stated is left as it is
                       (dbabrain/lib/integrity.py, dbabrain/lib/offload.py,
                       dbabrain/lib/backup_scope.py, dbabrain/lib/restore/landing.py,
                       dbabrain/lib/restore/stated.py)
@@ -237,6 +241,10 @@ Steps, in order (each one idempotent - a file already moved plans nothing):
                       async / 3 - a pass claims each report, so a page build no longer holds the
                       alerts. Written when this step is named, offered otherwise. A node that
                       chose another mode keeps it
+  metrics-beside      2.10: app_commands.json: APP-METRICS states beside_another_node true, so the node
+                      that takes the lease collects at once and not after the other one's last pass.
+                      Written when this step is named, offered otherwise: name it once both nodes run
+                      2.10 or later. On one node it changes nothing
   smb-entries         2.2: restore_config.json: an SMB entry (source.backup_share) is not run -
                       it chose its files by the names and times on the share; a restore reads
                       its chain by LSN from the catalog. Each is named as a conflict with how to
@@ -321,6 +329,14 @@ Steps, in order (each one idempotent - a file already moved plans nothing):
                       a daemon gave every process it stopped; the shipped file states 120, so that no
                       call is cut. A daemon does not start without it. A node's own value is kept. An
                       earlier version refuses the field: the code first (dbabrain/lib/earlier_defaults.py)
+  held-runs           2.10: store_config.json: the scheduler_lease block states held_runs_again_seconds
+                      (900), how often the jobs held by a node that stopped reporting are named on
+                      Telegram again. Left out they are named once. An earlier version refuses the
+                      field: the code first (dbabrain/lib/scheduler_lease.py)
+  refused-logins      2.10: metric_definitions.json: the collection block states
+                      refused_login_sign_ins (3): after so many sign-ins a server refused, the metrics
+                      leave that login alone until another password or name is stored for it. Left out
+                      it is offered at every pass, as until 2.10
   stored-result       2.9: sql_targets.json states stored_result.max_bytes, the largest result a run
                       of a SQL task keeps in its row of the store; a larger one is left out, and the
                       row says its bytes, its rows and its file. A result had no limit until 2.9, so
@@ -358,10 +374,10 @@ STEPS = ("reference-files", "package-rename", "field-names", "restore-machine-id
          "telegram-active", "inventory-into-reports", "moved-commands", "console-apps",
          "unread-report-keys", "retired-alerts", "one-place", "backup-level", "stated-integrity", "stated-ai-assist",
          "retention-per-type", "stated-mcp-tools", "report-texts", "menu-descriptions", "sla-database-scope", "sla-tiers",
-         "store-reads", "metric-inputs", "reports-async", "smb-entries", "instance-facts",
+         "store-reads", "metric-inputs", "reports-async", "metrics-beside", "smb-entries", "instance-facts",
          "job-runs-archive", "notify-warning", "stated-sql-target-login", "scheduler-lease",
          "batch-workers", "backup-evidence", "table-file-limit", "console-levels",
-         "store-admin-only", "pending-level-limit", "service-leave", "stored-result",
+         "store-admin-only", "pending-level-limit", "service-leave", "held-runs", "refused-logins", "stored-result",
          "metric-results-archive")
 
 
@@ -963,6 +979,11 @@ def _earlier_defaults(root: Path, *, dry_run: bool, before_write: Any) -> dict[s
     if path.is_file():
         document = json.loads(path.read_bytes().decode("utf-8-sig"))
         stated(path, document, earlier_defaults.state_app_commands(document))
+
+    path = root / "db_instances.json"
+    if path.is_file():
+        document = json.loads(path.read_bytes().decode("utf-8-sig"))
+        stated(path, document, earlier_defaults.state_run_as(document))
 
     # The lab folders were constants in the code, so every node ran on them. The code holds none
     # now and refuses a lab command that finds none stated: each node is told the two it used. A
@@ -1572,6 +1593,10 @@ def upgrade(request: dict[str, Any]) -> tuple[str, dict[str, Any]]:
             files = _state_shipped_texts(root, "app_commands.json", None,
                                          functools.partial(earlier_defaults.state_reports_async, take=take),
                                          dry_run=dry_run, before_write=before_write)
+        elif step == "metrics-beside":
+            files = _state_shipped_texts(root, "app_commands.json", None,
+                                         functools.partial(earlier_defaults.state_metrics_beside, take=take),
+                                         dry_run=dry_run, before_write=before_write)
         elif step == "job-runs-archive":
             files = _state_shipped_texts(root, "store_config.json", None, earlier_defaults.state_job_runs_archive,
                                          dry_run=dry_run, before_write=before_write)
@@ -1604,6 +1629,17 @@ def upgrade(request: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         elif step == "service-leave":
             files = _state_shipped_texts(root, "store_config.json", {},
                                          lambda document, _shipped: earlier_defaults.state_service_leave(document),
+                                         dry_run=dry_run, before_write=before_write)
+        elif step == "refused-logins":
+            from dbabrain.common import scaffold
+
+            files = _state_shipped_texts(root, "metric_definitions.json", scaffold.packaged_catalogue(),
+                                         earlier_defaults.state_refused_login_sign_ins,
+                                         dry_run=dry_run, before_write=before_write)
+        elif step == "held-runs":
+            from dbabrain.lib import scheduler_lease
+
+            files = _state_shipped_texts(root, "store_config.json", {}, scheduler_lease.state_held_runs_again,
                                          dry_run=dry_run, before_write=before_write)
         elif step == "stored-result":
             from dbabrain.common import scaffold

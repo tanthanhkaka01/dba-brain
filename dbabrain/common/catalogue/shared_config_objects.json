@@ -590,7 +590,7 @@
                 }
             ],
             "legacy_fields": {},
-            "field_count": 20,
+            "field_count": 21,
             "required_field_count": 1,
             "not_a_field": {
                 "platform": "Read from the INSTANCE (or inferred from its os text) and written into the resolved block. Inside cmd_access it is ignored, which is worth stating because putting it there looks like it works."
@@ -934,6 +934,26 @@
                     },
                     "measured_against": "not a time value",
                     "purpose": "Unlocks an encrypted private key (key_file). A node finds it by the key's name, in data/ssh_keys/passphrases.json."
+                },
+                {
+                    "field": "run_as",
+                    "type": "string",
+                    "required": false,
+                    "default": "login",
+                    "range_text": "login | root | administrator",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": true,
+                        "allow_empty": false,
+                        "enum": [
+                            "login",
+                            "root",
+                            "administrator"
+                        ]
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "As whom the host's metrics are read. login: the account that signs in. root (Linux over ssh): through sudo, with the login's stored password on stdin. administrator (Windows): the login itself, held to being one with its full rights. What the host refuses fails the reading and says why; it is not read as the login instead.",
+                    "rule": "metrics only: a backup, a restore and run-cmd do not read it"
                 }
             ]
         },
@@ -1525,7 +1545,7 @@
                 }
             ],
             "legacy_fields": {},
-            "field_count": 39,
+            "field_count": 41,
             "required_field_count": 35,
             "fields": [
                 {
@@ -1612,6 +1632,43 @@
                     "measured_against": "not a time value",
                     "rule": "Oracle RMAN entries only, and stated on each (2.2). Handed to each job's script as RMAN_COMPRESSION, which refuses another value or none at all; a job's env naming another is refused",
                     "purpose": "Whether RMAN writes the level 0 / 1 and archived-log pieces compressed: basic (AS COMPRESSED BACKUPSET with the BASIC algorithm, set for the session - the one that needs no Advanced Compression licence; smaller pieces, more CPU while the backup runs) or none. A restore needs nothing: RMAN decompresses on RESTORE and DUPLICATE by itself."
+                },
+                {
+                    "field": "oracle_rman_configure",
+                    "type": "string",
+                    "required": false,
+                    "default": "none - stated on every Oracle RMAN entry (upgrade-config writes what its jobs' env.RMAN_CONFIGURE said, apply where none did; backup-add asks for it)",
+                    "range_text": "apply | skip",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": true,
+                        "enum": [
+                            "apply",
+                            "skip"
+                        ]
+                    },
+                    "measured_against": "not a time value",
+                    "rule": "Oracle RMAN entries only, and stated on each (2.10). Handed to each job's script as RMAN_CONFIGURE, which refuses another value or none at all; a job's env naming another is refused. apply is refused by the run on a database whose ARCHIVELOG DELETION POLICY keeps logs for a standby",
+                    "purpose": "Whose RMAN settings the database runs on. apply: each run sets four that last, for every tool that connects after it - the retention policy (RECOVERY WINDOW OF the entry's days), CONTROLFILE AUTOBACKUP ON and its FORMAT into backup_dir, and ARCHIVELOG DELETION POLICY BACKED UP 1 TIMES TO DISK. skip: the database's own stay, and what is obsolete is judged by them. Look at SHOW ALL before choosing apply on a database somebody else administers. Whichever it is, a run removes only backups of its own (tags DBOPS_...) and archived logs that are backed up."
+                },
+                {
+                    "field": "backup_files_readable_by",
+                    "type": "string",
+                    "required": false,
+                    "default": "none - stated on every entry of a Linux host (upgrade-config writes everyone, what every run did before 2.10; backup-add asks for it)",
+                    "range_text": "owner | group | everyone",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": true,
+                        "enum": [
+                            "owner",
+                            "group",
+                            "everyone"
+                        ]
+                    },
+                    "measured_against": "not a time value",
+                    "rule": "Stated where backup_dir is a POSIX path; refused on a Windows one. Handed to each job's script as BACKUP_FILES_READABLE_BY, which refuses another value or none at all",
+                    "purpose": "Who may read the backup files on their own host after a run, set on the whole backup_dir. owner: the account the engine writes them as - enough for a database in a container, whose files are copied through it, and for an entry whose host login is that account. group: that account's group as well. everyone: every account of the host, who can then take the database with them. The login that copies the files has to be one of these, or the copy is refused by the host; the run warns when it is not."
                 },
                 {
                     "field": "backup_dir",
@@ -2341,7 +2398,7 @@
             "legacy_fields": {
                 "databases": "database_mappings"
             },
-            "field_count": 40,
+            "field_count": 41,
             "required_field_count": 21,
             "fields": [
                 {
@@ -2569,6 +2626,20 @@
                     "measured_against": "not a time value",
                     "rule": "mandatory on a script-driven entry (onto the source instance only when stated, with guards)",
                     "purpose": "Whether the restore may land on its source instance itself (a database as it was, beside the live one under another name). true: SQL Server only, overwrite_existing false, every database named in database_mappings with a name that is not one it restores from and that the instance does not hold now (read from the instance before a file is copied) - anything else refused. false: the source instance is refused, as before. true on an entry whose target is another instance is refused too."
+                },
+                {
+                    "field": "source_jobs_enabled",
+                    "type": "boolean",
+                    "required": false,
+                    "default": "none on a PostgreSQL entry - required there (upgrade-config writes true, what every entry ran on)",
+                    "range_text": "true | false",
+                    "constraint": {
+                        "kind": "boolean",
+                        "nullable": false
+                    },
+                    "measured_against": "not a time value",
+                    "rule": "PostgreSQL only, and stated on every PostgreSQL entry; refused on another engine. SQL Server's Agent jobs have server_metadata.agent_jobs_enabled",
+                    "purpose": "Whether the restored copy runs what came with the source's data. false, for a drill: before the first start its postgresql.auto.conf takes max_logical_replication_workers = 0 (no subscription), cron.launch_active_jobs = off (no pg_cron job) and archive_mode = off (no WAL archived). true, for a restore that takes the source's place: it starts with all of it, as it always did. A setting on the target's own command line is taken before these."
                 },
                 {
                     "field": "oracle_restore_method",
@@ -7598,7 +7669,7 @@
                 }
             ],
             "legacy_fields": {},
-            "field_count": 4,
+            "field_count": 5,
             "required_field_count": 3,
             "fields": [
                 {
@@ -7660,6 +7731,21 @@
                     "measured_against": "the daemon's monotonic clock, from the scan that found the service outside the lease",
                     "purpose": "How long a service of a node that no longer holds the lease (a command with no timeout: the link to dbabrain.dev) may go on finishing what it has in hand. It is asked to stop at once and takes nothing new; past this the daemon ends it.",
                     "rule": "2.9: until then a service was ended at once, and each MCP call in flight lost its answer when the lease moved. 120 as shipped - as long as dbabrain.dev waits for a node's answer, so none is cut; most services are gone within a second. 0 ends it at once. upgrade-config (service-leave) writes 5 into a block that leaves it out: what a daemon gave every process it stopped. On Windows a process cannot be asked and is ended at once. An earlier version refuses the block with this field: code first, then the file"
+                },
+                {
+                    "field": "held_runs_again_seconds",
+                    "type": "integer",
+                    "required": false,
+                    "default": "none - optional",
+                    "range_text": "seconds, 60 and up",
+                    "constraint": {
+                        "kind": "integer",
+                        "nullable": false,
+                        "min": 60
+                    },
+                    "measured_against": "the daemon's monotonic clock, from the last message",
+                    "purpose": "How often the jobs held by a node that stopped reporting are named on Telegram again, while they are held. Left out, they are named once.",
+                    "rule": "2.10: a backup, an offload or a SQL task a silent node left open is not started elsewhere until that node closes it (unlock-worker) or is said to be gone (scheduler-node-gone). The node that schedules names them as soon as the other has not reported for lease_seconds. 900 as shipped; upgrade-config (held-runs) writes it. An earlier version refuses the block with this field: code first, then the file"
                 }
             ],
             "whole_record_note": "whole_record: every key on the record is this entry's business, so a key it does not describe is reported as unknown. Keys starting with '_' are the estate's own comments and are never reported."
@@ -55152,7 +55238,7 @@
             "legacy_fields": {
                 "database": "database_name"
             },
-            "field_count": 36,
+            "field_count": 37,
             "required_field_count": 1,
             "fields": [
                 {
@@ -55541,6 +55627,19 @@
                     },
                     "measured_against": "seconds",
                     "purpose": "PostgreSQL with wal_dir - into a container, or (2.2.0) onto the host itself: how long to wait for recovery to end - required: the entry's recovery_timeout_seconds. A container that stops or restarts ends the wait at once."
+                },
+                {
+                    "field": "source_jobs_enabled",
+                    "type": "boolean",
+                    "required": false,
+                    "default": "none - optional: nothing is written",
+                    "range_text": "true | false",
+                    "constraint": {
+                        "kind": "boolean",
+                        "nullable": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "PostgreSQL: false writes, before the first start, the settings that keep the copy from running the source's subscriptions, pg_cron jobs and WAL archiving; true, or left out, starts it as it is. The entry's source_jobs_enabled."
                 },
                 {
                     "field": "port",
@@ -58368,7 +58467,7 @@
             "legacy_fields": {
                 "notes": "note"
             },
-            "field_count": 19,
+            "field_count": 20,
             "required_field_count": 2,
             "fields": [
                 {
@@ -58635,6 +58734,26 @@
                     },
                     "measured_against": "not a time value",
                     "purpose": "Change the login of that name when there is one, instead of refusing. What the request does not name stays, in the login and in the host's cmd_access; replaced_fields in the answer says each value that went."
+                },
+                {
+                    "field": "run_as",
+                    "type": "string",
+                    "required": false,
+                    "default": "login",
+                    "range_text": "login | root | administrator",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": true,
+                        "allow_empty": false,
+                        "enum": [
+                            "login",
+                            "root",
+                            "administrator"
+                        ]
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "As whom the host's metrics are read: login (the account that signs in), root (Linux over ssh, through sudo with this login's password) or administrator (Windows, the login is one there).",
+                    "rule": "with method, as a field of the host's cmd_access"
                 }
             ]
         },
@@ -63956,7 +64075,7 @@
                 }
             ],
             "legacy_fields": {},
-            "field_count": 7,
+            "field_count": 8,
             "required_field_count": 0,
             "fields": [
                 {
@@ -64033,6 +64152,21 @@
                     "measured_against": "the start of the collect process",
                     "purpose": "For how many seconds one collect process the scheduler started goes on from pass to pass, its metric-batch processes with it, instead of ending with its first pass.",
                     "rule": "Stated, no code default, as batch_workers. A further pass begins only after one that ran something, only where the scheduler would start one now (the command switched on, inside its hours and due again, the scheduler lease still this node's, no Run now waiting), and never with less left of the command's timeout than the longest metric timeout of the catalog; every pass reads the node's files afresh. The pass under way when the seconds are over is finished. 1 is a process a pass. upgrade-config (batch-workers) writes the value the shipped catalog states"
+                },
+                {
+                    "field": "refused_login_sign_ins",
+                    "type": "integer",
+                    "required": false,
+                    "default": "none - optional",
+                    "range_text": "a whole number, 1 and up",
+                    "constraint": {
+                        "kind": "integer",
+                        "nullable": false,
+                        "min": 1
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "How many sign-ins a server may refuse, for a wrong name or password, before the metrics leave that login alone. Left out, it is offered at every pass.",
+                    "rule": "2.10: refused is told by the engine's own code (18456, 28P01, ORA-01017, 1045), never by its words, so a server that is down, starting or being upgraded is asked again as ever. Offered again once another password or name is stored for the login, or by collect --force --target-id. SQL Server counts two a try where its driver is not stated: ODBC, then pymssql. Oracle's default profile locks an account at the tenth. 3 as shipped; upgrade-config (refused-logins) writes it. SQL tasks and backups sign in by themselves and are not held"
                 },
                 {
                     "field": "store_reads_max_reads",

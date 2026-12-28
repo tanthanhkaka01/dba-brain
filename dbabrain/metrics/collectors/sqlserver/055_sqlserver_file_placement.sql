@@ -19,6 +19,8 @@
 -- was read), and a backup to NUL is kept nowhere: it is a copy of nothing and counts as none.
 -- A Linux path cannot be compared by drive letter here: on the host only, it is WARNING and says
 -- that the mount points were not compared. SQL Server 2008 R2 has no STRING_AGG: one example path.
+-- A backup of another server restored here is no copy of this server's database: a RESTORE copies its header into
+-- msdb, and the path is where that file lay for the restore (2.10.0; 005 has the rule).
 --
 -- These grades are of the paths the backups were first written to. dbabrain's catalog knows where the copies went, so
 -- graders/file_placement.py has the last word on a PLACEMENT row; it reads the same days (store_reads
@@ -44,6 +46,10 @@ FROM msdb.dbo.backupmediafamily AS bmf
 JOIN msdb.dbo.backupset AS bs ON bs.media_set_id = bmf.media_set_id
 WHERE bs.backup_finish_date >= DATEADD(DAY, -@recent_days, GETDATE())
   AND bmf.physical_device_name IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM msdb.dbo.restorehistory AS rh
+                  WHERE rh.backup_set_id = bs.backup_set_id
+                    AND bs.server_name COLLATE DATABASE_DEFAULT
+                        <> CAST(SERVERPROPERTY('ServerName') AS nvarchar(128)) COLLATE DATABASE_DEFAULT)
 GROUP BY bs.database_name COLLATE DATABASE_DEFAULT, UPPER(LEFT(bmf.physical_device_name, 3))
 UNION ALL
 SELECT
@@ -104,6 +110,10 @@ FROM (
                     WHERE bs.backup_finish_date >= DATEADD(DAY, -@recent_days, GETDATE())
                       AND bmf.physical_device_name IS NOT NULL
                       AND UPPER(bmf.physical_device_name) NOT IN ('NUL', 'NUL:')
+                      AND NOT EXISTS (SELECT 1 FROM msdb.dbo.restorehistory AS rh
+                                      WHERE rh.backup_set_id = bs.backup_set_id
+                                        AND bs.server_name COLLATE DATABASE_DEFAULT
+                                            <> CAST(SERVERPROPERTY('ServerName') AS nvarchar(128)) COLLATE DATABASE_DEFAULT)
                 ) AS d
             ) AS k
         ) AS c

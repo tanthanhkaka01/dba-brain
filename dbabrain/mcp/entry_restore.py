@@ -29,6 +29,7 @@ from typing import Any, Callable
 
 from dbabrain.lib import errors, process_liveness
 from dbabrain.lib import mcp_tools as M
+from dbabrain.lib import sealed_tree
 from dbabrain.lib.common_cli import was_stopped
 from dbabrain.lib.mcp_calls import McpToolError
 from dbabrain.lib.restore.moment import MomentError, utc_moment_text
@@ -37,8 +38,8 @@ TAKES = {M.RESTORE_ENTRY: ("restore_id", "point_in_time", "dry_run"),
          M.RESTORE_ENTRY_PLAN: ("restore_id", "point_in_time")}
 #: A restore_id as restore_config.json writes them; never one that a command line would read as an option.
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
-#: Where a started restore's output goes, under the tool root (beside the daemon's logs).
-LOG_FOLDER = Path("logs") / "mcp_restores"
+#: Where a started restore's output goes, under the tool root (beside the daemon's logs); a sealed node seals it there.
+LOG_FOLDER = Path(sealed_tree.RUN_LOG_FOLDER)
 #: The command line it starts - configuration, as the bot's restore command is: the MCP code builds no other app's
 #: command line (rules R42; until 2.2 it was an argv list written here). Declared as ``mcp_restore_entry_command``
 #: and validated by its model where it is read.

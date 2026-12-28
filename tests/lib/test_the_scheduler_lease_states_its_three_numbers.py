@@ -124,7 +124,7 @@ def test_upgrade_writes_the_block_into_a_store_config_that_states_none_and_keeps
     fresh: dict = {"backend": "sqlite"}
     changes = rule.state_lease(fresh)
     assert fresh["scheduler_lease"] == {"lease_seconds": 60, "renew_seconds": 10, "handover_wait_seconds": 1800,
-                                        "service_leave_seconds": 120}
+                                        "service_leave_seconds": 120, "held_runs_again_seconds": 900}
     assert len(changes) == 1 and changes[0]["field"] == "scheduler_lease"
 
     own = {"backend": "sqlite", "scheduler_lease": {"lease_seconds": 30}}   # half stated: the reader's to refuse
@@ -144,7 +144,7 @@ def test_upgrade_writes_each_shipped_commands_placement_where_the_shipped_files_
     web, backup, metrics = document["app_commands"]
     assert (web["on_standby"], web["beside_another_node"]) == (True, False), "every node serves its own console"
     assert (backup["on_standby"], backup["beside_another_node"]) == (False, True)
-    assert (metrics["on_standby"], metrics["beside_another_node"]) == (False, False)
+    assert (metrics["on_standby"], metrics["beside_another_node"]) == (False, True)
     assert list(web) == ["app_command_id", "run_mode", "max_parallel", "on_standby", "beside_another_node",
                          "time_window", "note"]
     assert len(changes) == 6
@@ -162,7 +162,7 @@ def test_a_command_the_node_made_runs_on_the_holder_alone_and_a_stated_value_is_
     assert (mine["on_standby"], mine["beside_another_node"]) == (False, False)
     assert "not a shipped command" in changes[0]["value"], "its owner is told the placement is theirs to change"
     assert metrics["on_standby"] is True, "what a record states is kept, whatever it states"
-    assert metrics["beside_another_node"] is False
+    assert metrics["beside_another_node"] is True, "the shipped value, where the record states none"
     assert rule.state_placement(document, _shipped_app_commands()) == [], "a second pass changes nothing"
 
 
@@ -195,10 +195,11 @@ def test_every_shipped_command_has_a_placement_and_only_the_console_runs_on_ever
         "a node that stands by starts the console and nothing else: no metric batch, no scan, no poll")
     assert {"APP-METRICS", "APP-REPORTS-CREATE", "APP-TELEGRAM", "APP-TELEGRAM-AI", "APP-SLA-VALIDATE",
             "APP-CONTROL", "APP-SQL_TASKS", "APP-BACKUP-RESTORE"} <= set(placement)
-    # The units of these two are claimed in the store under the lease's number; every other command is
-    # claimed by nothing two nodes share, so the holder waits for the other node's run of it.
+    # The units of these three are claimed in the store - a backup's and a SQL task's under the lease's number, a
+    # metric batch's by a session lock (db.batch_claims); every other command is claimed by nothing two nodes
+    # share, so the holder waits for the other node's run of it.
     assert sorted(name for name, (_on, beside) in placement.items() if beside) == [
-        "APP-BACKUP-RESTORE", "APP-SQL_TASKS"]
+        "APP-BACKUP-RESTORE", "APP-METRICS", "APP-SQL_TASKS"]
 
 
 def test_the_placement_is_read_from_the_shipped_file_and_no_table_of_it_is_in_the_code():

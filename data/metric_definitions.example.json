@@ -7,6 +7,7 @@
     "batch_worker_max_batches": 200,
     "batch_worker_leave_seconds": 5,
     "collect_process_seconds": 60,
+    "refused_login_sign_ins": 3,
     "note": "How many batches one collect pass runs at once. A batch is the due metrics of one category on one server, run one at a time in catalog order; different categories and different servers run at the same time and never wait for each other, so a server may get one session per category at once. A batch is claimed by one pass at a time, because APP-METRICS runs async. 1 restores a fully serial pass.",
     "store_reads_max_reads": 12
   },
@@ -758,7 +759,21 @@
         {
           "db_type": "mysql",
           "min_major_version": 5,
-          "name": "mysql_5_plus",
+          "max_major_version": 7,
+          "name": "mysql_5",
+          "file": "mysql/009_mysql_blocking_sessions.sql"
+        },
+        {
+          "db_type": "mysql",
+          "min_major_version": 8,
+          "max_major_version": 9,
+          "name": "mysql_8_9",
+          "file": "mysql/009_mysql_blocking_sessions_8.sql"
+        },
+        {
+          "db_type": "mysql",
+          "min_major_version": 10,
+          "name": "mariadb_10_plus",
           "file": "mysql/009_mysql_blocking_sessions.sql"
         },
         {
@@ -996,9 +1011,24 @@
         },
         {
           "db_type": "mysql",
-          "name": "mysql_unsupported",
+          "min_major_version": 8,
+          "max_major_version": 9,
+          "name": "mysql_8_9",
+          "file": "mysql/056_mysql_replication_health.sql"
+        },
+        {
+          "db_type": "mysql",
+          "max_major_version": 7,
+          "name": "mysql_before_8",
           "supported": false,
-          "unsupported_reason": "MySQL replication/group replication health needs a separate metric model."
+          "unsupported_reason": "The state of a replica is in no table a SELECT can read whole before MySQL 8.0."
+        },
+        {
+          "db_type": "mysql",
+          "min_major_version": 10,
+          "name": "mariadb_unsupported",
+          "supported": false,
+          "unsupported_reason": "MariaDB answers the state of a replica to SHOW ALL SLAVES STATUS, which is no SELECT."
         },
         {
           "db_type": "postgresql",
@@ -7532,11 +7562,11 @@
         "action": "Who can administer this host changed since the last read - an account, a key or a remote-login setting: confirm the change was intended with whoever made it, and undo it if nobody did.",
         "action_by_platform": {
           "windows": "The local Administrators or Remote Desktop Users group, or the Remote Desktop setting, changed since the last read: confirm the change was intended, and remove the account or turn the setting back if nobody asked for it.",
-          "linux": "A root-granting group (sudo, wheel, docker), a uid 0 account, a key in root's authorized_keys or an sshd login setting changed since the last read: confirm the change was intended, and remove it if nobody asked for it."
+          "linux": "A rule of sudoers, a member of a group that writes to a socket of root's (docker, lxd), an account with a login shell or uid 0, a key that opens an account or an sshd login setting changed since the last read: confirm the change was intended, and remove it if nobody asked for it."
         }
       },
       "max_rows": 500,
-      "note": "Who can be an administrator on the host (0.38.0), read with the login dbabrain already has and changing nothing: Linux - members of sudo / wheel / admin / docker (HOST_ADMIN_GROUPS in collector_env names others), uid 0 accounts, sshd's PermitRootLogin and PasswordAuthentication, the keys in root's authorized_keys; Windows - members of local Administrators and Remote Desktop Users, whether Domain Admins is among the administrators, whether Remote Desktop is on. A section that cannot be read is one row saying why (metric_unit unreadable). Status is always OK; SECURITY_HOST_ADMINS_CHANGE (a store metric since 2.1.0) raises an event when an account, a key or a setting is added or changed (ERROR) or removed (WARNING) between two reads - the first read is the baseline."
+      "note": "Who can be an administrator on the host (0.38.0), read with the login dbabrain already has and changing nothing: Linux - what sudo answers for each account, members of the groups that may write to a socket of root's, accounts with a login shell and whether their password is locked, uid 0 accounts, sshd's PermitRootLogin and PasswordAuthentication, the keys that open each account; no group is named in the file, and HOST_ADMIN_GROUPS in collector_env adds some. Most of it takes root (cmd_access.run_as); Windows - members of local Administrators and Remote Desktop Users, whether Domain Admins is among the administrators, whether Remote Desktop is on. A section that cannot be read is one row saying why (metric_unit unreadable). Status is always OK; SECURITY_HOST_ADMINS_CHANGE (a store metric since 2.1.0) raises an event when an account, a key or a setting is added or changed (ERROR) or removed (WARNING) between two reads - the first read is the baseline."
     },
     {
       "metric_id": 332,
@@ -7598,7 +7628,7 @@
         "action": "Who can administer this host changed since the last read - an account, a key or a remote-login setting: confirm the change was intended with whoever made it, and undo it if nobody did.",
         "action_by_platform": {
           "windows": "The local Administrators or Remote Desktop Users group, or the Remote Desktop setting, changed since the last read: confirm the change was intended, and remove the account or turn the setting back if nobody asked for it.",
-          "linux": "A root-granting group (sudo, wheel, docker), a uid 0 account, a key in root's authorized_keys or an sshd login setting changed since the last read: confirm the change was intended, and remove it if nobody asked for it."
+          "linux": "A rule of sudoers, a member of a group that writes to a socket of root's (docker, lxd), an account with a login shell or uid 0, a key that opens an account or an sshd login setting changed since the last read: confirm the change was intended, and remove it if nobody asked for it."
         }
       },
       "max_rows": 500,
@@ -9656,6 +9686,32 @@
           "sql_settings": {
             "lookback_hours": 24
           }
+        },
+        {
+          "db_type": "mysql",
+          "min_major_version": 8,
+          "max_major_version": 9,
+          "name": "mysql_8_9",
+          "file": "mysql/057_mysql_instance_restart.sql",
+          "sql_settings": {
+            "lookback_hours": 24
+          }
+        },
+        {
+          "db_type": "mysql",
+          "min_major_version": 10,
+          "name": "mariadb_10_plus",
+          "file": "mysql/057_mariadb_instance_restart.sql",
+          "sql_settings": {
+            "lookback_hours": 24
+          }
+        },
+        {
+          "db_type": "mysql",
+          "max_major_version": 7,
+          "name": "mysql_before_8",
+          "supported": false,
+          "unsupported_reason": "Written for MySQL 8.0 and later and MariaDB 10 and later."
         }
       ],
       "report_policy": {
@@ -9667,7 +9723,7 @@
         "action": "The database engine restarted: read how it went down (the message), confirm its databases are online and its jobs and backups ran after it, and find why if nobody planned it - the engine's own log (SQL Server ERRORLOG, PostgreSQL's server log, Oracle's alert log) says what came before the stop."
       },
       "max_rows": 50,
-      "note": "SQL Server, PostgreSQL, Oracle 9i+ (2.1.0): every start of the instance in the last lookback_hours (24, sql_settings), each one an event row CRITICAL with its up time. SQL Server: sqlserver_start_time, and in the first errorlog_read_minutes (30) after a start the error logs (securityadmin or sysadmin) give every start of a run of restarts, how each went down (terminating / shutdown line, or none: unexpected) and whether the host started with it (ms_ticks); PostgreSQL pg_postmaster_start_time and Oracle v$instance.startup_time give the current start only, the down time is said to be unknown. Every 2 minutes, and an event is stored once, so restarts minutes apart are each told. The critical report sends it as its own message per server. Oracle 8i is not read."
+      "note": "SQL Server, PostgreSQL, Oracle 9i+ (2.1.0), MySQL 8 and later, MariaDB 10 and later (2.10.0): every start of the instance in the last lookback_hours (24, sql_settings), each one an event row CRITICAL with its up time. SQL Server: sqlserver_start_time, and in the first errorlog_read_minutes (30) after a start the error logs (securityadmin or sysadmin) give every start of a run of restarts, how each went down (terminating / shutdown line, or none: unexpected) and whether the host started with it (ms_ticks); PostgreSQL pg_postmaster_start_time and Oracle v$instance.startup_time give the current start only, the down time is said to be unknown. Every 2 minutes, and an event is stored once, so restarts minutes apart are each told. The critical report sends it as its own message per server. Oracle 8i is not read."
     },
     {
       "metric_id": 200,
@@ -9979,7 +10035,7 @@
             "end_of_support_14": 20271012,
             "end_of_support_15": 20300108,
             "end_of_support_16": 20330111,
-            "end_of_support_17": 0,
+            "end_of_support_17": 20360106,
             "min_build_11": 7001,
             "min_build_12": 6024,
             "min_build_13": 6300,
@@ -11929,9 +11985,24 @@
         },
         {
           "db_type": "mysql",
-          "name": "mysql_todo",
+          "min_major_version": 8,
+          "max_major_version": 9,
+          "name": "mysql_8_9",
+          "file": "mysql/058_mysql_database_files.sql"
+        },
+        {
+          "db_type": "mysql",
+          "max_major_version": 7,
+          "name": "mysql_before_8",
           "supported": false,
-          "unsupported_reason": "MySQL and MariaDB name their files in different views of information_schema, release by release: not authored yet."
+          "unsupported_reason": "The views that name the files carry other names before MySQL 8.0: not authored."
+        },
+        {
+          "db_type": "mysql",
+          "min_major_version": 10,
+          "name": "mariadb_unsupported",
+          "supported": false,
+          "unsupported_reason": "MariaDB names its files in views that differ from release to release: not authored."
         }
       ],
       "max_rows": 5000,
@@ -11940,6 +12011,49 @@
         "chart_summary_only": true
       },
       "note": "Every physical file of an instance: where it is, its size, what of it is used, how it grows and how far. A list for the server page, and it grades nothing: whether a filegroup, a tablespace or a log is filling is STORAGE_DATA_FILE_SPACE's, TABLESPACE_FREE_SPACE's and LOG_FILE_SPACE's. Every six hours: files are added and grown by hand or by the day, and each database of the instance is entered once a time. max_rows 5000, not the 500 of the others: a list cut short would say that a file is not there."
+    },
+    {
+      "metric_id": 385,
+      "metric_code": "OS_CONTAINER_INVENTORY",
+      "db_type": "multi",
+      "category": "os",
+      "default_importance": 1,
+      "empty_result_is_ok": false,
+      "active": true,
+      "connection_error_severity": "LOGGING",
+      "execution_error_severity": "LOGGING",
+      "time_window": {
+        "from_year": null,
+        "to_year": null,
+        "from_month": null,
+        "to_month": null,
+        "from_day": null,
+        "to_day": null,
+        "from_hour": null,
+        "to_hour": null,
+        "from_minute": null,
+        "to_minute": null,
+        "repeat_interval": 3600,
+        "timeout": 60
+      },
+      "collector_type": "cmd",
+      "variants": [
+        {
+          "platform": "linux",
+          "name": "linux_bash",
+          "file": "os/linux/036_os_container_inventory.sh"
+        }
+      ],
+      "report_policy": {
+        "label": "Containers",
+        "chart_summary_only": true,
+        "summary_items": [
+          "containers"
+        ],
+        "action": "Nothing to do: kept for watching. A container that restarts again and again says why in its own log: docker logs --tail 100 <name>."
+      },
+      "max_rows": 1000,
+      "note": "Every container of a Linux host under Docker or Podman, running or not: its image, health, start, restarts, what the engine does when it stops, its memory limit and the ports it publishes. DOCKER_CONTAINER_STATS reads the containers of the databases somebody registered; this lists the ones nobody named. Its rows are LOGGING and alert nobody: they are read on the server page (reports_config.json server_tables)."
     }
   ]
 }

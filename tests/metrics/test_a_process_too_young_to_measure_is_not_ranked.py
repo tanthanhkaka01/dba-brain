@@ -1,43 +1,152 @@
-"""A process milliseconds old is not ranked as the host's top CPU consumer.
+"""The processes that take a host's CPU and memory are named by what they take now, and shared memory is counted once.
 
-`ps` reports `%cpu` as CPU time over the process's whole life. A process that has just started has
-almost no life to divide by, so it reads 50 - 100 %: on the idle `.251` lab on 2026-10-15 the top of
-`OS_PROCESS_TOP_CPU` was `ps` itself at 100 % (WARN), then the `docker exec` and `runc` the other
-collectors had just started. The collector was measuring its own measuring. Processes younger than
-`OS_TOP_MIN_AGE_SECONDS` (10) are left out; a load that lasts is still there on the next run. A `ps`
-without `etimes` (procps before 3.3) lists every process, as before, rather than failing.
+`OS_PROCESS_TOP_CPU` read `ps`'s `%cpu`: CPU time over the process's whole life. On 2026-10-15 the top of an idle lab was
+`ps` itself at 100 %, a process milliseconds old. On 2026-12-26 the worker's PostgreSQL read 77.5 % an hour after its
+recovery, taking 3 % of one CPU at that moment; and of five rows named `python` the page kept the last one alone.
+`OS_PROCESS_TOP_MEMORY` added up resident sizes: a PostgreSQL with 8 GB of shared buffers read as 65 GB, 208 % of its host.
+
+Each test gives the two scripts a made-up `/proc`, so what they answer is held, not how they are written.
 """
 
 from __future__ import annotations
 
+import json
+import os
+import shutil
+import subprocess
 from pathlib import Path
 
-SCRIPT = (Path(__file__).resolve().parents[2] / "dbabrain" / "metrics" / "collectors"
-          / "os" / "linux" / "013_os_process_top_cpu.sh")
+import pytest
+
+LINUX = Path(__file__).resolve().parents[2] / "dbabrain" / "metrics" / "collectors" / "os" / "linux"
+CPU, MEMORY = LINUX / "013_os_process_top_cpu.sh", LINUX / "014_os_process_top_memory.sh"
+BASH = shutil.which("bash")
+
+pytestmark = pytest.mark.skipif(BASH is None, reason="needs bash")
+
+GB = 1024 * 1024
 
 
-def _text() -> str:
-    return SCRIPT.read_text(encoding="utf-8")
+def _run(tmp_path: Path, script: Path, **env: str) -> list[dict]:
+    # The ticks of a second are the kernel's: 100 on Linux, 1000 in the Git Bash these tests may run in.
+    fake = tmp_path / "bin" / "getconf"
+    fake.parent.mkdir(exist_ok=True)
+    fake.write_bytes(b"#!/bin/bash\necho 100\n")
+    fake.chmod(0o755)
+    inherited = {k: v for k, v in os.environ.items() if not k.startswith("OS_")}
+    done = subprocess.run([BASH, script.as_posix()], capture_output=True, cwd=tmp_path, timeout=60,
+                          env={**inherited, "OS_SAMPLE_SECONDS": "0", **env,
+                               "PATH": str(fake.parent) + os.pathsep + os.environ.get("PATH", "")})
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout.decode("utf-8"))
 
 
-def test_processes_younger_than_the_minimum_age_are_left_out():
-    text = _text()
-    assert "min_age_seconds=${OS_TOP_MIN_AGE_SECONDS:-10}" in text
-    assert "ps -eo pid=,etimes=,comm=,%cpu=,%mem=,rss= --sort=-%cpu" in text
-    assert """awk -v min="$min_age_seconds" '$2 >= min { $2 = ""; print }'""" in text
+def _proc(root: Path, *, uptime: float, cpus: int, ticks: dict[int, tuple[str, int, int]]) -> str:
+    """``ticks``: ``{pid: (name, user ticks, system ticks)}``, a tick a hundredth of a second."""
+    root.mkdir()
+    (root / "uptime").write_text(f"{uptime:.2f} 1.00\n", newline="\n")
+    (root / "cpuinfo").write_text("".join(f"processor\t: {n}\n" for n in range(cpus)), newline="\n")
+    for pid, (name, user, system) in ticks.items():
+        (root / str(pid)).mkdir()
+        (root / str(pid) / "stat").write_text(
+            f"{pid} ({name}) S 1 1 1 0 -1 4194560 10 0 0 0 {user} {system} 0 0 20 0 1 0 100 1000 10\n", newline="\n")
+    return root.as_posix()
 
 
-def test_the_age_is_read_before_the_command_name_that_may_hold_spaces():
-    text = _text()
-    fields = text[text.index("ps -eo pid=,etimes="):].split()[2]
-    assert fields.index("etimes=") < fields.index("comm=")
+def _two_reads(tmp_path: Path, before: dict, after: dict, *, seconds: float = 10, cpus: int = 4) -> dict[str, dict]:
+    rows = _run(tmp_path, CPU, OS_PROC_ROOT=_proc(tmp_path / "before", uptime=1000, cpus=cpus, ticks=before),
+                OS_PROC_ROOT_AFTER=_proc(tmp_path / "after", uptime=1000 + seconds, cpus=cpus, ticks=after))
+    named = {row["metric_item"]: row for row in rows}
+    assert len(named) == len(rows), "a name has more than one row: a page keeps the last of them"
+    return named
 
 
-def test_a_ps_without_etimes_still_lists_every_process():
-    text = _text()
-    assert "if ps -o etimes= -p $$ >/dev/null 2>&1; then" in text
-    assert "    ps -eo pid=,comm=,%cpu=,%mem=,rss= --sort=-%cpu 2>/dev/null\n" in text
+def test_a_process_is_ranked_by_what_it_takes_now_not_over_its_life(tmp_path):
+    rows = _two_reads(tmp_path, {10: ("postgres", 9_000_000, 0), 20: ("backup", 100, 0)},
+                      {10: ("postgres", 9_000_040, 0), 20: ("backup", 1700, 400)})
+
+    assert list(rows) == ["backup", "postgres"]
+    # 2,000 ticks are 20 s of CPU in 10 s, on 4 CPUs: half of the host.
+    assert float(rows["backup"]["metric_value"]) == 50 and float(rows["postgres"]["metric_value"]) == 1
 
 
-def test_the_script_is_read_by_bash_on_linux_with_unix_line_endings():
-    assert b"\r\n" not in SCRIPT.read_bytes()
+def test_the_processes_of_one_name_are_one_row_that_names_the_busiest(tmp_path):
+    rows = _two_reads(tmp_path, {pid: ("python", 0, 0) for pid in (11, 12, 13)},
+                      {11: ("python", 100, 0), 12: ("python", 700, 0), 13: ("python", 200, 0)})
+
+    assert float(rows["python"]["metric_value"]) == 25
+    assert "process_count=3" in rows["python"]["message"] and "pid=12" in rows["python"]["message"]
+
+
+def test_a_process_that_was_not_there_at_the_first_read_is_not_ranked(tmp_path):
+    rows = _two_reads(tmp_path, {10: ("sqlservr", 0, 0)}, {10: ("sqlservr", 100, 0), 99: ("runc", 900, 0)})
+
+    assert list(rows) == ["sqlservr"]
+
+
+def test_a_name_with_blanks_and_brackets_does_not_move_the_fields_after_it(tmp_path):
+    rows = _two_reads(tmp_path, {7: ("tmux: server (1) x", 0, 0)}, {7: ("tmux: server (1) x", 400, 0)})
+
+    assert float(rows["tmux: server (1) x"]["metric_value"]) == 10
+
+
+def test_one_name_that_takes_the_host_is_a_warning_and_an_idle_host_says_so(tmp_path):
+    (tmp_path / "busy").mkdir()
+    (tmp_path / "idle").mkdir()
+    busy = _two_reads(tmp_path / "busy", {5: ("stress", 0, 0)}, {5: ("stress", 3700, 0)})
+    idle = _two_reads(tmp_path / "idle", {5: ("sshd", 40, 0)}, {5: ("sshd", 40, 0)})
+
+    assert busy["stress"]["status"] == "WARNING"
+    assert list(idle) == ["top_cpu"] and idle["top_cpu"]["status"] == "OK"
+
+
+def test_a_count_of_ticks_past_what_an_old_awk_prints_whole_is_still_told_apart(tmp_path):
+    long_run = 3_000_000_000
+    rows = _two_reads(tmp_path, {5: ("oracle", long_run, 0)}, {5: ("oracle", long_run + 400, 0)})
+
+    assert float(rows["oracle"]["metric_value"]) == 10
+
+
+def _memory(tmp_path: Path, processes: list[tuple[str, dict[str, int]]], *, total_kb: int) -> dict[str, dict]:
+    root = tmp_path / "proc"
+    root.mkdir()
+    (root / "meminfo").write_text(f"MemTotal: {total_kb} kB\n", newline="\n")
+    for pid, (name, sizes) in enumerate(processes, start=100):
+        (root / str(pid)).mkdir()
+        (root / str(pid) / "status").write_text(
+            f"Name:\t{name}\nPid:\t{pid}\n" + "".join(f"{key}:\t{kb} kB\n" for key, kb in sizes.items()), newline="\n")
+    return {row["metric_item"]: row for row in _run(tmp_path, MEMORY, OS_PROC_ROOT=root.as_posix())}
+
+
+def _sizes(own: int, file: int, shared: int) -> dict[str, int]:
+    return {"VmRSS": own + file + shared, "RssAnon": own, "RssFile": file, "RssShmem": shared}
+
+
+def test_shared_memory_is_counted_once_for_all_the_processes_of_a_name(tmp_path):
+    backends = [("postgres", _sizes(GB // 64, GB // 64, 8 * GB)) for _ in range(16)]
+    rows = _memory(tmp_path, [*backends, ("java", _sizes(2 * GB, 0, 0))], total_kb=32 * GB)
+
+    # 16 processes of 1/64 GB of their own, 1/64 GB of files and 8 GB of shared buffers, once.
+    assert float(rows["postgres"]["metric_value"]) == pytest.approx((0.25 + 1 / 64 + 8) * 1024, abs=1)
+    assert "memory_percent=25.8" in rows["postgres"]["message"] and "process_count=16" in rows["postgres"]["message"]
+    assert rows["postgres"]["status"] == "OK" and list(rows) == ["postgres", "java"]
+
+
+def test_a_kernel_that_does_not_tell_shared_memory_apart_gives_no_percentage_and_no_grade(tmp_path):
+    rows = _memory(tmp_path, [("postgres", {"VmRSS": 8 * GB}) for _ in range(8)], total_kb=32 * GB)
+
+    assert rows["postgres"]["status"] == "LOGGING" and "memory_percent" not in rows["postgres"]["message"]
+    assert "counted once a process" in rows["postgres"]["message"]
+
+
+def test_a_name_that_holds_the_host_s_memory_is_a_warning_unless_it_is_an_engine(tmp_path):
+    rows = _memory(tmp_path, [("java app", _sizes(20 * GB, 0, 0)), ("mysqld", _sizes(21 * GB, 0, 0)),
+                              ("kthreadd", {})], total_kb=32 * GB)
+
+    assert rows["java app"]["status"] == "WARNING"
+    assert rows["mysqld"]["status"] == "LOGGING" and "graded=LOGGING not WARNING" in rows["mysqld"]["message"]
+    assert "kthreadd" not in rows
+
+
+def test_the_scripts_are_read_by_bash_on_linux_with_unix_line_endings():
+    assert b"\r\n" not in CPU.read_bytes() + MEMORY.read_bytes()

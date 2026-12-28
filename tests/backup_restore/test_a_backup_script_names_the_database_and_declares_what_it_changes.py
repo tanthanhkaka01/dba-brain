@@ -155,7 +155,7 @@ def test_the_configuration_as_it_was_is_captured_before_it_is_changed(rman, scri
 def test_a_database_whose_policy_is_not_ours_to_set_can_refuse_the_configure(rman, script):
     code = rman[script]
 
-    assert 'rman_configure="${RMAN_CONFIGURE:-apply}"' in code
+    assert 'rman_configure="${RMAN_CONFIGURE:-}"' in code and "RMAN_CONFIGURE is not set" in code, "the entry's word, no default (2.10)"
     assert 'if [ "$rman_configure" = "apply" ]; then' in code
     assert "RMAN_CONFIGURE must be apply or skip" in code
 
@@ -169,12 +169,8 @@ def test_skipping_the_configure_says_what_the_deletes_will_then_obey(rman, scrip
 
 
 def test_the_archivelog_job_names_the_risk_that_skipping_carries(rman):
-    """Here `skip` is genuinely dangerous, which is why the default is `apply` and not `skip`.
-
-    The deletes name an age, but RMAN still consults the ARCHIVELOG DELETION POLICY before removing
-    anything. Under the policy this script sets, a log that has not been backed up survives its age.
-    Under `TO NONE` — the default on a fresh database — the same statement deletes it.
-    """
+    """`skip` leaves whatever ARCHIVELOG DELETION POLICY the database has. Under `TO NONE` - the default on a fresh database - an age
+    alone deleted logs that were never backed up, so since 2.10 the statement itself asks for a log that is backed up."""
     code = rman[ORACLE_ARCH]
 
     assert "has not been backed up" in code

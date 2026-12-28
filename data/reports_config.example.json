@@ -138,7 +138,8 @@
         "why": "The collector's figure is the average since the engine started; the page differences the counters." },
       { "code": "PAGE_LIFE_EXPECTANCY", "how": "gauge", "warning": 2000, "critical": 300, "lowest_is_worst": true,
         "why": "One reading of a gauge that swings by a factor of three; the page grades its average." },
-      { "code": "OS_CPU_USAGE", "how": "held", "items": ["cpu_usage"] },
+      { "code": "OS_CPU_USAGE", "how": "held", "items": ["cpu_usage"], "superseded_by": "OS_CPU_BUSY_INTERVAL",
+        "why": "One second an hour, taken while the collection itself runs; the interval metric reads the whole time between two collections." },
       { "code": "SYSTEM_CPU_MEMORY", "how": "held", "items": ["cpu"] },
       { "code": "OS_DISK_USAGE", "how": "held", "items": ["disk_queue_length"] },
       { "code": "DOCKER_CONTAINER_STATS", "how": "held", "item_suffix": [":cpu_share"] },
@@ -183,12 +184,18 @@
   "health_areas": [
     {"key": "availability",
      "selectors": [
-       {"code": "INSTANCE_STATUS"},
-       {"code": "DATABASE_STATUS"},
-       {"code": "DATABASE_SUSPECT_PAGES"}
+       {"code": "INSTANCE_STATUS", "not_engines": ["host"]},
+       {"code": "DATABASE_STATUS", "not_engines": ["host"]},
+       {"code": "DATABASE_SUSPECT_PAGES", "not_engines": ["host"]},
+       {"code": "OS_TCP_PORT_STATUS", "exclude": ["tcp_port_status"], "engines": ["host"]},
+       {"code": "OS_SERVICE_STATUS", "exclude": ["auto_services", "failed_units"], "engines": ["host"]},
+       {"code": "OS_SERVICE_STATUS", "items": ["auto_services", "failed_units"], "engines": ["host"]},
+       {"code": "HOST_RESTART", "exclude": ["boot"], "engines": ["host"], "only_not_ok": true, "show_message": true},
+       {"code": "OS_REBOOT_PENDING", "engines": ["host"], "only_not_ok": true}
      ]},
-    {"key": "cpu", "figures": "cpu", "why": "Only the items that are CPU: OS_CPU_USAGE also carries the queue length and load average, SYSTEM_CPU_MEMORY two memory percentages. A container's share of the CPUs it may use comes before its raw docker stats figure.",
+    {"key": "cpu", "figures": "cpu", "why": "Only the items that are CPU: OS_CPU_USAGE also carries the queue length and load average, SYSTEM_CPU_MEMORY two memory percentages. The interval comes first: it reads the whole time between two collections, the sample one second an hour. A container's share of the CPUs it may use comes before its raw docker stats figure.",
      "selectors": [
+       {"code": "OS_CPU_BUSY_INTERVAL", "items": ["host"]},
        {"code": "OS_CPU_USAGE", "items": ["cpu_usage"]},
        {"code": "SYSTEM_CPU_MEMORY", "items": ["cpu"]},
        {"code": "DOCKER_CONTAINER_STATS", "item_suffix": [":cpu_share"], "units": "percent"},
@@ -211,47 +218,54 @@
        {"code": "LOG_FILE_SPACE", "units": "percent"},
        {"code": "OS_EVENTLOG_CRITICAL", "items": ["signal:storage"], "only_not_ok": true, "show_message": true}
      ]},
-    {"key": "disk_latency", "figures": "window", "why": "Each engine reads its own interval metrics, graded by their collectors; a server without them reads 'not collected', naming them.",
+    {"key": "disk_latency", "figures": "window", "why": "Each engine reads its own interval metrics, graded by their collectors; an engine that has none, and a server with no database, read the host's own disks. A server without them reads 'not collected', naming them.",
      "selectors": [
        {"code": "POSTGRES_IO_READ_LATENCY_INTERVAL", "engines": ["postgresql"]},
        {"code": "PERFORMANCE_IO_LATENCY_INTERVAL", "engines": ["sqlserver"]},
        {"code": "SQLSERVER_DATA_FILE_READ_LATENCY_INTERVAL", "engines": ["sqlserver"]},
-       {"code": "ORACLE_FILE_READ_LATENCY_INTERVAL", "engines": ["oracle"]}
+       {"code": "ORACLE_FILE_READ_LATENCY_INTERVAL", "engines": ["oracle"]},
+       {"code": "OS_DISK_LATENCY_INTERVAL", "not_engines": ["postgresql", "sqlserver", "oracle"]}
      ]},
-    {"key": "storage_activity", "report_judged": true,
+    {"key": "storage_activity",
      "selectors": [
        {"code": "OS_DISK_USAGE", "items": ["disk_read_kbps", "disk_write_kbps", "disk_iops", "disk_queue_length"]}
      ]},
-    {"key": "blocking", "empty_is_ok": true, "why": "Not the holders' summary row: it counts sessions merely holding a lock.",
+    {"key": "blocking", "not_engines": ["host"], "empty_is_ok": true, "why": "Not the holders' summary row: it counts sessions merely holding a lock.",
      "selectors": [
        {"code": "LOCK_BLOCKING_SESSIONS"},
        {"code": "LOCK_DEADLOCK_RECENT"},
        {"code": "LOCK_TRANSACTION_HOLDERS", "exclude": ["holders_summary"]}
      ]},
-    {"key": "long_queries", "empty_is_ok": true,
+    {"key": "long_queries", "not_engines": ["host"], "empty_is_ok": true,
      "selectors": [
        {"code": "QUERY_LONG_RUNNING"},
        {"code": "QUERY_LONG_WAITING_OR_ROLLBACK_REQUESTS"}
      ]},
-    {"key": "backup", "policy": "backup", "why": "No selectors: decided by the per-database backup policy (policy: backup).",
+    {"key": "backup", "not_engines": ["host"], "policy": "backup", "why": "No selectors: decided by the per-database backup policy (policy: backup).",
      "selectors": []},
-    {"key": "jobs",
+    {"key": "jobs", "not_engines": ["host"],
      "selectors": [
        {"code": "JOB_FAILED"},
        {"code": "SQL_AGENT_JOB_RUNTIME"}
      ]},
-    {"key": "tempdb",
+    {"key": "tempdb", "not_engines": ["host"],
      "selectors": [
        {"code": "STORAGE_TEMP_SPACE"}
      ]},
     {"key": "security",
      "selectors": [
-       {"code": "SECURITY_FAILED_LOGINS"},
-       {"code": "SECURITY_LOGIN_HEALTH"},
-       {"code": "SECURITY_CERTIFICATE_EXPIRY"},
-       {"code": "DATABASE_USER_PERMISSIONS"}
+       {"code": "SECURITY_FAILED_LOGINS", "not_engines": ["host"]},
+       {"code": "SECURITY_LOGIN_HEALTH", "not_engines": ["host"]},
+       {"code": "SECURITY_CERTIFICATE_EXPIRY", "not_engines": ["host"]},
+       {"code": "DATABASE_USER_PERMISSIONS", "not_engines": ["host"]},
+       {"code": "OS_PATCH_AGE", "engines": ["host"]},
+       {"code": "SECURITY_HOST_LOGONS", "engines": ["host"], "only_not_ok": true, "show_message": true},
+       {"code": "SECURITY_HOST_ADMINS_CHANGE", "engines": ["host"], "only_not_ok": true, "show_message": true},
+       {"code": "SECURITY_HOST_LISTENERS_CHANGE", "engines": ["host"], "only_not_ok": true, "show_message": true},
+       {"code": "SECURITY_HOST_SHARES_CHANGE", "engines": ["host"], "only_not_ok": true, "show_message": true},
+       {"code": "SECURITY_HOST_DEFENCES_CHANGE", "engines": ["host"], "only_not_ok": true, "show_message": true}
      ]},
-    {"key": "ha",
+    {"key": "ha", "not_engines": ["host"],
      "selectors": [
        {"code": "AVAILABILITY_DATABASE_HEALTH"},
        {"code": "POSTGRES_REPLICATION"},
@@ -324,11 +338,34 @@
       "why": "A database server ran the print spooler and a remote control program, each set to start with the host, and the page drew 24 of its 114 services."
     },
     {
+      "key": "containers",
+      "title": "Host: containers",
+      "metrics": ["OS_CONTAINER_INVENTORY"],
+      "note": "Every container of this host, running or not, read each hour. One that is stopped may be meant to be. A row listed first has a remark: advice, and no finding.",
+      "columns": [
+        {"field": "name", "label": "Container"},
+        {"field": "image", "label": "Image"},
+        {"field": "value", "label": "State"},
+        {"field": "health", "label": "Health"},
+        {"field": "started", "label": "Started, UTC"},
+        {"field": "restarts", "label": "Started again by the engine", "number": true},
+        {"field": "when_it_stops", "label": "When it stops"},
+        {"field": "memory_limit_mb", "label": "Memory limit, MB", "number": true},
+        {"field": "ports", "label": "Ports, host->container"}
+      ],
+      "remarks": [
+        {"when": {"value": ["restarting", "dead"]}, "text": "It does not stay up: its own log says why (docker logs --tail 100)."},
+        {"when": {"health": ["unhealthy"]}, "text": "It runs, and the check its image states fails."}
+      ],
+      "why": "Ten containers ran on a host whose page named none of them, the node that builds the page and its store among them."
+    },
+    {
       "key": "ports",
       "title": "Host: open ports",
       "metrics": ["SECURITY_HOST_LISTENERS"],
       "changes": ["SECURITY_HOST_LISTENERS_CHANGE"],
       "sections": ["listen", "dynamic", "published"],
+      "one_row_by": {"fields": ["protocol", "port"], "section": "published"},
       "note": "Every port this host listens on, read each hour from the host itself. Listening is not reachable: a firewall may still refuse the caller. A port the system gave out by itself has another number after a restart, so it is one row a program.",
       "columns": [
         {"field": "protocol", "label": "Protocol"},
@@ -472,21 +509,25 @@
         "by_db_type": {
           "sqlserver": {
             "threshold": "instance reachable; every database ONLINE"
+          },
+          "host": {
+            "threshold": "every port and service this host is watched by answers; no restart in the last day, none waiting",
+            "note": "If this is red, what runs on this host cannot be reached, or the host has just been down."
           }
         }
       },
       "cpu": {
         "label": "CPU",
-        "threshold": "WARN ≥ 80% · CRITICAL ≥ 90% — the collector's severity, held for {held_share} of the {graded_window}; the value is its average",
+        "threshold": "host: WARN ≥ 85% · CRITICAL ≥ 95% in two 15-minute intervals in a row. Where no interval is read, one second's sample: WARN ≥ 80% · CRITICAL ≥ 90%, held for {held_share} of the {graded_window}. An engine's or a container's own reading by its collector's rule",
         "note": "Sustained high CPU makes every query slower; check the top process and the heaviest queries. One sample at 95% is a moment, so the tile reads the hour."
       },
       "memory": {
         "label": "Memory",
-        "threshold": "WARN ≥ 85% · CRITICAL ≥ 95% used (report rule, on the {graded_window}'s average)",
+        "threshold": "used: WARN ≥ 85% · CRITICAL ≥ 95% · swap or page file: WARN ≥ 90%, never CRITICAL",
         "note": "A host short of memory swaps, and an engine short of cache reads the same pages from disk again and again.",
         "by_db_type": {
           "sqlserver": {
-            "threshold": "WARN ≥ 85% · CRITICAL ≥ 95% used · PLE < {PAGE_LIFE_EXPECTANCY[warning]} s = pressure (report rule, on the {graded_window}'s average)",
+            "threshold": "PLE < {PAGE_LIFE_EXPECTANCY[warning]} s = pressure, CRITICAL < {PAGE_LIFE_EXPECTANCY[critical]} s (this report's own rule, on the {graded_window}'s average) · the host as SQL Server sees it: WARN ≥ 90% used or < 2 GB free · CRITICAL ≥ 95% or < 1 GB or Windows' low-memory signal · swap or page file: WARN ≥ 90%",
             "note": "Low page life expectancy means the buffer pool is churning: pages are read from disk again and again."
           }
         }
@@ -498,13 +539,17 @@
         "by_db_type": {
           "sqlserver": {
             "threshold": "host: WARN ≥ 85% used · CRITICAL ≥ 95% used; SQL Server: WARN < 10% or 10 GB free · CRITICAL < 5% or 5 GB free"
+          },
+          "host": {
+            "threshold": "WARN ≥ 85% used · CRITICAL ≥ 95% used",
+            "note": "A full volume stops whatever writes to it. A volume on a failing disk is CRITICAL however empty it is: what the host's own log says of a bad block, a reset or a timeout is on this tile while it is not OK."
           }
         }
       },
       "disk_latency": {
         "label": "Disk latency",
-        "threshold": "the rule of this engine's interval latency metric",
-        "note": "Latency above ~20 ms per I/O means storage, not SQL, is the bottleneck. Read from the engine's interval metrics - each a difference of two readings, graded by its collector - never from an average since the engine started.",
+        "threshold": "WARN ≥ 20 ms · CRITICAL ≥ 50 ms per read or write of a disk, held 2 intervals in a row, from 100 I/Os — OS_DISK_LATENCY_INTERVAL's rule, between two stored reads of the host's counters",
+        "note": "Latency above ~20 ms per I/O means storage, not SQL, is the bottleneck. Read from interval metrics - each a difference of two readings, graded by its collector - never from an average since the start.",
         "by_db_type": {
           "postgresql": {
             "threshold": "WARN ≥ 20 ms · CRITICAL ≥ 50 ms per read, held 2 intervals in a row, from 100 reads — POSTGRES_IO_READ_LATENCY_INTERVAL's rule, between two stored reads of pg_stat_io",
@@ -517,12 +562,15 @@
           "oracle": {
             "threshold": "WARN ≥ 20 ms · CRITICAL ≥ 50 ms per read, held 2 intervals in a row, from 100 reads — ORACLE_FILE_READ_LATENCY_INTERVAL's rule, between two stored reads of v$filestat (8i, 9i)",
             "note": "Latency above ~20 ms per read means storage, not SQL, is the bottleneck. Read per datafile between the last two stored reads of v$filestat; the average since startup is not shown here."
+          },
+          "host": {
+            "note": "Above ~20 ms per read or write, whatever runs on this host waits for its disks. Read per disk between the last two stored reads of the host's counters; the average since the start is not shown here."
           }
         }
       },
       "storage_activity": {
         "label": "Storage activity",
-        "threshold": "WARN queue length ≥ 2 per spindle, held for {held_share} of the {graded_window} — throughput and IOPS are logged, not judged",
+        "threshold": "logged, not judged: throughput, I/Os a second and, on Windows, the queue — Disk latency is where slow storage is graded",
         "note": "How hard the storage is being worked. A high queue with low throughput is a storage limit; high throughput on its own is just a busy server."
       },
       "blocking": {
@@ -559,7 +607,13 @@
       "security": {
         "label": "Security",
         "threshold": "no sustained failed logins · no password older than the collector's threshold · no certificate expiring",
-        "note": "Thousands of failed logins a day is a credential being guessed or an integration retrying a dead one — and it fills the error log either way."
+        "note": "Thousands of failed logins a day is a credential being guessed or an integration retrying a dead one — and it fills the error log either way.",
+        "by_db_type": {
+          "host": {
+            "threshold": "last patched: WARN ≥ 45 days · CRITICAL ≥ 90 days · what changed among administrators, ports, shares and defences, by each metric's own severity",
+            "note": "Whoever gets onto a host holds everything on it. The tables below say who may, what listens and what stands in the way; failed logons are counted there, not judged."
+          }
+        }
       },
       "ha": {
         "label": "HA / replication",

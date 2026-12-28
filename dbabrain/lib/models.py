@@ -105,6 +105,7 @@ def _CmdAccess() -> type[Declared]:
         password: StrictStr | None = None
         password_ref: StrictStr | None = None
         key_passphrase: StrictStr | None = None
+        run_as: Literal['login', 'root', 'administrator'] | None = None
     return CmdAccess
 
 
@@ -173,6 +174,8 @@ def _BackupEntry() -> type[Declared]:
         db_type: Literal['sqlserver', 'oracle', 'postgresql']
         oracle_backup_method: Literal['rman', 'exp', 'expdp'] | None = None
         oracle_rman_compression: Literal['basic', 'none'] | None = None
+        oracle_rman_configure: Literal['apply', 'skip'] | None = None
+        backup_files_readable_by: Literal['owner', 'group', 'everyone'] | None = None
         backup_dir: Annotated[StrictStr, NOT_BLANK]
         jobs: list[dict[str, Any]]
         env_secrets: dict[str, Any]
@@ -249,6 +252,7 @@ def _RestoreEntry() -> type[Declared]:
         tier: Literal['daily', 'weekly', 'monthly', ''] | None
         overwrite_existing: StrictBool
         restore_onto_source: StrictBool = None
+        source_jobs_enabled: StrictBool = None
         oracle_restore_method: Literal['rman', 'imp'] | None = None
         allow_production_target: StrictBool
         restore_all_databases: StrictBool = None
@@ -724,6 +728,7 @@ def _StoreSchedulerLease() -> type[Declared]:
         renew_seconds: Annotated[StrictInt, Field(ge=1)]
         handover_wait_seconds: Annotated[StrictInt, Field(ge=0)]
         service_leave_seconds: Annotated[StrictInt, Field(ge=0)] = None
+        held_runs_again_seconds: Annotated[StrictInt, Field(ge=60)] = None
     return StoreSchedulerLease
 
 
@@ -7734,6 +7739,7 @@ def _RestoreStepRequest() -> type[Declared]:
         dry_run: StrictBool | None = None
         timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = None
         recovery_timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = None
+        source_jobs_enabled: StrictBool | None = None
         port: Annotated[StrictInt, Field(ge=0)] | None = None
         pdb: StrictStr | None = None
         schemas: list[Any] | None = None
@@ -8050,6 +8056,7 @@ def _RemoteCredentialAddRequest() -> type[Declared]:
         ssl: StrictBool | None = None
         enabled: StrictBool | None = None
         replace: StrictBool | None = None
+        run_as: Literal['login', 'root', 'administrator'] | None = None
     return RemoteCredentialAddRequest
 
 
@@ -8654,6 +8661,7 @@ def _MetricCollection() -> type[Declared]:
         batch_worker_max_batches: Annotated[StrictInt, Field(ge=1)] = None
         batch_worker_leave_seconds: Annotated[StrictInt, Field(ge=1)] = None
         collect_process_seconds: Annotated[StrictInt, Field(ge=1)] = None
+        refused_login_sign_ins: Annotated[StrictInt, Field(ge=1)] = None
         store_reads_max_reads: Annotated[StrictInt, Field(ge=1)] | None = None
         note: StrictStr | None = None
     return MetricCollection

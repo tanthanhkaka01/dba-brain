@@ -3,27 +3,30 @@ from dbabrain.db.store import ensure_sqlite_column  # noqa: F401 - one definitio
 
 import itertools
 import json
+import secrets
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-from dbabrain.lib import event_policy, health_model, metric_status
+from dbabrain.lib import event_policy, health_model, login_refusal, metric_status
 from dbabrain.lib.config import StoreConfig
 from dbabrain.db import backend as backend_mod
 from dbabrain.db import history_move, store_keys
 from dbabrain.db.backend import StoreTarget, dict_rows
+from dbabrain.db.batch_claims import BatchClaims
 from dbabrain.db.store import utc_now_text
 from dbabrain.db.metric_results import MetricResult
 
 
 #: Bumped when this store's tables or additive migrations change, so
 #: dbabrain.db.backend.remote_schema_is_current can skip the DDL when nothing has.
-METRIC_SCHEMA_VERSION = 7
+METRIC_SCHEMA_VERSION = 8
 #: Version 5 (2.1.0): metric_results.status held to dbabrain.lib.metric_status.RESULT_STATUSES by a
 #: CHECK - see hold_results_to_the_stored_statuses.
 #: Version 6 (2.1.0): the metric tables' foreign keys to metric_runs - dbabrain.db.store_keys.
 #: Version 7 (2.9): ``target_health_history``, a new table only.
+#: Version 8 (2.10): ``refused_logins``, a new table only.
 STATUS_CHECK = "ck_metric_results_status"
 
 
@@ -84,6 +87,10 @@ class MetricStore:
 
     def connect(self):
         return self.target.connect()
+
+    def batch_claims(self) -> BatchClaims:
+        """The claims of one metric pass, seen by the passes of every node on this store."""
+        return BatchClaims(self.target)
 
     def initialize(self, *, force: bool = False) -> None:
         """Create/upgrade this store's schema.
@@ -657,6 +664,44 @@ class MetricStore:
     # and called by nothing. The reports app holds a `DbaBrainStore`, so that is where the scoped
     # mark stayed.
 
+    # ------------------------------------------------------------------ #
+    # Logins a server refused (metrics.refused_logins)
+    # ------------------------------------------------------------------ #
+    def open_refused_logins(self) -> list[dict[str, Any]]:
+        """The refusals nothing has ended yet: the one read a pass makes of them, of a table that is mostly empty."""
+        self.initialize()
+        with self.connect() as conn:
+            return dict_rows(conn.execute(
+                "SELECT refused_login_id, server_id, login_name, password_salt, password_mark, sign_ins, last_refused_at, answer "
+                "FROM refused_logins WHERE ended_at IS NULL ORDER BY refused_login_id"))
+
+    def note_refused_login(self, *, server_id: str, db_type: str, login_name: str, password: str, sign_ins: int, answer: str) -> None:
+        """Add ``sign_ins`` to the open refusal of this server and login, or open one. Another password than the one it was
+        opened with is another refusal: the earlier one is ended."""
+        self.initialize()
+        now = utc_now_text()
+        with self.connect() as conn:
+            row = conn.execute("SELECT refused_login_id, password_salt, password_mark FROM refused_logins "
+                               "WHERE server_id = ? AND login_name = ? AND ended_at IS NULL", (server_id, login_name)).fetchone()
+            if row is not None and login_refusal.password_check(password, salt=row["password_salt"], mark=row["password_mark"]):
+                conn.execute("UPDATE refused_logins SET sign_ins = sign_ins + ?, last_refused_at = ?, answer = ? WHERE refused_login_id = ?",
+                             (int(sign_ins), now, answer, int(row["refused_login_id"])))
+                return
+            if row is not None:
+                conn.execute("UPDATE refused_logins SET ended_at = ?, ended_because = ? WHERE refused_login_id = ?",
+                             (now, "another password was refused", int(row["refused_login_id"])))
+            salt = secrets.token_hex(16)
+            # Two processes may refuse the same login at once: the second row is the first's, and its sign-ins are counted at the next pass.
+            conn.execute("INSERT INTO refused_logins (server_id, db_type, login_name, password_salt, password_mark, sign_ins, first_refused_at, "
+                         "last_refused_at, answer) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                         (server_id, db_type, login_name, salt, login_refusal.password_mark(password, salt), int(sign_ins), now, now, answer))
+
+    def end_refused_login(self, refused_login_id: int, *, because: str) -> None:
+        """Nothing holds this login back any more. The row stays, as the record of it."""
+        with self.connect() as conn:
+            conn.execute("UPDATE refused_logins SET ended_at = ?, ended_because = ? WHERE refused_login_id = ? AND ended_at IS NULL",
+                         (utc_now_text(), str(because), int(refused_login_id)))
+
     def rebuild_target_health(self, *, run_id: int, since: str | None = None) -> int:
         self.initialize()
         # The table holds ~15.2 million rows and has no index on run_id (it has an index on
@@ -837,32 +882,28 @@ class MetricStore:
         return [{key: row[key] for key in ("result_id", "target_id", "collected_at", "metric_code", "metric_item",
                                            "metric_value", "metric_unit", "status", "message")} for row in rows]
 
-    def reported_event_items(self, *, target_id: str, metric_code: str, items: list[str]) -> set[str]:
-        """The ``event`` items among ``items`` an earlier report already told for this target and metric.
+    def reported_events(self, *, target_id: str, metric_code: str) -> list[sqlite3.Row]:
+        """The events an earlier report already told for this target and metric: ``metric_item`` and a ``message`` of each.
 
         An event row names something that happened once - a restart, keyed by when it came back up - and
         its collector reads it again on every pass while it stays in its look-back window, each read stored
         like any read. Telling it once is the report side's: a level report marks the rows it told
-        (``daily_report_created``), and an event whose item a marked row already holds was told. Rows moved
+        (``daily_report_created``), and an event that a marked row already tells was told. Rows moved
         to ``metric_results_archive`` are older than any look-back the event collectors state, so this table
         alone is asked.
         """
-        wanted = sorted({str(item) for item in items if item})
-        if not wanted:
-            return set()
         self.initialize()
-        marks = ", ".join("?" for _ in wanted)
         with self.connect() as conn:
-            rows = conn.execute(
-                f"""
-                SELECT DISTINCT metric_item
+            return list(conn.execute(
+                """
+                SELECT metric_item, MAX(message) AS message
                 FROM metric_results
                 WHERE target_id = ? AND metric_code = ? AND metric_unit = 'event'
-                  AND daily_report_created = TRUE AND metric_item IN ({marks});
+                  AND daily_report_created = TRUE
+                GROUP BY metric_item;
                 """,
-                (target_id, metric_code, *wanted),
-            ).fetchall()
-        return {str(row["metric_item"]) for row in rows}
+                (target_id, metric_code),
+            ).fetchall())
 
     def cleared_between(self, *, target_id: str, metric_code: str, metric_item: str, after: str, before: str) -> bool:
         """Was there a collection of this metric between the two moments that read it and did not find ``metric_item`` in a
@@ -1556,6 +1597,26 @@ CREATE TABLE IF NOT EXISTS target_health_history
 );
 
 CREATE INDEX IF NOT EXISTS ix_target_health_history_collected_at ON target_health_history(collected_at);
+
+-- A login a server refused (2.10, metrics.refused_logins). One open row a server and login; it is ended, never deleted. The
+-- password is not in it: a scrypt mark with a salt of its own says whether the stored one is still the refused one.
+CREATE TABLE IF NOT EXISTS refused_logins
+(
+    refused_login_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    server_id VARCHAR(4000) NOT NULL,
+    db_type VARCHAR(4000) NOT NULL,
+    login_name VARCHAR(4000) NOT NULL,
+    password_salt VARCHAR(4000) NOT NULL,
+    password_mark VARCHAR(4000) NOT NULL,
+    sign_ins INTEGER NOT NULL,
+    first_refused_at TIMESTAMPTZ NOT NULL,
+    last_refused_at TIMESTAMPTZ NOT NULL,
+    answer VARCHAR(4000) NOT NULL,
+    ended_at TIMESTAMPTZ,
+    ended_because VARCHAR(4000)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS ux_refused_logins_open ON refused_logins(server_id, login_name) WHERE ended_at IS NULL;
 """
 
 

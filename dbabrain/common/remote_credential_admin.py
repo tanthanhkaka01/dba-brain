@@ -33,7 +33,8 @@ from typing import Any
 from dbabrain.lib import data_sources
 from dbabrain.common.instance_admin import InstanceAdminError, _as_written, _read, _served, _store_secret
 from dbabrain.lib import login_addresses
-from dbabrain.lib.cmd_access import SECRET_FIELDS, SUPPORTED_CMD_ACCESS_METHODS, SUPPORTED_PLATFORMS, WINRM_FIELDS
+from dbabrain.lib.cmd_access import (RUN_AS_LOGIN, SECRET_FIELDS, SUPPORTED_CMD_ACCESS_METHODS, SUPPORTED_PLATFORMS, WINRM_FIELDS,
+                                     run_as_refusal)
 from dbabrain.lib.json_io import atomic_write_text
 
 #: What each access method listens on when the caller does not say. The same numbers
@@ -93,6 +94,9 @@ Give a method to wire the instance up in the same call:
   ssl            winrm only; default false
   key_file       ssh key auth only
   enabled        optional; default true
+  run_as         optional; as whom the host's METRICS are read: login (default) - the
+                 account that signs in; root - linux over ssh, through sudo with this
+                 login's password; administrator - windows, the login is one there
 
   method "local" is refused for anything but this machine: it runs inside the dbabrain
   container and would report the container's own CPU under the host's name.
@@ -180,6 +184,11 @@ def _access_block(existing: dict[str, Any], named: dict[str, Any], *, method: st
         block["ssl"] = bool(named.get("ssl", kept.get("ssl", False)))
     if "enabled" in named:
         block["enabled"] = bool(named["enabled"])
+    if named.get("run_as"):
+        block["run_as"] = str(named["run_as"])
+    elif not existing or (not same and "run_as" in existing):
+        # Another method's word goes with the method: root is ssh's, administrator Windows'.
+        block["run_as"] = RUN_AS_LOGIN
     if block["shell"] != str(existing.get("shell") or "") and "shell_version" in block:
         # The version of the shell that was there. A script is refused by it, so another shell's is worse than none.
         del block["shell_version"]
@@ -347,10 +356,12 @@ def add_remote_credential(request: dict[str, Any] | None = None, *,
         # two failing collectors back into every scan. Measured, rebuilding a node one command at a time: those two
         # records were the only difference from the node it was reproducing. A block being written for the FIRST time
         # still defaults to on - you have just wired it up, and a new block nobody enables reaches nothing.
-        named = {name: payload[name] for name in ("enabled", "shell", "port", "ssl", "key_file")
+        named = {name: payload[name] for name in ("enabled", "shell", "port", "ssl", "key_file", "run_as")
                  if payload.get(name) not in (None, "")}
         block = _access_block(existing_block, {**named, "auth_type": auth_type}, method=method, platform=platform,
                               host=host, credential_name=credential_name)
+        if refused := run_as_refusal(block, platform=platform):
+            raise InstanceAdminError(f"{refused}. Nothing was written.")
         instance["cmd_access"] = block
         replaced_fields += _replaced("cmd_access", existing_block, block)
         # On the record, never inside the block - see the module docstring.
@@ -391,8 +402,10 @@ def add_remote_credential(request: dict[str, Any] | None = None, *,
         "next": [
             # 1.5.0: these said `dbabrain common.cli ...` - no such command (the module is
             # `python -m dbabrain.common.cli`; the console script is `dbabrain common`).
-            f"dbabrain common check-secret '{{\"server_id\": \"{server_id}\"}}'",
-            f"dbabrain common host-facts '{{\"server_id\": \"{server_id}\"}}'",
+            # 2.10.0: both were given a server_id, which neither takes. check-secret reads the inventory by server_ids; host-facts reads
+            # none, so sre fills its request (run-filled).
+            f"dbabrain common check-secret '{{\"server_ids\": [\"{server_id}\"]}}'",
+            f"dbabrain sre run-filled host-facts '{{\"target\": \"{server_id}\"}}'",
         ] if method else [
             "no cmd_access block was written, so nothing reaches this host yet - "
             "run again with method (ssh | winrm | wmi) to wire it up",

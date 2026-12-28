@@ -244,7 +244,7 @@ def _ran(run_id):
     return SimpleNamespace(**{name: 0 for name in (
         "metric_count", "executed_count", "skipped_interval_count", "skipped_claimed_count", "disabled_count",
         "result_count", "ok_count", "error_count", "warning_count", "critical_count", "no_data_count",
-        "duration_seconds")}, run_id=run_id, target_count=3)
+        "duration_seconds")}, run_id=run_id, target_count=3, unreachable="")
 
 
 def test_a_pass_that_ran_nothing_is_the_last(monkeypatch, tmp_path):

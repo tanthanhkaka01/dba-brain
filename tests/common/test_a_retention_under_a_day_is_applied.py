@@ -150,8 +150,8 @@ def test_postgresql_drops_whole_chains_on_a_nearer_cutoff_not_single_backups():
 def test_the_postgresql_wal_archive_is_trimmed_by_pg_archivecleanup_not_by_age():
     text = _script("postgresql/pg_archive_wal.sh")
     assert "pg_archivecleanup '${wal_dir}' '${start_wal}'" in text
-    # age is only the fallback before the first base backup exists - and it reads the seconds too
-    assert "find '${wal_dir}' -type f ${age_test} -delete" in text
+    # age is only the fallback before the first base backup exists, for the archive's own files alone (2.10) - and it reads the seconds too
+    assert "find '${wal_dir}' -maxdepth 1 -type f \\( -name '${own_wal}' -o -name '${own_wal}.*' \\) ${age_test} -delete" in text
     assert 'age_test="-mmin +$(( retention_seconds / 60 ))"' in text
 
 
@@ -177,12 +177,11 @@ def test_oracle_removes_backups_through_rman_only_after_a_level_zero_that_succee
     assert failed < sweep  # a failed backup has already left the script
     # the configured window, never a literal - and less the time this run took, so a backup that
     # takes longer than the window keeps its own first sets
-    assert ("DELETE NOPROMPT BACKUP COMPLETED BEFORE "
-            "'SYSDATE-${retention_seconds}/86400-${run_elapsed}/86400';") in text
+    assert 'own_set_keys "s.completion_time < sysdate - ${retention_seconds}/86400 - ${run_elapsed}/86400"' in text
     assert "run_elapsed=$(( $(date +%s) - run_started ))" in text
     # the policy itself stays RMAN's and in days
     assert "CONFIGURE RETENTION POLICY TO RECOVERY WINDOW OF ${retention_days} DAYS;" in text
-    assert "DELETE NOPROMPT OBSOLETE;" in text
+    assert "REPORT OBSOLETE;" in text and "DELETE NOPROMPT OBSOLETE;" not in text, "RMAN judges, and only this tool's own go (2.10)"
 
 
 def test_an_oracle_database_backup_carries_its_own_archived_logs():
@@ -204,16 +203,17 @@ def test_a_failed_oracle_sweep_is_a_warning_and_not_the_backups_verdict():
     text = _script("oracle/oracle_rman_database.sh")
     sweep = text[text.index('if [ -n "$retention_seconds" ] && [ "$level" = "0" ]; then'):]
     sweep = sweep[:sweep.index("\nfi\n")]
-    assert "warning: the retention sweep" in sweep
-    assert "exit 1" not in sweep and "die " not in sweep
+    assert "remove_sets" in sweep and "exit 1" not in sweep and "die " not in sweep
+    remover = text[text.index("remove_own() {"):text.index("remove_sets() {")]
+    assert "warning: %s: RMAN reported an error" in remover and "exit" not in remover.replace("exited", "").replace("EXIT;", "") and "die " not in remover
 
 
 def test_oracle_archived_logs_leave_the_disk_on_the_window_and_their_backups_wait_for_the_level_zero():
     text = _script("oracle/oracle_rman_archivelog.sh")
     assert '[ -n "$retention_seconds" ] && log_age="${retention_seconds}/86400"' in text
-    assert "DELETE NOPROMPT ARCHIVELOG ALL COMPLETED BEFORE 'SYSDATE-${log_age}';" in text
+    assert "DELETE NOPROMPT ARCHIVELOG ALL BACKED UP 1 TIMES TO DEVICE TYPE DISK COMPLETED BEFORE 'SYSDATE-${log_age}';" in text
     # never ahead of the level 0 that makes them unnecessary: this line stays in days
-    assert "DELETE NOPROMPT BACKUP OF ARCHIVELOG ALL COMPLETED BEFORE 'SYSDATE-${retention_days}';" in text
+    assert "p.tag = 'DBOPS_ARCH' and s.completion_time < sysdate - ${retention_days}" in text
 
 
 # --------------------------------------------------------------------------- #

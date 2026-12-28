@@ -189,7 +189,7 @@ def _pg_ctl(bin_dir: str) -> str:
 
 
 def native_commands(data_dir: str, staging: str, build: str, *, wal_dir: str, target_time: str, port: str,
-                    bin_dir: str) -> dict[str, str]:
+                    bin_dir: str, source_jobs_off: bool = False) -> dict[str, str]:
     """A cluster running on the host itself (2.2.0) - stopped, rebuilt, configured, started.
 
     Until 2.2.0 this path only rebuilt and swapped: it replaced the data directory of a cluster that was still
@@ -206,6 +206,8 @@ def native_commands(data_dir: str, staging: str, build: str, *, wal_dir: str, ta
         configure.append(_recovery_config(staging, wal_dir, target_time))
     if port:
         configure.append(_native_port(staging, port))
+    if source_jobs_off:
+        configure.append(_source_jobs_off(staging))
     return {
         # Stopped only when it runs: a target that was never started, or crashed, has nothing to stop.
         "stop": f"{ctl}; if \"$PGCTL\" -D {data_q} status >/dev/null 2>&1; then \"$PGCTL\" -D {data_q} -m fast -w "
@@ -276,6 +278,25 @@ def _recovery_config(directory: str, wal_dir: str, target_time: str = "") -> str
     conf = f"{directory.rstrip('/')}/postgresql.auto.conf"
     return (f"printf '%s\\n' {' '.join(shlex.quote(line) for line in lines)} > {shlex.quote(conf)} && "
             f"touch {shlex.quote(directory.rstrip('/') + '/recovery.signal')}")
+
+
+#: What acts by itself on a cluster that has just been restored, and the setting that keeps it still (2.10.0).
+SOURCE_JOBS_OFF = (
+    "max_logical_replication_workers = 0",  # a subscription would take the source's changes from its publisher
+    "cron.launch_active_jobs = off",        # pg_cron would run the source's jobs a second time
+    "archive_mode = off",                   # archive_command would write where the source's own does
+)
+
+
+def _source_jobs_off(directory: str) -> str:
+    """Shell that appends :data:`SOURCE_JOBS_OFF` to ``directory``'s ``postgresql.auto.conf``.
+
+    A base backup is the source whole: its subscriptions, its pg_cron jobs and its ``archive_command`` came with the data
+    and ran on the copy, against the real servers. Appended after :func:`_recovery_config`, which writes the file anew, and
+    before the first start: a cluster that has opened once has run them already. The last line of a setting is the one
+    PostgreSQL takes; one given on the server's command line is taken before any of them."""
+    conf = f"{directory.rstrip('/')}/postgresql.auto.conf"
+    return f"printf '%s\\n' {' '.join(shlex.quote(line) for line in SOURCE_JOBS_OFF)} >> {shlex.quote(conf)}"
 
 
 def _wait_for_recovery(on_host: Host, host: Host, *, run_as: str, timeout: int) -> dict[str, Any]:
@@ -425,6 +446,8 @@ def apply(level: str, request: dict[str, Any], paths: list[str]) -> dict[str, An
     run_as = str(request.get("run_as") or DEFAULT_RUN_AS).strip()
     bin_dir = str(request.get("bin_dir") or "").strip()
     dry_run = bool(request.get("dry_run"))
+    # Only a stated false holds them: a request that says nothing starts the copy as it always did.
+    source_jobs_off = request.get("source_jobs_enabled") is False
 
     if level == LOG:
         if not data_dir:
@@ -437,6 +460,8 @@ def apply(level: str, request: dict[str, Any], paths: list[str]) -> dict[str, An
         # restore into a container does not come here any more: its configuration is written
         # before the first start (see _recovery_config).
         command = _recovery_config(data_dir, wal_dir, target_time)
+        if source_jobs_off:
+            command += f" && {_source_jobs_off(data_dir)}"
         if dry_run:
             return {"db_type": "postgresql", "level": level, "command": command, "dry_run": True}
         # The WAL directory is read by the *server*, inside the container, through the
@@ -502,7 +527,7 @@ def apply(level: str, request: dict[str, Any], paths: list[str]) -> dict[str, An
         if port and not port.isdigit():
             raise RestoreStepError(f"port must be a number; got {port!r}.")
         plan = native_commands(data_dir, staging, build, wal_dir=wal_dir, target_time=target_time, port=port,
-                               bin_dir=bin_dir)
+                               bin_dir=bin_dir, source_jobs_off=source_jobs_off)
         if dry_run:
             return {"db_type": "postgresql", "level": level, "plan": plan, "action": action, "dry_run": True}
         held = _target_holds(lambda check: run(host, check, timeout=300), data_dir, overwrite=overwrite)
@@ -569,6 +594,8 @@ def apply(level: str, request: dict[str, Any], paths: list[str]) -> dict[str, An
         rebuild += (f" && rm -rf {wal_q} && mkdir -p {wal_q} && if [ -d {src_q} ]; then cp -a {src_q}/. {wal_q}/; "
                     f"else echo 'no WAL archive at '{src_q}' - recovery replays the WAL inside the base backup' >&2; fi"
                     f" && {_recovery_config(staging, wal_copy, target_time)}")
+    if source_jobs_off:
+        rebuild += f" && {_source_jobs_off(staging)}"
     data_q, staging_q = shlex.quote(data_dir.rstrip("/")), shlex.quote(staging.rstrip("/"))
     # `find -exec`, not a glob: the helper's shell is sh, which has no dotglob. The database user
     # owns the data directory and everything in it, so the swap needs no root either.

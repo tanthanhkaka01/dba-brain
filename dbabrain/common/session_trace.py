@@ -144,11 +144,12 @@ ORDER BY t.start_date
 """,
     # innodb_trx lists a transaction once it has touched InnoDB. Its own query is NULL while the session idles, so
     # the last statement comes from performance_schema (its statements consumer ships ON; empty where it is off).
+    # trx_started is in the server's own time zone and NOW() in the session's: the age is taken in the server's.
     "mysql": """
 SELECT t.trx_mysql_thread_id AS session_id, p.user AS login_name, p.host AS client_host, p.db AS database_name,
        p.command AS session_status, t.trx_state AS transaction_state,
        DATE_FORMAT(t.trx_started, '%Y-%m-%dT%H:%i:%s') AS transaction_begin_time,
-       TIMESTAMPDIFF(SECOND, t.trx_started, NOW()) AS tran_age_seconds, t.trx_rows_locked AS rows_locked,
+       TIMESTAMPDIFF(SECOND, t.trx_started, CONVERT_TZ(UTC_TIMESTAMP(), '+00:00', 'SYSTEM')) AS tran_age_seconds, t.trx_rows_locked AS rows_locked,
        t.trx_rows_modified AS rows_modified, t.trx_lock_structs AS lock_structs,
        (SELECT w.blocking_pid FROM sys.innodb_lock_waits w WHERE w.waiting_pid = t.trx_mysql_thread_id
          LIMIT 1) AS blocking_session_id,
@@ -170,7 +171,7 @@ _FILTERS = {
                    "EXISTS (SELECT 1 FROM pg_stat_activity b WHERE a.pid = ANY (pg_blocking_pids(b.pid)))"),
     "oracle": ("s.sid", "(SYSDATE - t.start_date) * 86400",
                "EXISTS (SELECT 1 FROM v$session b WHERE b.blocking_session = s.sid)"),
-    "mysql": ("t.trx_mysql_thread_id", "TIMESTAMPDIFF(SECOND, t.trx_started, NOW())",
+    "mysql": ("t.trx_mysql_thread_id", "TIMESTAMPDIFF(SECOND, t.trx_started, CONVERT_TZ(UTC_TIMESTAMP(), '+00:00', 'SYSTEM'))",
               "EXISTS (SELECT 1 FROM sys.innodb_lock_waits w WHERE w.blocking_pid = t.trx_mysql_thread_id)"),
 }
 

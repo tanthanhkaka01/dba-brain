@@ -45,6 +45,8 @@ SQL_FILES = {
     "sqlserver": COLLECTORS / "sqlserver" / "116_sqlserver_instance_restart.sql",
     "postgresql": COLLECTORS / "postgresql" / "082_postgresql_instance_restart.sql",
     "oracle": COLLECTORS / "oracle" / "121_oracle_instance_restart.sql",
+    "mysql_8_9": COLLECTORS / "mysql" / "057_mysql_instance_restart.sql",
+    "mariadb_10_plus": COLLECTORS / "mysql" / "057_mariadb_instance_restart.sql",
 }
 CATALOGUE = ROOT / "dbabrain" / "metrics" / "catalogue" / "metric_definitions.json"
 POWERSHELL = shutil.which("powershell") or shutil.which("pwsh")
@@ -201,7 +203,9 @@ def test_a_journal_this_login_cannot_read_still_gives_the_current_boot_and_says_
 
 # ---------------------------------------------------------------------------------------- the engines
 def test_each_engine_s_file_states_the_window_its_definition_states_and_writes_a_critical_event():
-    variants = {v["db_type"]: v for v in _definition("INSTANCE_RESTART")["variants"]}
+    # MySQL and MariaDB keep their uptime in different schemas: one engine to dbabrain, a variant each.
+    variants = {v["name"] if v["db_type"] == "mysql" else v["db_type"]: v for v in _definition("INSTANCE_RESTART")["variants"]
+                if v.get("supported") is not False}
     assert set(variants) == set(SQL_FILES)
     for engine, path in SQL_FILES.items():
         assert variants[engine]["file"] == path.relative_to(COLLECTORS).as_posix()

@@ -475,3 +475,29 @@ def _windows_terminate(pid: int) -> None:
         kernel32.TerminateProcess(handle, 1)
     finally:
         kernel32.CloseHandle(handle)
+
+
+def has_open(path: str | os.PathLike[str]) -> bool:
+    """Whether a process of this machine - of this container, inside one - has the file at ``path`` open now.
+
+    Read from ``/proc/<pid>/fd``. ``True`` where that is not there to read: who asks wants to replace the file, and a writer that was
+    not seen goes on writing into the one that was replaced. A process of another account is passed over: what this one asks about is
+    written by its own children."""
+    try:
+        wanted = os.stat(path)
+        processes = [name for name in os.listdir("/proc") if name.isdigit()]
+    except OSError:
+        return True
+    for pid in processes:
+        try:
+            handles = os.listdir(f"/proc/{pid}/fd")
+        except OSError:
+            continue
+        for handle in handles:
+            try:
+                found = os.stat(f"/proc/{pid}/fd/{handle}")
+            except OSError:
+                continue
+            if (found.st_dev, found.st_ino) == (wanted.st_dev, wanted.st_ino):
+                return True
+    return False

@@ -331,7 +331,7 @@ def build_payload(series: list[dict], omitted: list[dict], *, now: int | None = 
     cards = sorted((entry for entry in series if entry["static"] and entry["code"] not in listed), key=worst_first)
     # The severity each one is coloured by is decided here, once: the page grades nothing itself.
     charts, cards = ([{**entry, "severity": series_severity(entry)} for entry in group] for group in (charts, cards))
-    workload = workload_block.build_workload(workload_rows or [])
+    workload = workload_block.build_workload(workload_rows or [], db_type=db_type)
     return {
         "health": build_health(series, problems, now=now, freshness=freshness,
                                findings=build_findings(damaged=damaged, unwatched=unwatched, backup=backup,
@@ -647,7 +647,10 @@ def build_server_pages(*, sqlite_path: str | Path, models: list[dict], output_di
         # Today's severity_map marks each entry whose alert it lowers; a past day's page has no switches.
         metrics_config = (records.get(server_id.lower()) or {}).get("metrics")
         series = mark_silenced(series, metrics_config)
-        freshness = build_freshness(freshness_rows.get(server_id, []), now=now, days=int(days))
+        # A target with no database is its own kind, whatever it was registered as.
+        db_type = "host" if model.get("osOnly") else str(model.get("dbType") or "")
+        platform = str(model.get("osFamily") or "")
+        freshness = build_freshness(freshness_rows.get(server_id, []), now=now, days=int(days), platform=platform)
         backup = judged.get(server_id) or backup_policy.evaluate_backup_policy([])
         series = leave_to_the_policy(series, backup)
         catalog_rows = (catalog.server_backup_files(server_id, limit=backup_catalog_sections.catalog_rows())
@@ -706,7 +709,7 @@ def build_server_pages(*, sqlite_path: str | Path, models: list[dict], output_di
                                     server_id=server_id, limit=restores_table.restore_rows()) if catalog else []),
                                 collection=collection_state(records.get(server_id.lower())),
                                 damaged=damaged, metrics_config=metrics_config,
-                                platform=str(model.get("osFamily") or ""), db_type=str(model.get("dbType") or ""))
+                                platform=platform, db_type=db_type)
         file_name = series_file_name(server_id)
         # archive_only is a backfill: it produces the dated copy of a past day and must leave the
         # live file alone. Writing the stable name would publish 1 August's data as "now".
@@ -771,6 +774,6 @@ def _write(out_dir: Path, name: str, text: str, *, stamp: str, archive_only: boo
     never half of this one - and two nodes may share the folder.
     """
     dated = out_dir / report_archive.archive_name(stamp, name)
-    atomic_write_text(dated, text)
+    atomic_write_text(dated, text, made_again=True)
     if not archive_only:
-        atomic_write_text(out_dir / name, text)
+        atomic_write_text(out_dir / name, text, made_again=True)

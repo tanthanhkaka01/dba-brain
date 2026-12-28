@@ -25,7 +25,9 @@ database, and reads only ``DBABRAIN_STORE_READS`` (the source's two newest good 
 The rules: the **first read is the baseline** - nothing to compare, nothing reported; a read that
 **failed** is never a baseline (the store never hands one over); a section of the inventory the source
 could not read (``metric_unit`` ``unreadable``, its item the section) on **either** read is skipped whole;
-rows of unit ``summary`` (what the read was made with) are not inventory. Items are ``<section>:<name>``.
+rows of unit ``summary`` (what the read was made with) are not inventory. Items are ``<section>:<name>``. A read
+may say what it is made of, in a summary row ``sections`` (``account|sudo|key``): a section only one of the two reads is made of is
+**a baseline, not news** - a collector that reads more after an upgrade raised an ERROR for every account it had not looked at before.
 
 Every outcome is a row. Each change is ``change:<kind>:<item>``, unit ``change``, its value the item's
 value after (before, when removed), naming the two reads and the stored rows it was made from
@@ -78,11 +80,32 @@ def _in_section(item: str, sections: set[str]) -> bool:
     return any(item == section or item.startswith(section + ":") for section in sections)
 
 
+#: The summary row that names the sections a read is made of, ``|`` between them.
+SECTIONS_ITEM = "sections"
+
+
+def _made_of(read: dict) -> tuple[set[str], bool]:
+    """The sections a read is made of, and whether it says so itself; one that does not is made of those it has a row of."""
+    items = read.get("items") or {}
+    stated = items.get(SECTIONS_ITEM) or {}
+    if str(stated.get("metric_unit") or "").lower() == SUMMARY_UNIT and stated.get("metric_value"):
+        return {name for name in str(stated["metric_value"]).split("|") if name}, True
+    return {item.partition(":")[0] for item in items}, False
+
+
+def only_in_one(previous: dict, current: dict) -> set[str]:
+    """The sections one of the two reads is made of and the other is not. Known only where a read says it: without that a
+    section with no row may be one whose last item went, which is news."""
+    before, said_before = _made_of(previous)
+    after, said_after = _made_of(current)
+    return before ^ after if said_before or said_after else set()
+
+
 def changes(previous: dict, current: dict) -> list[dict]:
     """What differs between two reads: ``[{kind, item, before, after, before_id, after_id}]``, by item."""
     before, skipped_before = _inventory(previous)
     after, skipped_after = _inventory(current)
-    skipped = skipped_before | skipped_after
+    skipped = skipped_before | skipped_after | only_in_one(previous, current)
     found: list[dict] = []
     for item in sorted(set(before) | set(after)):
         if _in_section(item, skipped):
@@ -156,9 +179,11 @@ def evaluate(handover: dict, env: dict | None = None, *, now: float | None = Non
                         f"source_metric={source}, source_ids={ids}, source_at={at}"),
         })
     stated = ", ".join(f"{kind} {level}" for kind, level in levels.items()) or "none"
+    new = sorted((only_in_one(reads[1], reads[0]) & _made_of(reads[0])[0]) - {SECTIONS_ITEM, "read_as"})
     rows.append(_summary("OK", f"{len(rows)} change(s) reported, {len(found) - len(rows)} of a kind not reported, "
                                f"between the read of {previous_at} and the read of {newest_at} of {source} "
-                               f"(reported: {stated})"))
+                               f"(reported: {stated})"
+                               + (f"; read for the first time, the baseline: {' '.join(new)}" if new else "")))
     return rows
 
 

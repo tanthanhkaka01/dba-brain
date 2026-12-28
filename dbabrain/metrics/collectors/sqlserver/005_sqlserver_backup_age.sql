@@ -8,6 +8,16 @@
 -- CRITICAL - they change seldom, and a weekly backup is the usual plan. @include_system_databases = 0
 -- (sql_settings) leaves them out again on a node whose system databases are deliberately not backed
 -- up.
+--
+-- Two kinds of row are no backup of this server's (2.10.0). A snapshot of the VM (is_snapshot = 1) is written
+-- as a FULL of every database at once: seventeen databases read as backed up each night, three of which had no
+-- backup file at all. And a RESTORE copies the header of another server's backup into msdb. The row of a backup
+-- taken here and restored here is the BACKUP's own, so restorehistory alone does not tell them apart: the name
+-- of the server does. It is SERVERPROPERTY('ServerName') that BACKUP writes; @@SERVERNAME is still the old name
+-- on a machine that was renamed.
+--
+-- A user database with no backup at all is CRITICAL (2.10.0, the operator): it was WARNING, less than one whose
+-- backup is two days old.
 DECLARE @warning_hours int = 24;
 DECLARE @critical_hours int = 48;
 DECLARE @system_warning_hours int = 168;
@@ -16,11 +26,16 @@ DECLARE @include_system_databases int = 1;
 ;WITH latest_backup AS
 (
     SELECT
-        database_name COLLATE DATABASE_DEFAULT AS database_name,
-        MAX(backup_finish_date) AS last_backup_finish_date
-    FROM msdb.dbo.backupset
-    WHERE type IN ('D', 'I')
-    GROUP BY database_name COLLATE DATABASE_DEFAULT
+        bs.database_name COLLATE DATABASE_DEFAULT AS database_name,
+        MAX(bs.backup_finish_date) AS last_backup_finish_date
+    FROM msdb.dbo.backupset AS bs
+    WHERE bs.type IN ('D', 'I')
+      AND bs.is_snapshot = 0
+      AND NOT EXISTS (SELECT 1 FROM msdb.dbo.restorehistory AS rh
+                      WHERE rh.backup_set_id = bs.backup_set_id
+                        AND bs.server_name COLLATE DATABASE_DEFAULT
+                            <> CAST(SERVERPROPERTY('ServerName') AS nvarchar(128)) COLLATE DATABASE_DEFAULT)
+    GROUP BY bs.database_name COLLATE DATABASE_DEFAULT
 )
 SELECT
     CAST(d.name COLLATE DATABASE_DEFAULT AS varchar(256)) AS metric_item,
@@ -30,7 +45,8 @@ SELECT
     END AS metric_value,
     CAST('hours' AS varchar(32)) AS metric_unit,
     CASE
-        WHEN lb.last_backup_finish_date IS NULL THEN 'WARNING'
+        WHEN lb.last_backup_finish_date IS NULL AND d.database_id <= 4 THEN 'WARNING'
+        WHEN lb.last_backup_finish_date IS NULL THEN 'CRITICAL'
         WHEN d.database_id <= 4
              AND DATEDIFF(hour, lb.last_backup_finish_date, GETDATE()) >= @system_warning_hours THEN 'WARNING'
         WHEN d.database_id <= 4 THEN 'OK'

@@ -36,6 +36,64 @@ function Test-PortOn($TargetHost, $Port) {
 # `-SkipCertificateCheck` is PowerShell 6+, these hosts run Windows PowerShell 5.1, and the whole
 # point of the probe is that a self-signed or expired certificate must not stop it from reporting
 # what the listener answered. One connection, no cmdlet, no global certificate policy to restore.
+#
+# PostgreSQL and MySQL do not speak TLS at once: a client asks for it inside their own protocol first. Such a port read `tls_failed`,
+# whatever certificate it had. So a port that does not answer TLS is asked who it is, on a new connection: MySQL greets by itself (a
+# packet whose fifth byte is 10), PostgreSQL answers its 8-byte SSLRequest with one letter, S for yes and N for no. The stream given
+# back is the one the handshake goes on over.
+#
+# Which versions of TLS are offered is said, never left to PowerShell 5.1: by itself it offers SSL 3 and TLS 1.0, and a listener that
+# takes 1.2 and later alone read `tls_failed`. TLS 1.3 only where Windows has it (Server 2022, 11): elsewhere asking for it is an error.
+$tlsVersions = 0
+foreach ($name in 'Tls', 'Tls11', 'Tls12') { if ([Enum]::GetNames([System.Security.Authentication.SslProtocols]) -contains $name) { $tlsVersions = $tlsVersions -bor [int][System.Security.Authentication.SslProtocols]$name } }
+if ([Environment]::OSVersion.Version.Build -ge 20348 -and [Enum]::GetNames([System.Security.Authentication.SslProtocols]) -contains 'Tls13') { $tlsVersions = $tlsVersions -bor 12288 }
+function Read-Bytes($Stream, $Count) {
+    $buffer = New-Object byte[] $Count
+    $got = 0
+    while ($got -lt $Count) {
+        $n = $Stream.Read($buffer, $got, $Count - $got)
+        if ($n -le 0) { break }
+        $got += $n
+    }
+    return ,$buffer[0..([Math]::Max($got, 1) - 1)]
+}
+function Request-Tls($TargetHost, $Port) {
+    $answer = [ordered]@{ client = $null; stream = $null; as = ''; why = '' }
+    $greets = New-Object System.Net.Sockets.TcpClient
+    if ($greets.ConnectAsync($TargetHost, $Port).Wait(5000)) {
+        $net = $greets.GetStream()
+        $net.ReadTimeout = 1000
+        $head = $null
+        try { $head = Read-Bytes $net 5 } catch { }
+        if ($head -and $head.Count -eq 5 -and $head[4] -eq 10) {
+            $answer.as = 'mysql'
+            $net.ReadTimeout = 5000
+            $rest = Read-Bytes $net ($head[0] + 256 * $head[1] + 65536 * $head[2] - 1)
+            $end = [Array]::IndexOf($rest, [byte]0)
+            # After the version: 4 bytes of the connection's number, 8 of salt, 1 filler, then what the server can do; 0x0800 is TLS.
+            $can = $rest[$end + 14] + 256 * $rest[$end + 15]
+            if (-not ($can -band 0x0800)) { $greets.Close(); $answer.why = 'not_a_tls_port: MySQL answers that it offers no TLS'; return $answer }
+            $ask = New-Object byte[] 36
+            $ask[0] = 32; $ask[3] = 1; $ask[4] = 0; $ask[5] = 0x8A; $ask[11] = 1; $ask[12] = 33
+            $net.Write($ask, 0, 36)
+            $answer.client = $greets; $answer.stream = $net
+            return $answer
+        }
+        $greets.Close()
+    }
+    $asked = New-Object System.Net.Sockets.TcpClient
+    if ($asked.ConnectAsync($TargetHost, $Port).Wait(5000)) {
+        $net = $asked.GetStream()
+        $net.ReadTimeout = 3000
+        $net.Write([byte[]](0, 0, 0, 8, 4, 0xD2, 0x16, 0x2F), 0, 8)
+        $letter = 0
+        try { $letter = $net.ReadByte() } catch { }
+        if ($letter -eq 83) { $answer.as = 'postgres'; $answer.client = $asked; $answer.stream = $net; return $answer }
+        if ($letter -eq 78) { $answer.as = 'postgres'; $answer.why = 'not_a_tls_port: PostgreSQL answers that its TLS is off (ssl = off)' }
+        $asked.Close()
+    }
+    return $answer
+}
 function Test-PortHealth($TargetHost, $Port, $Scheme) {
     $result = [ordered]@{ ok = $true; detail = ''; notAfter = $null }
     $client = $null
@@ -47,14 +105,27 @@ function Test-PortHealth($TargetHost, $Port, $Scheme) {
             return $result
         }
         $stream = New-Object System.Net.Security.SslStream($client.GetStream(), $false, { $true })
-        $stream.AuthenticateAsClient($TargetHost)
+        $asked = $null
+        try { $stream.AuthenticateAsClient($TargetHost, $null, [System.Security.Authentication.SslProtocols]$tlsVersions, $false) }
+        catch {
+            $first = $_.Exception.Message
+            $asked = Request-Tls $TargetHost $Port
+            if (-not $asked.stream) {
+                $result.ok = $false
+                $result.detail = if ($asked.why) { $asked.why } else { "tls_failed: $first The listener answers neither TLS nor the way PostgreSQL and MySQL are asked for it. One that serves by name closes on an address: state it as name:port/tls" }
+                return $result
+            }
+            $client.Close(); $client = $asked.client
+            $stream = New-Object System.Net.Security.SslStream($asked.stream, $false, { $true })
+            $stream.AuthenticateAsClient($TargetHost, $null, [System.Security.Authentication.SslProtocols]$tlsVersions, $false)
+        }
         $expiry = ''
         if ($stream.RemoteCertificate) {
             $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($stream.RemoteCertificate)
             $result.notAfter = $cert.NotAfter.ToUniversalTime()
             $expiry = ', cert_expires=' + $result.notAfter.ToString('yyyy-MM-ddTHH:mm:ssZ')
         }
-        $result.detail = "tls_ok$expiry"
+        $result.detail = "tls_ok" + $(if ($asked) { ", asked_as=" + $asked.as }) + $expiry
         if ($Scheme -ne 'https') { return $result }
 
         $stream.ReadTimeout = 10000
@@ -83,7 +154,7 @@ function Test-PortHealth($TargetHost, $Port, $Scheme) {
     }
     catch {
         $result.ok = $false
-        if (-not $result.detail) { $result.detail = 'tls_failed: ' + $_.Exception.Message }
+        if (-not $result.detail) { $result.detail = 'tls_failed: ' + $(if ($_.Exception.InnerException.InnerException) { $_.Exception.InnerException.InnerException.Message } else { $_.Exception.Message }) }
         else { $result.detail += '; http_failed: ' + $_.Exception.Message }
         return $result
     }

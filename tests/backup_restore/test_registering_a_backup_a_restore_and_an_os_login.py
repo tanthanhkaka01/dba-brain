@@ -50,7 +50,7 @@ def _backup(**over):
         "backup_id": "ACME_APPDB_FULL",
         "server_id": "ACME-192-0-2-10",
         "db_type": "sqlserver",
-        "backup_dir": "/backup/appdb",
+        "backup_dir": "/backup/appdb", "backup_files_readable_by": "owner",
         "jobs": [{"job": "database", "level": "full", "script": "assets/backup/x.sh",
                   # Which databases, as a list - stated on every job (0.34.0).
                   "databases": ["APPDB"], "all_databases": False,

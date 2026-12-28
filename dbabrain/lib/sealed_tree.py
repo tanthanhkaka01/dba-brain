@@ -253,10 +253,14 @@ def _chown(path, owner) -> None:
 
 
 def write_bytes(path, data: bytes, *, mode: int) -> None:
-    """``data`` at ``path`` whole or not at all: a temp file beside it, then a rename."""
+    """``data`` at ``path`` whole or not at all: a temp file beside it, then a rename. Asked of the disk before this returns, the
+    folder's names too (2.10): the sealed file is all that is left of a registration after a power cut. In memory (a ``tmpfs``,
+    where the tree is opened) asking costs nothing."""
     import os
     import tempfile
     from pathlib import Path
+
+    from dbabrain.lib.json_io import folder_to_disk
 
     # The owner of what it replaces, or of the nearest folder above: the worker's container writes as root,
     # and the master reads sealed/ over SSH as the host's login - a root 0600 file there stops deploy-code's
@@ -273,6 +277,8 @@ def write_bytes(path, data: bytes, *, mode: int) -> None:
     try:
         with os.fdopen(handle, "wb") as out:
             out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
         os.chmod(name, mode)
         _chown(Path(name), owner)
         os.replace(name, path)
@@ -282,6 +288,8 @@ def write_bytes(path, data: bytes, *, mode: int) -> None:
         except OSError:
             pass
         raise
+    for folder in (path.parent, *(new.parent for new in made)):
+        folder_to_disk(folder)
 
 
 def load_manifest(tree) -> Manifest:
@@ -543,6 +551,11 @@ IN_PLACE_FOLDERS = ("runtime/reports/", "runtime/sla/")
 #: A day the log handler archived (``logs/<name>_YYYYMMDD.log``) is sealed in place; the live ``<name>.log``
 #: stays clear - the web console reads it, and a crash loses none of it.
 _ARCHIVED_LOG = re.compile(r"^logs/[^/]+_\d{8}(\.[A-Za-z0-9]+)?$")
+#: The output of a restore somebody started over MCP, a file a run (``<stamp>_<restore_id>.log``). Its name does not say that it has
+#: ended, so it is sealed a day after its last line, when no process has it open (2.10): sealed under a restore that still runs, what the
+#: restore says from then on would go into the file that was replaced. Until then it is clear, as the day's own logs are, for who follows it.
+RUN_LOG_FOLDER = "logs/mcp_restores/"
+RUN_LOG_STILL_SECONDS = 86400
 #: Scratch folders that are a ``tmpfs`` on a sealed node and are never sealed: what is there is a task's output,
 #: sent and done with.
 #: ``runtime/metric_claims`` holds the collector's lock files: empty, named by server and category, and
@@ -555,19 +568,34 @@ def in_place_scope(relative: str) -> bool:
     relative = str(relative).replace("\\", "/")
     if is_transient(relative):
         return False
-    return bool(_ARCHIVED_LOG.match(relative)) or any(relative.startswith(folder) for folder in IN_PLACE_FOLDERS)
+    return bool(_ARCHIVED_LOG.match(relative)) or any(relative.startswith(folder) for folder in (*IN_PLACE_FOLDERS, RUN_LOG_FOLDER))
+
+
+def still_written(path, relative: str) -> bool:
+    """Whether somebody may still write into the file at ``relative``, a run's own output (:data:`RUN_LOG_FOLDER`). Every other file that
+    is sealed in place is whole by its name."""
+    import os
+    import time
+
+    if not str(relative).startswith(RUN_LOG_FOLDER):
+        return False
+    if os.stat(path).st_mtime > time.time() - RUN_LOG_STILL_SECONDS:
+        return True
+    from dbabrain.lib import process_liveness
+
+    return process_liveness.has_open(path)
 
 
 def in_place_names(tool_root):
     """``(path, relative)`` of every file under ``tool_root`` that is sealed in place - the report folders whole,
-    and the archived days directly under ``logs/`` - each path as text.
+    the output of the restores started over MCP, and the archived days directly under ``logs/`` - each path as text.
 
     The daemon walks them every few seconds, tens of thousands of pages: with a ``Path`` made and taken apart for
     each file one walk was a second of CPU, on a standby node too. So a folder's name is worked out once and a
     file's is put after it."""
     import os
 
-    for folder in IN_PLACE_FOLDERS:
+    for folder in (*IN_PLACE_FOLDERS, RUN_LOG_FOLDER):
         base = os.path.join(os.fspath(tool_root), *folder.strip("/").split("/"))
         for current, _dirs, files in os.walk(base):
             inside = current[len(base):].replace(os.sep, "/").strip("/")
@@ -646,6 +674,8 @@ def seal_in_place(path, *, relative: str, recipients: Sequence[str]) -> bool:
     path = Path(path)
     try:
         before = os.stat(path)
+        if still_written(path, relative):
+            return False
     except FileNotFoundError:
         return False
     pyrage, x25519 = _age()

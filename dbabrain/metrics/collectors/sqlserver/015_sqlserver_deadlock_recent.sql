@@ -36,9 +36,11 @@ WHERE s.name = 'system_health' AND t.target_name = 'event_file';
 
 IF @file IS NOT NULL
 BEGIN
-    -- Every rollover file of the session: the path of the current one up to its last backslash,
-    -- then system_health*.xel - the session's own folder, wherever the instance keeps its log.
-    SET @file = LEFT(@file, LEN(@file) - CHARINDEX(N'\', REVERSE(@file)) + 1) + N'system_health*.xel';
+    -- Every rollover file of the session: the path of the current one up to its last slash, then
+    -- system_health*.xel - the session's own folder, wherever the instance keeps its log. A slash of
+    -- either kind: SQL Server on Linux has no backslash in the path, and looking for one alone left the
+    -- whole path before the pattern, which matches no file - 0 deadlocks, whatever happened (2.10.0).
+    SET @file = LEFT(@file, LEN(@file) - PATINDEX(N'%[/\]%', REVERSE(@file)) + 1) + N'system_health*.xel';
     SET @source = 'system_health_event_file';
 
     SELECT @count = COUNT(*), @last = MAX(e.event_time),

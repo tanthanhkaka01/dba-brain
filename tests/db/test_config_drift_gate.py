@@ -427,3 +427,40 @@ def test_the_committed_file_is_read_from_git_head_and_a_new_file_has_none(tmp_pa
 
     assert json.loads(config_gate.committed_text("app_commands.json", data)) == {"app_commands": []}
     assert config_gate.committed_text("never_committed.json", data) is None
+
+
+# -- a change committed here before it was pushed ----------------------------------------------------------------------------------- #
+def _judged(monkeypatch, in_store, committed, earlier):
+    from dbabrain.db import config_sync
+
+    monkeypatch.setattr(config_sync, "spec_for", lambda file, data_dir=None: file)
+    monkeypatch.setattr(config_sync, "store_payload", lambda _store, _spec: in_store)
+    [item] = config_gate.attribute(None, [{"file": "x.json"}], committed=lambda *_: json.dumps(committed),
+                            earlier=lambda *_: [(name, json.dumps(value)) for name, value in earlier])
+    return item["source"], item["source_detail"]
+
+
+def test_a_store_at_an_earlier_commit_of_this_master_holds_this_masters_edit(monkeypatch):
+    """Two commits, then the push: the store was given the one before them. It was called an edit made ELSEWHERE, by nobody."""
+    source, said = _judged(monkeypatch, {"a": 1}, {"a": 3}, [("c2", {"a": 2}), ("c1", {"a": 1})])
+    assert source == config_gate.OWN_EDIT and "as committed here in c1" in said and "ELSEWHERE" not in said
+
+
+def test_a_store_no_commit_holds_was_edited_elsewhere(monkeypatch):
+    source, said = _judged(monkeypatch, {"a": 9}, {"a": 3}, [("c2", {"a": 2}), ("c1", {"a": 1})])
+    assert source == config_gate.EDIT_ELSEWHERE and "ELSEWHERE" in said
+
+
+def test_the_earlier_commits_are_read_from_git_newest_first(tmp_path):
+    import subprocess
+
+    def git(*words):
+        subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@example.com", *words], check=True, capture_output=True)
+
+    git("init", "-q")
+    for value in (1, 2, 3):
+        (tmp_path / "x.json").write_text(json.dumps({"a": value}), encoding="utf-8")
+        git("add", "x.json")
+        git("commit", "-qm", str(value))
+    assert [json.loads(text)["a"] for _commit, text in config_gate.earlier_texts("x.json", tmp_path)] == [2, 1], "the newest is HEAD, asked before"
+    assert list(config_gate.earlier_texts("x.json", tmp_path / "nowhere")) == []

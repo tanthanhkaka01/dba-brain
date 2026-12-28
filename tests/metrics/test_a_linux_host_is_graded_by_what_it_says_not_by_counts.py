@@ -450,8 +450,10 @@ esac
 # Memory: a database engine holds memory by design
 # --------------------------------------------------------------------------- #
 def test_a_database_process_holding_most_of_the_memory_is_logged_and_any_other_is_a_warning(tmp_path):
-    _fake(tmp_path, "ps", "printf 'sqlservr 8000000 75.0\\njava 7000000 65.0\\nbash 1000 0.1\\n'\n")
-    rows = _run(tmp_path, LINUX / "014_os_process_top_memory.sh")
+    proc = _write(tmp_path / "proc", {"meminfo": "MemTotal: 10000000 kB\n", **{
+        f"{pid}/status": f"Name:\t{name}\nVmRSS:\t{kb} kB\nRssAnon:\t{kb} kB\nRssFile:\t0 kB\nRssShmem:\t0 kB\n"
+        for pid, name, kb in ((10, "sqlservr", 7500000), (20, "java", 6500000), (30, "bash", 1000))}})
+    rows = _run(tmp_path, LINUX / "014_os_process_top_memory.sh", OS_PROC_ROOT=proc.as_posix())
 
     assert rows["sqlservr"]["status"] == "LOGGING" and "graded=LOGGING not WARNING" in rows["sqlservr"]["message"]
     assert rows["java"]["status"] == "WARNING" and rows["bash"]["status"] == "OK"

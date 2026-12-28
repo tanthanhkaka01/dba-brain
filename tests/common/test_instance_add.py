@@ -170,6 +170,44 @@ def test_replace_overwrites_exactly_one_record(tmp_path):
     assert _instances(root)[0]["ip"] == "192.0.2.99"
 
 
+# Re-registered to change its address, a server lost its host login, its lowered alerts and its "switched off", and the answer said nothing.
+def _lab_1(root, **more):
+    request = machine({"server_id": "LAB-1", "db_type": "sqlserver", "ip": "192.0.2.10", "site": "LAB", "environment": "lab", **more})
+    return instance_admin.add_instance(request, data_dir=root, key=KEY)
+
+
+def test_replace_keeps_what_the_request_does_not_name_and_says_which(tmp_path):
+    root = _root(tmp_path)
+    access, metrics = {"method": "ssh", "auth_type": "password"}, {"metric_overrides": {"BACKUP_AGE": {"severity_map": {"WARNING": "LOGGING"}}}}
+    _lab_1(root, cmd_access=access, metrics=metrics, active=False, port=1444)
+    answer = _lab_1(root, ip="192.0.2.99", replace=True)
+    [record] = _instances(root)
+    assert (record["ip"], record["cmd_access"], record["metrics"], record["active"], record["port"]) == ("192.0.2.99", access, metrics, False, 1444)
+    [said] = [line for line in answer["warnings"] if line.startswith("kept from the record")]
+    assert "active, cmd_access, metrics, port" in said and "still switched off" in said
+
+
+def test_replace_writes_what_is_named_and_takes_off_what_is_stated_as_null(tmp_path):
+    root = _root(tmp_path)
+    _lab_1(root, metrics={"enabled": False}, active=False, note="old")
+    answer = _lab_1(root, active=True, metrics=None, note="new", replace=True)
+    [record] = _instances(root)
+    assert record["active"] is True and record["note"] == "new" and "metrics" not in record
+    assert not [line for line in answer["warnings"] if line.startswith("kept from the record")]
+
+
+def test_an_entry_that_becomes_another_engines_keeps_nothing_and_names_what_went(tmp_path):
+    root = _root(tmp_path)
+    _lab_1(root, metrics={"enabled": True}, cmd_access={"method": "ssh", "auth_type": "password"})
+    answer = _lab_1(root, db_type="postgresql", database_name="postgres", replace=True)
+    assert "metrics" not in _instances(root)[0]
+    assert any("was a sqlserver server's and is a postgresql one's now" in line and "metrics" in line for line in answer["warnings"])
+
+
+def test_a_first_registration_says_nothing_of_an_older_one(tmp_path):
+    assert not [line for line in _lab_1(_root(tmp_path))["warnings"] if "record that was there" in line]
+
+
 def test_a_missing_required_field_names_all_of_them(tmp_path):
     root = _root(tmp_path)
     with pytest.raises(instance_admin.InstanceAdminError) as excinfo:
@@ -460,7 +498,7 @@ def test_the_next_steps_read_the_same_on_powershell_and_a_missing_version_is_sai
     answer = instance_admin.add_instance({**base, "active": False}, data_dir=root, key=KEY)
     assert not [step for step in answer["next"] if "'" in step and '"' in step]
     assert len(answer["warnings"]) == 1 and "major_version" in answer["warnings"][0]
-    answer = instance_admin.add_instance(machine({**base, "major_version": 18, "replace": True}), data_dir=root, key=KEY)
+    answer = instance_admin.add_instance(machine({**base, "major_version": 18, "active": True, "replace": True}), data_dir=root, key=KEY)
     assert answer["warnings"] == []
 
 

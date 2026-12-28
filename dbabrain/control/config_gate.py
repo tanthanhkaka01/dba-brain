@@ -129,17 +129,50 @@ def committed_text(file: str, data_dir: str | Path | None = None) -> str | None:
     return done.stdout.decode("utf-8-sig", errors="replace")
 
 
+#: How many of a file's own commits are looked through for the one the store was given.
+EARLIER_COMMITS = 20
+
+
+def earlier_texts(file: str, data_dir: str | Path | None = None):
+    """``(short id, text)`` of ``data/<file>`` in its commits before the newest, newest first; nothing when git cannot say."""
+    from dbabrain.db import config_sync
+
+    root = config_sync._data_dir(data_dir)
+    try:
+        listed = subprocess.run(["git", "-C", str(root), "log", f"-{EARLIER_COMMITS}", "--format=%h", "--", f"./{file}"],
+                                capture_output=True, timeout=60, check=False)
+        for commit in listed.stdout.decode("ascii", errors="replace").split()[1:] if listed.returncode == 0 else ():
+            shown = subprocess.run(["git", "-C", str(root), "show", f"{commit}:./{file}"], capture_output=True, timeout=60, check=False)
+            if shown.returncode == 0:
+                yield commit, shown.stdout.decode("utf-8-sig", errors="replace")
+    except (OSError, subprocess.SubprocessError):
+        return
+
+
+def _committed_here(in_store: Any, file: str, data_dir: str | Path | None, earlier: Any) -> str:
+    """The commit of this master that holds exactly what the store does; ``""`` when none of the last ones does."""
+    for commit, text in earlier(file, data_dir):
+        try:
+            if json.loads(text) == in_store:
+                return commit
+        except ValueError:
+            continue
+    return ""
+
+
 def attribute(store: Any, drifted: list[dict[str, Any]], *, data_dir: str | Path | None = None,
-              committed: Any = None) -> list[dict[str, Any]]:
+              committed: Any = None, earlier: Any = None) -> list[dict[str, Any]]:
     """Mark each drifted file with whose edit it holds: this master's, or one made elsewhere.
 
     The store is compared with the file as committed (``committed(file, data_dir)``, git HEAD by
-    default), in meaning, not bytes. A file git cannot show is ``not-checked`` and said so - not
-    being able to tell is never read as "it is ours".
+    default), in meaning, not bytes, and then with the file's commits before that (``earlier``): a change that was
+    committed here before it was pushed leaves the store at an older commit of this master, and was called an edit made
+    ELSEWHERE - which nobody had made, and which taught its reader to answer *keep* without reading. A file git cannot
+    show is ``not-checked`` and said so - not being able to tell is never read as "it is ours".
     """
     from dbabrain.db import config_sync
 
-    read = committed or committed_text
+    read, before = committed or committed_text, earlier or (earlier_texts if committed is None else lambda *_: ())
     for item in drifted:
         verdict, said = NOT_CHECKED, "whose edit: not checked - git HEAD has no copy of this file to compare"
         text = read(item["file"], data_dir)
@@ -155,6 +188,10 @@ def attribute(store: Any, drifted: list[dict[str, Any]], *, data_dir: str | Path
                     verdict = OWN_EDIT
                     said = ("whose edit: this master's - the store equals this file as committed "
                             "(git HEAD), so keep drops no edit made elsewhere")
+                elif commit := _committed_here(in_store, item["file"], data_dir, before):
+                    verdict = OWN_EDIT
+                    said = (f"whose edit: this master's - the store equals this file as committed here in {commit}, and "
+                            "what differs was committed here since, so keep drops no edit made elsewhere")
                 else:
                     verdict = EDIT_ELSEWHERE
                     said = ("whose edit: ELSEWHERE - the store differs from the committed file too: "

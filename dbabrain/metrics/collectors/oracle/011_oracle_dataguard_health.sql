@@ -23,6 +23,13 @@
 -- minutes). SYSDATE and DATUM_TIME are both the standby's local time. A value in another shape is
 -- left unparsed, never an error.
 --
+-- A standby whose lag row holds neither a value nor a DATUM_TIME knows no lag at all - it never received redo, or nothing
+-- applies it - and was OK (2.10.0): WARNING there. On a primary the rows are empty by design and stay OK.
+--
+-- gap_status (2.10.0): every state but NO GAP was CRITICAL. LOG SWITCH GAP is the moment after a log switch, before the last
+-- log has arrived: OK, and said. RESOLVABLE GAP and LOCALLY UNRESOLVABLE GAP are fetched by the databases themselves, from
+-- here or from another standby: WARNING. UNRESOLVABLE GAP needs a person: CRITICAL.
+--
 -- All thresholds are declared in the top-level params CTE so every number appears once.
 
 WITH params AS (
@@ -65,6 +72,7 @@ SELECT
         WHEN s.datum_age_seconds >= p.datum_stale_warning_seconds THEN 'WARNING'
         WHEN s.name = 'apply lag' AND s.lag_seconds >= p.apply_lag_warning_seconds THEN 'WARNING'
         WHEN s.name = 'transport lag' AND s.lag_seconds >= p.transport_lag_warning_seconds THEN 'WARNING'
+        WHEN s.value IS NULL AND s.datum_time IS NULL AND r.database_role LIKE '%STANDBY%' THEN 'WARNING'
         ELSE 'OK'
     END AS status,
     'name=' || s.name
@@ -76,6 +84,8 @@ SELECT
         || ', datum_age_seconds=' || NVL(TO_CHAR(s.datum_age_seconds), 'unparsed')
         || CASE WHEN s.datum_age_seconds >= p.datum_stale_warning_seconds
                 THEN ', stale: no redo received for ' || TO_CHAR(s.datum_age_seconds) || ' s - the lag figure is old'
+                WHEN s.value IS NULL AND s.datum_time IS NULL AND r.database_role LIKE '%STANDBY%'
+                THEN ', no lag known: this standby has received no redo, or applies none'
            END AS message
 FROM
 (
@@ -100,6 +110,7 @@ FROM
     WHERE ds.name IN ('transport lag', 'apply lag')
 ) s
 CROSS JOIN params p
+CROSS JOIN v$database r
 
 UNION ALL
 
@@ -109,7 +120,8 @@ SELECT
     CAST(ads.status AS varchar2(64)) AS metric_value,
     CAST(NULL AS varchar2(32)) AS metric_unit,
     CASE
-        WHEN ads.status = 'VALID' AND NVL(ads.gap_status, 'NO GAP') IN ('NO GAP', ' ', '') THEN 'OK'
+        WHEN ads.status = 'VALID' AND NVL(TRIM(ads.gap_status), 'NO GAP') IN ('NO GAP', 'LOG SWITCH GAP') THEN 'OK'
+        WHEN ads.status = 'VALID' AND ads.gap_status IN ('RESOLVABLE GAP', 'LOCALLY UNRESOLVABLE GAP') THEN 'WARNING'
         WHEN ads.status = 'ERROR' THEN 'CRITICAL'
         WHEN ads.status IN ('DEFERRED', 'DISABLED') THEN 'WARNING'
         ELSE 'CRITICAL'

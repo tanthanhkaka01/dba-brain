@@ -194,6 +194,26 @@ container's configuration, in clear, through reboots and in every backup of the 
 - A node that does not set `DBABRAIN_UNLOCK_FILE` is unchanged: `--key` / `--key-base64` or
   `DBABRAIN_SECRET_KEY` as before.
 
+### A host that swaps to an encrypted device is refused (2.10.0)
+
+A worker's host has no swap, or none that is encrypted. `unlock-worker` reads `/proc/swaps` on the host and
+hands over no passphrase when a swap in use is a `dm-crypt` device (`cryptsetup`, `/etc/crypttab`) - with
+`--force` too, there is no switch for it. `deploy-code`, its `--rolling` and `deploy` ask the same **before** they stop
+anything. A host whose swap could not be read is refused as well.
+
+Why: encrypting the swap was once the advice here, to keep what the daemon holds in memory off the disk. A host that
+frees memory through it can lock up whole, with memory to spare: the process that needs memory waits for the
+encryption, the encryption for the file the swap lies in, that write for the file system's journal, and the
+journal for processes that wait for memory. It hung a worker two minutes after a reboot; a test machine hung in ten
+seconds under load, on two kernels, and never without swap.
+
+What to do on the host, as root: `swapoff <the device it names>`, switch off what turns it on at boot (a systemd unit, a
+line of `/etc/crypttab` or `/etc/fstab`), then `unlock-worker` again. **Without swap, memory is the limit**: a
+host that runs out ends a process instead of slowing down, so give it the memory its containers need.
+
+A swap in clear is not refused - it hangs nothing - but it can carry the daemon's memory to a disk, so `worker-status`
+(`swap of the host`) calls only a host without swap closed, and the daemon names it at its unlock.
+
 ### Changing the passphrase (`rotate-passphrase`)
 
 One command moves everything the passphrase opens, on every node `config.json` names, or nothing: the nodes read one
@@ -242,7 +262,7 @@ login, the worker's sshd can refuse passwords.
 Read on the host by name, mode and count - never a value - and one line each (a sealed worker has a list of its own): `DBABRAIN_SECRET_KEY` in the container's configuration
 (`docker inspect`, so `config.v2.json` on disk), a `*.key` wider than 600, a key that opens with no
 passphrase (`ssh-keygen -y -P ''`, its output dropped), `data/` readable by any login, `pre_deploy_*`
-/ `pre_soak_*` copies of `data/`, more than one `dbabrain` image, sshd password logins. Each line is
+/ `pre_soak_*` copies of `data/`, more than one `dbabrain` image, a swap in use on the host, sshd password logins. Each line is
 `OK` or `BAD` with what to run; a check that could not read what it checks says so and is not
 counted as closed. A `Match` block that turns passwords back on keeps the check
 open (`off, except: Match ...`).
@@ -278,7 +298,7 @@ without one is refused:
   tree `seal-worker` kept in `archive/` that is still to be deleted - `archive/` is root's and 0700, so
   a login that cannot list it is told to look as root, never told it is empty.
   Since plan S7 it also counts the clear files older than a minute in `runtime/reports/` and in the
-  archived logs (the daemon's pass seals them in place; a backlog is `sealed-file seal-in-place`), and
+  archived logs, and the restores' logs over MCP older than 25 hours (the daemon's pass seals them in place; a backlog is `sealed-file seal-in-place`), and
   says whether `runtime/output/` is a tmpfs (`deploy-code` adds it to a compose file sealed before).
   Plan S9 adds `runtime/sla/` to the clear-file count, `runtime/metric_claims/` to the tmpfs check, and
   `container output kept by Docker` - capped (`max-size`) or BAD (`deploy-code` caps it).
@@ -654,8 +674,11 @@ that. Which node schedules is in the `scheduler:` lines of `worker-status`, in
 
 - **Stopped cleanly**, it gives the lease up and the other node takes it at once. **Silent** - killed, cut off, frozen - it
   loses the lease when `lease_seconds` have passed on the store's clock (60 as shipped), and the other node schedules.
-- **Its open runs stay open.** Nothing proves that their processes ended, so the same entries are not started elsewhere, and a
-  warning names them. They close when that node's daemon starts again - or when you say the node is gone:
+- **Its open runs stay open.** Nothing proves that their processes ended, so the same backups, offloads and SQL tasks are not
+  started elsewhere; app commands are, and hold nothing. The node that schedules names each job that stands still on Telegram, at the
+  level `error`, as soon as the other has not reported for `lease_seconds` - and again every `held_runs_again_seconds`
+  (900 as shipped) while it stands (2.10.0). They close when that node's daemon starts again: after a restart it waits
+  **locked**, so `dbabrain control unlock-worker --node <node_id>`. Where it will not come back, say so:
   `dbabrain db scheduler-node-gone '{"node": "<node>", "reason": "...", "confirm": "yes"}'`.
 - **A container that starts again comes back locked** and runs nothing until it has its passphrase. After a reboot of the
   host both do: `unlock-worker --node <node_id>`, once for each.
@@ -876,8 +899,8 @@ side is right is the one thing this gate must not do — both alternatives destr
 
 | Line under the file | Means | `keep` |
 | --- | --- | --- |
-| `whose edit: this master's` | the store equals the committed file: the difference is this master's own edit since that commit | drops nothing |
-| `whose edit: ELSEWHERE` | the store differs from the committed file too: the console, the bot or another master changed it | would drop that change - adopt, or read it first |
+| `whose edit: this master's` | the store equals the committed file, or the file as one of its last 20 commits held it (2.10; the commit is named): the difference is this master's own edit since that commit | drops nothing |
+| `whose edit: ELSEWHERE` | the store differs from the committed file and from its last commits too: the console, the bot or another master changed it | would drop that change - adopt, or read it first |
 | `whose edit: not checked` | git has no committed copy (a new file, no repository) | unknown |
 
 `--on-config-drift keep-own` keeps when every drifted file is this master's own edit and stops

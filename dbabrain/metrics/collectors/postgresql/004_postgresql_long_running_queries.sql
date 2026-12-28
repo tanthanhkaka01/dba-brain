@@ -6,6 +6,7 @@ SELECT
     'pid=' || pid
         || ', user=' || coalesce(usename, '')
         || ', db=' || coalesce(datname, '')
+        || ', application=' || coalesce(replace(replace(application_name, ',', ' '), ';', ' '), '')
         || ', seconds=' || EXTRACT(EPOCH FROM (now() - query_start))::bigint
         || ', state=' || coalesce(state, '')
         || ', wait_event=' || coalesce(wait_event_type, '') AS message

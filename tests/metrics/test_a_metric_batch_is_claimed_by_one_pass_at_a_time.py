@@ -59,12 +59,31 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+class _Claims:
+    """The claims both nodes see: ``held`` is what a pass of the other node is collecting."""
+
+    def __init__(self) -> None:
+        self.held: set[tuple[str, str]] = set()
+        self.said: list[tuple] = []
+
+    def claim(self, server, category):
+        self.said.append(("claim", server, category))
+        return (server, category) not in self.held
+
+    def release(self, server, category):
+        self.said.append(("release", server, category))
+
+    def close(self):
+        self.said.append(("close",))
+
+
 class _Store:
     """Records what a pass asked of the store; every interval reads as `latest`."""
 
     def __init__(self, *latest: tuple[str | None, str | None]) -> None:
         self.latest = list(latest)
         self.calls: list[str] = []
+        self.claims = _Claims()
 
     def latest_result_times(self, *, pairs):
         self.calls.append("latest_result_times")
@@ -74,6 +93,12 @@ class _Store:
     def archive_old_results(self, **_):
         self.calls.append("archive_old_results")
         return 0
+
+    def open_refused_logins(self):
+        return []
+
+    def batch_claims(self):
+        return self.claims
 
     def start_run(self, **_):
         self.calls.append("start_run")
@@ -100,6 +125,7 @@ def wired(monkeypatch):
         monkeypatch.setattr(collector, "load_metric_targets", lambda **_: targets or [_target()])
         monkeypatch.setattr(collector.data_sources, "load_secret_text", lambda *_, **__: {})
         monkeypatch.setattr(collector, "load_max_parallel_servers", lambda *_, **__: 16)
+        monkeypatch.setattr(collector, "load_refused_login_sign_ins", lambda *_, **__: None)
         monkeypatch.setattr(collector.MetricStore, "from_config", lambda *_: store)
         monkeypatch.setattr(collector, "_collect_metric_batch",
                             lambda *, target, planned, secrets: [collected.append(metric.metric_code) or []

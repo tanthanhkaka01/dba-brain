@@ -164,13 +164,35 @@ def test_a_windows_host_lists_administrators_with_their_source_and_the_domain_ad
     assert settings == {"check:domain_admins_in_administrators": ("yes", False), "rdp:enabled": ("yes", False)}
 
 
-def test_a_root_key_is_listed_by_its_fingerprint_with_its_comment():
+def test_a_key_is_listed_with_the_account_it_opens_and_what_limits_it():
     rows = _map(protection.HOST_ADMINS_CODE, [
+        # As a read from before 2.10.0 calls a key of root's.
         ("root_key:SHA256:abcDEF", "ED25519", "key", "file=/root/.ssh/authorized_keys, comment=ops@jump"),
+        ("key:batch:SHA256:zzz", "RSA, limited", "key", 'account=batch, file=/home/batch/.ssh/authorized_keys, comment=-, limits=from="192.0.2.0/24",no-pty'),
     ])
-    assert protection.build_admins(rows)["keys"] == [{
-        "fingerprint": "SHA256:abcDEF", "type": "ED25519", "comment": "ops@jump",
-        "file": "/root/.ssh/authorized_keys"}]
+    assert protection.build_admins(rows)["keys"] == [
+        {"account": "batch", "fingerprint": "SHA256:zzz", "type": "RSA, limited", "limits": 'from="192.0.2.0/24",no-pty', "comment": "",
+         "file": "/home/batch/.ssh/authorized_keys"},
+        {"account": "root", "fingerprint": "SHA256:abcDEF", "type": "ED25519", "limits": "", "comment": "ops@jump",
+         "file": "/root/.ssh/authorized_keys"}]
+
+
+def test_who_is_root_by_a_rule_or_a_socket_is_an_administrator_and_who_may_log_on_is_listed():
+    rows = _map(protection.HOST_ADMINS_CODE, [
+        ("read_as", "root", "summary", "account=root, signed_in_as=dbadmin, root_access=yes"),
+        ("sections", "account|password|uid0|sudo|socket|sshd|key", "summary", "what this read is made of"),
+        ("account:dbadmin", "/bin/bash", "account", "account=dbadmin, uid=1000, home=/home/dbadmin"),
+        ("password:dbadmin", "locked", "account", "account=dbadmin"),
+        ("sudo:dbadmin", "(ALL : ALL) NOPASSWD: ALL", "rule", "account=dbadmin, without_a_password=yes"),
+        ("sudo:%dba-team", "ALL=(ALL) ALL", "rule", "group=%dba-team, this host does not know it: a domain's, or left over"),
+        ("socket:lxd:ops", "member", "account", "group=lxd, account=ops, may_write_to=/run/lxd-installer.socket, which root listens on"),
+    ])
+    block = protection.build_admins(rows)
+    assert (block["readAs"], block["signedInAs"], block["rootAccess"]) == ("root", "dbadmin", "yes")
+    assert [(row["group"], row["account"], row["source"]) for row in block["accounts"]] == [
+        ("lxd", "ops", "writes to /run/lxd-installer.socket"), ("sudo", "%dba-team", ""), ("sudo", "dbadmin", "without a password")]
+    assert block["distinctAccounts"] == 2, "a rule for a group nobody here is in is no account"
+    assert block["logons"] == [{"account": "dbadmin", "shell": "/bin/bash", "password": "locked"}] and block["settings"] == []
 
 
 def test_a_change_row_of_the_newest_read_is_listed_as_a_change_not_as_an_account():

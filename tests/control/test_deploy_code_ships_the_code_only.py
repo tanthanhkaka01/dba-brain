@@ -21,7 +21,7 @@ from __future__ import annotations
 import pytest
 
 from conftest import shows
-from dbabrain.control import deploy_code, worker_unlock
+from dbabrain.control import deploy_code, host_swap, worker_unlock
 
 COMPOSE = """# a worker's compose file
 services:
@@ -122,6 +122,8 @@ class _Client:
         return type("R", (), {"ok": True, "stdout": "", "stderr": "", "exit_code": 0})()
 
     def run(self, command):
+        if "/proc/swaps" in command:
+            return type("R", (), {"ok": True, "exit_code": 0, "stderr": "", "stdout": "swaps-read\n"})()
         # The unlock's reads of the daemon's state: locked before the passphrase is written, unlocked after.
         written = any(kind == "script" and "unlock the worker" in text for kind, text in self.calls)
         state = '{"state": "unlocked", "at": "2"}' if written else '{"state": "locked", "at": "1"}'
@@ -147,6 +149,8 @@ def worker(monkeypatch):
         commands.append(command)
         if command.startswith("stat -f"):
             return 0, "tmpfs\n", ""
+        if "/proc/swaps" in command:
+            return 0, "swaps-read\n", ""
         if command.startswith("cat "):
             return 0, COMPOSE, ""
         if "image inspect" in command:
@@ -178,8 +182,8 @@ def test_without_apply_nothing_is_built_sent_or_written(worker) -> None:
     assert built == []
     assert [kind for kind, _ in client.calls] == ["close"]
     # The compose file first since 2.7.0.20: the unlock folder whose file system is checked is the one that
-    # file mounts - a second node on the host has its own. Two reads, and nothing else.
-    assert commands == ["cat /opt/dbabrain/docker-compose.yml", "stat -f -c %T /run"]
+    # file mounts - a second node on the host has its own. Then the host's swap (2.10.0.52). Three reads, and nothing else.
+    assert commands == ["cat /opt/dbabrain/docker-compose.yml", "stat -f -c %T /run", host_swap.listing_command()]
 
 
 def test_with_apply_the_way_back_is_kept_before_the_compose_file_is_written(worker) -> None:
@@ -274,6 +278,7 @@ def test_an_image_that_did_not_load_as_built_stops_the_run(worker, monkeypatch) 
     client, _commands, _built = worker
     monkeypatch.setattr(deploy_code, "ssh_capture", lambda _c, command: (
         (0, "tmpfs", "") if command.startswith("stat -f") else
+        (0, "swaps-read", "") if "/proc/swaps" in command else
         (0, COMPOSE, "") if command.startswith("cat ") else (0, "sha256:other\n", "")))
 
     with pytest.raises(deploy_code.DeployCodeError, match="not the one built"):
@@ -296,6 +301,7 @@ def test_an_image_tar_built_elsewhere_is_sent_and_held_to_its_id_with_no_docker_
     monkeypatch.setattr(deploy_code, "_local_image_id", lambda tag: pytest.fail("no local image is read"))
     monkeypatch.setattr(deploy_code, "ssh_capture", lambda _c, command: (
         (0, "tmpfs", "") if command.startswith("stat -f") else
+        (0, "swaps-read", "") if "/proc/swaps" in command else
         (0, COMPOSE, "") if command.startswith("cat ") else
         (0, ID + "\n", "") if "image inspect" in command else (0, "0 running dbabrain:2.88.0\n", "")))
 

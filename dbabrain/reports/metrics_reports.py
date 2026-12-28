@@ -735,7 +735,7 @@ def _events_not_told(*, report_store: Any, rows: list[Any]) -> list[Any]:
     it came back up - and its collector reads it on every pass of its look-back window, each read stored
     like any read. Telling an event once is the report side's job, not the collector's, nor the engine's;
     until 2.1.0 the engine dropped an event already stored before it was stored. So this report leaves out
-    an event whose item a row marked as told already holds (``MetricStore.reported_event_items``, the marks
+    an event that a row marked as told already tells (``MetricStore.reported_events``, the marks
     every level report writes) and marks the repeat told as well; a repeat inside this one fetch is left out
     and left unmarked, so the first one is told. A store that cannot say what was told keeps every event:
     told twice is better than never told.
@@ -744,33 +744,27 @@ def _events_not_told(*, report_store: Any, rows: list[Any]) -> list[Any]:
               if str(row["metric_unit"] or "") == restart_events.EVENT_UNIT and str(row["metric_item"] or "")]
     if not events:
         return rows
-    wanted: dict[tuple[str, str], set[str]] = {}
-    for row in events:
-        wanted.setdefault((str(row["target_id"] or ""), str(row["metric_code"] or "")), set()).add(
-            str(row["metric_item"]))
-    told: set[tuple[str, str, str]] = set()
+    told: dict[tuple[str, str], list[Any]] = {}
     try:
         metric_store = MetricStore(report_store.target)
-        for (target, code), items in wanted.items():
-            told |= {(target, code, item)
-                     for item in metric_store.reported_event_items(target_id=target, metric_code=code,
-                                                                   items=sorted(items))}
+        for target, code in {(str(row["target_id"] or ""), str(row["metric_code"] or "")) for row in events}:
+            told[(target, code)] = metric_store.reported_events(target_id=target, metric_code=code)
     except Exception as exc:  # noqa: BLE001 - see the docstring
         print(f"[REPORT][EVENT] the events already told could not be read, so every event of this report is "
               f"told: {exc}")
-        told = set()
+        told = {}
     kept: list[Any] = []
     repeats: list[Any] = []
-    seen: set[tuple[str, str, str]] = set()
+    seen: dict[tuple[str, str], list[Any]] = {}
     for row in rows:
         if str(row["metric_unit"] or "") != restart_events.EVENT_UNIT or not str(row["metric_item"] or ""):
             kept.append(row)
             continue
-        key = (str(row["target_id"] or ""), str(row["metric_code"] or ""), str(row["metric_item"]))
-        if key in told:
+        key = (str(row["target_id"] or ""), str(row["metric_code"] or ""))
+        if any(restart_events.same_start(row, earlier) for earlier in told.get(key, ())):
             repeats.append(row)
-        elif key not in seen:
-            seen.add(key)
+        elif not any(restart_events.same_start(row, earlier) for earlier in seen.setdefault(key, [])):
+            seen[key].append(row)
             kept.append(row)
     if repeats:
         _mark_level_rows(report_store=report_store, level_rows=repeats)

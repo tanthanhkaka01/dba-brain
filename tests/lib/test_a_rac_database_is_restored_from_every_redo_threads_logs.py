@@ -135,7 +135,7 @@ def test_the_receipt_carries_an_archivelog_pieces_thread(tmp_path, script):
         'die() { echo "DIE $1"; exit 1; }',
         'run_db() { bash -c "$1" </dev/null; }',
         "run_rman() { input=$(cat); case \"$input\" in "
-        "LIST*) printf '12      B  A  A DISK  14-DEC-26  1  1  NO  DBOPS_ARCH\\n';; "
+        f"*\"'SET|'\"*) printf 'SET|{tmp_path.as_posix()}/arch_PRIDB_a.bkp|12\\n';; "
         "VALIDATE*) printf 'Finished validate\\n';; "
         f"set\\ heading*) cat '{(tmp_path / 'scn_rows.txt').as_posix()}';; esac; }}",
         "run_started=$(date +%s); sid_export=''; oracle_sid=PRIDB; container=''; enc_line=''",

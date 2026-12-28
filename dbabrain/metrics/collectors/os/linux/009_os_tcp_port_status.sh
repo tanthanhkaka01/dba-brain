@@ -20,8 +20,20 @@ probe() {
 # never CRITICAL: TLS and HTTP bring their own ways to fail that have nothing to do with the
 # service being down (client certificates, SNI, a proxy in the path, a protocol floor), and this
 # metric's CRITICAL has to stay the signal it has always been right about.
+#
+# PostgreSQL and MySQL do not speak TLS at once: a client asks for it inside their own protocol first. Such a port read `tls_failed`,
+# whatever certificate it had. So a port that does not answer TLS is asked who it is: MySQL greets by itself (a packet whose fifth byte
+# is 10), PostgreSQL answers its 8-byte SSLRequest with one letter, S for yes and N for no.
+opening_of() {
+  local greeting letter
+  greeting=$(timeout 3 bash -c "exec 3<>/dev/tcp/$1/$2 && timeout 1 head -c 5 <&3 | od -An -tu1" 2>/dev/null | awk '{print $5}')
+  if [ "$greeting" = 10 ]; then printf 'mysql'; return; fi
+  letter=$(timeout 5 bash -c "exec 3<>/dev/tcp/$1/$2 && printf '\\x00\\x00\\x00\\x08\\x04\\xd2\\x16\\x2f' >&3 && timeout 3 head -c 1 <&3" 2>/dev/null)
+  case "$letter" in S) printf 'postgres' ;; N) printf 'postgres_off' ;; esac
+}
+
 probe_health() {
-  local target_host="$1" port="$2" scheme="$3"
+  local target_host="$1" port="$2" scheme="$3" opening="" asked=""
   if ! command -v openssl >/dev/null 2>&1; then
     printf 'skipped: openssl not installed'
     return 0
@@ -29,12 +41,21 @@ probe_health() {
   local handshake
   if ! handshake=$(printf '' | timeout 10 openssl s_client -connect "$target_host:$port" \
       -servername "$target_host" 2>/dev/null); then
-    printf 'tls_failed'
-    return 1
+    opening=$(opening_of "$target_host" "$port")
+    case "$opening" in
+      postgres_off) printf 'not_a_tls_port: PostgreSQL answers that its TLS is off (ssl = off)'; return 1 ;;
+      '') printf 'tls_failed: the listener answers neither TLS nor the way PostgreSQL and MySQL are asked for it. One that serves by name closes on an address: state it as name:port/tls'; return 1 ;;
+    esac
+    if ! handshake=$(printf '' | timeout 10 openssl s_client -starttls "$opening" -connect "$target_host:$port" 2>/dev/null) \
+        || ! printf '%s' "$handshake" | grep -q 'BEGIN CERTIFICATE'; then
+      printf 'tls_failed: asked for TLS the way %s is, it gave no certificate (its TLS is off, or this openssl is older than 1.1.1)' "$opening"
+      return 1
+    fi
+    asked=", asked_as=$opening"
   fi
   local expiry
   expiry=$(printf '%s' "$handshake" | timeout 5 openssl x509 -noout -enddate 2>/dev/null | cut -d= -f2)
-  local detail="tls_ok"
+  local detail="tls_ok$asked"
   [ -n "$expiry" ] && detail="$detail, cert_expires=$expiry"
   if [ "$scheme" != "https" ]; then
     printf '%s' "$detail"

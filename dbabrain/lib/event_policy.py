@@ -45,6 +45,13 @@ AUTH_FAILED_PATTERNS = (
     "ora-01017",  # invalid username/password; logon denied
     "ora-28000",  # the account is locked
     "ora-28001",  # the password has expired
+    "access denied for user",  # MySQL's 1045
+)
+#: What a server says beside *login failed* when it is the server that lets nobody in for now: by its code, before the words.
+SERVER_CLOSED_CODES = (
+    "(18401",  # SQL Server is in script upgrade mode
+    "(18451",  # only administrators may connect at this time
+    "(18461",  # single user mode
 )
 PERMISSION_DENIED_PATTERNS = (
     "permission was denied",
@@ -60,6 +67,8 @@ def normalize_error_type(message: object) -> str:
         return "CHECK_FAILED"
     if "[winerror 2]" in text or "cannot find the file specified" in text:
         return "REMOTE_COMMAND_NOT_AVAILABLE"
+    if any(code in text for code in SERVER_CLOSED_CODES):
+        return "CONNECT_FAILED"
     if any(pattern in text for pattern in AUTH_FAILED_PATTERNS):
         return "AUTH_FAILED"
     if any(pattern in text for pattern in CONNECT_FAILED_PATTERNS):

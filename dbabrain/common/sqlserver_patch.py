@@ -70,6 +70,19 @@ EXIT_SUCCESS = 0
 EXIT_SUCCESS_RESTART_REQUIRED = 3010
 
 
+#: Each user database's last FULL, and its age in hours. A snapshot of the VM is none, nor is the row a RESTORE of another server's
+#: backup writes (BACKUP_AGE's rule): with them the precheck called three databases of one server backed up that were not.
+LAST_FULL_SQL = (
+    "SELECT d.name, CONVERT(varchar(19), MAX(b.backup_finish_date), 120) AS last_full, "
+    "DATEDIFF(minute, MAX(b.backup_finish_date), GETDATE()) / 60.0 AS age_hours "
+    "FROM sys.databases d "
+    "LEFT JOIN msdb.dbo.backupset b ON b.database_name = d.name AND b.type = 'D' "
+    "AND b.is_snapshot = 0 AND NOT EXISTS (SELECT 1 FROM msdb.dbo.restorehistory rh WHERE rh.backup_set_id = b.backup_set_id "
+    "AND b.server_name COLLATE DATABASE_DEFAULT <> CAST(SERVERPROPERTY('ServerName') AS nvarchar(128)) COLLATE DATABASE_DEFAULT) "
+    "WHERE d.database_id > 4 GROUP BY d.name ORDER BY d.name"
+)
+
+
 class SqlServerPatchError(errors.OperationFailed):
     """A user-facing failure: unknown target, no installer path, unreadable setup output."""
 
@@ -377,11 +390,7 @@ def _gate_sql(
     max_age = float(policy["max_backup_age_hours"])
     backups = _rows(
         cursor,
-        "SELECT d.name, CONVERT(varchar(19), MAX(b.backup_finish_date), 120) AS last_full, "
-        "DATEDIFF(minute, MAX(b.backup_finish_date), GETDATE()) / 60.0 AS age_hours "
-        "FROM sys.databases d "
-        "LEFT JOIN msdb.dbo.backupset b ON b.database_name = d.name AND b.type = 'D' "
-        "WHERE d.database_id > 4 GROUP BY d.name ORDER BY d.name",
+        LAST_FULL_SQL,
     )
     stale = [
         row["name"]

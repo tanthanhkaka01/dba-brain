@@ -8,8 +8,8 @@
 -- (sql_settings), so a node corrects or adds one without a new release.
 -- * end_of_support_<major> - the end of extended support as yyyymmdd (Microsoft Lifecycle):
 --   10 = 2008 / 2008 R2 2019-07-09, 11 = 2012 2022-07-12, 12 = 2014 2024-07-09, 13 = 2016 2026-07-14,
---   14 = 2017 2027-10-12, 15 = 2019 2030-01-08, 16 = 2022 2033-01-11. 0 = not stated (2025, and any
---   newer major): the row says so instead of guessing. Extended Security Updates bought for an old
+--   14 = 2017 2027-10-12, 15 = 2019 2030-01-08, 16 = 2022 2033-01-11, 17 = 2025 2036-01-06. 0 = not stated
+--   (any newer major): the row says so instead of guessing. Extended Security Updates bought for an old
 --   version are not visible from the instance; a node that has them moves the date in its own JSON.
 -- * min_build_<major> - the build (the third part of ProductVersion) of the oldest service pack still
 --   supported: 2012 SP4 7001, 2014 SP3 6024, 2016 SP3 6300. From 2017 there are no service packs and
@@ -17,6 +17,10 @@
 -- Grading: past the end of support, or below the floor, WARNING; within @warning_days_before_end of the
 -- end LOGGING. The known-bad builds sp_Blitz lists (checks 129 / 157) need a curated list and are not
 -- read here.
+--
+-- container (SQL Server 2019 and later): the engine's own word on whether it runs inside a container - NONE, or LINUX CONTAINER. It is
+-- read where the login may (VIEW SERVER STATE) and left out where it may not. The virtual_machine_type beside it is not read: a
+-- physical host with the Hyper-V role answers HYPERVISOR as a virtual machine does.
 SET NOCOUNT ON;
 DECLARE @end_of_support_10 int = 20190709;
 DECLARE @end_of_support_11 int = 20220712;
@@ -25,7 +29,7 @@ DECLARE @end_of_support_13 int = 20260714;
 DECLARE @end_of_support_14 int = 20271012;
 DECLARE @end_of_support_15 int = 20300108;
 DECLARE @end_of_support_16 int = 20330111;
-DECLARE @end_of_support_17 int = 0;
+DECLARE @end_of_support_17 int = 20360106;
 DECLARE @min_build_11 int = 7001;
 DECLARE @min_build_12 int = 6024;
 DECLARE @min_build_13 int = 6300;
@@ -53,6 +57,17 @@ BEGIN
     SET @days_left = DATEDIFF(day, GETDATE(), @end_date);
 END
 
+DECLARE @container nvarchar(60);
+IF EXISTS (SELECT 1 FROM sys.all_columns WHERE object_id = OBJECT_ID('sys.dm_os_sys_info') AND name = 'container_type_desc')
+BEGIN
+BEGIN TRY
+    EXEC sys.sp_executesql N'SELECT @said = container_type_desc FROM sys.dm_os_sys_info', N'@said nvarchar(60) OUTPUT', @said = @container OUTPUT;
+END TRY
+BEGIN CATCH
+    SET @container = NULL;
+END CATCH
+END
+
 SELECT
     CAST('build' AS varchar(256)) AS metric_item,
     CAST(ISNULL(@version, 'unknown') AS varchar(32)) AS metric_value,
@@ -78,4 +93,7 @@ SELECT
             WHEN @end > 0 AND @days_left <= @warning_days_before_end THEN ', finding=extended support ends within '
                  + CAST(@warning_days_before_end AS varchar(10)) + ' days'
             ELSE '' END
-        AS varchar(1000)) AS message;
+        AS varchar(1000)) AS message
+UNION ALL
+SELECT 'container', CAST(@container AS varchar(32)), 'text', 'OK', CAST('container=' + @container AS varchar(1000))
+WHERE @container IS NOT NULL;

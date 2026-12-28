@@ -176,6 +176,9 @@ class ScriptRestore:
     sql_runs_as: dict[str, Any] | None = None
     # Onto the source instance itself, under new names: only `true` as written opens it.
     restore_onto_source: bool = False
+    # Whether the restored copy runs what came with the source's data (2.10.0, PostgreSQL): `true` is how every
+    # entry ran; `false` keeps a drill's copy from acting on the real servers.
+    source_jobs_enabled: bool = True
     # The fields that decide what a run does and that the entry left to a default (0.39.0):
     # lib.restore.stated.SCRIPT_RESTORE_FIELDS - from production as a target to the time window, the
     # notify rules and the copy's transfer. The entry loads on what it had been running on; its run is
@@ -346,6 +349,21 @@ def _target_machines(data_dir: Path | None) -> dict[str, str]:
 #: What an ``imp`` restore's ``env`` must state (2.1): the PDB it imports into, the dump's owners, and
 #: the character set the dump was exported in - each decides what lands, none is guessed.
 IMP_REQUIRED_ENV = ("IMP_PDB", "IMP_SCHEMAS", "NLS_LANG")
+
+
+def _source_jobs_enabled(entry: dict[str, Any], *, restore_id: str, db_type: str) -> bool:
+    """The entry's ``source_jobs_enabled`` (2.10.0), read strictly; an entry that states none loads on what it ran on, and
+    its run is refused by name (rules R50). Refused on another engine rather than read over: ``false`` there would be
+    taken for a copy that keeps still."""
+    raw = entry.get("source_jobs_enabled")
+    if raw is None:
+        return True
+    if db_type not in ("postgresql", "postgres"):
+        raise ValueError(f"{restore_id}.source_jobs_enabled is PostgreSQL's; this entry restores {db_type}"
+                         + (" (SQL Server's Agent jobs: server_metadata.agent_jobs_enabled)." if db_type == "sqlserver" else "."))
+    if not isinstance(raw, bool):
+        raise ValueError(f"{restore_id}.source_jobs_enabled must be true or false; got {raw!r}.")
+    return raw
 
 
 def _oracle_restore_method(entry: dict[str, Any], *, restore_id: str, db_type: str, env: dict[str, Any]) -> str:
@@ -537,6 +555,7 @@ def _script_restore(index: int, entry: dict[str, Any], restore_id: str) -> Scrip
         landing=landing,
         sql_runs_as=dict(entry["sql_runs_as"]) if isinstance(entry.get("sql_runs_as"), dict) else None,
         restore_onto_source=entry.get("restore_onto_source") is True,
+        source_jobs_enabled=_source_jobs_enabled(entry, restore_id=restore_id, db_type=db_type),
         unstated=restore_stated.unstated(entry, kind=restore_stated.SCRIPT_RESTORE),
         env={str(k): str(v) for k, v in env.items()},
         server_metadata=parse_server_metadata(

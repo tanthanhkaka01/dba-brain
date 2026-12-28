@@ -5,6 +5,10 @@
 -- (SUPER, GRANT OPTION, FILE, SHUTDOWN, RELOAD, PROCESS, CREATE USER) - the MySQL equivalent of
 -- the SQL Server high-privilege flag. Requires the monitor user to see the grant catalog
 -- (default for its own grants; SELECT on mysql.* or the grant tables for the full picture).
+--
+-- GRANT OPTION is no privilege of its own there: it is the column IS_GRANTABLE of the others, and looked for as a name it
+-- was never found (2.10.0). And a right to write in the schema mysql is a right to give oneself any other, so its rows
+-- are listed, WARNING when it can write; they were left out with the server's own schemas.
 SELECT metric_item, metric_value, metric_unit, status, message
 FROM (
     SELECT
@@ -12,12 +16,15 @@ FROM (
         CAST('GLOBAL' AS CHAR(64)) AS metric_value,
         CAST(NULL AS CHAR(32)) AS metric_unit,
         CAST(CASE WHEN SUM(up.PRIVILEGE_TYPE IN
-                 ('SUPER','GRANT OPTION','FILE','SHUTDOWN','RELOAD','PROCESS','CREATE USER')) > 0
+                 ('SUPER','FILE','SHUTDOWN','RELOAD','PROCESS','CREATE USER')
+                  OR up.IS_GRANTABLE = 'YES') > 0
              THEN 'WARNING' ELSE 'OK' END AS CHAR(16)) AS status,
         CAST(CONCAT('global_privs=[',
-             GROUP_CONCAT(up.PRIVILEGE_TYPE ORDER BY up.PRIVILEGE_TYPE SEPARATOR ','), ']') AS CHAR(1000)) AS message,
+             GROUP_CONCAT(up.PRIVILEGE_TYPE ORDER BY up.PRIVILEGE_TYPE SEPARATOR ','), ']',
+             CASE WHEN SUM(up.IS_GRANTABLE = 'YES') > 0 THEN ', may give them on (GRANT OPTION)' ELSE '' END) AS CHAR(1000)) AS message,
         CASE WHEN SUM(up.PRIVILEGE_TYPE IN
-                 ('SUPER','GRANT OPTION','FILE','SHUTDOWN','RELOAD','PROCESS','CREATE USER')) > 0
+                 ('SUPER','FILE','SHUTDOWN','RELOAD','PROCESS','CREATE USER')
+                  OR up.IS_GRANTABLE = 'YES') > 0
              THEN 0 ELSE 1 END AS sort_rank
     FROM information_schema.USER_PRIVILEGES up
     GROUP BY up.GRANTEE
@@ -28,12 +35,15 @@ FROM (
         CAST(CONCAT(sp.TABLE_SCHEMA, ' / ', sp.GRANTEE) AS CHAR(400)) AS metric_item,
         CAST('DB_GRANT' AS CHAR(64)) AS metric_value,
         CAST(NULL AS CHAR(32)) AS metric_unit,
-        CAST('OK' AS CHAR(16)) AS status,
+        CAST(CASE WHEN sp.TABLE_SCHEMA = 'mysql'
+                   AND SUM(sp.PRIVILEGE_TYPE IN ('INSERT','UPDATE','DELETE','CREATE','DROP','ALTER')) > 0
+             THEN 'WARNING' ELSE 'OK' END AS CHAR(16)) AS status,
         CAST(CONCAT('privs=[',
-             GROUP_CONCAT(sp.PRIVILEGE_TYPE ORDER BY sp.PRIVILEGE_TYPE SEPARATOR ','), ']') AS CHAR(1000)) AS message,
-        2 AS sort_rank
+             GROUP_CONCAT(sp.PRIVILEGE_TYPE ORDER BY sp.PRIVILEGE_TYPE SEPARATOR ','), ']',
+             CASE WHEN sp.TABLE_SCHEMA = 'mysql' THEN ', the schema that holds every account and its rights' ELSE '' END) AS CHAR(1000)) AS message,
+        CASE WHEN sp.TABLE_SCHEMA = 'mysql' THEN 1 ELSE 2 END AS sort_rank
     FROM information_schema.SCHEMA_PRIVILEGES sp
-    WHERE sp.TABLE_SCHEMA NOT IN ('mysql', 'sys', 'performance_schema', 'information_schema')
+    WHERE sp.TABLE_SCHEMA NOT IN ('sys', 'performance_schema', 'information_schema')
     GROUP BY sp.TABLE_SCHEMA, sp.GRANTEE
 ) AS q
 ORDER BY q.sort_rank, q.metric_item

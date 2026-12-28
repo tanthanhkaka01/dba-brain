@@ -124,6 +124,22 @@ def test_what_the_read_was_made_with_is_not_inventory():
 
 
 # --------------------------------------------------------------------------- the rows the file gives
+def test_a_section_only_one_of_the_two_reads_is_made_of_is_a_baseline_and_not_news():
+    """The first read after an upgrade: a collector that looks at more would have raised an ERROR for each account it found."""
+    before = _read(T1, ("read_as", "dev", "summary"), _member("group:sudo:dev"), _member("uid0:root", "uid 0"), ("root_key", "unreadable", "unreadable"))
+    after = _read(T2, ("read_as", "root", "summary"), ("sections", "account|uid0|sudo|key", "summary"), _member("account:dev", "/bin/bash"),
+                  _member("uid0:root", "uid 0"), _member("uid0:toor", "uid 0"), _member("sudo:dev", "(ALL) ALL"), _member("key:dev:SHA256:a", "RSA"), first_id=50)
+
+    assert _kinds(inventory_change.changes(before, after)) == [("added", "uid0:toor")], "what both reads looked at is still compared"
+    summary = inventory_change.evaluate(_handover(after, before), HOST_ENV)[-1]
+    assert summary["message"].endswith("read for the first time, the baseline: account key sudo")
+
+    later = _read(T3, ("read_as", "root", "summary"), ("sections", "account|uid0|sudo|key", "summary"), _member("account:dev", "/bin/bash"),
+                  _member("uid0:root", "uid 0"), _member("uid0:toor", "uid 0"), first_id=90)
+    assert _kinds(inventory_change.changes(after, later)) == [("removed", "key:dev:SHA256:a"), ("removed", "sudo:dev")], (
+        "a section whose last item went is news: both reads say they are made of it")
+
+
 def test_the_first_read_is_the_baseline_and_reports_nothing():
     rows = inventory_change.evaluate(_handover(_read(T1, _member("group:sudo:alice"))), HOST_ENV)
     assert _changes(rows) == [] and "the baseline" in rows[-1]["message"]

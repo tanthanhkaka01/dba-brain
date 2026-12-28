@@ -1490,6 +1490,7 @@ the two pages read one set of values and no query is added:
 | Block | What it holds |
 | --- | --- |
 | the first table | the fleet row and the Server Detail grid - company, platform, OS, endpoint, databases online, host RAM, HA / DR, the backup verdict, PLE, sessions, disks - then every Server Detail row: the instance's build and patch, edition, host, endpoint, collation, start, each engine's own facts (an Oracle's banner, open mode, log mode, pools, tablespaces; a PostgreSQL's role and WAL), server name, deployment, FCI cluster, governance, Oracle parameters, backup jobs, notes; a row from the canonical file is marked *static* |
+| - *Host name*, *Machine*, *Database runs* (2.10) | where the server runs (`lib/server_place.py`), for every engine, and first of the Server Detail on the fleet page. *Physical server* with its maker and model, or *Virtual machine* with its hypervisor and, where it can be read from inside, its name on the physical host and that host's name. The engine *in the container X* (`SECURITY_HOST_LISTENERS`: Docker publishes the port for it; or SQL Server's own word), or *installed on the operating system* (who holds the port). A host that several entries share is read under one of them. What only the inventory states is marked *static*, and what nobody could read says why |
 | Configuration | the inventory's Config tab: CPUs and schedulers (live or stored, and when asked), MAXDOP, cost threshold, max and committed memory, TempDB, backup compression, remote DAC, ad hoc, blocked process threshold, CLR, xp_cmdshell, and the inventory's advice lines |
 | Host | every OS field the inventory keeps, not only the five it prints - hostname, OS, architecture, timezone, uptime, last boot, CPU model / cores / logical / usage, load, memory, swap, pending reboot - then services, top processes by CPU and memory, network interfaces, the event log |
 | Security | failed logins in 24 h and by login, passwords past their age, certificates expired and expiring |
@@ -1849,7 +1850,7 @@ overlay (`protection`), so the fleet page and the server page render the same bl
 | Findings | a production instance on an edition not meant for production; databases (Oracle: tablespaces) whose data is not encrypted at rest, as one line with the engine's way to turn it on; a TDE certificate dbabrain's vault does not hold; an Oracle auto-login keystore on the database host |
 | Changed at the last read | the change rows of the newest read, with their status - they are also in the level reports, once |
 | Data files | each database's state in the engine's own word, the algorithm, what protects the key, its thumbprint - and, for a thumbprint, whether the certificate vault holds it |
-| Administrators on the host | accounts by group, the sshd / Remote Desktop settings, the keys that open root, which account read it - and each section that could not be read, with its reason |
+| Administrators on the host | accounts by what makes them one (a rule of `sudo`, a socket of root's, a group, uid 0), the accounts that may log on and whether their password is locked, the sshd / Remote Desktop settings, the keys that open each account and what limits them, which account read it and who signed in - and each section that could not be read, with its reason |
 
 The server page prints every row in a folded section (open when there is a finding or a change).
 Two cards of the fleet report come from it - *production instance(s) on an edition not meant for production* (warn) and *data
@@ -1935,7 +1936,8 @@ server. Such a list is a table of its own, whole (`reports/server_tables.py`), a
 | Table | From | What it says |
 | --- | --- | --- |
 | Host: services running | `OS_SERVICE_INVENTORY` | each service, how it starts, its memory and CPU |
-| Host: open ports | `SECURITY_HOST_LISTENERS` | each port, whether the network can reach it, the program that holds it |
+| Host: containers | `OS_CONTAINER_INVENTORY` | each container, running or not: image, state, health, limits, ports |
+| Host: open ports | `SECURITY_HOST_LISTENERS` | each port, whether the network can reach it, the program that holds it; one a container publishes is one row, the container's (`one_row_by`) |
 | Host: firewall, antivirus and ways in | `SECURITY_HOST_DEFENCES` | each thing that guards the host, and whether it is on |
 | Host: shared folders | `SECURITY_HOST_SHARES` | each share, and whether anybody on the network may write to it |
 | Host: failed logons and log events | `SECURITY_HOST_LOGONS` | who failed to log on, from where, how often; logs emptied, services installed |
@@ -2020,6 +2022,12 @@ names a different top wait in each collection, so it is read per collection acro
 can only **lower** a finding the hour did not hold - it has no item of its own to raise. On the
 fleet page a CPU or disk queue the hour held joins the problem list even when its newest sample was
 OK.
+
+**A sample gives way to the interval (2.10.0).** `OS_CPU_USAGE[cpu_usage]` is one second an hour, taken while dbabrain's own collection
+runs: 76 % on a tile whose hour was 42 %. Its rule in `judged_metrics` names what it is `superseded_by`, `OS_CPU_BUSY_INTERVAL`, which
+reads the whole time between two collections. Where a server has a reading of that, on both pages, the sample is drawn and judges
+nothing: no tile, no problem, no incident. Minutes after a restart there is no interval yet: the tile shows the sample and says *one
+sample, not judged*. A server without the interval metric, or whose last one is older than `stale_after_seconds.server`, is judged as before.
 
 What stays on the newest row, on purpose: blocking, long-running queries, disk space, backups,
 availability, the error log - their question is *what is true now*, and the newest collection is
@@ -2163,7 +2171,9 @@ were read for it at every build. What needs the history (workload, the last hour
 
 **3. Health areas select items, not metric codes.** `reports_config.json` `health_areas` (2.5; a table in
 `server_health.py` before) lists the areas in the order the page draws them, each with its `selectors`
-(`{code, items, item_suffix, item_contains, exclude, units, engines, not_engines, only_not_ok, show_message}`); the tile
+(`{code, items, item_suffix, item_contains, exclude, units, engines, not_engines, only_not_ok, show_message}`); an area may state
+`engines` / `not_engines` itself, `host` being a server with no database: it has no tile on blocking, jobs or replicas, and its own ports,
+services, restarts, patches and changes answer *Availability* and *Security* (2.10.0). The tile
 picks by `(severity, selector order, value)`. **A card is added, changed or removed in that file alone** - no code knows
 one by its key, and the next build of the page draws it: an entry in `health_areas` (its place in the list is its place on
 the page), and its `label`, `threshold` and `note` under the same key in `page_texts.areas` (without them the card is

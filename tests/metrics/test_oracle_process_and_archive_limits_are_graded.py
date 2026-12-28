@@ -119,7 +119,7 @@ def test_archive_dest_collector_grades_non_valid_destinations_as_critical():
     """A destination not VALID is CRITICAL; VALID, INACTIVE, and DEFERRED are OK."""
     code = _sql_code(ARCHIVE_DEST_SQL).upper()
     assert "WHEN STATUS = 'VALID' THEN 'OK'" in code
-    assert "IN ('INACTIVE', 'DEFERRED')" in code
+    assert "IN ('INACTIVE', 'DEFERRED', 'ALTERNATE')" in code
     assert "THEN 'OK'" in code
     assert "ELSE 'CRITICAL'" in code
 

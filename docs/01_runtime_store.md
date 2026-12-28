@@ -72,6 +72,7 @@ other column in the store. See `docs/14_lib.md` §Timezone for why that line mus
 | Layer | Rule |
 | --- | --- |
 | `dbabrain/db/store.py` — `DbaBrainStore` | owns `schema_meta`, `runtime_nodes`, `job_runs`, `sql_runs`, `reports*`, `telegram_*`. Composed of one mixin per table family - `store_job_runs.py` (job runs, runtime nodes, the archive), `store_telegram.py`, `store_reports.py`, `store_sql_runs.py`, `scheduler_lease.py` (the lease's one row, the nodes that report, the runs by the node that owns them) - with `store_base.py` (run claims, archive columns, `utc_now_text`) and `store_schema.py` (`SCHEMA_SQL` and the migrations); `store.py` keeps the constructor, `initialize` and `connect`, and re-exports every name it used to define |
+| `dbabrain/db/batch_claims.py` — `BatchClaims` | owns no table: the metric batches being collected, as session locks of the PostgreSQL store (2.10, docs/04) |
 | `dbabrain/db/metric_store.py` — `MetricStore` | owns `metric_runs`, `metric_results`, `metric_results_archive`, `target_health` |
 | `dbabrain/db/sla_store.py` — `SlaStore` | owns `sla_runs`, `sla_results` |
 | `dbabrain/db/backup_restore_history.py` — `BackupRestoreHistory` | owns `backup_restore_history` |
@@ -114,7 +115,7 @@ data/store_config.json
 | `sqlite.connection_string` | `sqlite:///<path>` URL. Authoritative when set — the path is read back out of it, so the file cannot name two destinations. |
 | `postgresql.*` | Host, port, database, schema, username, `password_ref`, sslmode, connect timeout, application name. `sslmode` means what libpq means (`lib/pg_tls.py`): `disable` is a plain socket; `prefer` (the default) and `allow` take TLS where the server offers it and go on without where it does not, checking nothing; `require` insists on it; `verify-ca` checks the chain, `verify-full` the chain and the name. With `prefer` the first connection of a process asks the server, and the ones after it are opened as that one was; a server that changed fails one connection, and the next asks again. |
 | `postgresql.connection_string` | Full URL with a `{password}` placeholder. Authoritative when set; otherwise built from the fields above. |
-| `scheduler_lease` | `{lease_seconds, renew_seconds, handover_wait_seconds, service_leave_seconds}` - the numbers of the scheduler lease, each required, whole seconds, `lease_seconds` at least three times `renew_seconds`. **No number of it is in the code**: a daemon whose node states no block refuses to start, naming it. `init` writes 60 / 10 / 1800 / 120 into a new node's file and `upgrade-config` (step `scheduler-lease`) into one from before 2.7; into a block from before 2.9 its step `service-leave` writes the last, at 5. Both nodes of an estate state the same. See "The scheduler lease" below and [03_app_command_daemon.md](03_app_command_daemon.md). |
+| `scheduler_lease` | `{lease_seconds, renew_seconds, handover_wait_seconds, service_leave_seconds, held_runs_again_seconds}` - the numbers of the scheduler lease, each required, whole seconds, `lease_seconds` at least three times `renew_seconds`. **No number of it is in the code**: a daemon whose node states no block refuses to start, naming it. `init` writes 60 / 10 / 1800 / 120 into a new node's file and `upgrade-config` (step `scheduler-lease`) into one from before 2.7; into a block from before 2.9 its step `service-leave` writes the last, at 5. Both nodes of an estate state the same. See "The scheduler lease" below and [03_app_command_daemon.md](03_app_command_daemon.md). |
 
 No password is ever written to this file. `password_ref` names a key in `data/encrypted_secret_text.json`, decrypted at runtime with `DBABRAIN_SECRET_KEY` and substituted into `{password}` by `StoreConfig.resolved_connection_string()`. The `connection_string` property is the password-free form and is what gets logged.
 
@@ -556,6 +557,7 @@ The path form is deliberate: ~20 call sites in `dbabrain/` and the whole test su
 | `sql_runs_history` | Runtime Store | (schema 16) `sql_runs` rows older than `sql_runs_archive_after_seconds`, moved whole. Keyed by the `sql_run_id` they had. See *Cleanup / Retention Queries*. |
 | `sla_results_history` | Runtime Store | `sla_results` rows of runs older than `sla_results_archive_after_seconds`, moved whole. Each names its run in `sla_runs`. |
 | `target_health_history` | Runtime Store | `target_health` rows older than `target_health_archive_after_seconds`, moved whole. Each names its run in `metric_runs`. |
+| `refused_logins` | Runtime Store | A login a server refused for its name or password (2.10.0): one open row a server and login, ended when it is signed in or another password is stored, never deleted. Read by the metrics' pass (docs/04). |
 | `metric_runs` | Metrics Engine | One row per metrics collection run. |
 | `metric_results` | Metrics Engine | Raw metric results; Reports and SLA read this table. |
 | `metric_results_archive` | Metrics Engine | Rows aged out of `metric_results` — same columns plus `archived_at`. Kept, not deleted; the largest table after `metric_results`. |
@@ -728,6 +730,7 @@ Key columns, read from the live PostgreSQL store's `information_schema.columns`.
 | `sql_runs_history` | Every `sql_runs` column, plus `archived_at`. |
 | `sla_results_history` | Every `sla_results` column, plus `archived_at`. |
 | `target_health_history` | Every `target_health` column, plus `archived_at`. |
+| `refused_logins` | `refused_login_id`, `server_id`, `db_type`, `login_name`, `password_salt`, `password_mark` (scrypt, never the password), `sign_ins`, `first_refused_at`, `last_refused_at`, `answer` (the server's words), `ended_at`, `ended_because`. |
 | `app_command_requests_history` | Every `app_command_requests` column, plus `archived_at`. No foreign key and no constraints: an archive that can refuse a row is one that can block the sweep. |
 | `backup_restore_history` | `restore_id`, `database_name`, `backup_file`, `restore_start`, `restore_end`, `duration_seconds`, `status`, `error_message`, `created_at`. |
 | `sla_runs` | `sla_run_id`, `started_at`, `finished_at`, `status`, `policy_count`, `result_count`, `passed_count`, `at_risk_count`, `failed_count`, `no_data_count`, `window_end`, `message`. |

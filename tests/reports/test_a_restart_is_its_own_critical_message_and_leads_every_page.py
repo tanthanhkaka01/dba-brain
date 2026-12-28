@@ -173,12 +173,45 @@ def test_the_second_restart_of_a_run_counts_the_first_once_though_it_was_read_on
     assert second.splitlines()[0].endswith("- 2 times in the last 24h")
 
 
+# A Linux host's boot begins, for its journal, at the first line the account reading it may see. On 2026-12-26 a host began to be
+# read as root: the start it had told at 06:33:08 was one of 06:34:09 now, and the alert said three restarts where there were two.
+def test_a_start_whose_moment_another_account_reads_otherwise_is_not_told_again(store):
+    down = _at(20)
+    _insert(store, [_host_restart(down, _at(21), "reboot", "none", read_at=_at(16))])
+    assert _critical(store)["created"] == 1
+    _insert(store, [_host_restart(down, _at(19.9), "systemd-logind", "System is rebooting.", read_at=_at(11))])
+    assert _critical(store)["created"] == 0 and len(_reports(store)) == 1
+
+
+def test_the_next_real_restart_after_it_is_told_and_counted_right(store):
+    down = _at(20)
+    _insert(store, [_host_restart(down, _at(21), "reboot", "none", read_at=_at(16))])
+    _critical(store)
+    _insert(store, [_host_restart(down, _at(19.9), "systemd-logind", "System is rebooting.", read_at=_at(11)),
+                    _host_restart(_at(14), _at(12), "shutdown", "patched", read_at=_at(11))])
+    assert _critical(store)["created"] == 1
+    (text,) = [r["report_text"] for r in _reports(store) if "patched" in r["report_text"]]
+    assert text.splitlines()[0].endswith("- 2 times in the last 24h")
+    assert "systemd-logind" in text and "by reboot" not in text, "the last reading of the first start"
+
+
+def test_two_restarts_whose_stop_nobody_can_read_are_two(store):
+    def unread(up):
+        return _row("HOST_RESTART", f"restart:{_text(up)}", status="CRITICAL", unit="event", at=_at(3),
+                    message=f"kind=host; down=unknown; up={_text(up)}; shutdown=unknown; by=not readable")
+
+    _insert(store, [unread(_at(30)), unread(_at(10))])
+    assert _critical(store)["created"] == 1
+    (text,) = [r["report_text"] for r in _reports(store)]
+    assert text.splitlines()[0].endswith("- 2 times in the last 24h")
+
+
 def test_a_store_that_cannot_say_what_was_told_tells_the_event(store, monkeypatch, capsys):
     _insert(store, [_host_restart(_at(20), _at(18), "shutdown.exe", "Other (Planned)", read_at=_at(16))])
 
     def broken(self, **_):
         raise RuntimeError("store down")
-    monkeypatch.setattr(MetricStore, "reported_event_items", broken)
+    monkeypatch.setattr(MetricStore, "reported_events", broken)
     assert _critical(store)["created"] == 1
     assert "[REPORT][EVENT]" in capsys.readouterr().out
 

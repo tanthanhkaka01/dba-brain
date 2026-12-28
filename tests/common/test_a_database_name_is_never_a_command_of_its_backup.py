@@ -48,6 +48,7 @@ FAKE_SH = r'''#!/bin/bash
 printf '%s\n' "$*" >> "$FAKE_ARGS"
 q=""; while [ $# -gt 0 ]; do [ "$1" = "-Q" ] && { q="$2"; shift; }; shift; done
 case "$q" in
+  *"ORDER BY CASE"*) cat "$FAKE_PASSED" ;;
   *"FROM sys.databases"*) cat "$FAKE_NAMES"; exit "${FAKE_LIST_EXIT:-0}" ;;
   *EngineEdition*) echo 3 ;;
   *backupset*) case "$q" in *"= '${FAKE_NO_FULL:-none}'"*) echo 0 ;; *"= '${FAKE_NO_HISTORY:-none}'"*) echo "no answer" ;; *) echo 1 ;; esac ;;
@@ -60,7 +61,8 @@ esac
 '''
 
 
-def _run_sh(root: Path, names: list[str], level: str = "full", **env: str) -> tuple[subprocess.CompletedProcess, list[str]]:
+def _run_sh(root: Path, names: list[str], level: str = "full", passed: tuple[str, ...] = (),
+            **env: str) -> tuple[subprocess.CompletedProcess, list[str]]:
     tools = root / "bin"
     tools.mkdir(exist_ok=True)
     fake = tools / "sqlcmd"
@@ -70,10 +72,12 @@ def _run_sh(root: Path, names: list[str], level: str = "full", **env: str) -> tu
     log.write_bytes(b"")
     listed.write_bytes("".join(f"[{name}]\n" for name in names).encode())
     said.write_bytes((_said("d") + "\n").encode())
+    (root / "passed").write_bytes("".join(f"{line}\n" for line in passed).encode())
     done = subprocess.run(
         [BASH, (SCRIPTS / "mssql_backup_database.sh").as_posix()], cwd=root, capture_output=True, timeout=120,
-        env={**os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "FAKE_LOG": log.as_posix(),
+        env={**os.environ, "BACKUP_FILES_READABLE_BY": "owner", "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "FAKE_LOG": log.as_posix(),
              "FAKE_NAMES": listed.as_posix(), "FAKE_SAID": said.as_posix(), "FAKE_ARGS": args.as_posix(),
+             "FAKE_PASSED": (root / "passed").as_posix(),
              "BACKUP_DIR": (root / "bk").as_posix(), "BACKUP_LEVEL": level, "MSSQL_USER": "backup_login",
              "MSSQL_PASSWORD": "made-up", **env})
     done.stdout, done.stderr = done.stdout.decode("utf-8"), done.stderr.decode("utf-8")
@@ -147,8 +151,10 @@ def test_linux_a_list_that_cannot_be_read_is_an_error_not_an_empty_server(tmp_pa
 
     assert done.returncode == 1 and not _backed_up(batches)
     assert "cannot read which databases this instance has" in script_receipt.error_reason(done.stderr)
+    # An empty server is told apart from it: a failure of its own since 2.10.0.7, by its own reason.
     empty, _ = _run_sh(tmp_path, [])
-    assert empty.returncode == 0 and script_receipt.ended_ok(empty.stdout)
+    assert empty.returncode == 1
+    assert "the instance has no user database" in script_receipt.error_reason(empty.stderr)
 
 
 @needs_bash
@@ -178,6 +184,7 @@ public static class Fake { public static int Main(string[] args) {
   Console.OutputEncoding = new UTF8Encoding(false);
   if (q.Contains("SELECT 1")) return 0;
   if (!x) { Console.WriteLine("no -x"); return 1; }
+  if (q.Contains("ORDER BY CASE")) { Console.Write(File.ReadAllText(Environment.GetEnvironmentVariable("FAKE_PASSED"))); return 0; }
   if (q.Contains("FROM sys.databases")) { Console.Write(File.ReadAllText(Environment.GetEnvironmentVariable("FAKE_NAMES"))); return 0; }
   if (q.Contains("EngineEdition")) { Console.WriteLine("3"); return 0; }
   if (q.Contains("backupset")) {
@@ -209,14 +216,17 @@ def fake_exe(tmp_path_factory) -> Path:
     return folder
 
 
-def _run_ps1(root: Path, tools: Path, names: list[str], level: str = "full", **env: str) -> tuple[subprocess.CompletedProcess, list[str]]:
+def _run_ps1(root: Path, tools: Path, names: list[str], level: str = "full", passed: tuple[str, ...] = (),
+             **env: str) -> tuple[subprocess.CompletedProcess, list[str]]:
     log, listed = root / "log", root / "names"
     log.write_bytes(b"")
     listed.write_bytes("".join(f"[{name}]\r\n" for name in names).encode())
+    (root / "passed").write_bytes("".join(f"{line}\r\n" for line in passed).encode())
     done = subprocess.run(
         [POWERSHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(SCRIPTS / "mssql_backup_database.ps1")],
         cwd=root, capture_output=True, text=True, timeout=180,
-        env={**os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "FAKE_LOG": str(log), "FAKE_NAMES": str(listed),
+        env={**os.environ, "BACKUP_FILES_READABLE_BY": "owner", "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "FAKE_LOG": str(log), "FAKE_NAMES": str(listed),
+             "FAKE_PASSED": str(root / "passed"),
              "BACKUP_DIR": str(root / "bk"), "BACKUP_LEVEL": level, **env})
     return done, [batch for batch in log.read_bytes().decode("utf-8").split("\0") if batch]
 
@@ -334,3 +344,62 @@ def test_windows_a_retry_leaves_out_the_names_it_is_given_and_no_other(tmp_path,
     assert done.returncode == 0, done.stdout + done.stderr
     assert sorted(_backed_up(batches, separator="\\")) == sorted(TAKEN)
     assert script_receipt.read(done.stdout, where="t")["results"][-1]["status"] == "ok"
+
+
+# --------------------------------------------------------------------------- no database to back up (2.10.0.7)
+#: What the engine says of the databases a run passed over, the broken ones first.
+BROKEN = ("[HR] SUSPECT, FULL", "[PAY] RECOVERY_PENDING, FULL", "[OLD] ONLINE, read-only, SIMPLE")
+NO_LOG_CHAIN = ("[OLD] ONLINE, read-only, FULL", "[WEB] ONLINE, SIMPLE")
+
+#: (level, what was passed over, what the failure says - or nothing: the run ends ok, as it did)
+NOTHING_TAKEN = [
+    ("full", BROKEN, ("[HR] SUSPECT, FULL", "[PAY] RECOVERY_PENDING, FULL", "[OLD] ONLINE, read-only, SIMPLE")),
+    ("diff", BROKEN, ("[HR] SUSPECT, FULL",)),
+    ("log", BROKEN, ("[HR] SUSPECT, FULL",)),
+    ("full", (), ("the instance has no user database, or this login sees none",)),
+    ("log", NO_LOG_CHAIN, ()),
+    ("log", (), ()),
+]
+
+
+def _ended(done: subprocess.CompletedProcess, batches: list[str], level: str, says: tuple[str, ...]) -> None:
+    """A run that backed nothing up: failed and naming what it passed over, or ok where no log is to be had."""
+    assert not [batch for batch in batches if batch.startswith("BACKUP ")]
+    if not says:
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert script_receipt.read(done.stdout, where="t")["results"][-1]["status"] == "ok"
+        return
+    assert done.returncode == 1, done.stdout + done.stderr
+    # Windows PowerShell wraps a long line of stderr when nobody reads it at a terminal.
+    said = re.sub(r"\s+", " ", done.stderr)
+    assert f"no database to back up at level {level}" in said and '"status":"error"' in said
+    for part in says:
+        assert part in said, said
+
+
+@needs_bash
+@pytest.mark.parametrize(("level", "passed", "says"), NOTHING_TAKEN)
+def test_linux_a_backup_that_finds_no_database_fails_and_names_what_it_passed_over(tmp_path, level, passed, says):
+    """It ended ok: an instance whose databases were all SUSPECT was backed up every night, by its record."""
+    done, batches = _run_sh(tmp_path, [], level, passed)
+
+    _ended(done, batches, level, says)
+
+
+@pytest.mark.parametrize(("level", "passed", "says"), NOTHING_TAKEN)
+def test_windows_a_backup_that_finds_no_database_fails_and_names_what_it_passed_over(tmp_path, fake_exe, level, passed, says):
+    done, batches = _run_ps1(tmp_path, fake_exe, [], level, passed)
+
+    _ended(done, batches, level, says)
+
+
+def test_windows_a_retry_with_nothing_left_ends_ok(tmp_path, fake_exe):
+    done, batches = _run_ps1(tmp_path, fake_exe, ["HR"], MSSQL_TAKEN_ALREADY="HR")
+
+    assert done.returncode == 0 and _backed_up(batches, separator="\\") == []
+
+
+def test_the_two_scripts_ask_why_a_database_was_passed_over_in_the_same_words():
+    asked = [re.sub(r"\s+", " ", re.search(r"SELECT N'\[' \+ REPLACE\(REPLACE\(name.*?name;", (SCRIPTS / f"mssql_backup_database.{ext}")
+                                          .read_text(encoding="utf-8"), re.S).group(0)) for ext in ("sh", "ps1")]
+    assert asked[0] == asked[1]

@@ -320,7 +320,7 @@ SELECT p.user, IFNULL(p.host, ''),
        (SELECT COUNT(*) FROM information_schema.innodb_trx w
         JOIN performance_schema.data_lock_waits l ON l.requesting_engine_transaction_id = w.trx_id
         WHERE l.blocking_engine_transaction_id = t.trx_id),
-       IFNULL(TIMESTAMPDIFF(SECOND, t.trx_started, NOW()), -1), p.user, 0
+       IFNULL(TIMESTAMPDIFF(SECOND, t.trx_started, CONVERT_TZ(UTC_TIMESTAMP(), '+00:00', 'SYSTEM')), -1), p.user, 0
 FROM information_schema.processlist p LEFT JOIN information_schema.innodb_trx t ON t.trx_mysql_thread_id = p.id
 WHERE p.id = {id} AND p.id <> CONNECTION_ID()""",
 }

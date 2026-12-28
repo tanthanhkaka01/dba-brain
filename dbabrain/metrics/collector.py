@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from dbabrain.lib import metric_status, severity_map
+from dbabrain.lib import metric_status, severity_map, sql_access
 from dbabrain.lib.interval_rates import message_fields
 from dbabrain.lib import data_sources
 from dbabrain.lib.shell import SHELL_BASH, SHELL_POWERSHELL, powershell_executable
@@ -38,14 +38,16 @@ from dbabrain.metrics.definitions import (
     DEFAULT_DEFINITIONS_PATH,
     STORE_READS_COLUMNS,
     load_batch_workers,
+    load_refused_login_sign_ins,
     load_max_parallel_servers,
     load_metric_definitions,
 )
 from dbabrain.metrics import batch
 from dbabrain.metrics.batch import Prepared
-from dbabrain.metrics.executor import prepare_sql
+from dbabrain.metrics.executor import MetricConnectionError, prepare_sql
 from dbabrain.metrics.importance import DEFAULT_OVERRIDES_PATH, load_metric_importance_overrides, resolve_metric_importance
 from dbabrain.metrics.models import CollectSummary, MetricDefinition, MetricResult, MetricTarget
+from dbabrain.metrics.refused_logins import RefusedLogins
 from dbabrain.metrics.storage import MetricStore
 from dbabrain.metrics.targets import DEFAULT_DATA_DIR, explain_no_targets, load_metric_targets
 
@@ -317,6 +319,14 @@ def _run_target_items(
     # first is the catalog's word (gates_the_batch), not a code in the engine.
     items = sorted(items, key=lambda item: not item[0].gates_the_batch)
     skipped = 0
+    refusals = _REFUSED_LOGINS[0]
+    alone = refusals.left_alone(target, secrets) if refusals is not None and any(m.collector_type == "sql" for m, _i in items) else ""
+    if alone:
+        # Not signed in to: its gate says why, as it says that a server is down, and its other SQL metrics are left out.
+        _flush([entry for entry in items if entry[0].collector_type == "sql" and entry[0].gates_the_batch], target=target, secrets=secrets,
+               store=store, run_id=run_id, tally=tally, alone=alone)
+        tally.unreachable.setdefault(server, alone)
+        items = [entry for entry in items if not (entry[0].collector_type == "sql" and entry[0].gates_the_batch)]
 
     def refused(metric: MetricDefinition) -> bool:
         return metric.collector_type == "sql" and server in tally.unreachable
@@ -372,6 +382,10 @@ STORE_READS_ENV = "DBABRAIN_STORE_READS"
 #: The ``key=value`` pairs a row made from stored results names its sources by, in its own message (3a).
 SOURCE_PAIRS = ("source_metric", "source_ids", "source_at")
 
+#: The logins servers refused, as this pass read them (:mod:`dbabrain.metrics.refused_logins`), set by :func:`collect_metrics`.
+#: ``None``: a trial, a dry run, or a node that states no ``collection.refused_login_sign_ins``.
+_REFUSED_LOGINS: list[Any] = [None]
+
 #: A test run's rights gaps, ``(target, metric, item, right)`` in the order met (2.1): said together at its
 #: end, the list to grant before the target is switched on. Batches of one test run share one thread.
 _TEST_GAPS: list[tuple[str, str, str, str]] = []
@@ -391,6 +405,25 @@ def _connect_refused(metric: MetricDefinition, results: list[MetricResult]) -> s
             and message.startswith(("Connection failed:", "Credential not found", "Credential could not be resolved")):
         return message
     return ""
+
+
+def _note_the_login(target: MetricTarget, secrets: dict[str, str],
+                    answered: list[tuple[tuple[MetricDefinition, int], list[MetricResult]]]) -> None:
+    """Tell :data:`_REFUSED_LOGINS` whether the SQL metrics of a batch were signed in, or which connects failed."""
+    refusals = _REFUSED_LOGINS[0]
+    sql = [(metric, results) for (metric, _importance), results in answered if metric.collector_type == "sql"]
+    if refusals is None or not sql:
+        return
+    failed = [_connect_refused(metric, results) for metric, results in sql]
+    if sql_access.is_legacy(target.sql_access):
+        # The 8i bridge signs in for every statement, and says a failed connect and a failed statement alike.
+        failed = [text or (str(results[0].message or "") if len(results) == 1 and results[0].error_type else "")
+                  for text, (_metric, results) in zip(failed, sql)]
+        said = [text for text in failed if text]
+    else:
+        # A batch connects once and gives each of its metrics the same answer: one refusal, not one a metric.
+        said = list(dict.fromkeys(text for text in failed if text))
+    refusals.answered(target, secrets, said, signed_in=any(results and not text for (_metric, results), text in zip(sql, failed)))
 
 
 def _skip_unreachable(items: list[tuple[MetricTarget, MetricDefinition, int]], *, unreachable: dict[str, str],
@@ -428,15 +461,24 @@ def _flush(
     store: MetricStore | None,
     run_id: int | None,
     tally: _Tally,
+    alone: str = "",
 ) -> None:
-    """Run the metrics gathered so far as one batch, then store and count each one, in order."""
+    """Run the metrics gathered so far as one batch, then store and count each one, in order.
+
+    ``alone``: these are not run, the server's login is left alone; each is stored as the failed connect it would be."""
     if not pending:
         return
     planned = list(pending)
     pending.clear()
     # No store is a test run (`collect --test-run`): the rows are printed, never inserted.
     assert store is None or run_id is not None
-    answered = list(zip(planned, _collect_metric_batch(target=target, planned=planned, secrets=secrets)))
+    if alone:
+        now = _format_utc(datetime.now(timezone.utc))
+        answered = [((metric, importance), _results(metric, target, importance, now, lambda: _raise(MetricConnectionError(alone))))
+                    for metric, importance in planned]
+    else:
+        answered = list(zip(planned, _collect_metric_batch(target=target, planned=planned, secrets=secrets)))
+        _note_the_login(target, secrets, answered)
     # The batch's SQL metrics that all met the same refused connect are one fact - kept as one row,
     # the most severe (INSTANCE_STATUS's CRITICAL), the rest left due like the server's other batches.
     refusals = [index for index, ((metric, _i), results) in enumerate(answered) if _connect_refused(metric, results)]
@@ -614,11 +656,14 @@ def collect_metrics(
             duration_seconds=round((finished - started).total_seconds(), 3),
             message=message,
             longest_timeout=max((item.default_timeout for item in definitions), default=0),
+            unreachable=next(iter(tally.unreachable.values()), ""),
         )
 
     if not batches:
         # Nothing to run writes nothing: no run row, no archive, no health rebuild. Most passes
         # are this one now - started a second after the last, finding everything collected.
+        if test_run:
+            _print_readiness(tally)
         return summary(None, datetime.now(timezone.utc), _summary_message(tally.messages))
 
     # The batches go to a few `metric-batch` processes this pass keeps, not to a process each.
@@ -626,6 +671,11 @@ def collect_metrics(
     # written, so a node that states neither fails with the field's name and leaves no run row, no moved
     # rows and nothing half-done. There is no default, and no going back to a process a batch.
     batch_workers = load_batch_workers()
+
+    # One read a pass that has something to run. A person who names the target and says --force has its login offered again.
+    sign_ins = None if store is None else load_refused_login_sign_ins()
+    _REFUSED_LOGINS[0] = (RefusedLogins(store, sign_ins=sign_ins, ask_again=force and bool(target_id))
+                          if store is not None and sign_ins is not None else None)
 
     # Archive first: before collecting, move metric rows older than the node's age into
     # metric_results_archive so the live table stays small (rows are kept, not deleted). A node that states
@@ -643,6 +693,8 @@ def collect_metrics(
     max_workers = 1 if test_run else max(1, min(load_max_parallel_servers(), batch_workers.processes,
                                                 len(batches)))
 
+    claims = None if store is None else store.batch_claims()
+
     def run_batch(key: tuple[str, str], items: list[tuple[MetricTarget, MetricDefinition, int]]) -> _Tally:
         batch_tally = _Tally()
         if store is None:
@@ -650,25 +702,35 @@ def collect_metrics(
             return batch_tally
         # An async command must refuse its own duplicates (lib/run_mode.py): another pass may be in
         # the middle of this very batch - that is the point of starting a pass while a slow one
-        # runs. The claim is a lock on a file of this node, held by the open handle, so a pass that
-        # dies releases it with its process and no claim is ever left behind.
+        # runs. Claimed twice: a lock on a file of this node, held by the open handle, and one of the
+        # store's, held by a session, which the other node's passes see (db.batch_claims). A pass that
+        # dies releases both with its process, and no claim is ever left behind.
         server, category = key
+
+        def taken(whose: str) -> _Tally:
+            batch_tally.skipped_claimed_count += 1
+            batch_tally.messages.append(f"SKIP claimed server={server} category={category}")
+            if not quiet:
+                _print_line(f"METRIC_SKIP server={server} category={category} reason=claimed by another pass{whose}")
+            return batch_tally
+
         claim = FileLock(config.runtime_dir / "metric_claims"
                          / f"{_safe_claim_name(server)}__{_safe_claim_name(category)}", wait=False)
         try:
             claim.__enter__()
         except LockHeld:
-            batch_tally.skipped_claimed_count += 1
-            batch_tally.messages.append(f"SKIP claimed server={server} category={category}")
-            if not quiet:
-                _print_line(f"METRIC_SKIP server={server} category={category} reason=claimed by another pass")
-            return batch_tally
+            return taken("")
         try:
-            # Read again under the claim: the plan's reading predates it, and the pass that held
-            # the claim may have collected these metrics a moment ago.
-            if not force:
-                items = _still_due(items, store=store, now=started, tally=batch_tally, quiet=quiet)
-            _run_batch_items(items, secrets=secrets, store=store, run_id=run_id, tally=batch_tally)
+            if not claims.claim(server, category):
+                return taken(" of another node")
+            try:
+                # Read again under the claim: the plan's reading predates it, and the pass that held
+                # the claim may have collected these metrics a moment ago.
+                if not force:
+                    items = _still_due(items, store=store, now=started, tally=batch_tally, quiet=quiet)
+                _run_batch_items(items, secrets=secrets, store=store, run_id=run_id, tally=batch_tally)
+            finally:
+                claims.release(server, category)
         finally:
             claim.__exit__(None, None, None)
         return batch_tally
@@ -744,6 +806,8 @@ def collect_metrics(
             )
         raise
     finally:
+        if claims is not None:
+            claims.close()
         if processes is None:
             kept.close()
 
@@ -752,7 +816,7 @@ def collect_metrics(
     if kept_said:
         message = f"{message}\n{kept_said}" if message else kept_said
     if test_run:
-        _print_readiness()
+        _print_readiness(tally)
     if store is not None and run_id is not None:
         store.finish_run(
             run_id=run_id,
@@ -1752,9 +1816,19 @@ def _print_metric_progress(
     )
 
 
-def _print_readiness() -> None:
+def _print_readiness(tally: _Tally) -> None:
     """The rights the login lacks, one per line with the metrics that need it - what to grant before the target is
-    switched on. ``READINESS ... none`` when no error was about rights."""
+    switched on. ``READINESS ... none`` when no error was about rights - and of a server that did not answer, that nothing was
+    read: *none* told whoever tried it that the login was ready. Metrics left out by their window are named; none was tried."""
+    left_out = [entry.split()[2] for entry in tally.messages if entry.startswith("SKIP window ")]
+    if left_out:
+        _print_line(f"READINESS not tried, outside their window: {len(left_out)} metric(s) - {', '.join(sorted(set(left_out)))}. "
+                    "--include-windowed tries them too")
+    if tally.unreachable:
+        for server, why in sorted(tally.unreachable.items()):
+            _print_line(f"READINESS not read: {server} was not signed in to, so nothing is known of the login's rights - {' '.join(why.split())[:400]}")
+        _TEST_GAPS.clear()
+        return
     gaps: dict[str, list[str]] = {}
     for target_id, metric_code, item, right in _TEST_GAPS:
         gaps.setdefault(right, [])
@@ -1762,7 +1836,9 @@ def _print_readiness() -> None:
         if label not in gaps[right]:
             gaps[right].append(label)
     targets = sorted({entry[0] for entry in _TEST_GAPS})
-    if not gaps:
+    if not tally.result_count:
+        _print_line("READINESS nothing was tried, so nothing is known of the login's rights")
+    elif not gaps:
         _print_line("READINESS rights the login lacks: none (no error of this trial was about rights)")
     else:
         lines = [f"READINESS target={','.join(targets)} rights the login lacks: {len(gaps)}"]

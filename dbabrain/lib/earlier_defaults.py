@@ -143,6 +143,20 @@ def state_staging_marker(document: Any) -> list[dict[str, str]]:
     return changes
 
 
+def state_run_as(document: Any) -> list[dict[str, str]]:
+    """``cmd_access.run_as`` at ``login`` in every ``db_instances.json`` record that reaches a host and does not say as whom it is
+    read (2.10.0): the account that signs in, as before the field. A shipped word would have had root read a host nobody asked."""
+    changes = []
+    for item in (document.get("db_instances") or []) if isinstance(document, dict) else []:
+        access = item.get("cmd_access") if isinstance(item, dict) else None
+        if not isinstance(access, dict) or not access.get("method") or access["method"] == "local" or access.get("run_as"):
+            continue
+        access["run_as"] = "login"
+        changes.append({"where": f"db_instances[{item.get('server_id')}].cmd_access", "field": "run_as",
+                        "value": "login - the account that signs in, as until now"})
+    return changes
+
+
 def state_lab_folders(sre_config: Any) -> list[dict[str, str]]:
     """State the two lab folders in a ``sre_config.json`` document - ``sre.docker_db`` - where it
     states none. Changed in place; the changes made are returned.
@@ -282,6 +296,31 @@ def state_reports_async(document: Any, _shipped: Any = None, *, take: bool) -> l
     return changes
 
 
+#: The metric passes: since 2.10 a pass of one node sees what a pass of the other is collecting (db.batch_claims).
+METRICS_APP = "APP-METRICS"
+
+
+def state_metrics_beside(document: Any, _shipped: Any = None, *, take: bool) -> list[dict[str, Any]]:
+    """``APP-METRICS`` may start beside a run of the other node (2.10): ``beside_another_node`` from ``false`` to ``true``.
+
+    Until 2.10 a batch was claimed by a file on its own node, so ``false`` was the one safe value, and at a hand-over no metric
+    pass started before the old node's last one had ended. Only with ``take``: it is right once **both** nodes run 2.10 or later -
+    a node before it makes no claim the other one sees - and nothing here can read the other node's version."""
+    records = document.get("app_commands") if isinstance(document, dict) else document
+    changes: list[dict[str, Any]] = []
+    for record in records if isinstance(records, list) else []:
+        if not isinstance(record, dict) or record.get("app_command_id") != METRICS_APP or record.get("beside_another_node") is not False:
+            continue
+        said: dict[str, Any] = {"where": f"app_commands[{METRICS_APP}]", "field": "beside_another_node",
+                                "value": "true - on two nodes, once both run 2.10 or later"}
+        if not take:
+            changes.append({**said, "stated": "false", "offered": True})
+            continue
+        record["beside_another_node"] = True
+        changes.append(said)
+    return changes
+
+
 #: Before 2.3: how old a job_runs row was before the daemon moved it to job_runs_history - the
 #: constant ``JOB_RUNS_RETENTION_DAYS = 15`` in jobs/daemon.py until it became the store's field.
 JOB_RUNS_ARCHIVE_BEFORE_SECONDS = 15 * 86400
@@ -380,6 +419,23 @@ def state_batch_workers(document: Any, shipped: Any) -> list[dict[str, str]]:
                             "value": f"{stated_by_shipped[name]} ({BATCH_WORKER_SHIPPED_FIELDS[name]} - as the "
                                      "shipped catalog states it)"})
     return changes
+
+
+#: How many sign-ins a server may refuse before its login is left alone (2.10, ``metrics.refused_logins``).
+REFUSED_LOGIN_FIELD = "refused_login_sign_ins"
+
+
+def state_refused_login_sign_ins(document: Any, shipped: Any) -> list[dict[str, str]]:
+    """Write ``collection.refused_login_sign_ins`` into a ``metric_definitions.json`` that leaves it out, as the shipped catalog
+    states it (``upgrade-config`` step ``refused-logins``). Until 2.10 a refused password was offered again every half minute."""
+    collection = document.get("collection") if isinstance(document, dict) else None
+    ours = shipped.get("collection") if isinstance(shipped, dict) else None
+    if not isinstance(collection, dict) or REFUSED_LOGIN_FIELD in collection or not (ours or {}).get(REFUSED_LOGIN_FIELD):
+        return []
+    collection[REFUSED_LOGIN_FIELD] = ours[REFUSED_LOGIN_FIELD]
+    return [{"where": "collection", "field": REFUSED_LOGIN_FIELD,
+             "value": f"{ours[REFUSED_LOGIN_FIELD]} - after so many sign-ins a server refused, the metrics leave that login alone until another password or "
+                      "name is stored for it, so that the account is not locked; leave the field out and it is offered at every pass"}]
 
 
 #: What a file sent to the bot to be made a table may come to when it is read, and the commands that read one.

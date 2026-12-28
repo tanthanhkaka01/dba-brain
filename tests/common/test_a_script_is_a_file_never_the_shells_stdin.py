@@ -29,18 +29,32 @@ def _local():
     return rx.open_session({"method": "local"})
 
 
+def _runs(answer):
+    """A ``Popen`` that starts nothing: ``answer(argv, input)`` is what the command would print."""
+    class Started:
+        returncode = 0
+
+        def __init__(self, argv, **_kwargs):
+            self.argv = argv
+
+        def communicate(self, input=None, timeout=None):   # noqa: A002 - its name in subprocess
+            return answer(self.argv, input), ""
+
+    return Started
+
+
 def test_a_local_script_runs_from_a_private_file_with_an_empty_stdin(monkeypatch):
     seen: dict = {}
 
-    def fake_run(argv, **kwargs):
+    def answer(argv, given):
         path = argv[-1]
-        seen["argv"], seen["input"] = argv, kwargs.get("input")
+        seen["argv"], seen["input"] = argv, given
         with open(path, "rb") as file:
             seen["bytes"] = file.read()
         seen["mode"] = os.stat(path).st_mode & 0o777
-        return subprocess.CompletedProcess(argv, 0, stdout="ok\n", stderr="")
+        return "ok\n"
 
-    monkeypatch.setattr(rx.subprocess, "run", fake_run)
+    monkeypatch.setattr(rx.subprocess, "Popen", _runs(answer))
 
     with _local() as session:
         result = session.run_script("echo ok", shell="bash", env={"PASSPHRASE": "s3cret"})
@@ -60,13 +74,13 @@ def test_a_local_script_runs_from_a_private_file_with_an_empty_stdin(monkeypatch
 def test_a_local_powershell_script_is_a_file_with_a_bom(monkeypatch):
     seen: dict = {}
 
-    def fake_run(argv, **kwargs):
+    def answer(argv, _given):
         with open(argv[-1], "rb") as file:
             seen["bytes"] = file.read()
         seen["argv"] = argv
-        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+        return ""
 
-    monkeypatch.setattr(rx.subprocess, "run", fake_run)
+    monkeypatch.setattr(rx.subprocess, "Popen", _runs(answer))
 
     with _local() as session:
         session.run_script("Get-Date", shell="powershell")

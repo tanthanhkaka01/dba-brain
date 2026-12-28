@@ -31,7 +31,7 @@ from dbabrain.control._support import (
     ssh_run,
     worker_connect,
 )
-from dbabrain.control import sealed_worker
+from dbabrain.control import host_swap, sealed_worker
 from dbabrain.lib import sealed_tree
 from dbabrain.lib.data_files import local_only_names, read_at_start_by, required_in_bundle
 from dbabrain.lib.deploy_selection import ROOT_FILES
@@ -478,6 +478,9 @@ def start_daemon(*, host: str, user: str, password: str, port: int = 22,
     remote_tar = f"{remote_dir}/{IMAGE_TAR_NAME}"
     client = ssh_connect(host, user, password, port)
     try:
+        # Before anything is stopped: the unlock below would refuse this host.
+        if refused := host_swap.refusal(client.run(host_swap.listing_command()).stdout):
+            raise SystemExit(f"{refused} The running container was not touched.")
         print("\n[1/4] Loading image ...")
         ssh_run(client, f"docker load -i {shlex.quote(remote_tar)}")
         print("\n[2/4] Replacing existing container (if any) ...")

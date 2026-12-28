@@ -16,7 +16,9 @@ the shipped one.
   same counters - until 2.7 the page graded them a second time, by a rule of its own that one burst could fill),
   ``gauge`` (the average, graded by ``warning`` / ``critical``), ``held`` (the severity the collector gave that held)
   and ``held_per_collection`` (the same across the metric's items, only ever lowering). ``items`` / ``item_suffix``
-  narrow one to some of its items; ``lowest_is_worst`` reads the thresholds downwards.
+  narrow one to some of its items; ``lowest_is_worst`` reads the thresholds downwards. A ``held`` one may name the metric it is
+  ``superseded_by``: where the server has a reading of that, this one is shown and judges nothing - one second an hour of a
+  host's CPU, beside the metric that reads the whole of every quarter of an hour.
 * ``held`` - ``share`` of the window's samples a severity must hold, and the fewest samples (``min_samples``).
 * ``engine_cpu_percent`` - ``warning`` / ``critical`` of the database's own CPU where the host's is not read.
 * ``read_back_seconds`` - how far back ``workload``, ``latency``, ``probe``, ``diagnostics`` and
@@ -48,8 +50,8 @@ from __future__ import annotations
 
 from typing import Any
 
-__all__ = ["PAGE_RULES", "cost_advice", "cost_range", "debt_metrics", "graded_codes", "graded_window", "judged_rule", "newest_window", "on_the_fleet_page", "severity_by_value", "share_text", "span_text",
-           "state_page_rules", "stated_page_rules", "thresholds_text", "widest_seconds"]
+__all__ = ["PAGE_RULES", "cost_advice", "cost_range", "debt_metrics", "graded_codes", "graded_window", "grades_by_value", "judged_rule", "newest_window", "on_the_fleet_page", "severity_by_value", "share_text", "span_text",
+           "state_page_rules", "stated_page_rules", "superseded_by", "thresholds_text", "widest_seconds"]
 
 PAGE_RULES = "page_rules"
 
@@ -149,7 +151,10 @@ def _hold_judged(rules: dict[str, Any], where: str) -> None:
         if isinstance(metric, dict) and how not in _HOW:
             raise ValueError(f"{at}.how must be one of: {', '.join(_HOW)}")
         needed = _HOW.get(how, ())
-        _hold_fields(metric, ("code", "how", *needed), ("items", "item_suffix", "lowest_is_worst", "why"), at)
+        _hold_fields(metric, ("code", "how", *needed), ("items", "item_suffix", "lowest_is_worst", "why",
+                                                        *(("superseded_by",) if how == "held" else ())), at)
+        if "superseded_by" in metric and (not isinstance(metric["superseded_by"], str) or not metric["superseded_by"].strip()):
+            raise ValueError(f"{at}.superseded_by must be a text")
         _hold_numbers(metric, needed, at)
         for name in ("items", "item_suffix"):
             if name in metric:
@@ -255,6 +260,16 @@ def judged_rule(rules: dict[str, Any], code: str, item: str) -> dict[str, Any] |
         if item in metric.get("items", ()) or str(item or "").endswith(tuple(metric.get("item_suffix", ()))):
             return metric
     return None
+
+
+def grades_by_value(rules: dict[str, Any], code: str, item: str) -> bool:
+    """Whether the page grades this ``(code, item)`` itself, by its value; every other grade is its collector's."""
+    return "warning" in (judged_rule(rules, code, item) or {})
+
+
+def superseded_by(rules: dict[str, Any], code: str, item: str) -> str:
+    """The metric that judges in this one's place wherever a server has a reading of it, or ``""``."""
+    return str((judged_rule(rules, code, item) or {}).get("superseded_by") or "")
 
 
 def graded_codes(rules: dict[str, Any]) -> list[str]:

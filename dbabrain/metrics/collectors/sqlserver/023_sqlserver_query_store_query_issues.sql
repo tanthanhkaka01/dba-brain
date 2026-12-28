@@ -43,6 +43,8 @@ DECLARE @p_FreqWarnTotalCpuSec float = 300;   -- CPU burned by the query's bad p
 DECLARE @p_FreqCritCpuRatio    float = 10;
 DECLARE @p_FreqCritTotalCpuSec float = 1200;
 
+-- A run a client cancelled (execution_type 3) or an error ended (4) read little because it was cut short. It is a finding when
+-- it was long - a timeout is one - and never the cheapest plan another is held to (2.10.0): the baselines are of type 0.
 DECLARE @sql nvarchar(max);
 DECLARE @db sysname;
 
@@ -117,7 +119,8 @@ CREATE TABLE #qs_raw
     avg_duration_sec decimal(38, 6),
     max_duration_sec decimal(38, 6),
     avg_cpu_sec decimal(38, 6),
-    max_cpu_sec decimal(38, 6)
+    max_cpu_sec decimal(38, 6),
+    execution_type tinyint
 );
 
 -- Queries worth a baseline lookup, and the per-plan baseline read for them.
@@ -163,7 +166,8 @@ BEGIN
         rs.avg_duration / 1000000.0 AS avg_duration_sec,
         rs.max_duration / 1000000.0 AS max_duration_sec,
         rs.avg_cpu_time / 1000000.0 AS avg_cpu_sec,
-        rs.max_cpu_time / 1000000.0 AS max_cpu_sec
+        rs.max_cpu_time / 1000000.0 AS max_cpu_sec,
+        rs.execution_type
     FROM ' + QUOTENAME(@db) + N'.sys.query_store_plan qsp
     JOIN ' + QUOTENAME(@db) + N'.sys.query_store_runtime_stats rs
         ON qsp.plan_id = rs.plan_id
@@ -225,6 +229,7 @@ BEGIN
         ON qsp.plan_id = rs.plan_id
     WHERE qsp.query_id IN (SELECT c.query_id FROM #qs_cand c WHERE c.database_name = @db_name)
       AND rs.last_execution_time >= @base_from_utc
+      AND rs.execution_type = 0
     GROUP BY qsp.query_id, qsp.plan_id;
     ';
 
@@ -259,6 +264,20 @@ DEALLOCATE base_cur;
         SUM(avg_cpu_sec * ISNULL(count_executions, 0)) / NULLIF(SUM(ISNULL(count_executions, 0)), 0) AS avg_cpu_sec,
         SUM(avg_logical_io_reads * ISNULL(count_executions, 0)) / NULLIF(SUM(ISNULL(count_executions, 0)), 0) AS avg_logical_io_reads
     FROM #qs_raw
+    GROUP BY database_name, query_id, plan_id
+),
+-- The same plans by the runs that finished alone: what a plan is held to.
+finished_agg AS
+(
+    SELECT
+        database_name,
+        query_id,
+        plan_id,
+        MAX(max_duration_sec) AS max_duration_sec,
+        MAX(max_cpu_sec) AS max_cpu_sec,
+        MAX(max_logical_io_reads) AS max_logical_io_reads
+    FROM #qs_raw
+    WHERE execution_type = 0
     GROUP BY database_name, query_id, plan_id
 ),
 -- What the plan did in the rows touched INSIDE the alert window. The findings below are judged on
@@ -332,14 +351,16 @@ query_bad AS
 query_best AS
 (
     SELECT
-        database_name,
-        query_id,
+        a.database_name,
+        a.query_id,
         COUNT(*) AS plan_count,
-        MIN(NULLIF(max_logical_io_reads, 0)) AS best_logical_reads,
-        MIN(NULLIF(max_duration_sec, 0)) AS best_duration_sec,
-        MIN(NULLIF(max_cpu_sec, 0)) AS best_cpu_sec
-    FROM plan_agg
-    GROUP BY database_name, query_id
+        MIN(NULLIF(f.max_logical_io_reads, 0)) AS best_logical_reads,
+        MIN(NULLIF(f.max_duration_sec, 0)) AS best_duration_sec,
+        MIN(NULLIF(f.max_cpu_sec, 0)) AS best_cpu_sec
+    FROM plan_agg AS a
+    LEFT JOIN finished_agg AS f
+        ON f.database_name = a.database_name AND f.query_id = a.query_id AND f.plan_id = a.plan_id
+    GROUP BY a.database_name, a.query_id
 ),
 detail AS
 (
@@ -350,7 +371,7 @@ detail AS
         old_plan_id =
         (
             SELECT TOP 1 p2.plan_id
-            FROM plan_agg p2
+            FROM finished_agg p2
             WHERE p2.database_name = p.database_name
               AND p2.query_id = p.query_id
               AND p2.plan_id <> p.plan_id

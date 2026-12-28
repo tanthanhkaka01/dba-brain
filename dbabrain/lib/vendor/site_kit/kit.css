@@ -1,4 +1,4 @@
-/* Site kit 1.22.1: the shared design of a family of static sites (and, from 1.2.0, of app pages: .k-app; from 1.3.0, of
+/* Site kit 1.22.7: the shared design of a family of static sites (and, from 1.2.0, of app pages: .k-app; from 1.3.0, of
    Bootstrap / Tabler app pages too: bs/, README "Bootstrap and Tabler apps").
    Fonts: Manrope, Space Grotesk, JetBrains Mono, Noto Serif, Nunito (SIL OFL 1.1, fonts/), latin, latin-ext and Vietnamese. Icons: Phosphor (MIT, icons/).
    Colours (1.22.0): one set of twenty, --k-c1 .. --k-c20 ("Colours" below); three more sets and labels for colour-blind readers.
@@ -173,7 +173,7 @@ html { -webkit-text-size-adjust: 100%; scroll-padding-top: calc(var(--k-header-h
 body { margin: 0; background: var(--k-bg); color: var(--k-text); font: 400 1rem/1.65 var(--k-font-sans); -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
 img, svg, video, iframe { max-width: 100%; }
 img { height: auto; }
-h1, h2, h3, h4 { font-family: var(--k-font-display); font-weight: 700; color: var(--k-ink); line-height: 1.12; letter-spacing: -.02em; margin: 0 0 .5em; text-wrap: balance; }
+h1, h2, h3, h4 { font-family: var(--k-font-display); font-weight: 700; color: var(--k-ink); line-height: 1.12; letter-spacing: -.02em; margin: 0 0 .5em; text-wrap: balance; overflow-wrap: break-word; }
 h1 { font-size: clamp(2.4rem, 1.5rem + 3.8vw, 4rem); letter-spacing: -.035em; }
 h2 { font-size: clamp(1.8rem, 1.3rem + 2vw, 2.7rem); letter-spacing: -.03em; }
 h3 { font-size: 1.15rem; letter-spacing: -.01em; }
@@ -388,7 +388,9 @@ a.k-card { display: block; color: var(--k-text); text-decoration: none; }
 /* ---------- Code ---------- */
 .k-code { position: relative; margin: 16px 0 24px; background: var(--k-code-bg); color: var(--k-code-ink); border: 1px solid color-mix(in srgb, var(--k-line) 40%, transparent); border-radius: 14px; }
 .k-code pre { margin: 0; padding: 18px 20px; overflow-x: auto; font: 400 .82rem/1.65 var(--k-font-mono); color: inherit; }
-.k-code__label { position: absolute; top: 12px; right: 52px; font: 600 .64rem/1 var(--k-font-mono); text-transform: uppercase; letter-spacing: .1em; color: var(--k-code-muted); }
+/* A line of its own above the code (1.22.6): laid over the corner, it covered the first line of 791 of 915 blocks on a phone. */
+.k-code__label { display: block; padding: 14px 52px 0 20px; font: 600 .64rem/1.5 var(--k-font-mono); text-transform: uppercase; letter-spacing: .1em; color: var(--k-code-muted); overflow-wrap: anywhere; }
+.k-code__label ~ pre { padding-top: 8px; }
 .k-code .k-copy { position: absolute; top: 6px; right: 6px; color: var(--k-code-muted); }
 .k-code .k-copy:hover { color: #fff; background: rgb(255 255 255 / .08); }
 .k-copy { display: inline-grid; place-items: center; width: 34px; height: 34px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--k-muted); cursor: pointer; flex: none; }
@@ -500,6 +502,8 @@ a.k-card { display: block; color: var(--k-text); text-decoration: none; }
 .k-prose h3 { margin-top: 1.6em; }
 .k-prose ul { padding-left: 1.2em; }
 .k-prose li { margin-bottom: .4em; }
+/* 1.22.4: a paragraph right after a table sat against its border; a block of code has its own distance. */
+.k-prose .k-table-wrap { margin-block: 16px 24px; }
 
 /* ---------- Reveal on scroll (only when scripts run; never with reduced motion) ---------- */
 @media (prefers-reduced-motion: no-preference) {
@@ -914,11 +918,13 @@ body.k-app-fill { overflow: hidden; }
 /* A page that is a table: the toolbar, then the table filling the rest of the page. */
 .k-page--fill { overflow: hidden; }
 .k-fill, .sk-fill { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }   /* .sk-fill: kit-bs's name */
-/* The filter bar over a table: fields, then a growing search box (__grow), a count, and what goes to the right (__end). */
+/* The filter bar over a table: a wide search box (__grow), fields and buttons, a count, and what goes to the right (__end). The
+   search box has one width, whatever the texts after it say (1.22.2): it took the room they left, so a text that came or went
+   while a table was read again moved the button just pressed 200 px. A text that does not fit goes to the next line. */
 .k-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
 .k-toolbar > .k-input, .k-toolbar > .k-select { width: auto; min-width: 9rem; flex: 0 1 auto; min-height: 36px; padding-block: 6px; }
 @media (pointer: coarse) { .k-toolbar > .k-input, .k-toolbar > .k-select { min-height: 44px; } }
-.k-toolbar > .k-toolbar__grow { flex: 1 1 14rem; min-width: 10rem; max-width: 28rem; }
+.k-toolbar > .k-toolbar__grow { flex: 0 1 28rem; min-width: 10rem; }
 .k-toolbar > .k-toolbar__end { margin-left: auto; }
 .k-count { font-size: .8125rem; color: var(--k-muted); }
 /* An AG Grid table (kitLoad('ag-grid'), kitGridTheme()): cells centred in height; numbers (.num) in the middle; a pinned row bold. */

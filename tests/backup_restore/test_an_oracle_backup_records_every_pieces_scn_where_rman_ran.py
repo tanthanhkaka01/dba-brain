@@ -45,7 +45,7 @@ def _receipt(tmp_path: Path, script: str, pieces: dict[str, str], scn_rows: list
         'die() { echo "DIE $1"; exit 1; }',
         'run_db() { bash -c "$1" </dev/null; }',
         "run_rman() { input=$(cat); case \"$input\" in "
-        "LIST*) printf '12      B  0  A DISK  14-DEC-26  1  1  NO  DBOPS_L0\\n';; "
+        f"*\"'SET|'\"*) printf 'SET|{tmp_path.as_posix()}/{next(iter(pieces))}|12\\n';; "
         "VALIDATE*) printf 'Finished validate\\n';; "
         f"set\\ heading*) cat '{(tmp_path / 'scn_rows.txt').as_posix()}';; esac; }}",
         "run_started=$(date +%s); sid_export=''; oracle_sid=FREE; container=''; enc_line=''",
@@ -141,7 +141,7 @@ def _receipt_after_a_long_validate(tmp_path: Path, script: str, validate_seconds
         'run_db() { bash -c "$1" </dev/null; }',
         f"date() {{ if [ \"$1\" = '+%s' ]; then cat '{clock}'; else command date \"$@\"; fi; }}",
         "run_rman() { input=$(cat); case \"$input\" in "
-        "LIST*) printf '12      B  0  A DISK  15-DEC-26  1  1  NO  DBOPS_L0\\n';; "
+        f"*\"'SET|'\"*) printf 'SET|{tmp_path.as_posix()}/{name}|12\\n';; "
         f"VALIDATE*) echo $(( $(cat '{clock}') + {validate_seconds} )) > '{clock}'; printf 'Finished validate\\n';; "
         "set\\ heading*) n=$(printf '%s\\n' \"$input\" | sed -n 's/.*sysdate - \\([0-9]*\\)\\/86400.*/\\1/p' | head -1); "
         f"if [ $(( $(cat '{clock}') - n )) -le $(( run_started + 120 )) ]; then printf '%s\\n' '{row}'; fi;; esac; }}",

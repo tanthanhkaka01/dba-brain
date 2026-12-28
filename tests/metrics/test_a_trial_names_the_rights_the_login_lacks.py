@@ -61,6 +61,45 @@ def test_the_trial_ends_with_the_rights_to_grant(wired, monkeypatch, capsys):  #
     assert "  a user in database Sales_Old <- INSTANCE_STATUS" in out
 
 
+def test_a_server_that_did_not_answer_is_not_a_login_that_lacks_nothing(wired, monkeypatch, capsys):  # noqa: F811 - pytest fixture
+    """The case that failed (2.10.0.27): *rights the login lacks: none*, exit 0, of a server that was down."""
+    refused = "Connection failed: sqlserver connect to 192.0.2.5:1433 failed: Connection refused (111)"
+
+    def batch(*, target, planned, secrets):
+        return [[dataclasses.replace(_row(target, "CRITICAL"), message=refused, metric_item=None, metric_value=None)] for _ in planned]
+
+    monkeypatch.setattr(collector, "_collect_metric_batch", batch)
+    summary = collect_metrics(config=wired["config"], target_id=TARGET_ID, test_run=True)
+    out = capsys.readouterr().out
+    assert "READINESS not read: LAB-192-0-2-20-ORA-1521 was not signed in to" in out and "Connection refused (111)" in out
+    assert "lacks: none" not in out and summary.unreachable == refused
+
+
+@pytest.mark.parametrize("unreachable, trial, code", [("Connection failed: refused", True, 1), ("", True, 0), ("Connection failed: refused", False, 0)])
+def test_the_trial_of_a_server_that_did_not_answer_ends_with_an_error_and_a_pass_does_not(monkeypatch, tmp_path, unreachable, trial, code):
+    from types import SimpleNamespace
+
+    from dbabrain.metrics import cli
+
+    summary = SimpleNamespace(run_id=None, target_count=1, metric_count=1, executed_count=1, skipped_interval_count=0, skipped_claimed_count=0,
+                              skipped_window_count=0, disabled_count=0, result_count=1, ok_count=0, error_count=0, warning_count=0, critical_count=1,
+                              no_data_count=0, duration_seconds=0.1, message="", longest_timeout=0, started_at="", finished_at="", unreachable=unreachable)
+    monkeypatch.setattr(cli, "collect_metrics", lambda **_: summary)
+    monkeypatch.setattr(cli, "log_event", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "_print_collect_summary", lambda *_: None)
+    monkeypatch.setattr(cli, "_resolve_target_id_arg", lambda **_: TARGET_ID)
+    args = cli.parse_args(["collect", "--target-id", TARGET_ID, *(["--test-run"] if trial else ["--force"])])
+    assert cli._collect(args, config=SimpleNamespace(log_dir=tmp_path, runtime_dir=tmp_path), logger=None) == code
+
+
+def test_a_metric_outside_its_window_is_named_as_not_tried(wired, monkeypatch, capsys):  # noqa: F811 - pytest fixture
+    monkeypatch.setattr(collector, "_metric_window_open", lambda **_: False)
+    collect_metrics(config=wired["config"], target_id=TARGET_ID, test_run=True)
+    out = capsys.readouterr().out
+    assert "READINESS not tried, outside their window: 1 metric(s) - INSTANCE_STATUS. --include-windowed tries them too" in out
+    assert "nothing was tried" in out and "lacks: none" not in out
+
+
 def test_a_trial_with_no_rights_error_says_none(wired, capsys):  # noqa: F811 - pytest fixture
     collect_metrics(config=wired["config"], target_id=TARGET_ID, test_run=True)
     assert "READINESS rights the login lacks: none" in capsys.readouterr().out

@@ -19,6 +19,7 @@ What these tests pin is the judgement, not the plumbing:
 
 import json
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from conftest import whole
 
@@ -409,3 +410,34 @@ def test_node_status_with_the_store_away_says_so_and_shows_no_node_as_idle(monke
 
     said = capsys.readouterr()
     assert "192.0.2.115:5433" in said.out + said.err and "never" not in said.out
+
+
+MOVED = ("App command APP-MCP-CONNECT was stopped on this node: node b on host-2 holds the scheduler lease; a service runs on the lease "
+         "holder only. The node that holds the scheduler lease runs it.")
+
+
+def test_a_service_that_moved_to_the_other_node_is_not_reported_as_a_failure(tmp_path):
+    """Two nodes, and each deploy moves the lease: the link to dbabrain.dev is stopped here and started there. A day with six deploys read
+    "APP-MCP-CONNECT 6/7 failed" of a link that had never been away."""
+    data_dir = _data_dir(tmp_path, [_command("APP-MCP-CONNECT", repeat=0)])
+    store = _Store([_run("APP-MCP-CONNECT", "running", _stamp(minutes_ago=1)),
+                    *({**_run("APP-MCP-CONNECT", "timeout", _stamp(minutes_ago=30 * n)), "message": MOVED} for n in range(1, 7))])
+
+    status = ops.build_ops_status(store=store, data_dir=data_dir, now=NOW, alerted_since=NOW - timedelta(hours=5))
+
+    assert status["just_failed"] == [] and status["apps"][0]["failed"] == 0
+
+
+def test_a_run_cut_because_its_time_was_up_after_a_hand_over_stays_a_failure(tmp_path):
+    cut = ("App command APP-SQL_TASKS was stopped on this node: node b on host-2 holds the scheduler lease; it was given "
+           "handover_wait_seconds=1800 to finish. The node that holds the scheduler lease runs it.")
+    data_dir = _data_dir(tmp_path, [_command("APP-SQL_TASKS", repeat=1)])
+    status = ops.build_ops_status(store=_Store([{**_run("APP-SQL_TASKS", "timeout", _stamp(minutes_ago=2)), "message": cut}]), data_dir=data_dir, now=NOW)
+    assert status["apps"][0]["failed"] == 1
+
+
+def test_the_words_of_a_moved_service_are_the_schedulers_own():
+    """The mark is matched in a message another module writes: said otherwise there, every deploy is a failure again."""
+    from dbabrain.jobs import scheduler_lease
+
+    assert ops.MOVED_SERVICE_MARKER in Path(scheduler_lease.__file__).read_text(encoding="utf-8")

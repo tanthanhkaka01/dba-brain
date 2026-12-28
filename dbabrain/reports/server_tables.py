@@ -79,6 +79,29 @@ def _row(row: dict[str, Any], table: dict[str, Any]) -> dict[str, Any]:
     return {"cells": cells, "remark": " ".join(remarks)}
 
 
+def _one_row(rows: list[dict[str, Any]], rule: dict[str, Any]) -> list[dict[str, Any]]:
+    """The rows of a table with each thing once (``one_row_by``): the row of the rule's section stands, and what it does not
+    say - the addresses a published port is bound to - is taken from the other rows of the same fields."""
+    said: dict[tuple, dict[str, str]] = {}
+    keys = []
+    for row in rows:
+        known = facts(row.get("message"))
+        key = tuple(str((row.get(_OWN[field]) if field in _OWN else known.get(field)) or "") for field in rule["fields"])
+        keys.append(key if all(key) else None)
+        if keys[-1] and _section(row.get("metric_item")) == rule["section"]:
+            said.setdefault(key, known)
+    kept = []
+    for row, key in zip(rows, keys):
+        if key not in said:
+            kept.append(row)
+        elif _section(row.get("metric_item")) == rule["section"]:
+            others = [facts(other.get("message")) for other, its in zip(rows, keys)
+                      if its == key and _section(other.get("metric_item")) != rule["section"]]
+            more = {name: value for known in others for name, value in known.items() if name not in said[key]}
+            kept.append({**row, "message": ", ".join([str(row.get("message") or ""), *(f"{n}={v}" for n, v in more.items())])})
+    return kept
+
+
 def _changes(rows: list[dict[str, Any]], table: dict[str, Any]) -> list[dict[str, str]]:
     """The changes of this table's items, newest first. A thing that came or went is told once, by the section the table lists;
     another value is told of any section: which program holds a port is a row of its own beside the port's."""
@@ -104,6 +127,8 @@ def build_tables(rows: list[dict[str, Any]], change_rows: list[dict[str, Any]],
         own = [row for row in rows if row.get("metric_code") in table["metrics"]]
         if not own:
             continue
+        if table.get("one_row_by"):
+            own = _one_row(own, table["one_row_by"])
         sections = set(table.get("sections", []))
         listed, unread, summary, failed = [], [], [], []
         for row in own:

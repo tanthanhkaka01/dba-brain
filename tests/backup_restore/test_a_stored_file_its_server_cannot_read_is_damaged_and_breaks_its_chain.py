@@ -161,6 +161,24 @@ def test_a_damaged_file_is_never_read_again_and_never_said_again(monkeypatch, ca
     assert [row["file_name"] for row in catalog.files_to_check(backup_id="DAMAGE")].count("Damage_LOG_2.trn") == 0
 
 
+def test_a_damaged_file_stays_on_the_block_it_lies_on_whatever_its_age(monkeypatch, catalog):
+    """The very file is kept on purpose: it holds the bad block, and nothing else is written there. It has this tool's own name and is past
+    any window one day, so each of the three that remove a backup by themselves is held to it: the release after a copy, the prune, the
+    script's age cut (``test_a_backup_on_the_repository_is_not_cut_by_age_at_its_source``: it stops at ``offload_files_since``)."""
+    from dbabrain.backup_restore import prune
+
+    log = _incident(catalog, later_full=True)
+    _scrub_world(monkeypatch, catalog, log, _damaged_answer)
+    assert "Damage_LOG_2.trn" in [row["file_name"] for row in catalog.files_to_offload(backup_id="DAMAGE")], "sound, it would be copied and released"
+    backup_module.verify_backup_files(app_config=SimpleNamespace(), config_path="x")
+
+    assert "Damage_LOG_2.trn" not in [row["file_name"] for row in catalog.files_to_offload(backup_id="DAMAGE")]
+    assert "Damage_LOG_2.trn" not in [row["file_name"] for row in catalog.files_to_release(backup_id="DAMAGE")]
+    [row] = [row for row in catalog.backup_history(server_id="ACME-192-0-2-250") if row["file_name"] == "Damage_LOG_2.trn"]
+    held = prune.not_on_the_repository(SimpleNamespace(enabled=True, files_since="2026-12-09T07:30:00Z"), {"/b/Damage_LOG_2.trn": row})
+    assert "no verified copy on the repository yet" in held["/b/Damage_LOG_2.trn"]
+
+
 def test_a_damaged_full_breaks_no_chain_and_a_log_with_a_proven_repository_copy_is_carried_by_it():
     full = {"file_type": "FULL", "database_name": "Damage", "file_name": "F.bak"}
     copied = {"file_type": "LOG", "database_name": "Damage", "file_name": "L.trn", "offload_state": "verified"}

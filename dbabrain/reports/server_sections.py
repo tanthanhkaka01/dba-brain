@@ -660,7 +660,8 @@ def _host_rows(os_health: dict) -> list:
         ["CPU", " · ".join(x for x in cpu_bits if x)],
         ["Load / processor queue", "" if o.get("loadOrQueue") is None else _num(o.get("loadOrQueue"))],
         ["Memory", " · ".join(x for x in mem_bits if x)],
-        ["Swap / page file used", "" if o.get("swapPct") is None else f"{_num(o.get('swapPct'))}%"],
+        ["Swap / page file used", "none: this host has no swap" if o.get("swapTotalGB") == 0
+         else "" if o.get("swapPct") is None else f"{_num(o.get('swapPct'))}%"],
         ["Pending reboot", str(o.get("pendingReboot") or "")],
     ]
     return [row for row in rows if row[1]]
@@ -680,8 +681,10 @@ def _security_rows(security: dict) -> list:
         rows.append([f"Passwords older than {sec.get('passwordThresholdDays') or 180} days",
                      f"{len(passwords)} login(s), oldest {_num(sec.get('oldestPasswordDays'))} days: " + ", ".join(
                          f"{p.get('login')} {_num(p.get('age_days'))}d" for p in passwords[:10])])
-    rows.append(["Certificates expired", _num(sec.get("certsExpired"))])
-    rows.append(["Certificates expiring in 30 days", _num(sec.get("certsExpiring30d"))])
+    for label, count in (("Certificates expired", sec.get("certsExpired")),
+                         ("Certificates expiring in 30 days", sec.get("certsExpiring30d"))):
+        if count is not None:                       # a host with no database has none to count
+            rows.append([label, _num(count)])
     return rows
 
 
@@ -762,14 +765,18 @@ def build_server_detail(model: dict | None) -> dict:
         summary_rows.append(["Databases (inventory)", ", ".join(str(d) for d in m["dbs"])])
     # The Server Detail rows - the instance's own facts first - each with its "static" mark when it
     # comes from the canonical inventory file rather than a metric.
-    detail = [[str(row[0]), str(row[1]), *(["static"] if len(row) > 2 and row[2] == "static" else [])]
-              for row in (m.get("detail") or [])]
+    def said(rows) -> list:
+        return [[str(row[0]), str(row[1]), *(["static"] if len(row) > 2 and row[2] == "static" else [])] for row in rows or []]
+
+    place = said(m.get("place"))
+    detail = [row for row in said(m.get("detail")) if row not in place]
     config, advice = _config_rows(m.get("cfg") or {})
     return {
         "summary": inventory_health.instance_summary(inst),
         "asOf": str(inst.get("as_of") or ""),
         "status": str(m.get("status") or ""),
-        "facts": [row for row in summary_rows if row[1]] + detail,
+        # Where it runs stands beside its operating system, not under the last of the detail.
+        "facts": [*(row for row in summary_rows[:3] if row[1]), *place, *(row for row in summary_rows[3:] if row[1]), *detail],
         "config": config,
         "configAdvice": advice,
         "host": _host_rows(m.get("os_health") or {}),

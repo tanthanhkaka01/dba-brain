@@ -11,8 +11,9 @@ and what is done about each:
   (``prctl(PR_SET_DUMPABLE, 0)``), which also stops a process of the same user - not root - from
   reading its memory or its ``/proc/<pid>/environ``.
 - **Swap.** Memory paged out is on the swap device after the daemon stops. That is the host's: a
-  swap device in use is said at unlock (``app.daemon.swap_on``), for the operator to turn off or
-  encrypt. Nothing here can lock a Python string into RAM.
+  swap device in use is said at unlock (``app.daemon.swap_on``), for the operator to turn off. Not to
+  encrypt: a worker's host hung on an encrypted swap, and ``control.host_swap`` refuses one. Nothing
+  here can lock a Python string into RAM.
 - **A file.** The unlock file is removed on read and swept at stop (``jobs.unlock.discard``); a
   secret that must be a file goes to a ``tmpfs`` (``lib.secret_temp``).
 

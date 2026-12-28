@@ -196,8 +196,9 @@ if [ -e "$r/sealed/sealed_tree.json" ]; then
   echo "key files wider than 600|ok|sealed in the tree, clear only in the container's memory"
   # Report pages, the SLA months and archived logs are sealed where they are by the daemon's pass:
   # a clear one older than a minute is one the pass has not reached - a backlog, or a daemon that is not sealing.
-  for x in runtime/reports runtime/sla logs; do
-    if [ "$x" = logs ]; then set -- -maxdepth 1 -regex '.*/[^/]*_[0-9]\{{8\}}\(\.[A-Za-z0-9]*\)\?'; else set --; fi
+  # The output of a restore started over MCP is sealed a day after its last line.
+  for x in runtime/reports runtime/sla logs logs/mcp_restores; do
+    if [ "$x" = logs ]; then set -- -maxdepth 1 -regex '.*/[^/]*_[0-9]\{{8\}}\(\.[A-Za-z0-9]*\)\?'; elif [ "$x" = logs/mcp_restores ]; then set -- -mmin +1500; else set --; fi
     n=$(find "$r/$x" "$@" -type f ! -name '.*' -mmin +1 -print0 2>/dev/null | xargs -0 -r grep -L -m1 -a '^age-encryption.org/v1' 2>/dev/null | wc -l)
     [ "$n" = 0 ] && echo "clear files in $x|ok|none (sealed in place)" || echo "clear files in $x|BAD|$n (the daemon's pass seals them; a backlog: sealed-file seal-in-place)"
   done
@@ -233,6 +234,15 @@ mode=$(stat -c %a "$r/data" 2>/dev/null)
 case "$mode" in "") echo "data/ readable by any login|BAD|cannot stat $r/data";;
   *[1-7]) echo "data/ readable by any login|BAD|$mode";; *) echo "data/ readable by any login|ok|$mode";; esac
 fi
+enc=; clr=
+if [ -r /proc/swaps ]; then
+  while read -r d x; do [ "$d" = Filename ] && continue
+    case "$(cat "/sys/class/block/$(basename "$(readlink -f "$d")")/dm/uuid" 2>/dev/null)" in CRYPT-*) enc="$enc $d";; *) clr="$clr $d";; esac
+  done < /proc/swaps
+  if [ -n "$enc" ]; then echo "swap of the host|BAD|encrypted:$enc - freeing memory through it can lock the host up; unlock-worker refuses it, turn it off"
+  elif [ -n "$clr" ]; then echo "swap of the host|BAD|on:$clr - what the daemon holds in memory can reach the disk, turn it off"
+  else echo "swap of the host|ok|off"; fi
+else echo "swap of the host|BAD|/proc/swaps not readable by $me - not checked"; fi
 left=$(ls -d "$r"/runtime/pre_deploy_* "$r"/runtime/pre_soak_* 2>/dev/null | wc -l)
 [ "$left" = 0 ] && echo "pre-deploy copies of data/|ok|none" || echo "pre-deploy copies of data/|BAD|$left (worker-prune)"
 imgs=$(docker images --format '{{{{.Repository}}}}' 2>/dev/null | grep -cx dbabrain)

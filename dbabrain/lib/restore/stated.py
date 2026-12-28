@@ -272,6 +272,24 @@ def _oracle_rman(record: dict[str, Any], _above: Any = None) -> bool:
     return _oracle(record) and _text(record, "oracle_backup_method").lower() in ("", "rman")
 
 
+#: What the RMAN scripts did where no job's env said otherwise, until the entry states it (2.10).
+RMAN_CONFIGURE_RAN_ON = "apply"
+
+
+def _rman_configure_ran_on(record: dict[str, Any], _above: Any = None, _parent: Any = None) -> Any:
+    """What the entry's jobs told their script until the entry states it: ``RMAN_CONFIGURE`` of their env, ``apply`` where none did.
+    Jobs that differ have no one answer, and nothing is written for them."""
+    jobs = record.get("jobs")
+    said = {str((job.get("env") or {}).get("RMAN_CONFIGURE") or RMAN_CONFIGURE_RAN_ON).strip().lower()
+            for job in (jobs.values() if isinstance(jobs, dict) else jobs or []) if isinstance(job, dict)}
+    return said.pop() if len(said) == 1 else RMAN_CONFIGURE_RAN_ON if not said else _UNKNOWN
+
+
+def _on_linux(record: dict[str, Any], _above: Any = None) -> bool:
+    # The folder says it: a POSIX path. A Windows folder's rights are its administrators' alone, and no run changes them.
+    return _text(record, "backup_dir").startswith("/")
+
+
 def _signs_in_with_a_password(_job: dict[str, Any], entry: Any = None) -> bool:
     """A SQL Server backup job whose entry hands its script ``MSSQL_PASSWORD``: the script and the
     prune sign in with a SQL login, and which login is the job's ``env.MSSQL_USER``. Without a password
@@ -594,6 +612,10 @@ _ORACLE_BACKUP_METHOD = ("how the entry backs up - rman, exp or expdp; the scrip
                          "method, and its files are catalogued by it")
 _ORACLE_RMAN_COMPRESSION = ("whether RMAN writes the pieces compressed - basic (AS COMPRESSED BACKUPSET, no licence "
                              "needed) or none; RMAN decompresses on restore by itself")
+_ORACLE_RMAN_CONFIGURE = ("whether each run sets RMAN's four lasting settings on the database - its retention policy, the controlfile "
+                          "autobackup and its place, when an archived log may go (apply) - or leaves the database's own (skip)")
+_BACKUP_FILES_READABLE_BY = ("who may read the backup files on their host after a run - owner (the engine's own account), group or "
+                             "everyone; the login that copies them has to be one of these")
 _ORACLE_RESTORE_METHOD = ("how the entry restores - rman (DUPLICATE of the recorded chain) or imp (an export's "
                           "dump imported into a pluggable database)")
 _RECORD_CHAIN = ("whether the source's RMAN is asked for the restore chain after each backup, and its answer kept "
@@ -680,6 +702,11 @@ SCRIPT_RESTORE_FIELDS: tuple[Stated, ...] = _RESTORE_COMMON + (
     Stated("restore_timeout_seconds", 7200, "how long the restore itself may run (RMAN, the rebuild or combine)",
            applies=_rebuilds),
     Stated("recovery_timeout_seconds", 1800, "how long the WAL replay may take", applies=_postgresql),
+    # 2.10.0: every entry before it started the copy with all that came with the data, so true is what is written.
+    # SQL Server's answer to the same question is server_metadata.agent_jobs_enabled: its RESTORE brings no job.
+    Stated("source_jobs_enabled", True,
+           "whether the copy runs what came with the source's data - pg_cron jobs, subscriptions, WAL archiving",
+           applies=_postgresql),
     Stated("verify_timeout_seconds", 300, "how long the restored database's state query may take",
            applies=_rebuilds),
     # The listing restore-by-id asks for the chain (PostgreSQL; an RMAN restore lists none).
@@ -767,6 +794,10 @@ BACKUP_ENTRY_FIELDS: tuple[Stated, ...] = (
     # 2.2 (*why not compressed - ok, do it*): every RMAN entry before it wrote its pieces uncompressed, so
     # that is what upgrade-config writes; an entry chooses basic.
     Stated("oracle_rman_compression", "none", _ORACLE_RMAN_COMPRESSION, applies=_oracle_rman),
+    # 2.10: the script's RMAN_CONFIGURE, which decided it unseen: apply unless a job's env said skip.
+    Stated("oracle_rman_configure", _rman_configure_ran_on, _ORACLE_RMAN_CONFIGURE, applies=_oracle_rman),
+    # 2.10: each run opened the whole folder to every account of the host, so that the login that copies could read it.
+    Stated("backup_files_readable_by", "everyone", _BACKUP_FILES_READABLE_BY, applies=_on_linux),
     # The listing a prune reads (Oracle, PostgreSQL - SQL Server is listed through the instance).
     Stated("listing_timeout_seconds", _listing_ran_on, _LISTING, applies=_listed),
     # What each hashing may take - the run's new files, the scrub, the backfill, the certificate.
@@ -807,7 +838,7 @@ BACKUP_JOB_FIELDS: tuple[Stated, ...] = (
 #: may NOT appear on, mapped to the fields and the kind that is their home.
 _ENTRY_ONLY = ("backup_dir", _retention.FIELD, *_retention.LEGACY_FIELDS, "env_secrets", "server_metadata",
                "scrub_files_per_run", "record_chain", "oracle_sid", "oracle_backup_method",
-               "oracle_rman_compression")
+               "oracle_rman_compression", "oracle_rman_configure", "backup_files_readable_by")
 _JOB_ONLY = ("notify", "env", "time_window", "script", "databases", "all_databases", "level")
 HOME: dict[str, tuple[str, tuple[str, ...]]] = {
     BACKUP_JOB: (BACKUP_ENTRY, _ENTRY_ONLY),

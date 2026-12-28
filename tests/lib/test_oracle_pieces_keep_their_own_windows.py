@@ -70,15 +70,14 @@ def test_archivelog_is_the_logs_on_disk_and_their_backups_follow_the_level_0():
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip() == f"{2 * DAY}/86400|14"
     text = (SCRIPTS / "oracle_rman_archivelog.sh").read_text(encoding="utf-8")
-    assert "DELETE NOPROMPT BACKUP OF ARCHIVELOG ALL COMPLETED BEFORE 'SYSDATE-${retention_days}';" in text
+    assert """own_set_keys "p.tag = 'DBOPS_ARCH' and s.completion_time < sysdate - ${retention_days}" """.strip() in text
 
 
 def test_the_controlfile_and_spfile_sweep_never_reaches_into_the_run():
     text = (SCRIPTS / "oracle_rman_database.sh").read_text(encoding="utf-8")
-    assert ("DELETE NOPROMPT BACKUP OF ${kind} COMPLETED BEFORE "
-            "'SYSDATE-${window}/86400-${run_elapsed}/86400';") in text
+    assert 'own_set_keys "${which} and s.completion_time < sysdate - ${window}/86400 - ${run_elapsed}/86400"' in text
     # After the backup's own verdict: a run that failed exits before it.
-    assert text.index("emit_pieces \"$rman_out\"") < text.index("piece_sweep=\"\"")
+    assert text.index("emit_pieces \"$rman_out\"") < text.index("which=\"p.tag = 'DBOPS_SPFILE'\"")
 
 
 def _job(value):

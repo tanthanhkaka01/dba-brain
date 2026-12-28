@@ -37,6 +37,8 @@ SERVER = {
                 "changes": []},
                {"key": "shares", "rows": [{"cells": {"share": "BONUS-Scans", "path": "D:\\Bonus_Scans", "through_the_share": "NIGHT-FS01\\bonus.copy write; Everyone read",
                                                      "anyone_in_the_folder": "BUILTIN\\Users read"}}], "changes": []},
+               {"key": "containers", "rows": [{"cells": {"name": "bonus_night_api", "image": "registry.example/bonus/night_shift:3", "when_it_stops": "always"}},
+                                              {"cells": {"name": "db", "image": "postgres:18.7", "when_it_stops": "no"}}]},
                {"key": "logons", "rows": [{"cells": {"source": "192.0.2.9", "account": "CORP\\bonus_batch (12)", "names_no_account_has": 3}}]},
                {"key": "highest_rights", "rows": [{"cells": {"right": "sysadmin", "holder": "bonus_dba"}}],
                 "changes": [{"item": "server_role:sysadmin:CORP\\bonus_left", "kind": "removed"}, {"item": "listen:tcp:4444", "kind": "added"}]}],
@@ -112,6 +114,7 @@ def build(tmp_path, monkeypatch):
     ("0123456789ABCDEF0123456789ABCDEF01234567", "thumbprint"), ("1111111111-2222222222-3333333333", "domain sid"),
     ("PAYROLL_77R2", "database"), ("bonus_reader", "credential"),
     ("Bonus_Mailer", "windows service"), ("bonus.copy", "credential"), ("bonus_batch", "credential"), ("NIGHT-FS01", "host"), ("bonus_left", "credential"),
+    ("bonus_night_api", "host"), ("night_shift", "host"),
     ("Bonus_Archive_dat", "database"), ("Bonus_Archive_2", "database"), ("BonusData_01", "folder"), ("BONUS_ARCHIVE_FG", "tablespace"),
 ])
 def test_a_name_is_learned_where_the_pages_have_it(name, kind):

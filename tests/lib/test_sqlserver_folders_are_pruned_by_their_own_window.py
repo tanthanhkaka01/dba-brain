@@ -41,11 +41,22 @@ FILES = {"FULL/f_old.bak": 20 * DAY, "FULL/f_mid.bak": 10 * DAY, "FULL/f_new.bak
          "LOG/l_old.trn": 10 * DAY, "LOG/l_new.trn": 2 * HOUR}
 
 
+#: The day in the made-up name of each label: the scripts know their own files by <DB>_<KIND>_<stamp>Z (2.10).
+_LABELS = ("f_old", "f_mid", "f_new", "d_old", "d_mid", "l_old", "l_new", "only", "old")
+
+
+def _named(label: str, db: str) -> str:
+    """``FULL/f_old.bak`` as the script would have written it; what is none of the labels keeps its name - somebody else's."""
+    kind, _, file = label.partition("/")
+    stem, _, ext = file.partition(".")
+    return f"{kind}/{db}_{kind}_202601{_LABELS.index(stem) + 10}_120000Z.{ext}" if stem in _LABELS else label
+
+
 def _tree(root: Path, files=FILES, name: str = "APPDB") -> Path:
     db = root / name
     now = time.time()
-    for name, age in files.items():
-        path = db / name
+    for label, age in files.items():
+        path = db / _named(label, db.name)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"x")
         os.utime(path, (now - age, now - age))
@@ -53,7 +64,9 @@ def _tree(root: Path, files=FILES, name: str = "APPDB") -> Path:
 
 
 def _left(db: Path) -> set[str]:
-    return {p.relative_to(db).as_posix() for p in db.rglob("*") if p.is_file()}
+    labels = {_named(f"{kind}/{stem}.{ext}", db.name): f"{kind}/{stem}.{ext}"
+              for stem in _LABELS for kind, ext in (("FULL", "bak"), ("DIFF", "bak"), ("LOG", "trn"))}
+    return {labels.get(path, path) for path in (p.relative_to(db).as_posix() for p in db.rglob("*") if p.is_file())}
 
 
 def _between(text: str, start: str, end: str) -> str:
@@ -72,8 +85,8 @@ def _run_sh(root: Path, env: dict[str, str], name: str = "APPDB") -> subprocess.
         f"backup_dir='{root.as_posix()}'", f"databases=({shlex.quote(name)})",
         'age_test="-mmin +1440"', 'retention_window="1d"',
         _between(text, "# Per file type (0.35.0)", "\n# $DOCKER_CONTAINER is optional"),
-        _between(text, 'for db in ${databases[@]+"${databases[@]}"}; do\n    db_dir="${backup_dir%/}/${db}"\n    newest_full=',
-                 "\n# Readable by the SSH user"),
+        _between(text, "stamp_glob='[0-9]",
+                 "\n# --- Who may read what lies there"),
     ])
     return subprocess.run([BASH, "-c", harness], env={**os.environ, **env}, capture_output=True, text=True)
 
@@ -126,6 +139,27 @@ def test_bash_the_newest_full_is_kept_whatever_the_databases_name(tmp_path, env,
     done = _run_sh(tmp_path, {**env, **({k: str(DAY) for k in WINDOWS} if env else {})}, name)
     assert done.returncode == 0 and not done.stderr, done.stderr
     assert _left(db) == {"FULL/only.bak"} and not list(tmp_path.rglob("PWNED"))
+
+
+#: What another tool or a person left in the folders: 40 days old, and one newer than the script's newest full.
+OTHERS = {"FULL/APPDB_BEFORE_ROLLBACK.bak": 40 * DAY, "FULL/APPDB_FULL_AFTER_ROLLBACK.bak": 40 * DAY, "FULL/OTHER_FULL_20260110_120000Z.bak": 40 * DAY,
+          "DIFF/APPDB_backup_2026_01_10_120000_1234567.bak": 40 * DAY, "LOG/APPDB_LOG_20260110_120000.trn": 40 * DAY,
+          "APPDB_by_hand.bak": 40 * DAY, "FULL/newest_of_all.bak": 1 * HOUR}
+
+
+def _others_stay(run, tmp_path, env):
+    """Three such files lay in a live folder on 2026-12-26, one of them in FULL. The newest .bak of anybody was the anchor, too: with a
+    newer one by hand in FULL, the script's last full, older than the window, was the window's."""
+    db = _tree(tmp_path, {"FULL/only.bak": 30 * DAY, "LOG/l_old.trn": 40 * DAY, **OTHERS})
+    done = run(tmp_path, {**env, **({k: str(DAY) for k in WINDOWS} if env else {})})
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert _left(db) - {"harness.ps1"} == {"FULL/only.bak", *OTHERS}, "its own old log alone goes"
+
+
+@needs_bash
+@pytest.mark.parametrize("env", [WINDOWS, {}], ids=["per-type", "one-window"])
+def test_bash_a_file_of_somebody_else_is_never_removed_and_never_the_newest_full(tmp_path, env):
+    _others_stay(_run_sh, tmp_path, env)
 
 
 # --------------------------------------------------------------------------- Windows (PowerShell)
@@ -184,3 +218,9 @@ def test_the_one_window_form_sends_nothing_new():
 def test_a_zero_window_per_folder_is_refused():
     with pytest.raises(ValueError, match="at least 60"):
         spec_builder._retention_per_type_env(_job({"FULL": 0, "default": DAY}))
+
+
+@pytest.mark.skipif(POWERSHELL is None, reason="Windows PowerShell only")
+@pytest.mark.parametrize("env", [WINDOWS, {}], ids=["per-type", "one-window"])
+def test_powershell_a_file_of_somebody_else_is_never_removed_and_never_the_newest_full(tmp_path, env):
+    _others_stay(_run_ps1, tmp_path, env)

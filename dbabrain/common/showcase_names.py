@@ -612,6 +612,9 @@ def learn(sources: Iterable[tuple[bool, str]], *, own: frozenset[str]) -> Names:
                         reader.service(str(value.get("item") or ""), str(value.get("message") or ""))
                     elif "display_name" in value:  # a row of the page's own table of services
                         reader.service(str(value.get("item") or ""), f"display_name={value['display_name']}, ")
+                    elif "when_it_stops" in value:  # a row of the page's own table of containers
+                        reader.read("label", str(value.get("name") or ""))
+                        reader.read("label", re.split(r"[:@]", str(value.get("image") or "").rpartition("/")[2])[0])
                     elif "through_the_share" in value or "names_no_account_has" in value:  # a shared folder, a failed logon
                         reader.accounts(" ; ".join(str(value.get(name) or "") for name in ("through_the_share", "anyone_in_the_folder", "account")))
                         reader.read("file_name", str(value.get("path") or ""))

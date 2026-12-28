@@ -9,7 +9,7 @@
 --
 -- used_percent: (last_value - start) of (limit - start), towards MINVALUE for a descending one.
 -- A sequence never called (last_value NULL, or no privilege to read it) and a CYCLE sequence (it
--- wraps) are left out. WARNING at 80 %, CRITICAL at 95 %, detail from 50 % (params). One summary row "<db> :: keys" (graded)
+-- wraps) are left out - those this login may not read are counted, not_readable (2.10.0). WARNING at 80 %, CRITICAL at 95 %, detail from 50 % (params). One summary row "<db> :: keys" (graded)
 -- and one LOGGING row per sequence from 50 % up, as DATABASE_CONSTRAINT_HEALTH splits them.
 WITH params AS (
     SELECT 80.0 AS warning_percent, 95.0 AS critical_percent, 50.0 AS detail_percent
@@ -72,6 +72,12 @@ FROM (
          || COALESCE((SELECT ' highest=' || key_name || ' (' || seq_type
                              || COALESCE(', feeds ' || column_name || ' ' || column_type, '') || ') '
                              || last_value::text || ' of ' || limit_value::text FROM top_key), '')
+         || COALESCE((SELECT ' not_readable=' || count(*)::text || ' (this login needs SELECT on them)'
+                      FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace
+                      WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\_temp\_%'
+                        -- CASE keeps the order: asked of a table, the function is an error, and AND promises none.
+                        AND CASE WHEN c.relkind = 'S' THEN NOT has_sequence_privilege(c.oid, 'SELECT, USAGE') ELSE false END
+                      HAVING count(*) > 0), '')
         )::varchar(1000) AS message,
         CASE WHEN (SELECT used_percent FROM top_key) >= (SELECT warning_percent FROM params) THEN 0 ELSE 2 END AS sort_rank
 

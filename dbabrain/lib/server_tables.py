@@ -12,6 +12,9 @@ A table is ``{"key", "title", "metrics", "columns", ...}``, in the order the pag
 * ``columns`` - ``{"field", "label"}`` each: ``item``, ``value``, ``unit``, ``status``, ``message``, or a key of the row's
   message (``key=value``, parted by a comma or ``|``). ``number: true`` sorts it by size. A column no row has is not drawn;
 * ``sections`` - the sections (``<section>:<name>``) of the items it lists; none stated, all of them;
+* ``one_row_by`` - ``{"fields": [...], "section"}``: rows that say the same in these fields are one thing told twice. The row of
+  ``section`` is kept, and takes from the other what it does not say itself: a port Docker publishes stood once as its
+  container's and once as a socket whose program was not read;
 * ``changes`` - the metrics that compare two reads of these (``store/inventory_change.py``): each change of the page's span is
   listed under the table, newest first;
 * ``remarks`` - ``{"when": {field: [values]}, "text"}``: what is said of a row every ``when`` holds for, by a whole word of
@@ -28,7 +31,7 @@ __all__ = ["SERVER_TABLES", "change_codes", "listed_codes", "stated_server_table
 #: The key of ``reports_config.json`` that holds the tables.
 SERVER_TABLES = "server_tables"
 
-_TABLE = {"key", "title", "metrics", "columns", "sections", "changes", "remarks", "note", "why"}
+_TABLE = {"key", "title", "metrics", "columns", "sections", "changes", "remarks", "note", "why", "one_row_by"}
 _COLUMN = {"field", "label", "number"}
 _REMARK = {"when", "text"}
 
@@ -81,6 +84,11 @@ def stated_server_tables(document: Any) -> list[dict[str, Any]]:
             _known(column, _COLUMN, ("field", "label"), at)
             if not _text(column["field"]) or not _text(column["label"]) or not isinstance(column.get("number", False), bool):
                 raise ValueError(f"{at}: field and label must be texts, and number true or false")
+        if "one_row_by" in table:
+            at = f"{where}.one_row_by"
+            _known(table["one_row_by"], {"fields", "section"}, ("fields", "section"), at)
+            if not _texts(table["one_row_by"]["fields"]) or not _text(table["one_row_by"]["section"]):
+                raise ValueError(f"{at}: fields must be a list of texts, and section a text")
         remarks = table.get("remarks", [])
         if not isinstance(remarks, list):
             raise ValueError(f"{where}.remarks must be a list")

@@ -184,6 +184,8 @@ def _collect(args: argparse.Namespace, *, config: DbaBrainConfig, logger: object
                 ),
             )
             _print_collect_summary(summary)
+            if args.test_run and summary.unreachable:
+                return 1
             if asked or args.force or summary.run_id is None or not _goes_on(config, summary, pass_started):
                 return 0
             config = load_config(resolve_config_path("metrics", args.config))

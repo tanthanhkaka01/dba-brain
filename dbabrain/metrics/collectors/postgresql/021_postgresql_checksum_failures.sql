@@ -16,7 +16,7 @@
 --
 -- data_checksums off (the default before PostgreSQL 18's initdb) means a failure cannot be
 -- detected at all. That is how the cluster was built, not a fault of today: one LOGGING row says
--- so, and no database rows follow because every counter would read 0 and mean nothing.
+-- so, and no database rows follow because every counter is NULL there: nothing was looked for.
 --
 -- No row when checksums are on and nothing failed (empty_result_is_ok).
 WITH params AS (

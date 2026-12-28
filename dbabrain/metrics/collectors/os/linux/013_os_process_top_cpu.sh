@@ -1,33 +1,57 @@
 #!/bin/bash
-json_escape() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+# OS_PROCESS_TOP_CPU (Linux): the top OS_TOP_N (5) process names by the CPU time they took between two reads of /proc,
+# OS_SAMPLE_SECONDS (2) apart - as a share of the whole host, 0 to 100, the scale of the Windows file.
+#
+# It was ps's %cpu (2.10.0), which is CPU time over the process's whole life and of one CPU: a database that had worked hard
+# after its start read 77 % an hour later, taking 3. And a row a process under the process's name: of five "python" only the
+# last was kept by the page, and the chart drew that one. Now a name is one row, its processes together, and the busiest is named.
+#
+# A process that was not there at the first read is left out: what this script and its neighbours have just started is not the
+# host's load. WARNING when one name takes 90 % of the host. OS_PROC_ROOT / OS_PROC_ROOT_AFTER stand for /proc at the two reads in
+# the tests; nothing sets them on a host.
+json_escape() { printf '%s' "$1" | tr -d '\000-\037' | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+proc=${OS_PROC_ROOT:-/proc}
+proc_after=${OS_PROC_ROOT_AFTER:-$proc}
 top_n=${OS_TOP_N:-5}
-logical=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)
-# ps's %cpu is CPU time over the process's lifetime, so a process milliseconds old reads 50 - 100 %:
-# this very ps, and the docker exec / runc the other collectors start, ranked first and paged WARNING
-# on an idle .251 lab. A process younger than this is left out; a load that lasts is still there on
-# the next run. A ps without etimes (procps before 3.3) lists every process, as before.
-min_age_seconds=${OS_TOP_MIN_AGE_SECONDS:-10}
-processes() {
-  if ps -o etimes= -p $$ >/dev/null 2>&1; then
-    # etimes before comm: a command name may hold spaces, which would move every field after it.
-    ps -eo pid=,etimes=,comm=,%cpu=,%mem=,rss= --sort=-%cpu 2>/dev/null \
-      | awk -v min="$min_age_seconds" '$2 >= min { $2 = ""; print }'
-  else
-    ps -eo pid=,comm=,%cpu=,%mem=,rss= --sort=-%cpu 2>/dev/null
-  fi
+sample_seconds=${OS_SAMPLE_SECONDS:-2}
+logical=$(grep -c '^processor' "$proc/cpuinfo" 2>/dev/null)
+[ "${logical:-0}" -ge 1 ] || logical=1
+ticks=$(getconf CLK_TCK 2>/dev/null || echo 100)
+
+# "pid<TAB>name<TAB>ticks": the name stands in brackets and may hold blanks and brackets, so the fields are counted from the
+# last one. A process that ends meanwhile is a file that is gone: said to nobody.
+snapshot() {
+  cat "$1"/[0-9]*/stat 2>/dev/null | awk '
+    { open_at = index($0, "("); close_at = 0
+      for (i = length($0); i > open_at; i--) if (substr($0, i, 1) == ")") { close_at = i; break }
+      if (!open_at || !close_at) next
+      split(substr($0, close_at + 2), field, " ")
+      printf "%s\t%s\t%.0f\n", $1, substr($0, open_at + 1, close_at - open_at - 1), field[12] + field[13] }'
 }
+uptime_now() { awk '{ print $1 }' "$1/uptime" 2>/dev/null; }
+before=$(snapshot "$proc"); from=$(uptime_now "$proc")
+sleep "$sample_seconds"
+after=$(snapshot "$proc_after"); to=$(uptime_now "$proc_after")
+# The time that passed by the host's own clock: a loaded host sleeps longer than it was asked to.
+seconds=$(awk -v a="${from:-0}" -v b="${to:-0}" -v s="$sample_seconds" 'BEGIN { d = b - a; printf "%.2f", (d > 0 ? d : s > 0 ? s : 1) }')
+
 printf '['
 first=1
-while read -r pid comm cpu mem rss_kb; do
-  [ -n "$pid" ] || continue
-  memory_mb=$(awk -v kb="$rss_kb" 'BEGIN { printf "%.2f", kb/1024 }')
-  status=$(awk -v v="$cpu" 'BEGIN { if (v>=90) print "WARNING"; else print "OK" }')
+while IFS=$'\t' read -r name share count busiest; do
+  [ -n "$name" ] || continue
+  status=$(awk -v v="$share" 'BEGIN { print (v >= 90 ? "WARNING" : "OK") }')
   [ "$first" -eq 1 ] || printf ','
   first=0
   printf '{"metric_item":"%s","metric_value":"%s","metric_unit":"percent","status":"%s","message":"%s"}' \
-    "$(json_escape "$comm")" "$(json_escape "$cpu")" "$status" \
-    "$(json_escape "process=$comm, pid=$pid, cpu_percent=$cpu, memory_mb=$memory_mb, memory_percent=$mem, logical_cpus=$logical")"
-done < <(processes | head -n "$top_n")
+    "$(json_escape "$name")" "$share" "$status" \
+    "$(json_escape "process=$name, pid=$busiest, cpu_percent=$share, process_count=$count, logical_cpus=$logical, sampled_seconds=$seconds")"
+done < <(printf '%s\n\t\t\n%s\n' "$before" "$after" | awk -F'\t' -v hz="$ticks" -v s="$seconds" -v cpus="$logical" '
+  $1 == "" { second = 1; next }
+  !second { was[$1] = $3; next }
+  ($1 in was) { took = $3 - was[$1]; if (took <= 0) next
+    used[$2] += took; n[$2]++; if (took > most[$2]) { most[$2] = took; pid[$2] = $1 } }
+  END { for (name in used) printf "%s\t%.2f\t%d\t%s\n", name, used[name] * 100 / hz / s / cpus, n[name], pid[name] }' |
+  sort -t "$(printf '\t')" -k2,2nr | head -n "$top_n")
 if [ "$first" -eq 1 ]; then
   printf '{"metric_item":"top_cpu","metric_value":"0","metric_unit":"percent","status":"OK","message":"No process is consuming CPU."}'
 fi

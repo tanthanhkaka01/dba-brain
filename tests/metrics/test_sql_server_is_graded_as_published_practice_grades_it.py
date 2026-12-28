@@ -280,7 +280,7 @@ def test_a_damaged_backup_pages_a_backup_without_checksums_is_noted_and_an_unkep
 def test_a_version_past_its_support_is_found_from_dates_the_json_states():
     settings = _metrics()["SQL_BUILD_SUPPORT"]["variants"][0]["sql_settings"]
     assert settings["end_of_support_13"] == 20260714 and settings["end_of_support_11"] == 20220712
-    assert settings["end_of_support_17"] == 0, "2025's date is not stated rather than guessed"
+    assert settings["end_of_support_17"] == 20360106, "Microsoft Lifecycle, SQL Server 2025: the extended end date"
     code = _code("123_sqlserver_build_support.sql")
     assert "WHEN @end > 0 AND @days_left < 0 THEN 'WARNING'" in code
     assert "WHEN @floor > 0 AND @build < @floor THEN 'WARNING'" in code

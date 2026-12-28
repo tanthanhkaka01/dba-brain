@@ -79,6 +79,19 @@ def up_time(row: Any) -> datetime | None:
     return parse_utc(str(_get(row, "metric_item") or "")[len(ITEM_PREFIX):])
 
 
+def same_start(one: Any, other: Any) -> bool:
+    """Do two event rows of one server and metric tell the same start?
+
+    By the item - the moment it came up - and else by the moment it went down before: between two starts there is a stop, so no
+    two starts share one. The item alone is not enough on Linux: a boot's first moment is the first line of the journal that the
+    account reading it may see, and the clock of ``/proc/stat`` while the boot is the current one. A host that was read as root
+    from one pass to the next had a restart of the morning told again as a new one, and counted three where there were two."""
+    if str(_get(one, "metric_item") or "") == str(_get(other, "metric_item") or ""):
+        return True
+    down = parse_utc(pairs(_get(one, "message")).get("down"))
+    return down is not None and down == parse_utc(pairs(_get(other, "message")).get("down"))
+
+
 def _clock(moment: datetime | None, zone: Any = None) -> str:
     """``2026-12-11 08:40:02 +07``: every time a person reads carries its offset (lib.timezone)."""
     if moment is None:
@@ -223,9 +236,8 @@ def telegram_text(
     apart says it is the second; ``failures`` the server's rows read during the outage.
     """
     news = sorted(new_rows, key=lambda r: up_time(r) or datetime.min.replace(tzinfo=timezone.utc))
-    new_ids = {(str(_get(r, "metric_code")), str(_get(r, "metric_item"))) for r in news}
     earlier = [r for r in group_by_server(window_rows).get(server_id, [])
-               if (str(_get(r, "metric_code")), str(_get(r, "metric_item"))) not in new_ids]
+               if not any(str(_get(r, "metric_code")) == str(_get(n, "metric_code")) and same_start(r, n) for n in news)]
     host_rows = [r for r in [*news, *earlier] if str(_get(r, "metric_code") or "").upper() == "HOST_RESTART"]
     count = len({str(_get(r, "metric_item")) for r in host_rows}) if host_rows else len(
         {str(_get(r, "metric_item")) for r in [*news, *earlier]})
@@ -283,19 +295,28 @@ def in_window(rows: Iterable[Any], *, hours: float, now: datetime | None = None)
     """The restart rows whose up time is inside the last ``hours`` - one row per restart.
 
     An event is stored on every read of its collector's look-back (2.1.0), so the store holds a restart
-    several times; it is one restart, kept once (its first row), on a page and in a message's count."""
+    several times; it is one restart, kept once, on a page and in a message's count: its first row, or the last
+    reading of it where a later one moved the moment it came up (:func:`same_start`)."""
     moment = now or datetime.now(timezone.utc)
     since = moment - timedelta(hours=float(hours))
     kept: list[Any] = []
     seen: set[tuple[str, str, str]] = set()
+    starts: dict[tuple[str, str], list[int]] = {}   # where in `kept` the starts of a target's metric are
     for row in rows:
         if not is_restart_row(row) or (up_time(row) or since - timedelta(seconds=1)) < since:
             continue
         key = (str(_get(row, "target_id") or _server_key(row)), str(_get(row, "metric_code") or ""),
                str(_get(row, "metric_item") or ""))
-        if key not in seen:
-            seen.add(key)
+        if key in seen:
+            continue
+        seen.add(key)
+        places = starts.setdefault(key[:2], [])
+        again = next((place for place in places if same_start(kept[place], row)), None)
+        if again is None:
+            places.append(len(kept))
             kept.append(row)
+        elif str(_get(row, "collected_at") or "") > str(_get(kept[again], "collected_at") or ""):
+            kept[again] = row
     return kept
 
 

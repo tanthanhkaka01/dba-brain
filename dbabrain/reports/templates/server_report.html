@@ -2147,14 +2147,20 @@ function protectionBlock(p){
   } else if (adm.error) {
     admHtml += `<p class="sec-note" style="color:var(--warn)">Not read: ${esc(adm.error)}</p>`;
   } else {
-    admHtml += `<p class="sec-note">Read as <b>${esc(adm.readAs || "—")}</b>${adm.rootAccess ? ` · root access for the read: ${esc(adm.rootAccess)}` : ""}.</p>`;
+    admHtml += `<p class="sec-note">Read as <b>${esc(adm.readAs || "—")}</b>${adm.signedInAs && adm.signedInAs !== adm.readAs ? `, signed in as <b>${esc(adm.signedInAs)}</b>` : ""}${adm.rootAccess ? ` · root access for the read: ${esc(adm.rootAccess)}` : ""}.</p>`;
     if ((adm.accounts||[]).length) admHtml += `<div class="tbl-wrap"><table class="rpt">
-        <thead><tr><th>Group</th><th>Account</th><th>Kind</th><th>Source</th></tr></thead>
+        <thead><tr><th>By</th><th>Account</th><th>Kind, or what it may run</th><th>Source</th></tr></thead>
         <tbody>${adm.accounts.map(a=>`<tr>
           <td class="nowrap mono">${esc(a.group)}</td>
           <td class="metric">${esc(a.account)}</td>
-          <td class="nowrap">${esc(a.kind || "—")}</td>
-          <td class="nowrap">${esc(a.source || "—")}</td></tr>`).join("")}</tbody></table></div>`;
+          <td class="wrapcell">${esc(a.kind || "—")}</td>
+          <td class="wrapcell">${esc(a.source || "—")}</td></tr>`).join("")}</tbody></table></div>`;
+    if ((adm.logons||[]).length) admHtml += `<div class="tbl-wrap"><table class="rpt">
+        <thead><tr><th>Account that may log on</th><th>Shell</th><th>Password</th></tr></thead>
+        <tbody>${adm.logons.map(a=>`<tr>
+          <td class="metric">${esc(a.account)}</td>
+          <td class="nowrap mono">${esc(a.shell || "—")}</td>
+          <td class="nowrap">${esc(a.password || "not read")}</td></tr>`).join("")}</tbody></table></div>`;
     if ((adm.settings||[]).length) admHtml += `<div class="tbl-wrap"><table class="rpt">
         <thead><tr><th>Setting</th><th>Value</th><th>Read from</th></tr></thead>
         <tbody>${adm.settings.map(x=>`<tr class="${x.marked?"warn":""}">
@@ -2162,11 +2168,13 @@ function protectionBlock(p){
           <td class="nowrap mono">${x.marked ? chip(x.value, "warn") : esc(x.value)}</td>
           <td class="wrapcell">${esc(x.detail)}</td></tr>`).join("")}</tbody></table></div>`;
     if ((adm.keys||[]).length) admHtml += `<div class="tbl-wrap"><table class="rpt">
-        <thead><tr><th>Key that opens root</th><th>Type</th><th>Comment</th><th>File</th></tr></thead>
+        <thead><tr><th>Key opens</th><th>Fingerprint</th><th>Type</th><th>Comment</th><th>Limits</th><th>File</th></tr></thead>
         <tbody>${adm.keys.map(k=>`<tr>
+          <td class="metric">${esc(k.account || "root")}</td>
           <td class="wrapcell mono">${esc(k.fingerprint)}</td>
           <td class="nowrap">${esc(k.type || "—")}</td>
           <td class="wrapcell">${esc(k.comment || "—")}</td>
+          <td class="wrapcell mono">${esc(k.limits || "none")}</td>
           <td class="wrapcell mono">${esc(k.file || "—")}</td></tr>`).join("")}</tbody></table></div>`;
     if ((adm.unreadable||[]).length) admHtml += `<p class="sec-note" style="margin-top:8px"><b>Not read</b></p>
       <ul class="sec-note">${adm.unreadable.map(u=>`<li><span class="mono">${esc(u.section)}</span> — ${esc(u.why)}</li>`).join("")}</ul>`;
@@ -2181,7 +2189,7 @@ function protectionBlock(p){
       whether each ${scope}'s data is encrypted, read where the engine says it, and who can be an
       administrator on the host, read with the login dbabrain already has. Detection only: nothing
       here is graded or changed, and what raises an alert is a <b>change</b> between two reads
-      (an account added to an admin group, a new key for root, encryption turned off).</p>
+      (an account or a rule that gives root, a new key, encryption turned off).</p>
     ${findingsHtml}${changesHtml}${encHtml}${admHtml}
     </div></details>`;
 }

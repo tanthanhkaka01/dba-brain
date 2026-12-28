@@ -5302,6 +5302,7 @@ RestoreStepRequest = TypedDict('RestoreStepRequest', {
     'dry_run': bool | None,
     'timeout_seconds': int | None,
     'recovery_timeout_seconds': int | None,
+    'source_jobs_enabled': bool | None,
     'port': int | None,
     'pdb': str | None,
     'schemas': list[Any] | None,
@@ -5573,6 +5574,7 @@ RemoteCredentialAddRequest = TypedDict('RemoteCredentialAddRequest', {
     'ssl': bool | None,
     'enabled': bool | None,
     'replace': bool | None,
+    'run_as': str | None,
 }, total=False)
 
 

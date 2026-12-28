@@ -374,6 +374,22 @@ foreach ($name in $names) {
     $refused += "'" + ($name -replace '[\x00-\x1f\x7f]', '?') + "'"
     Write-Stderr "ERROR not backed up, its name cannot be a folder: $($refused[-1])"
 }
+# Nothing to back up is no success by itself (2.10.0): an instance whose databases are all SUSPECT or
+# RECOVERY_PENDING ended `ok` every night. The run fails and names each database it passed over, and why. Two
+# cases end ok as they did: a retry whose databases were all taken before it, and a LOG job of an instance whose
+# online databases keep no log chain (SIMPLE, read-only).
+if ($databases.Count -eq 0 -and $refused.Count -eq 0 -and -not $databasesCsv -and $names.Count -eq 0) {
+    $passedOver = @(@(Get-SqlRows @"
+SELECT N'[' + REPLACE(REPLACE(name, NCHAR(13), NCHAR(1)), NCHAR(10), NCHAR(1)) + N'] ' + state_desc
+     + CASE WHEN is_read_only = 1 THEN N', read-only' ELSE N'' END + N', ' + recovery_model_desc
+  FROM sys.databases WHERE database_id > 4 ORDER BY CASE WHEN state_desc = 'ONLINE' THEN 1 ELSE 0 END, name;
+"@) | Where-Object { $_ })
+    if ($level -ne 'log' -or @($passedOver | Where-Object { $_ -notmatch '\] ONLINE' }).Count -gt 0) {
+        $why = 'the instance has no user database, or this login sees none'
+        if ($passedOver.Count -gt 0) { $why = "passed over $($passedOver -join '; ')" }
+        Die "no database to back up at level ${level}: $why."
+    }
+}
 if ($databases.Count -eq 0 -and $refused.Count -eq 0) {
     '{"result":{"status":"ok","level":' + (Get-JsonText $level) + ',"databases":[],"note":' + `
         (Get-JsonText "no database to back up at level $level") + '}}'
@@ -492,10 +508,19 @@ foreach ($db in $databases) {
 # at or newer than the newest FULL, whatever its age, and apply the age cut only below that.
 $cutoff = if ($retentionSeconds) { (Get-Date).AddSeconds(-1 * [int]$retentionSeconds) } else { (Get-Date).AddDays(-1 * $retentionDays) }
 $retentionWindow = if ($retentionSeconds) { "${retentionSeconds}s" } else { "${retentionDays}d" }
+#
+# Only this script's own files (2.10): <DB>_<FULL|DIFF|LOG>_<YYYYMMDD_HHMMSS>Z. Until then every .bak and .trn there went by its age,
+# and a copy somebody had taken by hand before a change, or another tool's, went with them; the newest .bak of anybody was taken for the
+# newest full, below which the age cuts.
 foreach ($db in $databases) {
     $dbDir = "$backupDir\$db"
     if (-not (Test-Path -LiteralPath $dbDir)) { continue }
-    $newestFull = Get-ChildItem -LiteralPath "$dbDir\FULL" -Filter '*.bak' -File -ErrorAction SilentlyContinue |
+    $ownName = @{}
+    foreach ($kind in @('FULL', 'DIFF', 'LOG')) {
+        $ownName[$kind] = '^' + [regex]::Escape($db) + "_${kind}_[0-9]{8}_[0-9]{6}Z\." + $(if ($kind -eq 'LOG') { 'trn' } else { 'bak' }) + '$'
+    }
+    $newestFull = Get-ChildItem -LiteralPath "$dbDir\FULL" -File -ErrorAction SilentlyContinue |
+                  Where-Object { $_.Name -match $ownName['FULL'] } |
                   Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if (-not $newestFull) { continue }   # nothing to anchor retention to; keep everything
     # >>> retention per type
@@ -506,9 +531,8 @@ foreach ($db in $databases) {
                 continue
             }
             $kindCutoff = (Get-Date).AddSeconds(-1 * [int]$perType[$kind])
-            $filter = if ($kind -eq 'LOG') { '*.trn' } else { '*.bak' }
-            $aged = @(Get-ChildItem -LiteralPath "$dbDir\$kind" -Filter $filter -File -ErrorAction SilentlyContinue |
-                Where-Object { $_.LastWriteTime -lt $kindCutoff -and $_.LastWriteTime -lt $newestFull.LastWriteTime -and
+            $aged = @(Get-ChildItem -LiteralPath "$dbDir\$kind" -File -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -match $ownName[$kind] -and $_.LastWriteTime -lt $kindCutoff -and $_.LastWriteTime -lt $newestFull.LastWriteTime -and
                                (-not $onlyBefore -or $_.LastWriteTimeUtc -lt $onlyBefore) })
             $removed = 0
             foreach ($file in $aged) {
@@ -521,7 +545,7 @@ foreach ($db in $databases) {
     }
     # <<< retention per type
     $aged = @(Get-ChildItem -LiteralPath $dbDir -Recurse -File -ErrorAction SilentlyContinue |
-        Where-Object { $_.Extension -in @('.bak', '.trn') } |
+        Where-Object { $_.Name -match $ownName['FULL'] -or $_.Name -match $ownName['DIFF'] -or $_.Name -match $ownName['LOG'] } |
         Where-Object { $_.LastWriteTime -lt $cutoff -and $_.LastWriteTime -lt $newestFull.LastWriteTime -and
                        (-not $onlyBefore -or $_.LastWriteTimeUtc -lt $onlyBefore) })
     # Counted as they go, so the run says what the window removed - the Linux script's line

@@ -316,6 +316,16 @@ def refused_entry(index: int, entry: Any, exc: Exception) -> dict[str, Any]:
             "reason": str(exc)}
 
 
+def _one_of(entry: dict[str, Any], field: str, allowed: tuple[str, ...], *, where: str) -> str:
+    """The entry's word for ``field``, ``""`` where it states none; one that is none of ``allowed`` is refused by name."""
+    value = entry.get(field)
+    if value is None:
+        return ""
+    if not isinstance(value, str) or value.strip().lower() not in allowed:
+        raise ValueError(f"{where}.{field} must be one of {', '.join(allowed)}; got {value!r}.")
+    return value.strip().lower()
+
+
 def _jobs_of_entry(index: int, entry: Any) -> list[BackupJob]:
     """One entry's jobs, or a ValueError naming what in it cannot be read."""
     items: list[BackupJob] = []
@@ -368,6 +378,15 @@ def _jobs_of_entry(index: int, entry: Any) -> list[BackupJob]:
             raise ValueError(f"backup_restore.backups[{index}] ({backup_id}).oracle_rman_compression must be one "
                              f"of {', '.join(cleanup_retention.ORACLE_RMAN_COMPRESSIONS)}; got {compression!r}.")
         compression = compression.strip().lower()
+    where = f"backup_restore.backups[{index}] ({backup_id})"
+    configure = _one_of(entry, "oracle_rman_configure", cleanup_retention.ORACLE_RMAN_CONFIGURES, where=where)
+    if configure and (db_type != "oracle" or method not in ("", "rman")):
+        raise ValueError(f"{where}.oracle_rman_configure is an RMAN entry's; a {method or db_type or 'non-Oracle'} entry sets nothing "
+                         "in RMAN.")
+    readers = _one_of(entry, "backup_files_readable_by", cleanup_retention.BACKUP_FILES_READERS, where=where)
+    if readers and not str(entry.get("backup_dir") or "").strip().startswith("/"):
+        raise ValueError(f"{where}.backup_files_readable_by is a Linux host's; the rights of {entry.get('backup_dir')!r} are Windows' own, "
+                         "and no run changes them.")
     oracle_sid = entry.get("oracle_sid")
     if oracle_sid is not None:
         # The instance the entry backs up, handed to each job as ORACLE_SID.
@@ -425,6 +444,13 @@ def _jobs_of_entry(index: int, entry: Any) -> list[BackupJob]:
                 raise ValueError(f"{backup_id}.{job_name}.env.RMAN_COMPRESSION {stated_compression!r} is not the "
                                  f"entry's oracle_rman_compression {compression!r}.")
             job_env = {**job_env, "RMAN_COMPRESSION": compression}
+        for value, name, field in ((configure, "RMAN_CONFIGURE", "oracle_rman_configure"),  # noqa: F402
+                                   (readers, "BACKUP_FILES_READABLE_BY", "backup_files_readable_by")):
+            stated_here = str(job_env.get(name) or "").strip().lower()
+            if value and stated_here and stated_here != value:
+                raise ValueError(f"{backup_id}.{job_name}.env.{name} {stated_here!r} is not the entry's {field} {value!r}.")
+            if value:
+                job_env = {**job_env, name: value}
         level = raw_job.get("level")
         if level is not None:
             if level not in integrity.BACKUP_LEVELS:

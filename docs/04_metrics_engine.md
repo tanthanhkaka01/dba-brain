@@ -88,9 +88,12 @@ backups?** It answers from what SQL Server itself records, never from a name:
 * the next DIFF builds on the primary file's `differential_base_guid` - the `backup_set_uuid` of a FULL (or of a file /
   partial backup of the primary filegroup);
 * the next LOG starts at `sys.database_recovery_status.last_log_backup_lsn` - the `last_lsn` of the LOG before it;
-* a backup **taken here** is a `msdb.dbo.backupset` row no RESTORE wrote. A RESTORE copies the backup's header into
-  msdb as a row of its own, with the source's server name and `database_guid`, and points `restorehistory` at it:
-  such a row is not this server's backup.
+* a backup **taken here** is a `msdb.dbo.backupset` row no RESTORE wrote. A RESTORE copies the header of another server's
+  backup into msdb as a row of its own, with the source's server name and `database_guid`, and points `restorehistory`
+  at it: such a row is not this server's backup. A backup taken here and restored here has one row, the BACKUP's own,
+  and `restorehistory` points at that one too: it still counts (2.10.0). So a row is a RESTORE's when `restorehistory`
+  names it **and** its `server_name` is not `SERVERPROPERTY('ServerName')` - the name BACKUP writes; `@@SERVERNAME`
+  keeps the old name of a renamed machine. `BACKUP_AGE`, `BACKUP_LAST_RESULT` and `BACKUP_INTEGRITY` read by the same rule.
 
 | Seen | Status |
 | --- | --- |
@@ -728,7 +731,8 @@ A pass now **keeps** `metric-batch` processes - the command's standing form,
 
   ```json
   "collection": { "max_parallel_servers": 16, "batch_workers": 16, "batch_worker_max_batches": 200,
-                  "batch_worker_leave_seconds": 5, "collect_process_seconds": 60 }
+                  "batch_worker_leave_seconds": 5, "collect_process_seconds": 60,
+                  "refused_login_sign_ins": 3 }
   ```
 
   `batch_workers` is the most processes a pass has at once; `batch_worker_max_batches` how many
@@ -1280,6 +1284,15 @@ with its value and limit. One LOGGING row per key from 50 % (`detail_percent`), 
 as `DATABASE_CONSTRAINT_HEALTH` splits them. A SQL Server database the login cannot read is one
 ERROR row. An 8i is not applicable (no variant before 9i).
 
+Two ends nearer than the type's own, on SQL Server (2.10.0): a bigint sequence whose default feeds an int column is held to the column, which the row names;
+an identity reseeded below zero is counted from the type's minimum back to 0, where its first rows are. One reseeded to 0 is an emptied table's, at 0 %.
+
+
+### A login that sees its own sessions alone (2.10.0)
+
+Without `VIEW SERVER STATE` (SQL Server) or `pg_read_all_stats` (PostgreSQL) every view of sessions answers, without an error, this login's own - and a
+busy server read as an idle one in a dozen metrics. `INSTANCE_CONNECTIONS` says it once, for all of them: the row `sees_other_sessions`, WARNING, with the
+right to grant, and `collect --test-run` ends with it. There is no such row where the right is there. On MySQL the row `max_connections` says it.
 
 ### SQL Server against published practice (2.1.0)
 
@@ -1299,7 +1312,7 @@ New metrics (ids 200 - 206, no new app or command - each batches into an existin
 | `STORAGE_VERSION_STORE` (203, capacity, 15 min) | `120`, every version | The oldest snapshot transaction, named with its session and client address: 1 h WARNING, 4 h CRITICAL. tempdb's version store and, on 2019+, each ADR database's persistent version store recorded (dynamic SQL where the view exists) |
 | `STORAGE_DAYS_TO_FULL` (204, capacity, 6 h) | `121`, 2012+ (2008 R2 unsupported: no volume per file) | Per volume holding data files: free MB over the MB a day its databases grew, from their FULL backups' `backup_size` in msdb over 30 days (>= 7 between two; the database there now, by `database_guid`): < 14 days WARNING (Redgate), < 7 CRITICAL. A database without a rate is named. Free space inside the files is not counted, so it errs early. A volume SQL Server cannot name (Linux) is named by the folder of its files; until then the metric answered nothing there |
 | `BACKUP_INTEGRITY` (205, backup, 1 h) | `122`, every version | Over 30 days: a backup msdb marks `is_damaged` CRITICAL; the newest FULL without page checksums LOGGING (sp_Blitz names it at priority 200); a certificate protecting a TDE key or a backup whose private key was never backed up WARNING (2012+, columns looked for first). A `summary` row always |
-| `SQL_BUILD_SUPPORT` (206, configuration, daily) | `123`, every version | Past Microsoft's end of extended support (dates as `end_of_support_<major>` yyyymmdd; 2025 is `0`, not stated) or below the oldest supported service pack (2012 SP4, 2014 SP3, 2016 SP3) WARNING; within 180 days LOGGING |
+| `SQL_BUILD_SUPPORT` (206, configuration, daily) | `123`, every version | Two rows: `build`, and from SQL Server 2019 `container`, the engine's own word on whether it runs in one (`NONE`, `LINUX CONTAINER`; 2.10). `build`: Past Microsoft's end of extended support (dates as `end_of_support_<major>` yyyymmdd; `0` is not stated) or below the oldest supported service pack (2012 SP4, 2014 SP3, 2016 SP3) WARNING; within 180 days LOGGING |
 
 Existing metrics changed (old -> new, and the source):
 
@@ -1307,7 +1320,7 @@ Existing metrics changed (old -> new, and the source):
 | --- | --- |
 | `SYSTEM_CPU_MEMORY` CPU | The newest ring-buffer minute -> the **average of the last 10** (Azure: average over 10 min; Redgate: 600 s); newest, min and max in the message. Both variants, Linux's SQL share too |
 | `SYSTEM_CPU_MEMORY` `sql_memory` | >= 75 % of RAM WARNING -> **LOGGING** - Microsoft's own max server memory starting point is about 75 %; pressure pages (the flags, `MEMORY_GRANTS_PENDING`, `MEMORY_PRESSURE_HISTORY`) |
-| `BACKUP_AGE` | `master`, `model`, `msdb` aged too (tempdb never): none in 168 h (sp_Blitz's 7 days) or none at all WARNING, never CRITICAL; `include_system_databases: 0` leaves them out. `BACKUP_LAST_RESULT` - what the SLA's `backup_rpo` reads - still leaves them out, so nothing else judged them. The pages' backup policy takes this grade for the databases its `system_databases` names, WARNING at most (docs/06) |
+| `BACKUP_AGE` | A snapshot of the VM (`is_snapshot`), which SQL Server records as a FULL of every database, is no backup (2.10.0; `BACKUP_LAST_RESULT` the same). A user database with no backup at all is CRITICAL (2.10.0; WARNING before, milder than one two days old). `master`, `model`, `msdb` aged too (tempdb never): none in 168 h (sp_Blitz's 7 days) or none at all WARNING, never CRITICAL; `include_system_databases: 0` leaves them out. `BACKUP_LAST_RESULT` - what the SLA's `backup_rpo` reads - still leaves them out, so nothing else judged them. The pages' backup policy takes this grade for the databases its `system_databases` names, WARNING at most (docs/06) |
 | `STORAGE_DATA_FILE_SPACE` | Growth off or at `max_size` CRITICAL at any fullness -> graded by the **filegroup**: when no file of it can grow (`max_size` 0, `growth` 0, or at `max_size`), its used share >= 95 % CRITICAL, >= 85 % WARNING (as `LOG_FILE_SPACE`; Azure 95 %); a growable filegroup keeps its LOGGING notes. Per-file rows kept; `filegroup=`, `filegroup_used_pct=`, `filegroup_can_grow=` in the message |
 | `LOCK_BLOCKING_SESSIONS` | Any blocking WARNING, 10 victims CRITICAL -> the longest wait >= 60 s WARNING (Redgate), >= 300 s, or 10 victims once 60 s, CRITICAL; shorter LOGGING |
 | `INSTANCE_CONNECTIONS` `server` row | Blocked sessions WARNING -> LOGGING: one blocking event paged twice |
@@ -1468,6 +1481,16 @@ and told the operator nothing:
 
 Before adding a threshold to a legacy variant, run it with `--force` against the instance and read
 the row it produces. Both of these passed review and failed on first contact with real data.
+
+**MySQL, by release (2.10.0).** dbabrain calls MySQL and MariaDB both `mysql`; from major version 10 on it is MariaDB.
+
+| Metric | Reads | Not on |
+| --- | --- | --- |
+| `LOCK_BLOCKING_SESSIONS` | 8.0+: `performance_schema.data_lock_waits`, by the transactions in LOCK WAIT alone - `sys.innodb_lock_waits` lists every row lock and holds the others up. 5.x and MariaDB: `information_schema.innodb_lock_waits`. The wait is held to now in the server's own time zone | a metadata lock is in neither |
+| `INSTANCE_CONNECTIONS` | a second row, `max_connections`: 75 % WARNING, 90 % CRITICAL. Without `PROCESS` a login sees its own sessions alone, and the row says so and is not judged | |
+| `AVAILABILITY_DATABASE_HEALTH` | 8.0+: each channel's receiver and applier, the lag of the transaction being applied (900 / 3600 s), a group's members, the replicas fed. Stopped on an error CRITICAL, by a person WARNING | 5.x, MariaDB |
+| `INSTANCE_RESTART` | 8.0+ and MariaDB 10+: the start, from the server's uptime | 5.x |
+| `DATABASE_USER_PERMISSIONS` | the right to give rights on (`IS_GRANTABLE`) and the rights in the schema `mysql`, where to write is to take any other | |
 
 PostgreSQL support (added for the SRE lab DBs) began with a core set: `INSTANCE_STATUS`, `DATABASE_STATUS`, `INSTANCE_CONNECTIONS`, `QUERY_LONG_RUNNING`, `LOCK_BLOCKING_SESSIONS`, `STORAGE_DATA_FILE_SPACE`, plus a dedicated `POSTGRES_REPLICATION` metric (primary: streaming replicas + byte lag; standby: replay lag). The catalogue now gives 40 active metrics a PostgreSQL SQL variant (2.1.0) - the `POSTGRES_*` catalog below, and the shared codes ported to it above - plus the two docker collectors `POSTGRES_BACKUP_LAST_RESULT` and `POSTGRES_SERVER_LOG`. OS (`cmd`) metrics do not apply to containerized lab DBs — turn the whole class off per target with `metrics.disabled_collector_types` (see below). An HA cluster's nodes share one IP but are separate targets: give each a distinct `instance_name` (→ distinct `target_id`) **and its own `server_id`** (suffix it with the port), so their metrics do not collide under one key, and its own `port`, so the collector connects to and stores each node independently.
 
@@ -1645,7 +1668,7 @@ what shows free space trapped inside a file.
 | `BACKUP_JOB_STATUS` | SQL Server, Oracle | recent outcomes of the instance's own backup jobs: Agent job history; RMAN runs and scheduler jobs named for a backup |
 | `DATABASE_CONFIG` | SQL Server | each database's recovery model, compatibility level, page verify and state; recorded, never alerts |
 | `QUERY_LONG_WAITING_OR_ROLLBACK_REQUESTS` | SQL Server | per database, the requests that roll back, are blocked, wait long or run long, naming the one that decided the grade |
-| `SECURITY_CERTIFICATE_EXPIRY` | SQL Server | certificates in `master` and in each database: CRITICAL once expired, WARNING within 30 days |
+| `SECURITY_CERTIFICATE_EXPIRY` | SQL Server | certificates in `master` and in each database, by what their expiry stops (2.10.0): one that encrypts the backups, that an Always On / mirroring or Service Broker endpoint or a remote binding uses is CRITICAL once expired, WARNING within 30 days. TDE goes on with an expired one and old backups still restore (Microsoft, *CREATE CERTIFICATE*), so it is LOGGING, as one nothing is seen to use; `used_by=` says which |
 | `SECURITY_FAILED_LOGINS` | SQL Server | failed logins of the last 24 hours from the error log, WARNING from 20; needs EXECUTE on `xp_readerrorlog`. Two answers are no zero, `LOGGING` with unit `unreadable` (2.9): `unknown`, the log was not read, and `not audited`, the instance writes no failed login down. The summary names the login auditing in force |
 | `SECURITY_SERVER_PRINCIPALS` | SQL Server | every login with its server roles, notable permissions and password age; recorded, never alerts |
 | `DATABASE_FILE_INVENTORY` | SQL Server, Oracle, PostgreSQL | every physical file of the instance: path, size, used, growth step, largest size, state; recorded, never alerts. See below |
@@ -1671,7 +1694,7 @@ settings `SQL_CONFIGURATION` reads on SQL Server, a value that changed alone (`P
 
 Listening is not reachable: a firewall is not read. A process id is in no row. UDP sockets inside the range are clients' and are counted only.
 
-**`SECURITY_PRIVILEGED_ACCESS`** - one row a grant, a direct one on Oracle and PostgreSQL: a role that holds a strong role is a row, the logins that hold it through that role are not. `SECURITY_SERVER_PRINCIPALS` keeps the roles in its message, which no comparison reads: a login made
+**`SECURITY_PRIVILEGED_ACCESS`** - one row a grant, and on Oracle and PostgreSQL one for everyone a role reaches through other roles, `through=` the role it came by (2.10.0; two steps up on 8i - 11g). `SECURITY_SERVER_PRINCIPALS` keeps the roles in its message, which no comparison reads: a login made
 sysadmin changed nothing there. SQL Server: the members of every server role, the permissions that lead to the rest, IMPERSONATE on a login, and
 `login:sa` by its id. Oracle, 8i too: DBA and its like, the system privileges that lead to it, the password file (`SYSDBA` is in no view of
 privileges); from 12c what Oracle gives its own accounts is counted and not listed. PostgreSQL: superuser, createrole, replication, bypassrls, and the
@@ -1707,7 +1730,7 @@ filling is `STORAGE_DATA_FILE_SPACE`'s, `TABLESPACE_FREE_SPACE`'s and `LOG_FILE_
 | SQL Server (all releases) | data, log, filestream and full-text files of every database, the system ones and tempdb among them |
 | Oracle 12c+ / 10g - 11g / 8i - 9i | data, undo and temp files, redo and standby redo members, control files. 12c+ reads every container; 8i states no size of a control file |
 | PostgreSQL 10+ | tablespaces, databases, `pg_wal` and the server's own log, as folders: a table lies in files of its own, which nobody sizes. A folder the login may not list keeps its row, without a size |
-| MySQL, MariaDB | none yet |
+| MySQL 8.0+ | the system, undo, temporary and general tablespaces, a row a schema for the tables' own files, the redo log. Not the binary logs: no table lists them. Before 8.0 and on MariaDB none, and the catalogue says why |
 
 The message is `kind=... | database=... | file=... | group=... | size_mb=... | used_mb=... | growth=... | max_mb=... | state=... |
 read_only=... | path=...`: **` | ` between the facts and the path last**, because a file's name may hold a comma. `group` is the
@@ -1725,16 +1748,17 @@ The OS metrics (`category: "os"`), the ones a reader meets most:
 
 | Code | Rows it returns |
 | --- | --- |
-| `OS_INFO` | `os_name` (family/edition/version/build/architecture in the message), `hostname`, `timezone`, `last_boot_time` (+ `uptime_seconds`) |
+| `OS_INFO` | `os_name` (family/edition/version/build/architecture in the message), `hostname`, `timezone`, `last_boot_time` (+ `uptime_seconds`), `machine` (2.10): `virtual` or `physical` by what the firmware calls itself, with `hypervisor`, `manufacturer`, `model`, and under Hyper-V `vm_name` and `vm_host` - what the physical host calls this machine and what that host is called - where Hyper-V's data exchange service runs in it: on Windows always, on Linux with `hv_kvp_daemon`. No other hypervisor tells a guest either, and `names` says so. A running hypervisor is not asked for: a physical host with the Hyper-V role has one |
 | `OS_CPU_USAGE` | `cpu_usage` % (+ model, sockets, cores, `cores_per_socket` and `logical_per_socket` counted socket by socket - a VM's sockets need not be alike - and logical_cpus), and `load_average` on Linux / `processor_queue_length` on Windows |
 | `OS_MEMORY_USAGE` | `memory_usage` % of **physical** memory (+ total/used/available GB), and `swap_usage` / `pagefile_usage`. On a host that runs SQL Server (`DBABRAIN_DB_TYPE` = sqlserver through `target_env`, or a `sqlservr` process) a `memory_usage` over its line is **LOGGING** (`sql_server_host=yes`, 2.1.0): SQL Server takes the memory it is given by design, and `OS_MEMORY_PRESSURE` grades a shortage |
 | `OS_DISK_USAGE` | one row per mount/drive: used % (+ total/used/free GB, free %, filesystem, label), plus **host-wide** IO rows — `disk_read_kbps` / `disk_write_kbps` on both, `disk_iops` on Linux, `disk_queue_length` on Windows (see below, reported and not graded since 2.1.0). Linux reads local filesystems with one `df -l` and each network mount (nfs, cifs, sshfs ...) with its own `df` under `OS_DF_TIMEOUT_SECONDS` (5): a stale mount is its own UNKNOWN row (2.1.0) |
 | `OS_NETWORK` | one row per interface: IP address (+ link, speed, bytes sent/received, errors, dropped). Since 2.1.0 errors are graded as a **share of the packets in the 1-second sample** - WARNING at `OS_NET_ERROR_WARN_PERCENT` (1) from `OS_NET_MIN_PACKETS` (100) - never the count since boot (`errors_since_boot`, `rx_packets_total` / `packets_total` in the message, ungraded); an interface with a device (Windows: a physical adapter) whose **link is down** is a row: WARNING when it is up and holds an address, LOGGING when it is a spare or switched off |
-| `OS_PROCESS_TOP_CPU` | one row per process, ranked by current CPU % (Windows: `% Processor Time` divided by logical CPUs, not cumulative CPU seconds). Linux leaves out processes younger than `OS_TOP_MIN_AGE_SECONDS` (10): `ps`'s `%cpu` is over the process's life, so `ps` itself and the `docker exec` the other collectors start read 50 - 100 % |
-| `OS_PROCESS_TOP_MEMORY` | one row per process name, ranked by resident memory; processes with the same name are summed (`process_count` in the message). WARNING at `OS_PROCESS_MEMORY_WARN_PERCENT` (60) of RAM, except a database engine's process (`OS_DB_PROCESS_NAMES`: sqlservr, oracle, postgres, mysqld ...) - LOGGING, it holds memory by design (2.1.0) |
+| `OS_PROCESS_TOP_CPU` | the share of the whole host's CPU, 0 to 100, taken between two reads: Windows one row per process, 1 s apart; Linux one row per process **name**, its processes together, `OS_SAMPLE_SECONDS` (2) apart, with the busiest one's pid. Linux read `ps`'s `%cpu` until 2.10.0: the average of a process's whole life, and of one CPU. A process not there at the first read is left out, so what the collectors themselves start is not ranked |
+| `OS_PROCESS_TOP_MEMORY` | one row per process name, ranked by resident memory; processes with the same name are summed (`process_count` in the message). On Linux what they share is counted once a name since 2.10.0 (`own_mb`, `shared_mb`; from `/proc/<pid>/status`, no root): 19 PostgreSQL processes over 8 GB of shared buffers read as 65 GB before. A kernel before 4.5 does not tell the two apart: the sum is given without a percentage, LOGGING. WARNING at `OS_PROCESS_MEMORY_WARN_PERCENT` (60) of RAM, except a database engine's process (`OS_DB_PROCESS_NAMES`: sqlservr, oracle, postgres, mysqld ...) - LOGGING, it holds memory by design (2.1.0) |
 | `OS_CPU_COUNTERS` | cumulative, ungraded (`collect_only`): `host_busy_ms` / `host_idle_ms` since boot (Windows `GetSystemTimes`, Linux `/proc/stat` with iowait as idle), and `db_cpu_ms` for the database process - see below |
 | `OS_SERVICE_STATUS` | one row per configured service (see `collector_env` below). Since 2.1.0 also **Linux `failed_units`** (every systemd unit in the failed state, WARNING from one, `system_state` from `systemctl is-system-running`, `OS_FAILED_UNITS_IGNORE` patterns left out) and **Windows `auto_services`** (automatic services not running, WARNING once the host has been up `OS_SERVICE_BOOT_GRACE_SECONDS` (600), LOGGING before; delayed-start and trigger-start services and `OS_AUTO_SERVICES_IGNORE` - Zabbix's list by default - left out; the 2003 `.vbs` has neither kind) |
 | `OS_SERVICE_INVENTORY` | every **running** service, LOGGING only - for watching, never an alert (2.1.0). Windows: one row per `Win32_Service`, value = working set (MB) of its **process tree** - the service's process and every process it started, a child taken only when created after its parent - with the tree's CPU % (1-second delta over logical CPUs) and the process's own figures beside (`process_memory_mb`, `process_cpu_percent`, `largest_child`); a Dynamics 365 on-premises AOS runs its load as Service Fabric children (`AXService.exe`, 29 GB under `FabricHostSvc`'s 30 MB), which the process alone would miss. Linux: one row per running systemd unit from its cgroup (`MemoryCurrent`, `CPUUsageNSec` over one second), the main process where accounting is off (`read_from=main process`). One `services` row counts the rest and names the auto-start services not running (Windows) or the failed units (Linux). Hourly, about 150 rows a Windows host |
+| `OS_CONTAINER_INVENTORY` | Linux only (2.10.0): every container under Docker or Podman, running or not - LOGGING, never an alert. One row `container:<name>`, its value the state, its message the image, health, start, how often the engine started it again, what the engine does when it stops, the memory limit and the published ports; the `containers` row says how many run, of how many. An engine that does not answer the login is `unreadable`, not none. `DOCKER_CONTAINER_STATS` reads the containers of registered databases; this names the ones nobody registered `network=host` where it shares the host's own network |
 | `OS_CPU_SATURATION` | Linux only (2.1.0) - the USE method's **saturation** for CPU, which `OS_CPU_USAGE` does not show. `run_queue`: runnable tasks (`/proc/stat` `procs_running`, less the reader) averaged over a 2-second sample, WARNING above `OS_RUN_QUEUE_WARN_PER_CPU` (2) a logical CPU; load average is not used, as it counts tasks blocked on disk. `cpu_steal`: % of CPU time the hypervisor gave another guest, WARNING at `OS_STEAL_WARN_PERCENT` (10). `cpu_iowait` and PSI `cpu_pressure` (some avg60, kernel 4.20+) are reported, not graded |
 | `OS_MEMORY_PRESSURE` | Linux and Windows - memory **saturation and errors**. `swapping`: pages in + out a second (`/proc/vmstat`) over 2 s, WARNING at `OS_SWAP_WARN_PAGES_PER_SEC` (100). `oom_kills`: the OOM killer's kills in the last `OS_OOM_WINDOW_SECONDS` (3600, the interval) from `journalctl -k`, WARNING on any, the victims named; a login outside `systemd-journal` / `adm` gets an empty answer and exit 0 from journalctl, so an empty kernel log reads *cannot be read* (`n/a`), never *no kill*; the since-boot `oom_kill` counter in the message. `major_faults` and PSI `memory_pressure` not graded. **Windows** (raw `Win32_PerfRawData_PerfOS_Memory`, differenced over the counters' own clock): `swapping` is `Memory\Pages/sec` - hard faults, which count memory-mapped file reads too, so its limit is `OS_PAGES_WARN_PER_SEC` (1000), and since 2.2 it is a WARNING only while the page file holds memory (`Paging File(_Total)\% Usage` at `OS_PAGEFILE_WARN_PERCENT`, 5, or more): fast file reads with an empty page file are not swapping, and say so; `commit_charge` committed over the commit limit (RAM + page files), WARNING at `OS_COMMIT_WARN_PERCENT` (90) - at 100 every allocation fails; `low_memory_events`: Resource-Exhaustion-Detector event 2004 in the System log over `OS_OOM_WINDOW_SECONDS`, WARNING from one (Windows' OOM, the event names the biggest users); `available_mb` WARNING below `OS_AVAILABLE_MB_WARN` (256, 2.1.0); `low_memory`: the low-memory resource notification SQL Server itself obeys (`QueryMemoryResourceNotification`), CRITICAL while signalled (2.1.0, not on the 2003 `.vbs`); `free_system_ptes` WARNING below `OS_FREE_PTES_WARN` (5000) with the paged and non-paged pools in the message (2.1.0; a 32-bit host runs out of PTEs first). Linux: an unreadable kernel log with `/proc/vmstat` `oom_kill` = 0 is *no kill since boot* OK; with a non-zero counter the row is `n/a` LOGGING, never OK |
 | `OS_DISK_LATENCY` | **Windows 2003 (WMI) only since 2.1.0:** on Linux and Windows over PowerShell the variants are `supported: false`, superseded by `OS_DISK_LATENCY_INTERVAL` (an instant metric an interval metric replaces is marked unused); a WMI host has no counters script. Linux and Windows - **await**, ms an I/O took, over a 2-second sample. Since 2.1.0 **reads and writes are graded apart**, each from `OS_DISK_MIN_IOS` (10) I/Os of its kind in the sample - one slow I/O on an idle disk is not a finding - WARNING at `OS_DISK_AWAIT_WARN_MS` (20), CRITICAL at `OS_DISK_AWAIT_CRITICAL_MS` (50) (Microsoft's SQL Server guidance: under 10-20 ms good, over 50 ms a problem); the value is the worse graded one (`graded_on`). Linux: whole disks (`sd*`, `nvme*n*`, `vd*`, `xvd*`) from `/proc/diskstats`, `r_await_ms`, `w_await_ms`, `iops`, `util_percent`, `avg_queue` and the since-boot `reads_total` / `read_ms_total` / `writes_total` / `write_ms_total` in the message. **Windows**: one row per volume from `Win32_PerfRawData_PerfDisk_LogicalDisk` (`_Total` and unlettered `HarddiskVolume*` left out) - `Avg. Disk sec/Read` and `/Write` are average timers, ms = (Δ timer / `Frequency_PerfTime`) / Δ `_Base` × 1000; the totals carry `timer_bits=32` (the ms totals wrap). A spot reading: grading over the interval waits for the engine (below) |
@@ -1866,6 +1890,10 @@ on `/`** — that is the D365 F&O AOS's baseline behaviour, not an outage, and c
 against them produced four permanent WARNINGs on the first collection. They run `443/tls` instead:
 the handshake proves the listener is serving TLS without assuming anything about routing. Use
 `/https` only where a root request is known to answer, or against a real health path.
+
+**A database's port** (2.10): PostgreSQL and MySQL do not speak TLS at once, a client asks for it inside their own protocol first. A `/tls` port that does not answer
+TLS is asked that way, and its message says `asked_as=postgres` or `asked_as=mysql`; a PostgreSQL whose TLS is off is *not a TLS port*. SQL Server's own way is not spoken. A web
+server that serves by name (SNI) closes on an address: state it as `name:443/tls`. On Windows TLS 1.0 to 1.2 are offered, and 1.3 where the system has it.
 
 **The certificate the listener serves is graded** (2.1.0): a `/tls` or `/https` probe compares its end date with today - expired, or within `OS_CERT_WARN_DAYS` (30, `collector_env`), WARNING with `cert_days_left=` or `cert_expired N days ago` in the message. It is the certificate a client is handed, not what a store holds, and "certificate expired" takes every TLS client of the endpoint down on one day. WARNING like the rest of the deeper probe. The four ERP AOS nodes read 35054 days on the first run.
 
@@ -2067,6 +2095,7 @@ Key-based auth: `ssh-keygen -t ed25519 && ssh-copy-id user@target-host`
 | `auth_type` | yes (ssh) | — | `password` or `key`. Stated, never defaulted (rules R50): an SSH target without it fails its host metrics. |
 | `key_file` | no | — | Private key path (key auth). Omit to use SSH agent / default key. |
 | `credential_name` | cond. | — | Entry in `users.json` (`remote_credentials`). Required for `auth_type=password` and WinRM. |
+| `run_as` | no | `login` | As whom the host's **metrics** are read (2.10.0): `login`, the account that signs in; `root` (Linux over ssh), through `sudo`; `administrator` (Windows), the login itself. See below. A backup, a restore and `run-cmd` do not read it. |
 
 Example — Windows target with password auth (192.0.2.250):
 
@@ -2162,7 +2191,8 @@ by `collection.max_parallel_servers` in `data/metric_definitions.json` - and by
 
 ```json
 "collection": { "max_parallel_servers": 16, "batch_workers": 16, "batch_worker_max_batches": 200,
-                "batch_worker_leave_seconds": 5, "collect_process_seconds": 60 }
+                "batch_worker_leave_seconds": 5, "collect_process_seconds": 60,
+                  "refused_login_sign_ins": 3 }
 ```
 
 A metric's `category` (`availability`, `performance`, `capacity`, `os`, `maintenance`, ...) forms its
@@ -2190,6 +2220,11 @@ overlap using non-waiting file locks:
    already holds the claim, the batch is skipped, logged as `SKIP claimed`, and recorded in
    `skipped_claimed_count`. The lock is released as soon as the batch finishes, or automatically by the
    OS if a worker process terminates.
+   **The other node sees the claim too** (2.10): the batch is claimed in the store as well, by a session lock of PostgreSQL
+   (`db/batch_claims.py`, `pg_try_advisory_lock`) on one connection the pass keeps while it runs. Nothing is written, and a pass that dies
+   lets go of its claims. A store in SQLite is one node's and takes none. A pooler in transaction mode between dbabrain and its store would
+   break it, as it breaks the schema's lock. With `beside_another_node: true` on `APP-METRICS` the node that takes the lease collects at once;
+   until 2.10 it waited for the old node's last pass to end.
 2. **Post-Claim Re-check:** Because a batch may have been planned while a previous pass was still finishing
    those same metrics, acquiring the claim is followed immediately by a re-check of `latest_result_times`
    for that batch's pairs. Any metric collected in the interim is dropped before querying the target.
@@ -2251,7 +2286,8 @@ is judged on the deadlocks new in the metric's own interval (`new_in_last_150s=`
 holds `deadlock_critical_24h` (5) or more, none OK. The interval is SQL Server's `sql_settings`
 `deadlock_status_window_seconds` (150, the metric's interval), stated in the shipped catalogue; the file's DECLAREs
 hold the same numbers for a run by hand. Oracle's variant does the same on its hour (`status_window_seconds` in its
-`params`). `apply_sql_settings` refuses a setting the file does not declare.
+`params`). `apply_sql_settings` refuses a setting the file does not declare. Until 2.10.0 SQL Server on Linux always read 0: the
+folder of its files was looked for by a backslash.
 
 `QUERY_LONG_RUNNING` (SQL Server, both variants) reports `DBCC%`, `BACKUP%` and `RESTORE%` requests on an item of
 their own, `maintenance | <database>`, at **LOGGING**: the same server's long-running SLO was at risk on ten samples
@@ -2293,7 +2329,8 @@ has one `BACKUP | <db>` row per drive, not one per file.
 copy of the same backup lay elsewhere: eight databases of one server, whose backup software takes its own every night. The
 copies are compared per kind - a log backup on E: is no copy of a FULL on the data's drive - and the worst kind decides,
 named in `judged_on`; `kept` says where, `example` the copy it went by. A kind that went to devices only is not graded, as
-before, and a backup to `NUL` is a copy of nothing.
+before, and a backup to `NUL` is a copy of nothing. Nor is a backup of another server that was restored here (2.10.0): its row in msdb
+says where that file lay for the restore.
 
 The message carries `same_drive_as_data`, `off_host`, `judged_on`, `kept` and one example path. A Linux path cannot be
 compared by drive letter: on the host only, it is WARNING with `mount_points_compared=0`. The file
@@ -2310,20 +2347,60 @@ category, hourly:
 | Metric | Reads | One row per |
 | --- | --- | --- |
 | `SECURITY_DATA_ENCRYPTION` (sql) | SQL Server `sys.dm_database_encryption_keys` with the certificate or key protecting the database key; Oracle `v$encryption_wallet` and `dba_tablespaces.encrypted` (11g without the wallet's type); PostgreSQL `pg_tde` or `provider=none`, per database | user database (Oracle: permanent tablespace, and each keystore) - `metric_value` is the engine's own word: `encrypted`, `not encrypted`, `encrypting`, ... |
-| `SECURITY_HOST_ADMINS` (cmd) | Linux: members of `sudo` / `wheel` / `admin` / `docker` (`HOST_ADMIN_GROUPS` in `collector_env` names others), uid 0 accounts, sshd's `PermitRootLogin` and `PasswordAuthentication` (`sshd -T`, else the config files), the keys in root's `authorized_keys`. Windows: members of local Administrators and Remote Desktop Users (found by SID, read through ADSI), whether Domain Admins (RID 512) is among the administrators, whether Remote Desktop is on | `<section>:<name>` - `group:sudo:alice`, `uid0:root`, `sshd:PermitRootLogin`, `root_key:<fingerprint>` |
+| `SECURITY_HOST_ADMINS` (cmd) | Linux, from what the host itself says, no group or account named in the file (2.10.0): what `sudo -l -U` answers for each account, and the rules for groups this host knows no member of; the members of each group that may write to a socket of root's (`docker`, `lxd`, the next one), from `/proc/net/unix`; accounts with a login shell and whether their password is set, locked or none; uid 0 accounts; sshd's `PermitRootLogin` and `PasswordAuthentication` (`sshd -T`, else the config files, an include that may not be read named); the keys that open each account, from the files sshd names for it, with what limits them. `HOST_ADMIN_GROUPS` in `collector_env` adds groups; none as shipped. Windows: members of local Administrators and Remote Desktop Users (found by SID, read through ADSI), whether Domain Admins (RID 512) is among the administrators, whether Remote Desktop is on | `<section>:<name>` - `sudo:alice`, `socket:docker:alice`, `account:alice`, `password:alice`, `uid0:root`, `sshd:PermitRootLogin`, `key:alice:<fingerprint>`; Windows `group:Administrators:<account>` |
 
-Not read: SQL Server before 2008, Oracle before 11g and MySQL (each variant says why); sudoers
-rules; volume encryption under a PostgreSQL data directory, which SQL cannot see.
+Not read: SQL Server before 2008, Oracle before 11g and MySQL (each variant says why); on Windows the keys
+OpenSSH takes; volume encryption under a PostgreSQL data directory, which SQL cannot see.
 
 **Status is always OK.** With TDE off everywhere, or `sudo` holding three people, a graded row
 would be a warning on every host, on every read, for ever. The pages name the finding
 (docs/06, *Protection*); what alerts is a change.
 
 **A section that cannot be read is one row saying why** - `metric_unit` `unreadable`, the section
-as its item (`root_key`, `group:Administrators`), the reason as its message - never a missing row.
-Root's `authorized_keys` needs root: the script uses `sudo -n` and never prompts, so on a host whose
-login has no passwordless sudo the row reads *needs root: dbadmin is not root and sudo without a
-password is not allowed*. `read_as` (unit `summary`) says which account read and whether it had root.
+as its item (`key`, `group:Administrators`), the reason as its message - never a missing row.
+What `sudo` allows, the passwords' state and other accounts' keys take root: read as the login they are `unreadable`, naming
+`cmd_access.run_as`. `read_as` (unit `summary`) says which account read, who signed in and whether it had root.
+
+### A login the server refused is left alone (2.10.0)
+
+`INSTANCE_STATUS` signs in every 30 seconds. With a password changed on the server and not here, that was ten refused sign-ins in five
+minutes, and Oracle's default profile locks an account at the tenth - for everything else that uses it. After
+`collection.refused_login_sign_ins` of them (3 as shipped) the metrics leave that login alone:
+
+- **Refused is told by the engine's own code, never by its words** (`lib/login_refusal.py`): 18456, `28P01`, ORA-01017, 1045. A server that is
+  down, starting, being upgraded (18401 says *login failed* too), whose account is locked or expired, or that lets the login in and not
+  into the database, is asked at every pass as ever.
+- **A wrong name reads as a wrong password**: each engine answers the same for both, on purpose. The message names the login.
+- SQL Server counts two sign-ins a try where its driver is not stated: ODBC, then pymssql, which signs in a domain account ODBC cannot.
+- The gate metric (`INSTANCE_STATUS`) is still stored at every pass, at its `connection_error_severity`, saying since when and what to do, so SLA and the pages
+  read on as for a server that is down. The server's other SQL metrics are left out; its OS metrics run.
+- **Offered again** as soon as another password or name is stored for it, by `collect --force --target-id <id>`, and in a trial (`--test-run`).
+- Kept in the store (`refused_logins`), so both nodes know. The password is not: a scrypt mark, with a salt of its own, says whether the
+  stored one is still the refused one. A pass reads the table once, only when it has something to run; where every login works nothing else is done.
+- Metrics alone: a SQL task and a backup sign in by themselves.
+
+A host's OS login is not remembered from pass to pass: one that is turned away is offered once a batch, not once a script.
+Leave the field out and a login is offered at every pass, as until 2.10.
+
+### `cmd_access.run_as` - a host read as root, or as an administrator (2.10.0)
+
+A Linux collector that needs root tried `sudo -n` alone, so on a host whose `sudo` wants a password the open ports named no
+program, the failed logons were not counted and root's keys not read. `run_as: "root"` runs **every** `cmd` collector of that host
+through `sudo`:
+
+- The login's stored password (`remote_credentials`, also where it signs in by key) goes over **stdin**, never into a command line. A login
+  that is root, or whose `sudo` asks nothing, is offered none.
+- **Asked once a batch, before the first script; no step down.** A host that refuses fails every script of the batch, in the phase
+  `connect`, with `sudo`'s own words. Nothing is read as the login instead. The password is tried once, so a wrong one does not lock
+  the account.
+- A script that outlives its limit is ended on the host by `timeout`: the login cannot end what runs as root.
+- `administrator`: Windows has no `sudo`. The login is held to being an administrator with its full rights
+  (`WindowsPrincipal.IsInRole`; over WMI `net session`), and refused where it is none.
+- A word that cannot be on that host (`root` on Windows, `administrator` on Linux) fails that host's own metrics and no other's.
+
+Set it with `remote-credential-add` (`replace`, `method`, `run_as`). `upgrade-config` (`earlier-defaults`) writes `login` where nothing is stated:
+an upgrade makes no host read as root. The first read as root reports no change for what could not be read before.
+The code is `common/run_as.py`.
 
 ### `SECURITY_HOST_ADMINS_CHANGE`, `SECURITY_DATA_ENCRYPTION_CHANGE` - a change between two reads is the event (store metrics since 2.1.0)
 
@@ -2349,6 +2426,9 @@ code (`metric_overrides.SECURITY_HOST_ADMINS_CHANGE`), like any row; the row kee
   nothing is compared. The next good read is held to the last good one.
 - **A section unreadable on either read is skipped whole**: losing access to root's keys is not
   "every key was removed", and regaining it is not "every key is new".
+- **A section only one of the two reads is made of is a baseline, not news** (2.10.0). A read says what it is made of in a summary
+  row, `sections` (`account|sudo|key`): the first read after an upgrade that looks at more raises nothing for what it finds there. A
+  section both name, and whose last item went, is still told. A read without that row (Windows) is compared as before.
 - **A kind stated `NONE` is not reported.** `SECURITY_DATA_ENCRYPTION_CHANGE` reports `changed` only - a
   database's encryption turned off is an event, a database created or dropped is not;
   `SECURITY_HOST_ADMINS_CHANGE` reports all three.
@@ -2657,6 +2737,10 @@ zone is not known and why rather than guessing it. Test `test_a_host_s_clock_is_
 
 ## Restarts: `HOST_RESTART` and `INSTANCE_RESTART` - one event per start, told once (2.1.0)
 
+**One start, two readings (2.10).** A boot of Linux begins, for its journal, at the first line the account reading it may see: another account (`cmd_access.run_as`)
+gives the same start another moment, and so another item. Two rows of a server are one start by their item, or by the same `down` - between two starts there is a
+stop (`lib/restart_events.same_start`). Such a start is told once and counted once, by its last reading.
+
 A host that installs its updates and restarts twice in working hours reads as *Connection failed* on metric after
 metric; this one says that it restarted, from when to when, by whom. **Every restart is CRITICAL** - whether it was
 planned cannot be read - and a run of 3 or 4 restarts is each one, never only the last.
@@ -2671,7 +2755,7 @@ seconds it was down (empty when not readable), status CRITICAL, the facts as `ke
 | `HOST_RESTART` Windows | System log: up = Kernel-General 12 (else EventLog 6005, else `LastBootUpTime`); down = Kernel-General 13 (else 6006) before it; unexpected = 6008 / Kernel-Power 41 after it; who = the newest User32 1074 before it (process, user, reason, type, comment) | `OS_RESTART_LOOKBACK_HOURS` 24 (collector_env) |
 | `HOST_RESTART` Linux | `journalctl --list-boots` (each boot's first entry is its up, the boot before's last its down), the last 400 lines of the boot before (clean: `Journal stopped` / a shutdown target; who: sudo's `COMMAND=`, unattended-upgrades, systemd-logind); `/proc/stat` btime for the current boot when the journal holds no earlier boot or this login cannot read it (root, adm or systemd-journal) | the same |
 | `INSTANCE_RESTART` SQL Server | `sqlserver_start_time`; host start from `ms_ticks` (`with_host_start`); in the first `errorlog_read_minutes` (30) after the newest start, the error logs (`xp_enumerrorlogs` / `xp_readerrorlog`, securityadmin or sysadmin): each log opened by *starting at normal priority* is a start, the log before it ends with *terminating* / *shutdown has been initiated* (clean) or with nothing (unexpected: the down time is then not known - a quiet instance writes nothing for days, so the log's last write is told as `last_log`, never as the down time, found on the lab) | `lookback_hours` 24 (sql_settings) |
-| `INSTANCE_RESTART` PostgreSQL / Oracle 9i+ | `pg_postmaster_start_time()` / `v$instance.startup_time` (turned to UTC by the database host's own offset): the current start only, down unknown | the same |
+| `INSTANCE_RESTART` PostgreSQL / Oracle 9i+ | `pg_postmaster_start_time()` / `v$instance.startup_time` (turned to UTC by the database host's own offset): the current start only, down unknown. PostgreSQL 15+ also a **reset**: one process ended abnormally, so the server ended every session and recovered while its start time stayed. A checkpointer more than 10 s younger than the server shows it, an event of its own; `last_reset` in the summary says when it was not read (2.10.0) | the same |
 
 **Told once, by the report.** A start stays in the window for a day and is read - and stored - on every pass. The
 level report tells it once (2.1.0):
@@ -2760,7 +2844,7 @@ not collected.
 | `POSTGRES_WAL_ARCHIVE` | Archive successes and failures | count | `pg_stat_archiver` | both | 10 | pg_monitor | LIGHT | enabled | data protection |
 | `POSTGRES_BACKUP_LAST_RESULT` | Newest FULL / DIFF / LOG backup, one row per type | hours | `$PG_BACKUP_DIR/base/*_FULL\|_INCR` + `pg_stat_archiver` | primary | 10 | docker + pg_monitor | NORMAL | enabled/30m | backup |
 | `INSTANCE_CONNECTIONS` | Connection saturation | sessions | `pg_stat_activity` | both | 10 | pg_monitor | LIGHT | enabled | capacity |
-| `LOCK_BLOCKING_SESSIONS` | Bounded blocking detail | seconds | `pg_stat_activity` | both | 10 | pg_monitor | LIGHT | enabled | performance |
+| `LOCK_BLOCKING_SESSIONS` | Who waits for a lock, how long (`pg_locks.waitstart`, 14+; the query's age before, and `wait_measured_by` says so) and behind whom, `head_of_queue` the one who waits for nobody | seconds | `pg_locks`, `pg_stat_activity` | both | 10 | pg_monitor | LIGHT | enabled | performance |
 | `POSTGRES_LONG_TRANSACTIONS` | Bounded old transaction detail | seconds | `pg_stat_activity` | both | 10 | pg_monitor | LIGHT | enabled | operational health |
 | `POSTGRES_VACUUM_HEALTH` | Tables past their own autovacuum / autoanalyze trigger and not done for a day | count | `pg_stat_user_tables` | both | 10 | CONNECT | NORMAL | enabled/30m | operational health |
 | `POSTGRES_XID_WRAPAROUND` | Frozen-XID age: 110 % of the freeze max age WARNING, 1 billion CRITICAL | transactions | `pg_database` | both | 10 | CONNECT | LIGHT | enabled | integrity |
@@ -2807,7 +2891,7 @@ New, in the PostgreSQL block of ids (260 - 289):
 
 | Metric | What it reads |
 | --- | --- |
-| `POSTGRES_VACUUM_HORIZON` (260) | the oldest xid anything holds - a session, a standby's feedback, a slot, a prepared transaction - graded by its age against `autovacuum_freeze_max_age`: 25 % WARNING, 75 % CRITICAL; one `vacuum_horizon` row always, the ten oldest holders LOGGING. Every 5 minutes |
+| `POSTGRES_VACUUM_HORIZON` (260) | the oldest xid anything holds - a session, a standby's feedback, a slot, a prepared transaction - graded by its age against `autovacuum_freeze_max_age`: 25 % WARNING, 75 % CRITICAL; one `vacuum_horizon` row always, the ten oldest holders LOGGING. Every 5 minutes. A VACUUM at work is no holder, by hand or by autovacuum, nor is a slot that is lost; an autovacuum worker in ANALYZE is one. `holds=` says whose dead rows it keeps: a slot's `catalog_xmin` the system catalogs alone, a session its own database's (2.10.0) |
 | `POSTGRES_AUTOVACUUM_ACTIVITY` (261) | the autovacuum workers running: WARNING when all `autovacuum_max_workers` are busy and even the newest has run an hour; each worker LOGGING with its phase and heap share scanned, anti-wraparound or not. Every 5 minutes |
 | `POSTGRES_XID_OLDEST_TABLES` (262) | per database, the five tables (or their TOAST tables) holding its frozen-XID age, LOGGING - detail for 55, never a page. Hourly |
 | `PERFORMANCE_IO_LATENCY` (19), 16+ | `pg_stat_io` per backend type / object / context in SQL Server's row shape (`reads=`, `io_stall_read_ms=` ...), stored and **not graded** (every row LOGGING) - `POSTGRES_IO_READ_LATENCY_INTERVAL` (371, *Store reads*) grades the reads over the interval; with `track_io_timing` off one LOGGING row saying no time was measured. Before 16 unsupported |

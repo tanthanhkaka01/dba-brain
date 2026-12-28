@@ -47,6 +47,8 @@ that - so a recovery can watch each step land before deciding the next.
                                      // the rebuild or combine, a copy into the container, the swap
    "recovery_timeout_seconds": 1800, // postgresql into a container with wal_dir: REQUIRED - the
                                      // WAL replay
+   "source_jobs_enabled": false,     // postgresql: false holds the source's subscriptions, pg_cron
+                                     // jobs and WAL archiving on the copy; left out, it starts as it is
 {_TARGET},                            // sqlserver, over a driver from this machine
    "sqlcmd": {{...}},                 // sqlserver, OR run by sqlcmd where the server is: the
                                      // run-sqlcmd request less "sql" - one file per call

@@ -43,7 +43,8 @@ a daemon whose node states no block, or leaves one of them out, refuses to start
 number into a block from before 2.9):
 
 ```json
-"scheduler_lease": {"lease_seconds": 60, "renew_seconds": 10, "handover_wait_seconds": 1800, "service_leave_seconds": 120}
+"scheduler_lease": {"lease_seconds": 60, "renew_seconds": 10, "handover_wait_seconds": 1800, "service_leave_seconds": 120,
+                    "held_runs_again_seconds": 900}
 ```
 
 | Field | Decides |
@@ -52,6 +53,7 @@ number into a block from before 2.9):
 | `renew_seconds` | how often every daemon reports: the holder renews, a standby asks. `lease_seconds` is at least three times it - one lost renewal changes nothing, and a holder that loses two in a row stops by its own clock before the store lets the lease go |
 | `handover_wait_seconds` | how long a node that no longer holds the lease lets its runs in flight finish before it cuts them |
 | `service_leave_seconds` | the same for its services: how long one that was asked to stop may go on answering what it holds. 120 is as long as dbabrain.dev waits for an answer, so no call is cut; `upgrade-config` writes 5 into a block that leaves it out, what the daemon gave until 2.9 |
+| `held_runs_again_seconds` | how often the jobs held by a node that stopped reporting are named on Telegram again, while they are held (2.10.0). The one field a block may leave out: they are named once then. `upgrade-config` (`held-runs`) writes 900. A version before 2.10 refuses the field: the code first |
 
 Both nodes of an estate state the same four: a node reads its own, and two nodes that disagree
 judge each other by different numbers.
@@ -108,7 +110,7 @@ daemon says which field, once, in the log and on Telegram).
 | `APP-WEBHOST` | true | false | each node serves its own console and report pages; its first page says which node schedules |
 | `APP-SQL_TASKS` | false | true | a pass claims each task's target in the store under the lease's number: the claim, not the pass, is what must not double |
 | `APP-BACKUP-RESTORE` | false | true | the same, per backup / restore / offload entry |
-| `APP-METRICS` | false | false | a batch is claimed by a file on the node that runs it: two nodes' passes at once would collect a batch twice |
+| `APP-METRICS` | false | true | a batch is claimed in the store (2.10, [04](04_metrics_engine.md)), so a pass of the new node skips what the old one is still collecting and collects the rest at once. `false` until 2.10, and right wherever one of the two nodes is older: name `upgrade-config`'s step `metrics-beside` once both run 2.10 |
 | `APP-REPORTS-CREATE` | false | false | the same for a report - and a report sent twice is two Telegram messages |
 | `APP-TELEGRAM` | false | false | one poller of the bot: Telegram answers a second with 409 |
 | `APP-TELEGRAM-AI` | false | false | one answer to a question |
@@ -304,7 +306,9 @@ before it takes the passphrase, sets its core limit to 0 - its children inherit 
 itself not dumpable (`jobs/memory_guard.py`, event `app.daemon.memory_guard`): a crash writes no
 memory to a disk, and no process of its own user reads its memory or `/proc/<pid>/environ`. A swap
 device in use is named at unlock (`app.daemon.swap_on`, a warning): paged-out memory outlives the
-process, and turning swap off or encrypting it is the host's. As the daemon stops it removes a
+process, and turning swap off is the host's. **Off, never encrypted:** a host that frees memory
+through an encrypted swap can lock up whole, so `unlock-worker` and the deploys refuse one
+([11](./11_control_app.md#a-host-that-swaps-to-an-encrypted-device-is-refused-2100)). As the daemon stops it removes a
 passphrase still waiting in the unlock file (`unlock.discard`), so none is left on the host's tmpfs.
 A secret that has to be a file for a moment - an SMB login, a certificate pair on its way to a
 target, an opened instance bundle - is written to a tmpfs (`lib/secret_temp.py`: a named
@@ -330,8 +334,9 @@ mounts (`jobs/sealed_node.py`). The rest of
    `data/*.json`, an `assets/tasks/*.py` run by path - the files only live in RAM.
 3. **Every write goes through.** `lib.json_io.atomic_write_text` - the writer of the registrars,
    the bot, the secret store, the evidence files, the node identity - seals the file in its own
-   call, so a registration is on disk sealed before its command answers; an instance export
-   seals its folder as it ends. It needs only the manifest's public halves, so a child process
+   call, so a registration is on disk sealed before its command answers - asked of the disk
+   itself, the file and its name (2.10), so that a power cut in the next second does not take it;
+   an instance export seals its folder as it ends. It needs only the manifest's public halves, so a child process
    seals without the passphrase or the broker. A link is written through to its target.
 4. **A backstop each pass** (every 10 s at most) first opens what arrived in the tree - a file
    the master pushed, sealed for this node (`app.daemon.sealed_tree.arrived`, as a deploy without
@@ -353,8 +358,8 @@ mounts (`jobs/sealed_node.py`). The rest of
 
 A restart or a reboot empties the memory: the container comes back locked, with nothing clear
 anywhere. A worker with no tree says so at every start (`app.daemon.worker_unsealed`, a warning).
-`tmpfs` pages can be swapped out like any memory: a host swapping to an unencrypted disk can
-carry clear files there, and that is the host's to turn off or encrypt (as above).
+`tmpfs` pages can be swapped out like any memory: a host that swaps can carry clear files to its
+disk, and that is the host's to turn off (as above).
 
 **Report pages and archived logs, sealed in place**. They are too
 big for memory, so they stay on the host's disk
@@ -365,7 +370,8 @@ pass (`app.daemon.sealed_in_place.backlog` while a backlog is worked through, `.
 that would not seal). A file seen sealed is skipped by its inode, mtime and size. The live
 `<name>.log` stays clear: the web console tails it and a crash loses none of it. The web host opens
 a sealed page in memory when it is asked for; every reader of a page or a log opens through
-`lib.sealed_tree.read_opened`. `runtime/output/` (a task's file, sent and done with) is a `tmpfs`,
+`lib.sealed_tree.read_opened`. The output of a restore started over MCP (`logs/mcp_restores/`) is sealed the
+same way a day after its last line, and never while a process has it open (2.10). `runtime/output/` (a task's file, sent and done with) is a `tmpfs`,
 added by `deploy-code` to a compose file sealed before it.
 
 `runtime/sla/` (the closed months' availability, read by the SLA page) is sealed in place the same way;

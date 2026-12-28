@@ -130,3 +130,85 @@ def test_an_expired_certificate_is_a_warning_and_says_since_when(listener, platf
 def test_the_window_is_the_targets_own(listener, platform):
     row = RUNNERS[platform](listener(10), OS_CERT_WARN_DAYS="7")
     assert row["status"] == "OK" and re.search(r"cert_days_left=(9|10)\b", row["message"]), row["message"]
+
+
+# -- a port whose protocol asks for TLS inside itself first ------------------------------------------------------------------------- #
+# PostgreSQL's and MySQL's ports read `tls_failed` whatever certificate they had: neither answers a TLS hello sent at once.
+MYSQL_HELLO = b"\x0a8.4.0\x00" + b"\x01\x00\x00\x00" + b"saltsalt" + b"\x00" + b"\xff\xff" + b"\x21\x02\x00\xff\xdf\x15" + b"\x00" * 23
+
+
+@pytest.fixture
+def database(tmp_path):
+    """A listener on 127.0.0.1 that opens as ``kind`` does; every connection is served by itself."""
+    if OPENSSL is None:
+        pytest.skip("needs openssl")
+    key, cert = tmp_path / "k.pem", tmp_path / "c.pem"
+    subprocess.run([OPENSSL, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", str(key), "-out", str(cert), "-days", "400",
+                    "-subj", "/CN=localhost"], check=True, capture_output=True)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_cert_chain(str(cert), str(key))
+    servers: list[socket.socket] = []
+
+    def one(kind: str, connection: socket.socket) -> None:
+        try:
+            connection.settimeout(8)
+            if kind.startswith("postgres"):
+                if connection.recv(8) != bytes([0, 0, 0, 8, 4, 0xD2, 0x16, 0x2F]):
+                    connection.close()
+                    return
+                connection.sendall(b"N" if kind == "postgres off" else b"S")
+                if kind == "postgres off":
+                    connection.close()
+                    return
+            elif kind == "mysql":
+                connection.sendall(len(MYSQL_HELLO).to_bytes(3, "little") + b"\x00" + MYSQL_HELLO)
+                asked = b""
+                while len(asked) < 36 and (more := connection.recv(36 - len(asked))):
+                    asked += more
+                if len(asked) != 36 or asked[3] != 1 or not int.from_bytes(asked[4:8], "little") & 0x0800:
+                    connection.close()
+                    return
+            else:
+                connection.recv(8)
+                connection.sendall(b"-ERR unknown\r\n")
+                connection.close()
+                return
+            _shake(context, connection)
+        except OSError:
+            connection.close()
+
+    def serve(kind: str) -> int:
+        server = socket.create_server(("127.0.0.1", 0))
+        servers.append(server)
+
+        def accept() -> None:
+            while True:
+                try:
+                    connection, _ = server.accept()
+                except OSError:
+                    return
+                threading.Thread(target=one, args=(kind, connection), daemon=True).start()
+
+        threading.Thread(target=accept, daemon=True).start()
+        return server.getsockname()[1]
+
+    yield serve
+    for server in servers:
+        server.close()
+
+
+@pytest.mark.parametrize("platform", ["bash", "powershell"])
+@pytest.mark.parametrize("kind", ["postgres", "mysql"])
+def test_a_databases_port_is_asked_as_its_own_clients_ask_and_its_certificate_read(database, kind, platform):
+    row = (_bash if platform == "bash" else _powershell)(database(kind))
+    assert row["status"] == "OK" and f"tls_ok, asked_as={kind}" in row["message"], row["message"]
+    assert re.search(r"cert_days_left=(399|400)\b", row["message"]), row["message"]
+
+
+@pytest.mark.parametrize("platform", ["bash", "powershell"])
+@pytest.mark.parametrize("kind, said", [("postgres off", "not_a_tls_port: PostgreSQL answers that its TLS is off"),
+                                        ("another", "answers neither TLS nor the way PostgreSQL and MySQL are asked for it")])
+def test_a_port_that_has_no_tls_says_which_it_is_and_never_critical(database, kind, said, platform):
+    row = (_bash if platform == "bash" else _powershell)(database(kind))
+    assert row["status"] == "WARNING" and said in row["message"], row["message"]

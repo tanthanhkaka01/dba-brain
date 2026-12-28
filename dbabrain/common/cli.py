@@ -130,7 +130,7 @@ def _secret_set_command(argv: list[str]) -> int:
 
     from dbabrain.lib import response
     from dbabrain.lib import secret_text as _secret_text
-    from dbabrain.lib.paths import DEFAULT_DATA_DIR, TOOL_ROOT
+    from dbabrain.lib.paths import DEFAULT_DATA_DIR, TOOL_ROOT, is_installed_package_root
 
     if argv and argv[0] in {"-h", "--help"}:
         print(SECRET_SET_USAGE)
@@ -148,6 +148,11 @@ def _secret_set_command(argv: list[str]) -> int:
     if not ref or not value:
         return response.emit(response.fail("secret-set", "both 'ref' and 'value' are required"))
 
+    if is_installed_package_root(TOOL_ROOT):
+        # A store where pip put the package is one no estate reads: it answered "stored" and the next command found nothing.
+        return response.emit(response.fail(
+            "secret-set", f"no tool root here: the store would be written into {Path(TOOL_ROOT).resolve()}, where pip installed the "
+                          "package. Stand in the tool root's folder, or make one with `dbabrain init`. Nothing was stored."))
     source = Path(TOOL_ROOT) / "secrets" / "secret_text.json"
     key = resolve_store_key() or None
     try:

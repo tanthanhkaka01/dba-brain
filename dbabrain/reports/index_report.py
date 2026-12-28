@@ -602,10 +602,10 @@ def write_index_report_html(entry: dict[str, Any], text: str, out_dir: Path,
     )
     page = page_kit.inline(page)
     if stamp:
-        atomic_write_text(out_dir / report_archive.archive_name(stamp, html_file_name(entry["server_id"])), page)
+        atomic_write_text(out_dir / report_archive.archive_name(stamp, html_file_name(entry["server_id"])), page, made_again=True)
     if archive_only:
         return path
-    atomic_write_text(path, page)
+    atomic_write_text(path, page, made_again=True)
     return path
 
 
@@ -1142,10 +1142,10 @@ def write_index_list(fleet: dict[str, dict[str, Any]], out_dir: Path, *, order: 
            f"<th>Last written</th></tr></thead><tbody>{stale}</tbody></table></div>" if stale else "")
         + "</div>" + _AGE_JS + "</body></html>")
     if stamp:
-        atomic_write_text(out_dir / report_archive.archive_name(stamp, INDEX_PAGE), page)
+        atomic_write_text(out_dir / report_archive.archive_name(stamp, INDEX_PAGE), page, made_again=True)
     path = out_dir / INDEX_PAGE
     if not archive_only:
-        atomic_write_text(path, page)
+        atomic_write_text(path, page, made_again=True)
     return path
 
 

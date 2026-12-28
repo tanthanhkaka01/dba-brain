@@ -14,7 +14,15 @@
 --                     that stopped reading
 --   prepared          a prepared transaction nobody finished (pg_prepared_xacts)
 --
--- Autovacuum workers are left out: a vacuum's own snapshot does not hold back other vacuums.
+-- A VACUUM at work is left out, by hand or by autovacuum: its own snapshot does not hold back other vacuums. It is known by
+-- pg_stat_progress_vacuum, and its parallel workers by their leader, not by who runs it (2.10.0): an autovacuum worker that
+-- runs ANALYZE holds the horizon as any session does, and every worker was left out - while a VACUUM by hand was named.
+-- An invalidated slot (wal_status lost, 13+ - conflicting, 16+ - invalidation_reason, 17+) is left out too: it keeps its
+-- catalog_xmin on show and vacuum passes over it. POSTGRES_REPLICATION_SLOTS is the one that says it is lost.
+--
+-- holds= says whose dead rows a holder keeps, for the age is graded for wraparound and is not always the cause of a table's
+-- bloat: a slot's catalog_xmin keeps the system catalogs alone, a session or a prepared transaction the tables of its own
+-- database and the shared catalogs.
 --
 --   "vacuum_horizon"                one row always: the oldest holder's xid age the value, graded
 --                                   against autovacuum_freeze_max_age - warning_pct (25 %, 50 M by
@@ -37,23 +45,32 @@ holders AS (
            'backend_type=' || COALESCE(a.backend_type, '') || ', user=' || COALESCE(a.usename, '') ||
            ', application=' || COALESCE(a.application_name, '') || ', state=' || COALESCE(a.state, '') ||
            ', transaction_seconds=' ||
-           COALESCE(GREATEST(0, EXTRACT(EPOCH FROM clock_timestamp() - a.xact_start))::bigint::text, 'none') AS detail
+           COALESCE(GREATEST(0, EXTRACT(EPOCH FROM clock_timestamp() - a.xact_start))::bigint::text, 'none') ||
+           ', holds=' || CASE WHEN a.backend_type = 'walsender' OR a.datname IS NULL THEN 'every table'
+                              ELSE 'the tables of ' || a.datname || ' and the shared catalogs' END AS detail
     FROM pg_stat_activity AS a
     WHERE a.pid <> pg_backend_pid()
-      AND a.backend_type IS DISTINCT FROM 'autovacuum worker'
+      AND NOT EXISTS (SELECT 1 FROM pg_stat_progress_vacuum AS v
+                      WHERE v.pid = a.pid OR v.pid::text = to_jsonb(a) ->> 'leader_pid')
       AND (a.backend_xmin IS NOT NULL OR a.backend_xid IS NOT NULL)
     UNION ALL
     SELECT 'slot', s.slot_name,
            GREATEST(age(s.xmin), age(s.catalog_xmin))::bigint,
            'slot_type=' || s.slot_type || ', active=' || s.active || ', database=' || COALESCE(s.database, '') ||
            ', xmin_age=' || COALESCE(age(s.xmin)::text, 'none') ||
-           ', catalog_xmin_age=' || COALESCE(age(s.catalog_xmin)::text, 'none')
+           ', catalog_xmin_age=' || COALESCE(age(s.catalog_xmin)::text, 'none') ||
+           ', holds=' || CASE WHEN s.xmin IS NULL THEN 'the system catalogs alone' ELSE 'every table' END
     FROM pg_replication_slots AS s
-    WHERE s.xmin IS NOT NULL OR s.catalog_xmin IS NOT NULL
+    CROSS JOIN LATERAL (SELECT to_jsonb(s) AS j) AS r
+    WHERE (s.xmin IS NOT NULL OR s.catalog_xmin IS NOT NULL)
+      AND COALESCE(r.j ->> 'wal_status', '') <> 'lost'
+      AND COALESCE(r.j ->> 'conflicting', 'false') <> 'true'
+      AND r.j ->> 'invalidation_reason' IS NULL
     UNION ALL
     SELECT 'prepared', x.database || ':' || x.gid,
            age(x.transaction)::bigint,
-           'owner=' || x.owner || ', prepared_at=' || x.prepared::text
+           'owner=' || x.owner || ', prepared_at=' || x.prepared::text ||
+           ', holds=the tables of ' || x.database || ' and the shared catalogs'
     FROM pg_prepared_xacts AS x
 ),
 oldest AS (

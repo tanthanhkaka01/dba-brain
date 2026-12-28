@@ -57,11 +57,16 @@ def _run(harness: list[str], env: dict[str, str]) -> subprocess.CompletedProcess
     return subprocess.run([BASH, "-c", script], env={**os.environ, **env}, capture_output=True, text=True)
 
 
+def _own(text: str) -> str:
+    """The script's own word for the base folders it makes."""
+    return next(line for line in text.splitlines() if line.startswith("own_base="))
+
+
 def _floor(root: Path, env: dict[str, str]) -> str:
     text = (SCRIPTS / "pg_archive_wal.sh").read_text(encoding="utf-8")
-    done = _run([f"base_dir='{(root / 'base').as_posix()}'", 'retention_seconds=""', 'age_test="-mtime +7"',
+    done = _run([f"base_dir='{(root / 'base').as_posix()}'", _own(text), 'retention_seconds=""', 'age_test="-mtime +7"',
                  _between(text, "# Per file type (0.35.0)", "\n# $DOCKER_CONTAINER is optional"),
-                 'oldest_base="$(run_db "ls -1d ${base_dir}/*_FULL 2>/dev/null | sort | head -1" | tr -d \'\\r\')"',
+                 'oldest_base="$(run_db "ls -1d ${base_dir}/${own_base}_FULL 2>/dev/null | sort | head -1" | tr -d \'\\r\')"',
                  _between(text, "# >>> wal floor", "# <<< wal floor"),
                  'printf "%s\\n" "${oldest_base##*/}"'], env)
     assert done.returncode == 0, done.stderr
@@ -93,9 +98,9 @@ def test_a_wrong_wal_window_stops_the_script(tmp_path):
 
 def _sweep(root: Path, env: dict[str, str]) -> subprocess.CompletedProcess:
     text = (SCRIPTS / "pg_basebackup_database.sh").read_text(encoding="utf-8")
-    return _run([f"base_dir='{(root / 'base').as_posix()}'", 'retention_window="14 days ago"',
+    return _run([f"base_dir='{(root / 'base').as_posix()}'", _own(text), 'retention_window="14 days ago"',
                  _between(text, "# Per file type (0.35.0)", "\n# Unset is the normal case"),
-                 _between(text, "# --- Retention: drop whole chains", "\n# Make the pieces readable")], env)
+                 _between(text, "# --- Retention: drop whole chains", "\n# --- Who may read what lies there")], env)
 
 
 def test_the_base_chains_go_by_full_bases_window(tmp_path):

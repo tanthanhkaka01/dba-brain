@@ -137,7 +137,7 @@ def test_remote_credential_adds_next_steps_name_commands_that_exist() -> None:
 
     source = inspect.getsource(remote_credential_admin)
     assert 'f"dbabrain common.cli' not in source
-    assert "dbabrain common check-secret" in source and "dbabrain common host-facts" in source
+    assert "dbabrain common check-secret" in source and "dbabrain sre run-filled host-facts" in source
 
 
 # --------------------------------------------------------------------------- ops-status (1.464, 1.477)

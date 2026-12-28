@@ -10,10 +10,11 @@ import re
 from pathlib import Path
 from dbabrain.lib import backup_policy, health_areas as area_table, health_model, interval_rates
 from dbabrain.lib import page_rules as rule_table
-from dbabrain.lib import severity_map, target_flags
+from dbabrain.lib import restart_events, severity_map, target_flags
 from dbabrain.lib.coerce import as_epoch, as_float
 from dbabrain.lib.inventory_render import named_by_folder
 from dbabrain.lib.json_io import load_json_file
+from dbabrain.lib.store_reads import SUMMARY_UNIT
 from dbabrain.reports import page_texts
 from dbabrain.reports.server_series import (
     SEVERITY_RANK,
@@ -98,11 +99,12 @@ def _platform_key(platform: object) -> str:
 
 
 def _engine_key(db_type: object) -> str:
-    """The engine's key as the definitions spell it (``postgres`` -> ``postgresql``); ``""`` for a bare host."""
+    """The engine's key as the definitions spell it (``postgres`` -> ``postgresql``), ``host`` for a server registered
+    with no database; ``""`` when nobody said."""
     from dbabrain.lib import engine_sections
 
     key = engine_sections.section_of(db_type) if str(db_type or "").strip() else ""
-    return key if key not in ("host", "other") else ""
+    return key if key != "other" else ""
 
 
 def series_severity(entry: dict) -> str:
@@ -178,8 +180,13 @@ def _value_text(entry: dict) -> str:
         # PostgreSQL's database size is stored in bytes: "48803043007 bytes" was the tile.
         if unit.lower() == "bytes":
             return _bytes_text(value)
+        # A word for the kind of row, not for what is counted: a restart's row holds the seconds it was down, and read
+        # "1506 event".
+        if unit.lower() == restart_events.EVENT_UNIT:
+            return "event"
+        unit = "" if unit.lower() == SUMMARY_UNIT else unit
         number = f"{value:.0f}" if abs(value) >= 100 else f"{value:g}"
-        suffix = ("%" if unit.lower().startswith(("percent", "pct"))
+        suffix = ("%" if unit.lower().startswith(("percent", "pct", "%"))
                   else (f" {unit}" if unit else ""))
         return f"{number}{suffix}"
     # A collector-failure row has no value at all — that is what it is saying. "—" on the tile
@@ -257,7 +264,7 @@ def _not_ok_lines(spec: dict, members: list[tuple[int, dict]], *, worst: dict, e
 
 
 def _selector_is_for(selector: dict, engine: str) -> bool:
-    """Whether a selector reads this server's engine: ``engines`` only those, ``not_engines`` all but those."""
+    """Whether a selector, or a whole area, is this server's engine's: ``engines`` only those, ``not_engines`` all but those."""
     if selector.get("engines") is not None and engine not in selector["engines"]:
         return False
     return engine not in (selector.get("not_engines") or ())
@@ -300,11 +307,13 @@ def build_areas(series: list[dict], *, backup: dict | None = None,
 
     areas = []
     for spec in health_areas():
+        if not _selector_is_for(spec, _engine_key(db_type)):
+            continue
         # The area's own words, as they are said for this server's engine (page_texts.areas).
         base = {"key": spec["key"], **{field: page_texts.area_text(spec["key"], field, db_type=db_type,
                                                                    platform=platform)
                                        for field in ("label", "threshold", "note")}}
-        base["reportJudged"] = bool(spec.get("report_judged"))
+        base["reportJudged"] = False
         if spec.get("policy") == "backup":
             areas.append({**base, **_backup_area_state(backup, damaged=damaged)})
             continue
@@ -349,13 +358,16 @@ def build_areas(series: list[dict], *, backup: dict | None = None,
         # is what keeps a silenced finding from being hidden by a genuinely healthy neighbour: a
         # CPU area holding a downgraded-from-CRITICAL cpu_usage and an OK load_average must show
         # the one somebody decided not to alert on, not the one that had nothing to say.
+        # Between those a reading before none: a host that has just started has no interval yet, and its
+        # one-second sample is still a figure.
         # The last key is "the fullest disk wins" - and for an area that counts what is *left*
         # (free megabytes, a hit ratio) the fullest is the smallest number, so the sign turns.
         direction = -1 if spec.get("lowest_is_worst") else 1
         priority, worst = max(
             members,
             key=lambda pair: (SEVERITY_RANK[series_severity(pair[1])],
-                              SEVERITY_RANK.get(series_downgraded(pair[1]), 0), -pair[0],
+                              SEVERITY_RANK.get(series_downgraded(pair[1]), 0),
+                              pair[1].get("last") is not None or bool(pair[1].get("lastText")), -pair[0],
                               direction * (pair[1].get("last") or 0)),
         )
         status = series_severity(worst)
@@ -363,6 +375,9 @@ def build_areas(series: list[dict], *, backup: dict | None = None,
         detail = f"{worst['label']} · {worst['item']}"
         if not_ok > 1:
             detail += f" (+{not_ok - 1} more not OK)"
+        if worst.get("last") is None and not worst.get("lastText") and worst.get("message"):
+            # No figure, and the collector says why: a host that has just started has no interval yet.
+            detail += f" · {str(worst['message']).split(', ')[0]}"
         # An area whose own metric is late or failing does not get to report OK from the last
         # sample that worked. It reports what it is: unknown, and why.
         # A selector for another engine is not this tile's: its lateness says nothing of it.
@@ -381,7 +396,9 @@ def build_areas(series: list[dict], *, backup: dict | None = None,
             # and a slow day that is not both show on the tile.
             else (worst.get("windowLine") or "", "") if spec.get("figures") == "window"
             else ("", ""))
-        if worst.get("windowLine") and spec.get("figures") != "window":
+        if worst.get("supersededBy"):
+            detail = f"{detail} · one sample, not judged: {worst['supersededBy']} has no reading now"
+        elif worst.get("windowLine") and spec.get("figures") != "window":
             # Every other tile judged on the hour says so on its source line.
             detail = f"{detail} · {worst['windowLine']}"
         areas.append({
@@ -389,6 +406,9 @@ def build_areas(series: list[dict], *, backup: dict | None = None,
             # What the percentage is of, in figures; and, where it changes how to read the tile, why.
             "capacity": capacity, "capacityNote": capacity_note,
             "sourceCode": worst["code"], "sourceItem": worst["item"],
+            # Of the metric on the tile, not of the tile: its other metrics were graded by their collectors.
+            "reportJudged": bool(spec.get("report_judged")) and rule_table.grades_by_value(
+                page_texts.page_rules(), worst["code"], str(worst["item"] or "")),
             "unit": str(worst.get("unit") or ""), "collectedAt": worst.get("lastAt"),
             "stale": bool(stale), "priority": priority,
             # Not part of the status: the tile stays the colour config asked for. It is the

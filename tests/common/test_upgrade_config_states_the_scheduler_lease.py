@@ -56,7 +56,7 @@ def test_the_upgrade_writes_the_three_numbers_of_the_lease_and_says_so(tmp_path)
     _message, answer = _upgrade(data)
 
     assert _read(data, "store_config.json")["scheduler_lease"] == {
-        "lease_seconds": 60, "renew_seconds": 10, "handover_wait_seconds": 1800, "service_leave_seconds": 120}
+        "lease_seconds": 60, "renew_seconds": 10, "handover_wait_seconds": 1800, "service_leave_seconds": 120, "held_runs_again_seconds": 900}
     (step,) = answer["steps"]
     changes = [change for one in step["files"] for change in one["changes"]]
     assert [change["field"] for change in changes] == ["scheduler_lease"]
@@ -99,7 +99,7 @@ def test_each_shipped_command_is_given_its_shipped_placement_after_max_parallel(
 
     stated = {record["app_command_id"]: (record["on_standby"], record["beside_another_node"])
               for record in _read(data, "app_commands.json")["app_commands"]}
-    assert stated == {"APP-WEBHOST": (True, False), "APP-METRICS": (False, False),
+    assert stated == {"APP-WEBHOST": (True, False), "APP-METRICS": (False, True),
                       "APP-BACKUP-RESTORE": (False, True), "APP-TELEGRAM": (False, False)}
     first = _read(data, "app_commands.json")["app_commands"][0]
     fields = list(first)
@@ -173,7 +173,7 @@ def test_a_node_that_schedules_on_the_built_in_store_is_given_the_file_holding_t
 
     assert _read(data, "store_config.json") == {
         "scheduler_lease": {"lease_seconds": 60, "renew_seconds": 10, "handover_wait_seconds": 1800,
-                            "service_leave_seconds": 120}}
+                            "service_leave_seconds": 120, "held_runs_again_seconds": 900}}
     said = [change["value"] for step in answer["steps"] for one in step["files"] for change in one["changes"]
             if change["field"] == "scheduler_lease"]
     assert "the file is new" in said[0]

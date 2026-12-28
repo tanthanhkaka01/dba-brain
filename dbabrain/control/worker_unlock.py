@@ -32,6 +32,7 @@ import shlex
 import time
 from typing import Any, Callable
 
+from dbabrain.control import host_swap
 from dbabrain.lib.secret_text import UNLOCK_FILE_ENV_VAR
 
 #: Where the worker's daemon waits for its passphrase: the host's ``/run`` is a ``tmpfs``, so a
@@ -178,6 +179,9 @@ def unlock_worker(client: Any, *, container: str, secret_key: str, force: bool =
     A daemon that already says ``unlocked`` is left alone unless *force* (a file it will not read
     would sit there): a container just recreated may still show its predecessor's state, which is
     what *force* is for, and what ``deploy-code`` passes.
+
+    A host that swaps to an encrypted device gets no passphrase (``control.host_swap``), forced or not: every
+    way to unlock a worker comes through here.
     """
     if not secret_key:
         say("ERROR: no passphrase to hand over (--key / --key-base64).")
@@ -189,6 +193,10 @@ def unlock_worker(client: Any, *, container: str, secret_key: str, force: bool =
     if before.get("state") == "unlocked" and not force:
         say(f"lock: {describe(before)} - nothing written.")
         return 0
+    refused = host_swap.refusal(client.run(host_swap.listing_command()).stdout)
+    if refused:
+        say(f"{refused} The daemon stays locked; nothing was written.")
+        return 1
     result = client.run_script(unlock_write_script(container), stdin=key_stdin(secret_key))
     if not result.ok:
         say(f"ERROR: writing the unlock file failed (exit {result.exit_code}): "

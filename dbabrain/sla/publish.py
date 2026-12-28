@@ -421,7 +421,7 @@ def publish_html(summary: SlaValidationSummary, *, recent_runs: list[dict], out_
                        data_dir=data_dir, calendar_month_html=calendar_month_html, tiers=tiers,
                        inventory=inventory)
     stable_path = directory / "sla.html"
-    atomic_write_text(stable_path, page)
+    atomic_write_text(stable_path, page, made_again=True)
     # One archive per DAY, overwritten, via the shared helper — not one per run. Stamping every
     # hourly run left 696 files and 422 MB in the serving directory over four weeks, growing
     # without bound: an archive nobody prunes eventually costs more than the history is worth.
@@ -441,7 +441,7 @@ def publish_index(summary: SlaValidationSummary | None, *, out_dir: str | Path, 
     directory = Path(out_dir)
     directory.mkdir(parents=True, exist_ok=True)
     index_path = directory / "index.html"
-    atomic_write_text(index_path, render_index_html(summary, directory=directory, changed=changed))
+    atomic_write_text(index_path, render_index_html(summary, directory=directory, changed=changed), made_again=True)
     return index_path
 
 

@@ -60,6 +60,9 @@ EXEC_FIELDS: dict[str, frozenset[str]] = {
     "restore_config.json": frozenset({"script", "env", "env_secrets", "jobs", "server_id", "target_server_id",
                                       "target_container", "sql_runs_as", "action", "overwrite_existing",
                                       "restore_onto_source", "allow_production_target", "cleanup_retention",
+                                      "source_jobs_enabled",
+                                      # Who may read the backups on their host, and what a run sets in RMAN for good.
+                                      "backup_files_readable_by", "oracle_rman_configure",
                                       "offload_server_id", "offload_folder", "offload_encrypt",
                                       "offload_delete_source", "offload_retention", "offload_source_share",
                                       "offload_source_username", "offload_source_password_ref",

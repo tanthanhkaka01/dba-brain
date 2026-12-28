@@ -1,4 +1,4 @@
-// Site kit 1.22.1: the shared behaviour of a family of static sites (and, from 1.2.0, of app pages: the k-app frame).
+// Site kit 1.22.7: the shared behaviour of a family of static sites (and, from 1.2.0, of app pages: the k-app frame).
 // Load it in <head> WITHOUT defer or async: it sets the light/dark theme before the page paints,
 // then wires the page up once the document is parsed. Its own network request (1.14.0) is the site's version file,
 // on a page the build marked <html data-k-build data-k-version-source>; the only other one it can cause is a
@@ -23,7 +23,7 @@
     root.setAttribute('data-theme', LOCK || stored() || system());
     // The kit's own version (independent of the page's): on <html data-kit-version>, and written into every element
     // marked data-k-kit-version (e.g. the app frame's menu foot), so a page always shows which kit it runs on.
-    const KIT_VERSION = '1.22.1';
+    const KIT_VERSION = '1.22.7';
     root.setAttribute('data-kit-version', KIT_VERSION);
     // The app frame's side menu folded to its icons (k-app, 1.2.0): set before the page paints.
     try { if (localStorage.getItem('k-side') === 'folded') root.setAttribute('data-k-side', 'folded'); } catch (e) { /* not kept */ }
@@ -604,9 +604,11 @@
         }));
         // A side link whose href is the page's address or hash is marked aria-current.
         const mark = () => {
-            const here = location.hash || location.pathname;
             side.querySelectorAll('a[href]').forEach((link) => {
                 const href = link.getAttribute('href');
+                // 1.22.7: an address is compared with the page's address, a #hash with the hash - a page read at one of its
+                // own headings (/guide/#step-3) kept no mark before.
+                const here = href.startsWith('#') ? (location.hash || location.pathname) : location.pathname;
                 const current = href === here || (href.length > 1 && here.startsWith(href + '/'));
                 if (current) {
                     link.setAttribute('aria-current', 'page');
@@ -616,6 +618,12 @@
         };
         addEventListener('hashchange', mark);
         mark();
+        // 1.22.7: a long menu shows the current link, wherever its group stands.
+        const nav = side.querySelector('.k-side__nav');
+        const now = nav && nav.querySelector('[aria-current]');
+        if (now && (now.offsetTop + now.offsetHeight > nav.scrollTop + nav.clientHeight || now.offsetTop < nav.scrollTop)) {
+            nav.scrollTop = Math.max(0, now.offsetTop - nav.offsetTop - nav.clientHeight / 3);
+        }
     };
 
     // A newer build on the server (1.14.0, kit-bs 1.13.0's rule; the owner, 2026-12-04: "static files must carry a version,

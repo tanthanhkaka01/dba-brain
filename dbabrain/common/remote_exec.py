@@ -49,7 +49,7 @@ with ``lib.data_sources.ssh_login`` / ``request_fill``.
 
 from __future__ import annotations
 
-from dbabrain.lib import errors
+from dbabrain.lib import errors, process_liveness
 import base64
 import contextlib
 import os
@@ -761,6 +761,20 @@ class RemoteSession:
         )
 
 
+def _past_its_time(timeout: int | None, still_running: list[int]) -> str:
+    left = f" Still running after it was stopped: pid {', '.join(map(str, still_running))}." if still_running else ""
+    return f"Local command timed out after {timeout} seconds.{left}"
+
+
+def _what_is_left(process: subprocess.Popen, exc: subprocess.TimeoutExpired) -> tuple[str, str]:
+    """What a stopped command had written. A pipe still held by something outside its tree is not waited for."""
+    try:
+        said, wrong = process.communicate(timeout=5)
+        return said or "", wrong or ""
+    except subprocess.TimeoutExpired:
+        return as_text(exc.stdout), as_text(exc.stderr)
+
+
 class LocalSession(RemoteSession):
     """"Remote" execution on this host — the no-remoting case, same API as the rest."""
 
@@ -790,30 +804,30 @@ class LocalSession(RemoteSession):
             result = self._run_streaming(argv, shown=shown, cwd=cwd, env=process_env, stdin=stdin,
                                          timeout=timeout, on_output=on_output, started=started)
             return result.check() if check else result
+        text = stdin if isinstance(stdin, str) else (stdin.decode("utf-8") if stdin else None)
         try:
-            completed = subprocess.run(
-                argv,
-                shell=not isinstance(argv, list),
-                cwd=cwd,
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                check=False,
-                env=process_env,
-                input=stdin if isinstance(stdin, str) else (stdin.decode("utf-8") if stdin else None),
-            )
-        except subprocess.TimeoutExpired as exc:
-            raise RemoteCommandTimeoutError(
-                f"Local command timed out after {timeout} seconds.",
-                method=self.access.method,
-                command=shown,
-                stdout=as_text(exc.stdout),
-                stderr=as_text(exc.stderr),
-                duration_seconds=round(time.monotonic() - started, 3),
-            ) from exc
+            process = subprocess.Popen(argv, shell=not isinstance(argv, list), cwd=cwd, env=process_env, text=True,
+                                       stdin=None if text is None else subprocess.PIPE,
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         except FileNotFoundError as exc:
             raise RemoteExecError(f"Command not found: {exc}", method=self.access.method, command=shown) from exc
-        result = self._result(shown, completed.returncode, completed.stdout or "", completed.stderr or "", started)
+        try:
+            said, wrong = process.communicate(input=text, timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            still_running = process_liveness.stop_started(process)
+            said, wrong = _what_is_left(process, exc)
+            raise RemoteCommandTimeoutError(
+                _past_its_time(timeout, still_running),
+                method=self.access.method,
+                command=shown,
+                stdout=said,
+                stderr=wrong,
+                duration_seconds=round(time.monotonic() - started, 3),
+            ) from exc
+        except BaseException:
+            process_liveness.stop_and_collect(process)   # Ctrl-C while waiting: it must not outlive the call
+            raise
+        result = self._result(shown, process.returncode, said or "", wrong or "", started)
         return result.check() if check else result
 
     def _run_streaming(self, argv: list[str] | str, *, shown: str, cwd: str | None, env: dict[str, str],
@@ -849,11 +863,11 @@ class LocalSession(RemoteSession):
         try:
             exit_code = process.wait(timeout=timeout)
         except subprocess.TimeoutExpired as exc:
-            process.kill()
+            still_running = process_liveness.stop_started(process)
             for reader in readers:
                 reader.join(timeout=5)
             raise RemoteCommandTimeoutError(
-                f"Local command timed out after {timeout} seconds.", method=self.access.method, command=shown,
+                _past_its_time(timeout, still_running), method=self.access.method, command=shown,
                 stdout="".join(lines), stderr="".join(errors),
                 duration_seconds=round(time.monotonic() - started, 3)) from exc
         for reader in readers:
@@ -1173,6 +1187,22 @@ class SshSession(RemoteSession):
         try:
             return self.run(script_file_command(path, shell=target_shell, stdin_open=stdin is not None),
                             timeout_seconds=timeout_seconds, check=check, stdin=stdin)
+        finally:
+            try:
+                self.sftp().remove(name)
+            except Exception:  # noqa: BLE001 - the trap removed it already; nothing to report.
+                pass
+
+    def run_script_through(self, script: str, command: Any, *, first_on_stdin: str = "", timeout_seconds: int | None = None,
+                           env: dict[str, str] | None = None) -> RemoteResult:
+        """A bash script as the file ``command(path)`` runs - ``sudo ... bash <path>`` (:mod:`dbabrain.common.run_as`).
+
+        ``first_on_stdin`` stands before everything the script reads there: what ``sudo`` asks for."""
+        text, stdin = self._script_parts(script, shell=SHELL_BASH, env=env, stdin=None)
+        name, path = self._place_script(text, shell=SHELL_BASH)
+        try:
+            return self.run(f"trap {shlex.quote('rm -f ' + shlex.quote(path))} EXIT; {command(path)}",
+                            timeout_seconds=timeout_seconds, stdin=first_on_stdin + str(stdin or ""))
         finally:
             try:
                 self.sftp().remove(name)

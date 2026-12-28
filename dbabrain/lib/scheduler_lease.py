@@ -46,11 +46,15 @@ RENEW_FIELD = "renew_seconds"
 HANDOVER_WAIT_FIELD = "handover_wait_seconds"
 SERVICE_LEAVE_FIELD = "service_leave_seconds"
 FIELDS = (LEASE_FIELD, RENEW_FIELD, HANDOVER_WAIT_FIELD, SERVICE_LEAVE_FIELD)
+#: The one a block may leave out: how often the jobs a silent node holds are told of again.
+HELD_AGAIN_FIELD = "held_runs_again_seconds"
 
 #: The ``upgrade-config`` step that writes the block and the two fields of every app command.
 UPGRADE_STEP = "scheduler-lease"
 #: The one that writes ``service_leave_seconds`` into a block from before 2.9 (``lib.earlier_defaults``).
 SERVICE_LEAVE_STEP = "service-leave"
+#: The one that writes ``held_runs_again_seconds`` into a block from before 2.10.
+HELD_RUNS_STEP = "held-runs"
 
 #: The two fields of an app command that say where it runs on an estate of two nodes.
 ON_STANDBY_FIELD = "on_standby"
@@ -91,6 +95,8 @@ class LeaseSettings:
     #: has in hand once it is asked to stop; past it the daemon ends it. It takes nothing new meanwhile. ``None``: the file is
     #: from before the field - every command that opens the store reads it, and :func:`require` refuses it to a daemon.
     service_leave_seconds: int | None
+    #: How long after the alert that names the jobs a silent node holds it is told again, while they are held. ``None``: told once.
+    held_runs_again_seconds: int | None = None
 
     @property
     def own_view_seconds(self) -> int:
@@ -124,16 +130,19 @@ def parse_settings(block: Any, *, source: str) -> LeaseSettings:
                                  f"got {type(block).__name__}.")
     # A key that starts with "_" is the node's own comment, as everywhere in its files; anything else that is
     # not a field is a field somebody meant and misspelled.
-    unknown = sorted(str(name) for name in block if name not in FIELDS and not str(name).startswith("_"))
+    known = (*FIELDS, HELD_AGAIN_FIELD)
+    unknown = sorted(str(name) for name in block if name not in known and not str(name).startswith("_"))
     if unknown:
         raise LeaseConfigInvalid(f"{source}: {CONFIG_BLOCK} states {', '.join(unknown)}, which is no field of it "
-                                 f"({', '.join(FIELDS)}).")
+                                 f"({', '.join(known)}).")
     settings = LeaseSettings(
         lease_seconds=_whole_seconds(block, LEASE_FIELD, source=source, least=1),
         renew_seconds=_whole_seconds(block, RENEW_FIELD, source=source, least=1),
         handover_wait_seconds=_whole_seconds(block, HANDOVER_WAIT_FIELD, source=source, least=0),
         service_leave_seconds=(_whole_seconds(block, SERVICE_LEAVE_FIELD, source=source, least=0)
-                               if SERVICE_LEAVE_FIELD in block else None))
+                               if SERVICE_LEAVE_FIELD in block else None),
+        held_runs_again_seconds=(_whole_seconds(block, HELD_AGAIN_FIELD, source=source, least=60)
+                                 if HELD_AGAIN_FIELD in block else None))
     if settings.lease_seconds < RENEWALS_PER_LEASE * settings.renew_seconds:
         raise LeaseConfigInvalid(
             f"{source}: {CONFIG_BLOCK}.{LEASE_FIELD} ({settings.lease_seconds}) must be at least "
@@ -265,7 +274,8 @@ class OwnView:
 #: to let its runs finish, and 2 for its services to answer what they hold - as long as dbabrain.dev waits for an
 #: answer, so no call is cut by a move. In the node's file they are the node's to change; nothing that *reads* a
 #: lease looks here - a node that states none is refused, not given these.
-SHIPPED_SETTINGS = {LEASE_FIELD: 60, RENEW_FIELD: 10, HANDOVER_WAIT_FIELD: 1800, SERVICE_LEAVE_FIELD: 120}
+#: The jobs a silent node holds are told of again every quarter of an hour.
+SHIPPED_SETTINGS = {LEASE_FIELD: 60, RENEW_FIELD: 10, HANDOVER_WAIT_FIELD: 1800, SERVICE_LEAVE_FIELD: 120, HELD_AGAIN_FIELD: 900}
 
 #: Where each shipped app command runs on an estate of two nodes is **stated in the shipped
 #: ``app_commands.json``** (``jobs/catalogue``) and read from there by :func:`shipped_placement` - no table
@@ -305,6 +315,18 @@ def state_lease(document: Any, _shipped: Any = None) -> list[dict[str, str]]:
              "value": ", ".join(f"{name} {value}" for name, value in SHIPPED_SETTINGS.items())
                       + " - which node schedules is a lease in the store since 2.7; on one node it takes the "
                         "lease and schedules as before"}]
+
+
+def state_held_runs_again(document: Any, _shipped: Any = None) -> list[dict[str, str]]:
+    """Write ``held_runs_again_seconds`` into a block that leaves it out, at the shipped value (``upgrade-config`` step
+    ``held-runs``): the alert was told once, and one missed message left six jobs standing for half an hour."""
+    block = document.get(CONFIG_BLOCK) if isinstance(document, dict) else None
+    if not isinstance(block, dict) or HELD_AGAIN_FIELD in block:
+        return []
+    block[HELD_AGAIN_FIELD] = SHIPPED_SETTINGS[HELD_AGAIN_FIELD]
+    return [{"where": CONFIG_BLOCK, "field": HELD_AGAIN_FIELD,
+             "value": f"{SHIPPED_SETTINGS[HELD_AGAIN_FIELD]} - the jobs a silent node holds are named on Telegram again after so long, "
+                      "while they are held; leave the field out and they are named once"}]
 
 
 def state_placement(document: Any, shipped: Any = None) -> list[dict[str, str]]:

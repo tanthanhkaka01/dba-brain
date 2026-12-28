@@ -90,4 +90,14 @@ SELECT
         END
     ) AS message
 FROM session_stats AS st
-CROSS JOIN config_val AS cfg;
+CROSS JOIN config_val AS cfg
+
+UNION ALL
+
+-- Without the right to see other sessions every such view answers this login's own alone, and no error: a busy server
+-- read as an idle one (2.10.0). Said once, here, for all the metrics that ask those views; no row where the right is there.
+SELECT
+    CAST('sees_other_sessions' AS varchar(256)), CAST('no' AS varchar(32)), CAST('right' AS varchar(32)), 'WARNING',
+    'VIEW SERVER STATE permission denied to this login: sessions, blocking, long and waiting queries, open transactions and lock holders of others are read as none. GRANT VIEW SERVER STATE to it.'
+WHERE ISNULL(HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW SERVER STATE'), 0) = 0
+  AND ISNULL(HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW SERVER PERFORMANCE STATE'), 0) = 0;

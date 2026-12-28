@@ -194,3 +194,5 @@ class CollectSummary:
     # The longest timeout a metric of the catalog has: what a further pass of the same process must still have
     # left of its command's timeout (metrics.cli).
     longest_timeout: int = 0
+    # The connect failure the metrics met, by the first server that did not answer; empty when each did.
+    unreachable: str = ""

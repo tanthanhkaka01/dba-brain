@@ -66,6 +66,29 @@ def test_a_new_password_changes_the_login_and_leaves_the_way_to_the_host_as_it_w
     assert not [key for key in _said(answer) if key[0] == "cmd_access"], answer["replaced_fields"]
 
 
+def test_as_whom_a_host_is_read_is_stated_from_the_first_time_kept_and_gone_with_its_method(node):
+    first = node({}, platform="linux")
+    first(password="new", auth_type="password", method="ssh")
+    assert node.block()["run_as"] == "login"
+
+    again = node({**SSH, "run_as": "root"}, platform="linux")
+    again(password="new", method="ssh")
+    assert node.block()["run_as"] == "root", "not named, so it stays"
+
+    moved = node({**SSH, "run_as": "root"}, platform="windows")
+    moved(password="new", method="winrm")
+    assert node.block()["run_as"] == "login", "root is ssh's word"
+    moved(password="new", method="winrm", run_as="administrator")
+    assert node.block()["run_as"] == "administrator"
+
+
+def test_a_word_for_another_platform_is_refused_and_nothing_is_written(node):
+    again = node(dict(WINRM))
+    with pytest.raises(remote_credential_admin.InstanceAdminError, match="administrator is Windows' word.*Nothing was written"):
+        again(password="new", method="winrm", run_as="root")
+    assert node.block() == WINRM and node.login()["password_ref"] == "SHARED_ADMIN"
+
+
 def test_an_ssh_host_keeps_its_port_its_shell_and_how_it_signs_in(node):
     again = node(dict(SSH), platform="linux")
 
@@ -191,7 +214,20 @@ def test_a_first_registration_replaces_nothing_and_says_so(node, tmp_path):
 
     assert answer["replaced"] is False and answer["replaced_fields"] == []
     assert node.block() == {"enabled": True, "method": "winrm", "host": "192.0.2.60", "shell": "powershell", "port": 5985,
-                            "credential_name": answer["credential_name"], "ssl": False}
+                            "credential_name": answer["credential_name"], "ssl": False, "run_as": "login"}
+
+
+def test_the_next_steps_it_names_are_requests_those_commands_take(node):
+    """Both were given a ``server_id``, which neither takes: whoever did as told was refused twice."""
+    import re
+
+    from dbabrain.lib import cli_types
+
+    steps = node(dict(WINRM))(password="p", method="winrm")["next"]
+    assert [step.split(" '")[0] for step in steps] == ["dbabrain common check-secret", "dbabrain sre run-filled host-facts"]
+    requests = [json.loads(re.search(r"'(.*)'", step).group(1)) for step in steps]
+    assert requests == [{"server_ids": [SERVER]}, {"target": SERVER}]
+    assert "server_ids" in cli_types.CheckSecretRequest.__annotations__
 
 
 def test_the_answer_is_the_declared_one(node):

@@ -589,9 +589,12 @@ def _push_command(args) -> int:
         _gate_config_records(DBABRAIN_ROOT / "data", config_names, report_only=args.dry_run)
     # The host before the drift gate: the node is asked between the gate's answer and what it writes. A plan with no
     # passphrase reaches no host - resolve_password() would sit waiting for a password it may never be given.
+    # The node's place - its folder, its container - is config.json's word, so a plan has it whether or not it logs in: it named the
+    # first node's folder whatever --node said, while the push itself went to the right one.
     host = password = ""
+    place = _resolve_host(args) if not args.dry_run or args.host or getattr(args, "node", None) or default_worker_host() else ""
     if not args.dry_run or (config_names and (args.password or args.key or args.key_base64 or _secret_key_from_env())):
-        host = _resolve_host(args)
+        host = place
         password = resolve_password(args.password, host=host, user=args.user,
                                     key_base64=args.key_base64, key=args.key,
                                     password_ref=worker_login(host)[1] or default_worker_password_ref())

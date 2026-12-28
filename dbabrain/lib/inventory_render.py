@@ -239,6 +239,8 @@ HEALTH_BLOCKS = ["instance_health", "metric_severity", "metric_problems", "metri
                  # Who can take the server's files (0.38.0): data-file encryption, the host's
                  # administrators, the edition against the environment.
                  "protection",
+                 # Where the server runs (2.10, lib/server_place.py): its host's name, the machine, the engine.
+                 "place",
                  # The damaged backup files inside their restore window and whether the OS is watched: the
                  # server page's verdict counts both, and so must the fleet page that renders from this file.
                  "damaged_backups", "os_unwatched", "findings_beside_metrics", "silenced_only",

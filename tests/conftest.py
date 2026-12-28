@@ -953,6 +953,12 @@ DEFAULT_PATHS_TO_REDIRECT: tuple[tuple[str, str], ...] = (
     ("dbabrain.reports.server_series.METRIC_DEFINITIONS", "metric_definitions.json"),
 )
 
+#: Readers whose default path is bound when they are defined, so the attribute above does not reach it. A pass asks this one
+#: beside the catalog's others, which its tests stand in for: 69 of them failed in the export of 2.10.0 on a file that never ships.
+DEFAULT_READERS_TO_REDIRECT: tuple[tuple[str, str], ...] = (
+    ("dbabrain.metrics.definitions.load_refused_login_sign_ins", "metric_definitions.json"),
+)
+
 #: What the readers of a redirected file keep in a module global: emptied for each test, or the
 #: first test's file - whichever path it read - would answer for every later one.
 CACHES_OF_REDIRECTED_FILES: tuple[str, ...] = (
@@ -983,6 +989,13 @@ def _defaults_read_the_shipped_examples(monkeypatch):
             continue
         if hasattr(module, attribute):
             monkeypatch.setattr(target, shipped_config(example))
+    for target, example in DEFAULT_READERS_TO_REDIRECT:
+        module_name, _, attribute = target.rpartition(".")
+        try:
+            reader = getattr(importlib.import_module(module_name), attribute)
+        except Exception:  # noqa: BLE001 - the package is not in this distribution.
+            continue
+        monkeypatch.setattr(reader, "__defaults__", (shipped_config(example),))
     for target in CACHES_OF_REDIRECTED_FILES:
         module_name, _, attribute = target.rpartition(".")
         try:

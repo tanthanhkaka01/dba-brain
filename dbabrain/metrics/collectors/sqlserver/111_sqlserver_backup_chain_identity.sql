@@ -9,7 +9,11 @@
 -- "Taken here" is a backupset row no RESTORE wrote. A RESTORE copies the backup's header into msdb as
 -- a backupset row of its own, with the source's server name and database_guid, and points
 -- restorehistory at it: until 2.1 those rows were read as FULLs of this server, and a lab loaded by
--- restores only (no backup ever taken on it) was CRITICAL on every database.
+-- restores only (no backup ever taken on it) was CRITICAL on every database. A backup taken here and
+-- restored here has one row, the BACKUP's own, which restorehistory points at too: until 2.10.0 it was
+-- left out, so a FULL restored on its own server read as one this server never took. The server's name
+-- tells the two apart - SERVERPROPERTY('ServerName'), which BACKUP writes, and not @@SERVERNAME, which
+-- keeps the old name of a renamed machine.
 --
 -- A FULL that has just finished has moved the base before its msdb row is written: a base found
 -- nowhere in msdb while a BACKUP runs on that database is not judged this time (without VIEW SERVER
@@ -18,11 +22,14 @@
 -- msdb.dbo.backupset, msdb.dbo.restorehistory. No CONCAT / IIF (2012+): 2005 on.
 WITH taken_here AS
 (
-    -- Every backup this server's msdb holds that a BACKUP wrote, not a RESTORE.
+    -- Every backup this server's msdb holds that a BACKUP wrote here, not a RESTORE of another server's.
     SELECT bs.backup_set_id, bs.database_name, bs.type, bs.is_copy_only, bs.backup_set_uuid,
            bs.backup_finish_date, bs.last_lsn
     FROM msdb.dbo.backupset AS bs
-    WHERE NOT EXISTS (SELECT 1 FROM msdb.dbo.restorehistory AS rh WHERE rh.backup_set_id = bs.backup_set_id)
+    WHERE NOT EXISTS (SELECT 1 FROM msdb.dbo.restorehistory AS rh
+                      WHERE rh.backup_set_id = bs.backup_set_id
+                        AND bs.server_name COLLATE DATABASE_DEFAULT
+                            <> CAST(SERVERPROPERTY('ServerName') AS nvarchar(128)) COLLATE DATABASE_DEFAULT)
 ),
 last_full AS
 (

@@ -25,6 +25,8 @@ import errno
 import json
 import os
 import re
+import subprocess
+import sys
 import threading
 import time
 import urllib.request
@@ -39,7 +41,7 @@ from dbabrain.common import cli as common_cli  # noqa: E402
 from dbabrain.common import sealed_file  # noqa: E402
 from dbabrain.control.deploy_code import plan_compose  # noqa: E402
 from dbabrain.jobs import sealed_node  # noqa: E402
-from dbabrain.lib import secret_broker  # noqa: E402
+from dbabrain.lib import process_liveness, secret_broker  # noqa: E402
 from dbabrain.lib import sealed_tree as T  # noqa: E402
 from conftest import worker_compose  # noqa: E402
 from dbabrain.lib.secret_text import encrypt_secret_text  # noqa: E402
@@ -286,3 +288,58 @@ def test_a_busy_broker_socket_is_asked_again_not_failed():
     assert len(waits) == 2
     with pytest.raises(BlockingIOError):
         secret_broker._connect(Busy(99), "/run/x.sock", sleep=waits.append)
+
+
+def _restore_log(root, *, hours: float):
+    """The output of a restore started over MCP, its last line ``hours`` ago."""
+    path = root / T.RUN_LOG_FOLDER / "20261219T060252Z_A_RESTORE.log"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"# restore-workflow --restore-id A_RESTORE\n")
+    then = time.time() - hours * 3600
+    os.utime(path, (then, then))
+    return path
+
+
+@pytest.mark.parametrize("hours, open_now, sealed", [(25, False, True), (23, False, False), (25, True, False)])
+def test_the_output_of_a_restore_is_sealed_a_day_after_its_last_line_and_never_under_a_restore_that_runs(node, monkeypatch, hours, open_now, sealed):
+    """Only ``logs/<name>_YYYYMMDD.log`` was sealed: these stayed in clear for good. Their name does not say that they are whole."""
+    log = _restore_log(node["root"], hours=hours)
+    monkeypatch.setattr(process_liveness, "has_open", lambda path: open_now)
+
+    found = sealed_node.InPlaceSealer(node["root"], recipients=node["recipients"]).run(force=True)
+
+    assert T.file_is_sealed(log) is sealed and found["failed"] == []
+    assert T.read_opened(log) == b"# restore-workflow --restore-id A_RESTORE\n", "whoever reads it reads the same"
+
+
+def test_the_migration_leaves_a_restore_that_runs_alone_too(node, monkeypatch):
+    log = _restore_log(node["root"], hours=48)
+    monkeypatch.setattr(process_liveness, "has_open", lambda path: True)
+    answer = sealed_file.run({"action": "seal-in-place", "root": str(node["root"])}, data_dir=node["root"] / "data", store_key="")
+    assert (answer["sealed"], answer["left"]) == (0, 1) and not T.file_is_sealed(log)
+
+
+def test_a_restore_over_mcp_writes_where_the_node_seals():
+    from dbabrain.mcp import entry_restore
+
+    assert entry_restore.LOG_FOLDER.as_posix() + "/" == T.RUN_LOG_FOLDER == "logs/mcp_restores/"
+    assert T.in_place_scope("logs/mcp_restores/20261219T060252Z_A_RESTORE.log")
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="read from /proc: a sealed node is on Linux")
+def test_a_file_a_process_has_open_is_seen_and_a_closed_one_is_not(tmp_path):
+    path = tmp_path / "run.log"
+    with open(path, "wb") as out:
+        child = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE, stdout=out)
+    try:
+        assert process_liveness.has_open(path), "the child alone has it open now, as a restore has"
+    finally:
+        child.communicate(timeout=20)
+    assert not process_liveness.has_open(path)
+
+
+def test_where_nobody_can_tell_who_has_it_open_the_file_is_left(tmp_path, monkeypatch):
+    path = tmp_path / "run.log"
+    path.write_bytes(b"x")
+    monkeypatch.setattr(process_liveness.os, "listdir", lambda *_a: (_ for _ in ()).throw(FileNotFoundError("/proc")))
+    assert process_liveness.has_open(path)

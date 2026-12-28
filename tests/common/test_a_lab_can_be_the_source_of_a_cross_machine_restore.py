@@ -60,11 +60,11 @@ def test_the_sqlserver_script_makes_its_backup_folder_writable_by_the_engine():
     assert text.index("backup_dir_writable \\") < text.index('cert_dir="${backup_dir%/}/_cert"')
 
 
-def test_the_sqlserver_script_opens_its_pieces_to_the_copy_after_every_run():
+def test_the_sqlserver_script_sets_who_may_read_its_pieces_after_every_run():
     text = MSSQL.read_text(encoding="utf-8")
 
-    assert 'exec_here chmod -R a+rX "$backup_dir"' in text
-    assert text.index('exec_here chmod -R a+rX "$backup_dir"') < text.index("""printf '{"result":{"status":"ok","level":%s,"databases":[%s]""")
+    assert "everyone) read_modes='a+rX' ;;" in text
+    assert text.index('exec_here chmod -R "$read_modes" "$backup_dir"') < text.index("""printf '{"result":{"status":"ok","level":%s,"databases":[%s]""")
 
 
 # --------------------------------------------------------------------------- #

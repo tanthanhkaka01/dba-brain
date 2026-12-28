@@ -88,6 +88,32 @@ def test_ports_are_in_the_order_of_their_numbers_and_an_empty_column_is_not_draw
     assert "Port in the container" not in [column["label"] for column in table["columns"]]
 
 
+def _published(port, container, inner):
+    return _row("SECURITY_HOST_LISTENERS", f"published:tcp:{port}", f"any, {container}",
+                f"protocol=tcp, port={port}, scope=any, program=container {container}, container_port={inner}", "listener")
+
+
+def test_a_port_docker_publishes_is_one_row_that_names_its_container():
+    table = _table("ports", [_port("tcp", "8080", program="not read"), _port("tcp", "22", program="sshd"), _published("8080", "proxy", "80")])
+    assert _column(table, "Port") == [22, 8080] and _column(table, "Program") == ["sshd", "container proxy"]
+    assert _column(table, "Port in the container") == ["", "80"] and _column(table, "Addresses") == ["0.0.0.0 ::", "0.0.0.0 ::"]
+
+
+def test_the_same_number_of_another_protocol_is_another_port():
+    table = _table("ports", [_port("udp", "8080", program="not read"), _published("8080", "proxy", "80")])
+    assert sorted(_column(table, "Protocol")) == ["tcp", "udp"]
+
+
+def test_a_container_that_does_not_stay_up_stands_first_and_no_limit_is_a_word():
+    def container(name, state, health="none stated", limit="none"):
+        return _row("OS_CONTAINER_INVENTORY", f"container:{name}", state, f"name={name}, image=busybox, health={health}, started=2026-12-26T06:59:27Z, "
+                    f"restarts=0, when_it_stops=always, memory_limit_mb={limit}, ports=8080->80/tcp", "container")
+
+    table = _table("containers", [container("app", "running"), container("job", "restarting"), container("web", "running", "unhealthy", "512")])
+    assert _column(table, "Container") == ["job", "web", "app"] and [bool(row["remark"]) for row in table["rows"]] == [True, True, False]
+    assert _column(table, "Memory limit, MB") == ["none", 512, "none"]
+
+
 def test_a_remark_on_a_port_is_for_the_one_the_network_can_reach():
     table = _table("ports", [_port("tcp", 5900, scope="loopback"), _port("tcp", 23), _port("udp", 23)])
     assert [bool(row["remark"]) for row in table["rows"]] == [True, False, False] and table["rows"][0]["cells"]["port"] == 23.0

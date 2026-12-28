@@ -113,6 +113,7 @@ def _build_os(os_health: dict) -> dict:
         "memUsedGB": memory.get("used_gb"),
         "memPct": memory.get("usage_percent"),
         "swapPct": memory.get("swap_usage_percent"),
+        "swapTotalGB": memory.get("swap_total_gb"),
         "services": [{"name": item.get("name"), "state": item.get("state"), "status": item.get("status")}
                      for item in (os_health.get("services") or [])],
         "topCpu": top_cpu[:3],
@@ -699,7 +700,9 @@ def build_models(data: dict, *, exclude_ip_prefixes=EXCLUDE_IP_PREFIXES):
             # could see "3 warnings" and had no way to learn what they were. The template already
             # renders a findings list; these belong in it.
             "findings": _merge_findings(s),
-            "detail": _build_detail(s, db0),
+            # Where it runs - its host's name, the machine, the engine (lib/server_place.py) - first of the detail.
+            "place": s.get("place") or [],
+            "detail": [*(s.get("place") or []), *_build_detail(s, db0)],
             "instance": s.get("instance_health") or {},
             "severity": s.get("metric_severity") or {},
             # The per-server page's own problem list, carried through the overlay. Priority
@@ -1638,8 +1641,8 @@ def build_inventory_report(*, inventory: str | Path = DEFAULT_INVENTORY,
             fresh = index_path.exists() and (time.time() - index_path.stat().st_mtime) <= int(days) * 86400
             model["indexUrl"] = index_file if fresh else ""
 
-    atomic_write_text(html_path, render_html(scope, models, triage, date_iso, report_dir=output_dir))
-    atomic_write_text(md_path, render_md(scope, models, triage, date_iso))
+    atomic_write_text(html_path, render_html(scope, models, triage, date_iso, report_dir=output_dir), made_again=True)
+    atomic_write_text(md_path, render_md(scope, models, triage, date_iso), made_again=True)
     print(f"Wrote {html_path}")
     print(f"Wrote {md_path}")
     if server_pages:

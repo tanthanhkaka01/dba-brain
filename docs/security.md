@@ -405,8 +405,9 @@ put TLS in front of the console and set `cookie_secure: true` in `webhost_config
 - SSH host keys are verified only when `DBABRAIN_SSH_KNOWN_HOSTS` names a file: pinned at
   first use, a changed key refuses (`SshHostKeyChanged`). Unset, every hop accepts whatever key
   answers. Two shell-out hops in the SRE app (`ssh -o StrictHostKeyChecking=no`) are outside it.
-- Backup directories are made world-readable (`chmod -R a+rX`) so the copy can read them as the SSH
-  user. Restrict the hosts' local accounts accordingly until this changes.
+- Who may read a Linux entry's backups on their host is the entry's `backup_files_readable_by` (2.10); `everyone`,
+  which an upgrade writes because it is what every entry ran on, lets each account of the host take the database
+  with them. State `owner` where the engine is in a container or the login that copies owns the files.
 
 ### A changed build and the data key
 

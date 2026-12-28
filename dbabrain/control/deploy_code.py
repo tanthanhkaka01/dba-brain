@@ -78,7 +78,7 @@ from dbabrain.control._support import (
     ssh_run,
     worker_connect,
 )
-from dbabrain.control import node_config, rolling_deploy, scheduler_handover, sealed_worker
+from dbabrain.control import host_swap, node_config, rolling_deploy, scheduler_handover, sealed_worker
 from dbabrain.lib import common_cli, sealed_tree, web_proxy
 from dbabrain.control.worker_prune import prune_worker
 from dbabrain.control.worker_unlock import (
@@ -399,6 +399,10 @@ def _read_place(client, *, remote_dir: str, container: str, image: str, version:
     if code == 0 and fstype.strip() and fstype.strip() != "tmpfs":
         raise DeployCodeError(f"{unlock_folder} is on {fstype.strip()}, not a tmpfs: the passphrase written "
                               "there would outlive a reboot and sit on the disk")
+    # The unlock at the end of the switch would refuse this host: said here, with the old container still running.
+    _, swaps, _ = ssh_capture(client, host_swap.listing_command())
+    if refused := host_swap.refusal(swaps):
+        raise DeployCodeError(f"{refused} Nothing was built or changed.")
     if other_nodes:
         _refuse_a_compose_project_two_nodes_share(client, remote_dir=remote_dir, container=container,
                                                   other_nodes=other_nodes)

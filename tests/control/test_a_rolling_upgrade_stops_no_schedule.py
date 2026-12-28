@@ -68,6 +68,8 @@ class Worker:
             self.commands.append(command)
             if command.startswith("stat -f"):
                 return 0, "tmpfs\n", ""
+            if "/proc/swaps" in command:
+                return 0, "swaps-read\n", ""
             if command.startswith("cat "):
                 return 0, compose, ""
             if "docker compose config" in command:

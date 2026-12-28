@@ -54,6 +54,8 @@ blocked_waiters AS (
     CROSS JOIN LATERAL unnest(pg_blocking_pids(w.pid)) AS bl(blocking_pid)
     WHERE w.pid <> pg_backend_pid()
       AND bl.blocking_pid <> pg_backend_pid()
+      -- Asked only of who waits for a lock: the function takes every lock of the lock manager for each pid (2.10.0).
+      AND w.pid IN (SELECT l.pid FROM pg_locks l WHERE NOT l.granted)
 ),
 blocker_agg AS (
     SELECT

@@ -43,6 +43,7 @@
 set -u
 
 container="${DOCKER_CONTAINER:-}"
+readable_by="${BACKUP_FILES_READABLE_BY:-}"
 backup_dir="${BACKUP_DIR:-}"
 level="$(printf '%s' "${BACKUP_LEVEL:-}" | tr '[:upper:]' '[:lower:]')"
 mssql_user="${MSSQL_USER:-}"
@@ -87,6 +88,11 @@ run_host=()
 [ -n "${DBABRAIN_RUN_TAG:-}" ] && run_host=(-H "dbabrain:${DBABRAIN_RUN_TAG}")
 
 [ -n "$backup_dir" ]     || die "BACKUP_DIR is not set."
+case "$readable_by" in
+    owner|group|everyone) ;;
+    "") die "BACKUP_FILES_READABLE_BY is not set - the entry states backup_files_readable_by (owner, group or everyone)." ;;
+    *)  die "BACKUP_FILES_READABLE_BY must be owner, group or everyone: '${readable_by}'." ;;
+esac
 [ -n "$mssql_password" ] || die "MSSQL_PASSWORD is not set (declare it in the job's env_secrets)."
 [ -n "$mssql_user" ]     || die "MSSQL_USER is not set (state the SQL login in the job's env - there is no default)."
 case "$level" in
@@ -294,6 +300,7 @@ fi
 databases=()
 failed=0
 refused=""
+listed=""
 # What the job backed up already before it failed, one name a line: its retry leaves those out, the listed
 # and the found alike, and takes the rest.
 taken_already="${MSSQL_TAKEN_ALREADY:-}"
@@ -343,6 +350,23 @@ SELECT N'[' + RTRIM(REPLACE(REPLACE(name, NCHAR(13), NCHAR(1)), NCHAR(10), NCHAR
     done <<NAMES
 $listed
 NAMES
+fi
+# Nothing to back up is no success by itself (2.10.0): an instance whose databases are all SUSPECT or
+# RECOVERY_PENDING ended `ok` every night. The run fails and names each database it passed over, and why. Two
+# cases end ok as they did: a retry whose databases were all taken before it, and a LOG job of an instance whose
+# online databases keep no log chain (SIMPLE, read-only).
+if [ "${#databases[@]}" -eq 0 ] && [ "$failed" -eq 0 ] && [ -z "$databases_csv" ] && [ -z "$listed" ]; then
+    passed_over="$(query_sql "
+SELECT N'[' + REPLACE(REPLACE(name, NCHAR(13), NCHAR(1)), NCHAR(10), NCHAR(1)) + N'] ' + state_desc
+     + CASE WHEN is_read_only = 1 THEN N', read-only' ELSE N'' END + N', ' + recovery_model_desc
+  FROM sys.databases WHERE database_id > 4 ORDER BY CASE WHEN state_desc = 'ONLINE' THEN 1 ELSE 0 END, name;")" \
+        || die "cannot read why no database is to be backed up: ${passed_over}"
+    if [ "$level" != "log" ] || printf '%s\n' "$passed_over" | grep -v '^$' | grep -qv '\] ONLINE'; then
+        die "no database to back up at level ${level}: $(
+            if [ -n "$passed_over" ]; then
+                printf 'passed over %s' "$(printf '%s' "$passed_over" | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
+            else printf 'the instance has no user database, or this login sees none'; fi)."
+    fi
 fi
 if [ "${#databases[@]}" -eq 0 ] && [ "$failed" -eq 0 ]; then
     printf '{"result":{"status":"ok","level":%s,"databases":[],"note":%s}}\n' "$(json_text "$level")" \
@@ -482,10 +506,18 @@ done
 # A path is handed to `sh -c` as an argument, never written into the text it runs: the text is run, and a
 # name in it was. The newest full is told from the others by the file it is (-samefile), as -path reads
 # its value as a pattern, and a name with a `[` in it does not match itself.
+#
+# Only this script's own files (2.10): <DB>_<FULL|DIFF|LOG>_<YYYYMMDD_HHMMSS>Z. Until then every .bak and .trn there went by its age,
+# and a copy somebody had taken by hand before a change, or another tool's, went with them; the newest .bak of anybody was taken for the
+# newest full, below which the age cuts. A [ or a * in a database's name is put in brackets: there it is itself and no pattern (a
+# backslash, which would do it too, is refused in a name before this).
+stamp_glob='[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]_[0-9][0-9][0-9][0-9][0-9][0-9]Z'
 for db in ${databases[@]+"${databases[@]}"}; do
     db_dir="${backup_dir%/}/${db}"
+    db_glob="$(printf '%s' "$db" | sed 's/[][*?]/[&]/g')"
     newest_full="$(exec_here sh -c \
-        'ls -1t "$1"/FULL/*.bak 2>/dev/null | head -1' sh "$db_dir" || true)"
+        'find "$1/FULL" -maxdepth 1 -type f -name "$2" -printf "%T@ %p\n" 2>/dev/null | sort -rn | head -1 | cut -d" " -f2-' \
+        sh "$db_dir" "${db_glob}_FULL_${stamp_glob}.bak" || true)"
     if [ -z "$newest_full" ]; then
         continue   # nothing to anchor retention to; keep everything
     fi
@@ -497,8 +529,8 @@ for db in ${databases[@]+"${databases[@]}"}; do
                 printf 'retention: %s %s kept (keep), below its newest full %s\n' "$db" "$kind" "${newest_full##*/}"
                 continue
             fi
-            pattern='*.bak'
-            [ "$kind" = LOG ] && pattern='*.trn'
+            pattern="${db_glob}_${kind}_${stamp_glob}.bak"
+            [ "$kind" = LOG ] && pattern="${db_glob}_LOG_${stamp_glob}.trn"
             # The newest full itself is never the cut's, whatever its age. `! -newer` does not hold it - a
             # file is not newer than itself - so `! -samefile` does.
             removed="$(exec_here sh -c '
@@ -517,21 +549,32 @@ for db in ${databases[@]+"${databases[@]}"}; do
     # -delete before -print: find names a file only once it is gone, so the run says what the
     # window removed - PostgreSQL and Oracle always did, and this said nothing (0.27.0).
     removed="$(exec_here sh -c '
-        find "$1" -type f \( -name "*.bak" -o -name "*.trn" \) \
+        find "$1" -type f \( -name "$5" -o -name "$6" -o -name "$7" \) \
              $2 $3 ! -newer "$4" ! -samefile "$4" -delete -print 2>/dev/null | wc -l
-    ' sh "$db_dir" "$age_test" "$only_before_test" "$newest_full" || true)"
+    ' sh "$db_dir" "$age_test" "$only_before_test" "$newest_full" "${db_glob}_FULL_${stamp_glob}.bak" \
+        "${db_glob}_DIFF_${stamp_glob}.bak" "${db_glob}_LOG_${stamp_glob}.trn" || true)"
     printf 'retention: %s removed %s file(s) past the window (%s), below its newest full %s%s\n' \
         "$db" "$(printf '%s' "${removed:-0}" | tr -d '[:space:]')" "$retention_window" \
         "${newest_full##*/}" "$only_before_said"
 done
 
-# Readable by the SSH user that copies them to another machine, as the Oracle and PostgreSQL jobs
-# do after every run - each run writes new pieces, so a one-off chmod stops being true within
-# minutes. SQL Server writes them 0660 as its own user; the transfer's `sudo chmod` is silent
-# where sudo wants a password, so without this a cross-machine restore could read nothing of a
-# chain the engine had just written (the lab drill). As the engine user, who owns them.
-exec_here chmod -R a+rX "$backup_dir" \
-    || printf 'warning: could not relax permissions on %s\n' "$backup_dir" >&2
+# --- Who may read what lies there -----------------------------------------------------------------
+# The entry's own word (2.10, backup_files_readable_by). Every run opened the whole folder to every account of the host, so that the
+# login that copies the files could read them: whoever may sign in to the host could then take the database with them, and a backup of
+# PostgreSQL is not encrypted there. The copy reads as the account that owns them, or inside the container; where its login is neither,
+# the entry says group or everyone. Set again by every run: each writes new files.
+case "$readable_by" in
+    owner) read_modes='go-rwx' ;;
+    group) read_modes='g+rX,o-rwx' ;;
+    everyone) read_modes='a+rX' ;;
+esac
+exec_here chmod -R "$read_modes" "$backup_dir" \
+    || printf 'warning: could not set who may read %s\n' "$backup_dir" >&2
+if [ -z "$container" ] && [ "$readable_by" != everyone ] \
+        && [ -n "$(find "$backup_dir" ! -readable -print -quit 2>/dev/null)" ]; then
+    printf 'warning: %s, the login that copies from here, cannot read all of %s: state group or everyone in backup_files_readable_by\n' \
+        "$(id -un 2>/dev/null)" "$backup_dir" >&2
+fi
 
 [ "$failed" -eq 0 ] || die "one or more ${level} backups failed.${baseless:+ Not backed up, no FULL backup of it is known to the server, which a DIFF is restored onto: ${baseless}. Run the full job first.}${refused:+ Not backed up, a name that cannot be a folder ('/', '\\', '.', '..', a control character, a space in front): ${refused}. Rename it.}"
 # The databases as a JSON list: names from sys.databases, each quoted and escaped.

@@ -1,19 +1,42 @@
 -- SECURITY_CERTIFICATE_EXPIRY (SQL Server): certificate inventory + expiry across the instance.
 -- Covers the master store (server/TDE/backup-encryption certificates) and each user database's
--- certificates. An expired or soon-to-expire certificate is a real operational risk: an expired
--- TDE/backup certificate can block restores. Status: CRITICAL if already expired, WARNING if it
--- expires within 30 days, OK otherwise. Internal (##...##) certificates are excluded.
+-- certificates. Internal (##...##) certificates are excluded.
+--
+-- What an expiry stops, as Microsoft states it (CREATE CERTIFICATE, Transparent data encryption): a NEW backup encrypted by
+-- the certificate is refused, and Service Broker checks the date. A restore of an old backup is allowed, TDE goes on, and an
+-- encrypted column is the application's to judge. Until 2.10.0 every expired one was CRITICAL for as long as it was kept, one
+-- held on purpose to restore old backups too. So the grade is of what uses it, used_by:
+--   backup encryption (a backup of the last 30 days), an Always On / mirroring or a Service Broker endpoint, a Service Broker
+--   remote binding: CRITICAL when expired, WARNING within 30 days of it;
+--   TDE, or nothing seen: LOGGING, listed with its date.
+-- What an endpoint does with an expired one Microsoft's pages do not say, so it stays as strict as it was.
 SET NOCOUNT ON;
 
 IF OBJECT_ID('tempdb..#certs') IS NOT NULL DROP TABLE #certs;
-CREATE TABLE #certs (scope sysname, cert_name sysname, start_date datetime NULL, expiry datetime NULL);
+CREATE TABLE #certs (scope sysname, cert_name sysname, start_date datetime NULL, expiry datetime NULL,
+                     used_by nvarchar(60) NULL, stops bit NOT NULL DEFAULT 0, thumbprint varbinary(32) NULL);
 
 -- master store (server-level + TDE + backup-encryption certificates)
 BEGIN TRY
-    INSERT INTO #certs (scope, cert_name, start_date, expiry)
-    SELECT N'master', c.name, c.start_date, c.expiry_date
+    INSERT INTO #certs (scope, cert_name, start_date, expiry, used_by, stops, thumbprint)
+    SELECT N'master', c.name, c.start_date, c.expiry_date, u.used_by, CASE WHEN u.used_by <> N'TDE' THEN 1 ELSE 0 END, c.thumbprint
     FROM master.sys.certificates AS c
+    CROSS APPLY (SELECT CASE
+        WHEN EXISTS (SELECT 1 FROM sys.database_mirroring_endpoints AS e WHERE e.certificate_id = c.certificate_id) THEN N'an Always On / mirroring endpoint'
+        WHEN EXISTS (SELECT 1 FROM sys.service_broker_endpoints AS e WHERE e.certificate_id = c.certificate_id) THEN N'the Service Broker endpoint'
+        WHEN EXISTS (SELECT 1 FROM sys.dm_database_encryption_keys AS k WHERE k.encryptor_thumbprint = c.thumbprint) THEN N'TDE' END) AS u(used_by)
     WHERE c.name NOT LIKE '##%';
+END TRY BEGIN CATCH END CATCH;
+
+-- Backup encryption is 2014 on: the column is looked for, or the file would not compile before it.
+IF EXISTS (SELECT 1 FROM msdb.sys.all_columns WHERE object_id = OBJECT_ID('msdb.dbo.backupset') AND name = 'encryptor_thumbprint')
+BEGIN TRY
+    EXEC sys.sp_executesql N'
+        UPDATE k SET used_by = N''backup encryption'', stops = 1
+        FROM #certs AS k
+        WHERE k.scope = N''master''
+          AND EXISTS (SELECT 1 FROM msdb.dbo.backupset AS b
+                      WHERE b.encryptor_thumbprint = k.thumbprint AND b.backup_finish_date >= DATEADD(day, -30, GETDATE()));';
 END TRY BEGIN CATCH END CATCH;
 
 DECLARE @db sysname, @sql nvarchar(max);
@@ -25,9 +48,12 @@ OPEN db_cursor; FETCH NEXT FROM db_cursor INTO @db;
 WHILE @@FETCH_STATUS = 0
 BEGIN
     SET @sql = N'USE ' + QUOTENAME(@db) + N';
-        INSERT INTO #certs (scope, cert_name, start_date, expiry)
-        SELECT DB_NAME(), c.name, c.start_date, c.expiry_date
-        FROM sys.certificates AS c WHERE c.name NOT LIKE ''##%'';';
+        INSERT INTO #certs (scope, cert_name, start_date, expiry, used_by, stops)
+        SELECT DB_NAME(), c.name, c.start_date, c.expiry_date, b.used_by, CASE WHEN b.used_by IS NULL THEN 0 ELSE 1 END
+        FROM sys.certificates AS c
+        OUTER APPLY (SELECT TOP (1) N''a Service Broker remote binding'' AS used_by FROM sys.remote_service_bindings AS r
+                     WHERE r.remote_principal_id = c.principal_id) AS b
+        WHERE c.name NOT LIKE ''##%'';';
     BEGIN TRY EXEC sys.sp_executesql @sql; END TRY BEGIN CATCH END CATCH;
     FETCH NEXT FROM db_cursor INTO @db;
 END
@@ -40,12 +66,17 @@ FROM (
         CAST(CASE WHEN c.expiry IS NULL THEN 'no-expiry' ELSE CONVERT(varchar(10), c.expiry, 120) END AS varchar(64)) AS metric_value,
         CAST('date' AS varchar(32)) AS metric_unit,
         CAST(CASE WHEN c.expiry IS NULL THEN 'OK'
+                  WHEN c.expiry >= DATEADD(day, 30, GETDATE()) THEN 'OK'
+                  WHEN c.stops = 0 THEN 'LOGGING'
                   WHEN c.expiry < GETDATE() THEN 'CRITICAL'
-                  WHEN c.expiry < DATEADD(day, 30, GETDATE()) THEN 'WARNING'
-                  ELSE 'OK' END AS varchar(16)) AS status,
+                  ELSE 'WARNING' END AS varchar(16)) AS status,
         CAST(N'days_to_expiry=' + ISNULL(CAST(DATEDIFF(day, GETDATE(), c.expiry) AS nvarchar(12)), N'n/a')
-             + N' start=' + ISNULL(CONVERT(varchar(10), c.start_date, 120), N'?') AS varchar(1000)) AS message,
-        CASE WHEN c.expiry < GETDATE() THEN 0
+             + N' start=' + ISNULL(CONVERT(varchar(10), c.start_date, 120), N'?')
+             + N' used_by=' + ISNULL(c.used_by, N'nothing seen')
+             + CASE WHEN c.expiry < GETDATE() AND c.stops = 0
+                    THEN N' note=expired, and nothing seen stops by it: TDE goes on and old backups still restore - keep it for them' ELSE N'' END
+             AS varchar(1000)) AS message,
+        CASE WHEN c.expiry < GETDATE() AND c.stops = 1 THEN 0
              WHEN c.expiry < DATEADD(day, 30, GETDATE()) THEN 1 ELSE 2 END AS sort_rank
     FROM #certs AS c
 
@@ -55,11 +86,12 @@ FROM (
         CAST('certificates :: summary' AS varchar(400)) AS metric_item,
         CAST(CAST((SELECT COUNT(*) FROM #certs) AS varchar(12)) AS varchar(64)) AS metric_value,
         CAST('count' AS varchar(32)) AS metric_unit,
-        CAST(CASE WHEN EXISTS (SELECT 1 FROM #certs WHERE expiry < GETDATE()) THEN 'CRITICAL'
-                  WHEN EXISTS (SELECT 1 FROM #certs WHERE expiry < DATEADD(day, 30, GETDATE())) THEN 'WARNING'
+        CAST(CASE WHEN EXISTS (SELECT 1 FROM #certs WHERE expiry < GETDATE() AND stops = 1) THEN 'CRITICAL'
+                  WHEN EXISTS (SELECT 1 FROM #certs WHERE expiry < DATEADD(day, 30, GETDATE()) AND stops = 1) THEN 'WARNING'
                   ELSE 'OK' END AS varchar(16)) AS status,
         CAST(N'expired=' + CAST((SELECT COUNT(*) FROM #certs WHERE expiry < GETDATE()) AS nvarchar(12))
-             + N' expiring_30d=' + CAST((SELECT COUNT(*) FROM #certs WHERE expiry >= GETDATE() AND expiry < DATEADD(day, 30, GETDATE())) AS nvarchar(12)) AS varchar(1000)) AS message,
+             + N' expiring_30d=' + CAST((SELECT COUNT(*) FROM #certs WHERE expiry >= GETDATE() AND expiry < DATEADD(day, 30, GETDATE())) AS nvarchar(12))
+             + N' expired_in_use=' + CAST((SELECT COUNT(*) FROM #certs WHERE expiry < GETDATE() AND stops = 1) AS nvarchar(12)) AS varchar(1000)) AS message,
         3 AS sort_rank
 ) AS q
 ORDER BY q.sort_rank, q.metric_item;

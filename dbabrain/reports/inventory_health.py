@@ -32,7 +32,7 @@ from pathlib import Path
 
 from dbabrain.lib import backup_policy
 from dbabrain.reports import backup_catalog_sections, protection, server_health, workload
-from dbabrain.lib import health_model, page_rules as rule_table, report_windows, severity_map, target_flags
+from dbabrain.lib import health_model, page_rules as rule_table, report_windows, server_place, severity_map, target_flags
 from dbabrain.reports.page_texts import page_rules
 from dbabrain.db.metric_store import MetricStore
 from dbabrain.lib.timezone import display_now, file_stamp, format_display
@@ -80,8 +80,9 @@ HEALTH_CODES = [
     "STORAGE_TEMP_SPACE", "LOG_REUSE_WAIT", "PERFORMANCE_WAIT_STATS", "SQL_CONFIGURATION",
     # OS metrics. These are the only signals a host with no database has, and they are
     # collected for database hosts too (cmd collectors run on every target with cmd_access).
-    "OS_INFO", "OS_CPU_USAGE", "OS_MEMORY_USAGE", "OS_DISK_USAGE", "OS_NETWORK",
-    "OS_UPTIME", "OS_SERVICE_STATUS", "OS_PROCESS_TOP_CPU", "OS_PROCESS_TOP_MEMORY",
+    # HOST_RESTART reads the start of the host every few minutes, OS_INFO and OS_UPTIME once a day.
+    "OS_INFO", "OS_CPU_USAGE", "OS_CPU_BUSY_INTERVAL", "OS_MEMORY_USAGE", "OS_DISK_USAGE", "OS_NETWORK",
+    "OS_UPTIME", "HOST_RESTART", "OS_SERVICE_STATUS", "OS_PROCESS_TOP_CPU", "OS_PROCESS_TOP_MEMORY",
     "OS_EVENTLOG_CRITICAL", "OS_REBOOT_PENDING",
     # What Oracle and PostgreSQL collect under their own names (0.28.0). This list was written in
     # SQL Server's vocabulary: an Oracle 8i server had 26 metric codes in the store and the page
@@ -104,6 +105,9 @@ HEALTH_CODES = [
     # since 2.1.0, their change reports, store metrics of their own (reports/protection.py).
     "SECURITY_DATA_ENCRYPTION", "SECURITY_HOST_ADMINS",
     "SECURITY_DATA_ENCRYPTION_CHANGE", "SECURITY_HOST_ADMINS_CHANGE",
+    # Where a server runs (2.10, lib/server_place.py), with OS_INFO: who holds the engine's port on its host, the containers
+    # that share the host's network, and SQL Server's own word on whether it is in one.
+    "SECURITY_HOST_LISTENERS", "OS_CONTAINER_INVENTORY", "SQL_BUILD_SUPPORT",
 ]
 
 
@@ -607,8 +611,9 @@ def build_security_health(code_map) -> dict:
         "passwords_over_threshold": passwords[:20],
         "password_threshold_days": _to_int((summary_kv or {}).get("threshold")) or 180,
         "dormant_logins": _to_int((summary_kv or {}).get("dormant")),
-        "certificates_expired": _to_int(cert_kv.get("expired")),
-        "certificates_expiring_30d": _to_int(cert_kv.get("expiring_30d")),
+        # None where nothing was collected: "0 expired" is an answer nobody gave.
+        "certificates_expired": _to_int_or_none(cert_kv.get("expired")),
+        "certificates_expiring_30d": _to_int_or_none(cert_kv.get("expiring_30d")),
         "as_of": _latest_collected(*rows),
     }
 
@@ -1512,6 +1517,12 @@ def build_os_health(code_map):
     if uptime_row and not info.get("uptime_seconds"):
         info["uptime_seconds"] = _to_int(uptime_row["metric_value"])
 
+    # The newest word on when the host started: a day-old one said 137 days of a host started an hour before.
+    boot_row = one(code_map, "HOST_RESTART", "boot")
+    boot = dict(re.findall(r"(\w+)=([^;]*)", str(boot_row["message"] or ""))) if boot_row else {}
+    if boot.get("last_boot") and as_float(boot.get("uptime_seconds")) is not None:
+        info.update(last_boot_time=boot["last_boot"].strip(), uptime_seconds=_to_int(boot["uptime_seconds"]))
+
     cpu = {}
     cpu_row = one(code_map, "OS_CPU_USAGE", "cpu_usage")
     if cpu_row:
@@ -1525,6 +1536,10 @@ def build_os_health(code_map):
             "cores": _to_int(kv.get("cores")),
             "logical_cpus": _to_int(kv.get("logical_cpus")),
         }
+    # The whole interval before the one second of the sample, as on the server's own page.
+    busy_row = one(code_map, "OS_CPU_BUSY_INTERVAL", "host")
+    if busy_row and as_float(busy_row["metric_value"]) is not None:
+        cpu.update(usage_percent=as_float(busy_row["metric_value"]), status=health_model.severity_of(busy_row["status"]))
     load_row = one(code_map, "OS_CPU_USAGE", "load_average")
     if load_row:
         cpu["load_average_1m"] = as_float(load_row["metric_value"])
@@ -1793,10 +1808,68 @@ def build_engine_facts(code_map) -> list[dict]:
     return facts
 
 
+def _held_port(rows: list, number: str) -> server_place.Port:
+    """Who holds this TCP port, out of a host's ``SECURITY_HOST_LISTENERS`` rows."""
+    container = program = ""
+    for item, row in rows:
+        section, _, rest = str(item or "").partition(":")
+        said = parse_os_kv(row["message"])
+        if rest == f"tcp:{number}" and section == "published":
+            container = said.get("program", "").removeprefix("container ").strip()
+        elif rest == f"tcp:{number}" and section == "owner":
+            program = str(row["metric_value"] or "")
+        elif section == "dynamic" and number in said.get("port", "").split():
+            program = program or said.get("program", "")
+    return server_place.Port(number, container, "" if program == "not read" else program)
+
+
+def build_place(code_map, record: dict | None, machine: dict | None = None) -> list[list[str]]:
+    """``[label, value]`` rows - a third word, ``static``, where the value is only what the inventory states - of where a server
+    runs: its host's name, what the machine is, where the engine runs.
+
+    ``machine`` maps a metric's code to the readings of another entry of the same address: a host whose databases are entries of
+    their own is read under one of them alone."""
+    record = record or {}
+
+    def read(code: str) -> list:
+        return latest_items_for(code_map, code) or latest_items_for((machine or {}).get(code) or {}, code)
+
+    info = {item: row for item, row in read("OS_INFO") if item}
+    facts = parse_os_kv(info["machine"]["message"]) if "machine" in info else {}
+    asked = bool((record.get("cmd_access") or {}).get("enabled")) or bool(info)
+    unread = server_place.UNREAD_YET if asked else server_place.UNREAD_HOST
+    engine = str((one(code_map, "SQL_BUILD_SUPPORT", "container") or {}).get("metric_value") or "")
+    instance = build_instance_health(code_map)
+    # An engine in a container answers with the container's name, which is not the host's.
+    named = "" if engine not in ("", "NONE") or record.get("container_name") else instance.get("physical_name") or instance.get("machine_name")
+    rows = [["Host name", str((info.get("hostname") or {}).get("metric_value") or "")
+             or (f"{named}, by the engine's own word" if named else unread)],
+            ["Machine", server_place.machine_text(facts) or unread]]
+    if str(record.get("db_type") or "") not in ("", "host"):
+        sharing = [parse_os_kv(row["message"]).get("name", "") for item, row in read("OS_CONTAINER_INVENTORY")
+                   if row["metric_value"] == "running" and parse_os_kv(row["message"]).get("network") == "host"]
+        text, stated = server_place.engine_text(
+            engine_says=engine, sharing=sharing, stated=str(record.get("container_name") or ""), host_read=asked,
+            port=_held_port(read("SECURITY_HOST_LISTENERS"), str(record.get("port") or "")))
+        rows.append(["Database runs", text, *(["static"] if stated else [])])
+    return rows
+
+
+def _by_machine(servers: dict) -> dict[str, dict[str, dict]]:
+    """``address -> {metric code: the readings of the entry that has it}``: what one entry of a machine reads for all of them."""
+    out: dict[str, dict[str, dict]] = {}
+    for _sid, (ip, code_map) in sorted(servers.items()):
+        if ip:
+            for code in ("OS_INFO", "SECURITY_HOST_LISTENERS", "OS_CONTAINER_INVENTORY"):
+                if latest_items_for(code_map, code):
+                    out.setdefault(str(ip), {}).setdefault(code, code_map)
+    return out
+
+
 def build_server_overlay(server_id, ip, code_map, problems=None,
                          freshness=None, workload_rows=None, environment="",
                          edition_rule=None, vault=None, damaged=None, unwatched=None, policy_result=None,
-                         metrics_config=None, index_items=0):
+                         metrics_config=None, index_items=0, db_type="", record=None, machine=None):
     # When these blocks were true. Everything below is derived from metrics, so one stamp
     # covers them all — and a server the overlay never reaches keeps its old blocks with no
     # stamp at all, which is exactly how the report tells "live" from "last known".
@@ -1826,6 +1899,7 @@ def build_server_overlay(server_id, ip, code_map, problems=None,
         "metric_freshness": freshness or {},
         "instance_health": build_instance_health(code_map),
         "engine_facts": build_engine_facts(code_map),
+        "place": build_place(code_map, record, machine),
         "database_health": build_database_health(code_map),
         "disk_health": build_disk_health(code_map),
         "backup_policy": policy_result,
@@ -1839,7 +1913,7 @@ def build_server_overlay(server_id, ip, code_map, problems=None,
         # Built from raw rows and not from `code_map`, which holds only each metric's most
         # recent collection: a rate is two collections subtracted, so the snapshot this
         # overlay is built from cannot produce one.
-        "workload": workload.build_workload(workload_rows or []),
+        "workload": workload.build_workload(workload_rows or [], db_type=db_type),
         "index_health": build_index_health(code_map),
         "security_health": build_security_health(code_map),
         # Who can take this server's files: data-file encryption, the host's administrators, and
@@ -1882,11 +1956,31 @@ def _error_summary(message, *, limit: int = 130) -> str:
     return head if len(head) <= limit else text[:limit].rstrip() + "…"
 
 
-def _freshness_block(rows: list[dict], *, now: int, days: int) -> dict:
+def _give_way(code_map: dict, rules: dict) -> None:
+    """A sample another metric judges in the place of (``page_rules.superseded_by``) is no finding here either: the server
+    page's rule (``server_series._give_way``) on the newest rows."""
+    newest: dict[str, str] = {}
+    for (code, _item), row in code_map.items():
+        if not _unread(row):
+            newest[str(code or "")] = max(newest.get(str(code or ""), ""), str(row.get("collected_at") or ""))
+    for key, row in list(code_map.items()):
+        other = newest.get(rule_table.superseded_by(rules, str(key[0] or ""), str(key[1] or "")))
+        if other and not _unread(row) and report_windows.gives_way(row.get("collected_at"), other, rules):
+            code_map[key] = {**row, "status": "LOGGING"}
+
+
+def _superseded(row: dict, code_map: dict, rules: dict) -> bool:
+    """Whether a row of the problem list is a sample :func:`_give_way` has taken the judging from."""
+    key = (row.get("metric_code"), row.get("metric_item"))
+    return bool(rule_table.superseded_by(rules, str(key[0] or ""), str(key[1] or ""))
+                and key in code_map and str(code_map[key].get("status") or "") == "LOGGING")
+
+
+def _freshness_block(rows: list[dict], *, now: int, days: int, platform: str = "") -> dict:
     """Per-metric freshness for the overlay, built by the same code the server page uses."""
     from dbabrain.reports.server_report import build_freshness  # noqa: PLC0415 - same app, avoids a cycle
 
-    return build_freshness(rows, now=now, days=days)
+    return build_freshness(rows, now=now, days=days, platform=platform)
 
 
 def build_metric_problems(rows: list[dict], *, now: int | None = None, platform: object = "",
@@ -2075,7 +2169,9 @@ def build_inventory_health(*, sqlite_path, config=None, output_dir=None, days=2,
         for key, row in list(code_map.items()):
             if report_windows.is_judged(str(key[0] or ""), str(key[1] or ""), rules):
                 code_map[key] = _windowed(sid, row, window_history)
-    problem_rows = {sid: [_windowed(sid, row, window_history) for row in rows]
+        _give_way(code_map, rules)
+    problem_rows = {sid: [_windowed(sid, row, window_history) for row in rows
+                          if not _superseded(row, servers.get(sid, ("", {}))[1], rules)]
                     for sid, rows in problem_rows.items()}
     # The store's problem query keeps only rows that were not OK when collected. A CPU whose
     # newest sample was fine and whose hour was not is a finding the hour makes, so the judged
@@ -2095,6 +2191,7 @@ def build_inventory_health(*, sqlite_path, config=None, output_dir=None, days=2,
     unwatched = _unwatched_by_server(records)
     judged = {sid: build_backup_policy(code_map, sid) for sid, (_ip, code_map) in servers.items()}
     problem_rows = {sid: leave_to_the_policy(problem_rows.get(sid, []), result) for sid, result in judged.items()}
+    machines = _by_machine(servers)
     overlay_servers = [
         build_server_overlay(
             sid, ip, code_map,
@@ -2104,7 +2201,9 @@ def build_inventory_health(*, sqlite_path, config=None, output_dir=None, days=2,
                 platform=_os_family(code_map) or engines.get(sid, ("", ""))[1],
                 db_type=engines.get(sid, ("", ""))[0],
                 metrics_config=(records.get(sid.lower()) or {}).get("metrics")),
-            freshness=_freshness_block(freshness_rows.get(sid, []), now=now, days=int(days)),
+            freshness=_freshness_block(freshness_rows.get(sid, []), now=now, days=int(days),
+                                       platform=_os_family(code_map) or engines.get(sid, ("", ""))[1]),
+            db_type=engines.get(sid, ("", ""))[0],
             workload_rows=workload_rows.get(sid, []),
             environment=environments.get(sid, ""),
             edition_rule=edition_rule,
@@ -2114,6 +2213,8 @@ def build_inventory_health(*, sqlite_path, config=None, output_dir=None, days=2,
             policy_result=judged[sid],
             metrics_config=(records.get(sid.lower()) or {}).get("metrics"),
             index_items=index_items.get(sid, 0),
+            record=records.get(sid.lower()),
+            machine=machines.get(str(ip)),
         )
         for sid, (ip, code_map) in sorted(servers.items())
     ]

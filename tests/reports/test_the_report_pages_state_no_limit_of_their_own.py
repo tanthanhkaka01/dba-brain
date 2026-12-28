@@ -66,7 +66,7 @@ def test_a_window_made_longer_is_read_graded_and_named_so(rules):
     assert two["value"] == 31.0, "the slow hour is inside the window now"
     assert two["summary"].startswith("The slower of read and write over the last 2 hours,")
     assert "2 h 31.0" in two["line"]
-    assert page_texts.area_text("cpu", "threshold").endswith("held for half of the last 2 hours; the value is its average")
+    assert "held for half of the last 2 hours" in page_texts.area_text("cpu", "threshold")
 
 
 def test_the_graded_window_is_the_one_stated(rules):

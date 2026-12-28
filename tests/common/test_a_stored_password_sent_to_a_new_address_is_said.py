@@ -59,7 +59,8 @@ def test_the_same_machine_by_another_port_or_route_is_another_address(root, fiel
 def test_a_record_written_over_without_the_check_of_the_certificate_is_named(root):
     _add(root, password="made-up-2", replace=True, sqlserver_tls_verify=True)
 
-    assert _add(root, password_ref=REF, replace=True) == [
+    assert _add(root, password_ref=REF, replace=True) == [], "not named in the request, so it is kept (2.10): the check still stands"
+    assert _add(root, password_ref=REF, replace=True, sqlserver_tls_verify=False) == [
         {"password_ref": REF, "server_id": "SQL-A", "address": "192.0.2.10:1433",
          "served_before": "SQL-A (192.0.2.10:1433, its certificate checked)"}]
 

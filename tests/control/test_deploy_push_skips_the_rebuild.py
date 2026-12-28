@@ -41,6 +41,9 @@ def master(tmp_path: Path, monkeypatch) -> Path:
     (tmp_path / "assets" / "tasks" / "oracle" / "019_get_job_details.sql").write_text(
         "select 1 from dual", encoding="utf-8")
     monkeypatch.setattr(cli, "DBABRAIN_ROOT", tmp_path)
+    # The workers of whoever runs the tests are not this tree's.
+    monkeypatch.setattr(cli, "worker_nodes", lambda: [])
+    monkeypatch.setattr(cli, "default_worker_host", lambda: "")
 
     def refuse(name):
         def _refuse(*_args, **_kwargs):
@@ -135,3 +138,18 @@ def test_dry_run_without_a_type_is_refused_rather_than_ignored(master, capsys) -
     """"Let me see the plan first" must never turn into a build, an upload and a restart."""
     assert cli.main(["deploy", "--dry-run", "--user", "u"]) == 2
     assert "applies to a push" in capsys.readouterr().err
+
+
+def test_a_plan_names_the_folder_of_the_node_it_was_asked_for(master, monkeypatch, capsys) -> None:
+    """Two nodes on one host. The plan of a push of `assets` to the second said `/opt/dbabrain/...`, the first one's folder: with no
+    passphrase it logged in nowhere and had not looked at whose folder it was. The push itself went to the right one."""
+    from dbabrain.lib.config import ClusterNode
+
+    nodes = [ClusterNode(node_id=name, host="192.0.2.5", container=container, remote_dir=folder, user="ops", web_publish=port, unlock_dir=f"/run/{name}", network=name)
+             for name, container, folder, port in (("n-1", "dbabrain", "/opt/dbabrain", "127.0.0.1:18081"),
+                                                   ("n-2", "dbabrain_b", "/opt/dbabrain_b", "127.0.0.1:18082"))]
+    monkeypatch.setattr(cli, "worker_nodes", lambda: nodes)
+    monkeypatch.setattr(cli, "worker_proxies", lambda: ())
+    assert cli.main(["deploy", "--type", "assets/tasks", "--node", "n-2", "--dry-run", "--user", "u"]) == 0
+    said = capsys.readouterr().out
+    assert "/opt/dbabrain_b/assets/tasks/oracle/019_get_job_details.sql" in said and "/opt/dbabrain/" not in said

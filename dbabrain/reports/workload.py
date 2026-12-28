@@ -27,7 +27,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from dbabrain.lib import interval_rates, page_rules as rule_table
+from dbabrain.lib import engine_sections, interval_rates, page_rules as rule_table
 from dbabrain.lib.coerce import as_epoch, as_float
 from dbabrain.reports.page_texts import page_rules
 
@@ -310,8 +310,11 @@ _DB_SOURCES = {
 _SAMPLED_SOURCE = "scheduler monitor, one sample a minute (sys.dm_os_ring_buffers)"
 
 
-def _engine(counter_samples: list[dict[str, Any]], os_samples: list[dict[str, Any]]) -> str:
-    """Which engine the samples describe, from what they carry - the builder is not told."""
+def _engine(counter_samples: list[dict[str, Any]], os_samples: list[dict[str, Any]], db_type: str = "") -> str:
+    """Which engine the samples describe: what the server is registered as, else what they carry."""
+    known = engine_sections.section_of(db_type) if db_type else ""
+    if known and known not in ("host", "other"):
+        return engine_sections.section_label(known)
     if _latest(counter_samples, "pools_account_cpu"):
         return "SQL Server"
     sources = {src for sample in counter_samples for src in (sample.get("sources") or {}).values()}
@@ -349,7 +352,7 @@ def _limit_reason(engine: str, edition: str, online: int | None, total: int | No
 
 
 def cpu_facts(counter_samples: list[dict[str, Any]],
-              os_samples: list[dict[str, Any]]) -> dict[str, Any]:
+              os_samples: list[dict[str, Any]], db_type: str = "") -> dict[str, Any]:
     """How many CPUs the host has, how many the engine may use, and why they differ.
 
     ``online`` is the denominator of the database's CPU percentage: 100% is the engine saturated.
@@ -361,7 +364,7 @@ def cpu_facts(counter_samples: list[dict[str, Any]],
     online = as_float(_latest(counter_samples, "schedulers_online")) or total
     if total and online and online > total:
         online = total                  # an Oracle cpu_count set above the host's NUM_CPUS
-    engine = _engine(counter_samples, os_samples)
+    engine = _engine(counter_samples, os_samples, db_type)
     edition = _latest(counter_samples, "edition")
     total_i = int(total) if total else None
     online_i = int(online) if online else None
@@ -375,6 +378,8 @@ def cpu_facts(counter_samples: list[dict[str, Any]],
         "edition": edition,
         "label": label.strip() or engine,
         "limit": _limit_reason(engine, edition, online_i, total_i),
+        # A server with no database has no database CPU to explain the absence of.
+        "hostOnly": bool(db_type) and engine_sections.section_of(db_type) == "host",
         # Oracle's parameter, as the instance states it: FALSE means its CPU totals are not kept.
         "timedStatistics": _latest(counter_samples, "timed_statistics").upper(),
     }
@@ -526,6 +531,8 @@ def _build_cpu(counter_samples: list[dict[str, Any]], counter_deltas: dict,
 def _cpu_note(facts: dict[str, Any], *, db_source: str, process: str, has_os: bool,
               counter_samples: list[dict[str, Any]]) -> str:
     """The sentence the page prints when the database's CPU is estimated or cannot be shown."""
+    if facts.get("hostOnly"):
+        return ""
     engine = facts.get("engine") or "This engine"
     edition = facts.get("label") or engine
     no_pools = _latest(counter_samples, "pools_account_cpu") == "0"
@@ -540,17 +547,19 @@ def _cpu_note(facts: dict[str, Any], *, db_source: str, process: str, has_os: bo
                 f"hence ≈.{host_reason}")
     if db_source:
         return ""
-    if engine == "PostgreSQL" or (not counter_samples and has_os):
+    if engine == "PostgreSQL":
         return ("PostgreSQL keeps no CPU total of its own; it is counted from the host, as the "
                 f"postmaster's process tree.{host_reason}")
+    if not counter_samples and has_os:
+        return f"The database's CPU is counted from the host, as its process.{host_reason}"
     if no_pools:
         return (f"{edition} keeps no CPU total of its own and no CPU sample was collected."
                 f"{host_reason}")
     return ""
 
 
-def build_workload(rows: list[dict]) -> dict:
-    """The Workload block for one server.
+def build_workload(rows: list[dict], *, db_type: str = "") -> dict:
+    """The Workload block for one server, ``db_type`` what it is registered as (``host``: no database).
 
     Returns ``{"available": False}`` when the counters have not been collected twice yet. That is
     not a failure and the page says so: two collections 15 minutes apart is the earliest an
@@ -573,7 +582,7 @@ def build_workload(rows: list[dict]) -> dict:
     counter_deltas = _deltas(counter_samples, counter_fields)
     query_deltas = _deltas(query_samples, _shared_fields(query_samples), allow_partial=True)
     wait_deltas = _deltas(wait_samples, _shared_fields(wait_samples))
-    facts = cpu_facts(counter_samples, os_samples)
+    facts = cpu_facts(counter_samples, os_samples, db_type)
     cpu = _build_cpu(counter_samples, counter_deltas, os_samples, facts)
 
     # A window exists when the counters have one, or - on an engine whose only workload reading is

@@ -162,7 +162,7 @@ _MARKED_SETTINGS = {"sshd:permitrootlogin": {"yes"}, "sshd:passwordauthenticatio
 
 
 def build_admins(code_map: dict) -> dict:
-    """Who can be an administrator on the host: accounts by group, settings, root's keys."""
+    """Who can be an administrator on the host: accounts by what gives them the right, who may log on, settings, keys."""
     rows = _rows(code_map, HOST_ADMINS_CODE)
     if not rows:
         return {"collected": False}
@@ -170,7 +170,8 @@ def build_admins(code_map: dict) -> dict:
     settings: list[dict] = []
     keys: list[dict] = []
     unreadable: list[dict] = []
-    read_as, root_access = "", ""
+    logons: dict[str, dict] = {}
+    read_as, root_access, signed_in_as = "", "", ""
     for item, row in rows:
         unit = str(row.get("metric_unit") or "").lower()
         if item is None or unit == CHANGE_UNIT:
@@ -181,8 +182,21 @@ def build_admins(code_map: dict) -> dict:
         fields = _fields(message)
         if unit == UNREADABLE_UNIT:
             unreadable.append({"section": name, "why": message})
+        elif name == "read_as":
+            read_as, root_access, signed_in_as = value, fields.get("root_access", ""), fields.get("signed_in_as", "")
         elif unit == SUMMARY_UNIT:
-            read_as, root_access = value, fields.get("root_access", "")
+            continue
+        elif name.startswith("account:"):
+            logons.setdefault(name[len("account:"):], {})["shell"] = value
+        elif name.startswith("password:"):
+            logons.setdefault(name[len("password:"):], {})["password"] = value
+        elif name.startswith("sudo:"):
+            accounts.append({"group": "sudo", "account": name[len("sudo:"):], "kind": value, "sid": "",
+                             "source": "without a password" if "NOPASSWD" in value else ""})
+        elif name.startswith("socket:"):
+            group, _, account = name[len("socket:"):].partition(":")
+            accounts.append({"group": group, "account": account, "kind": value, "sid": "",
+                             "source": f"writes to {fields.get('may_write_to', 'a socket')}"})
         elif name.startswith("group:"):
             group, _, account = name[len("group:"):].rpartition(":")
             accounts.append({"group": group, "account": account, "kind": value,
@@ -190,8 +204,11 @@ def build_admins(code_map: dict) -> dict:
         elif name.startswith("uid0:"):
             accounts.append({"group": "uid 0", "account": name[len("uid0:"):], "kind": value,
                              "source": "", "sid": ""})
-        elif name.startswith("root_key:"):
-            keys.append({"fingerprint": name[len("root_key:"):], "type": value,
+        elif name.startswith(("key:", "root_key:")):
+            # root_key: is how a read from before 2.10.0 calls a key of root's.
+            account, _, fingerprint = name[len("key:"):].partition(":") if name.startswith("key:") else ("root", "", name[len("root_key:"):])
+            limits = message.partition("limits=")[2]
+            keys.append({"account": account, "fingerprint": fingerprint, "type": value, "limits": "" if limits == "none" else limits,
                          "comment": "" if fields.get("comment", "-") == "-" else fields.get("comment", ""),
                          "file": fields.get("file", "")})
         else:
@@ -199,18 +216,22 @@ def build_admins(code_map: dict) -> dict:
                              "marked": value.lower() in _MARKED_SETTINGS.get(name.lower(), set())})
     accounts.sort(key=lambda entry: (entry["group"].casefold(), entry["account"].casefold()))
     settings.sort(key=lambda entry: entry["name"].casefold())
-    keys.sort(key=lambda entry: entry["fingerprint"])
+    keys.sort(key=lambda entry: (entry["account"].casefold(), entry["fingerprint"]))
     return {
         "collected": True,
         "asOf": _as_of(rows),
         "error": _failure(rows),
         "readAs": read_as,
+        "signedInAs": signed_in_as,
         "rootAccess": root_access,
+        "logons": [{"account": account, "shell": said.get("shell", ""), "password": said.get("password", "")}
+                   for account, said in sorted(logons.items(), key=lambda pair: pair[0].casefold())],
         "accounts": accounts,
         "settings": settings,
         "keys": keys,
         "unreadable": unreadable,
-        "distinctAccounts": len({entry["account"].casefold() for entry in accounts}),
+        # A rule for a group nobody here is in (%admin, +netgroup) is no account.
+        "distinctAccounts": len({entry["account"].casefold() for entry in accounts if entry["account"][:1] not in ("%", "+")}),
     }
 
 

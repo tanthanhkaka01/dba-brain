@@ -9,6 +9,7 @@
 --   * VALID    -> destination is enabled and active.
 --   * INACTIVE -> destination is unused or unconfigured; not a failure.
 --   * DEFERRED -> destination was administratively disabled; not a failure.
+--   * ALTERNATE -> destination stands by until another one fails; not a failure (2.10.0).
 --   * ERROR / other non-VALID -> destination failed; graded CRITICAL with error in message.
 --
 -- Inside a Pluggable Database (PDB) session in Oracle 12c through 26ai, v$archive_dest
@@ -20,7 +21,7 @@ SELECT
     CAST('state' AS varchar2(32)) AS metric_unit,
     CASE
         WHEN status = 'VALID' THEN 'OK'
-        WHEN status IN ('INACTIVE', 'DEFERRED') THEN 'OK'
+        WHEN status IN ('INACTIVE', 'DEFERRED', 'ALTERNATE') THEN 'OK'
         ELSE 'CRITICAL'
     END AS status,
     'destination=' || SUBSTR(destination, 1, 200) ||
@@ -28,7 +29,8 @@ SELECT
         ', binding=' || binding ||
         ', error=' || NVL(SUBSTR(error, 1, 200), 'none') ||
         CASE
-            WHEN status = 'VALID' OR status IN ('INACTIVE', 'DEFERRED') THEN ''
+            WHEN status IN ('VALID', 'INACTIVE', 'DEFERRED') THEN ''
+            WHEN status = 'ALTERNATE' THEN '; it stands by for another destination.'
             ELSE '; ARCH cannot write here - when online redo groups fill, the instance stops.'
         END AS message
 FROM v$archive_dest

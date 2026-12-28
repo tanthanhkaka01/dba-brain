@@ -11,7 +11,10 @@ An area is ``{"key", "selectors", ...}``, the list in the order the page draws i
 * ``selectors`` - the **items** that answer the area's question, not only metric codes. Whole-code membership plus "take
   the largest number" once drew ``53083 KB/s`` of read throughput as Disk space and SQL Server's memory share as CPU.
   Their order is which reading the tile shows when several are equally bad, or none is.
-* ``report_judged`` - the page grades it: the collector logs the metric without alerting.
+* ``report_judged`` - the page grades some metric of it by its value (``page_rules.judged_metrics``, one with a ``warning``): the
+  tile says so while that metric is the one it shows, and of no other - its collector graded that.
+* ``engines`` / ``not_engines`` - whose question it is; any other server has no such tile. ``host`` is a server with no
+  database: it was asked about blocking, jobs and replicas, and answered *no such metric* seven times.
 * ``empty_is_ok`` - its collectors return a row only when something is wrong, so a clean run with no row is OK.
 * ``only_when_collected`` - one engine's own question: no tile on a server that has none of its metrics.
 * ``lowest_is_worst`` - the metric counts what is left, so among equals the smallest value is shown.
@@ -22,7 +25,7 @@ An area is ``{"key", "selectors", ...}``, the list in the order the page draws i
 * ``why`` - the reason for what is in it, for whoever edits it.
 
 A selector is ``{"code", ...}``, narrowed by ``items`` / ``item_suffix`` / ``item_contains`` / ``exclude``, by ``units``
-(``percent``, so a rate never stands in for a percentage) and by ``engines`` / ``not_engines``. ``only_not_ok`` is
+(``percent``, so a rate never stands in for a percentage) and by ``engines`` / ``not_engines``, as an area is. ``only_not_ok`` is
 evidence: it joins while it is not OK and is never the area's value or its gap. ``show_message`` prints the collector's
 whole finding on the tile - for a row whose number says little without it (500 events).
 """
@@ -38,7 +41,7 @@ HEALTH_AREAS = "health_areas"
 
 _TEXT, _TEXTS, _FLAG = "a text", "a list of texts", "true or false"
 _AREA_FIELDS = {"key": _TEXT, "why": _TEXT, "policy": _TEXT, "figures": _TEXT, "report_judged": _FLAG, "empty_is_ok": _FLAG,
-                "only_when_collected": _FLAG, "lowest_is_worst": _FLAG}
+                "only_when_collected": _FLAG, "lowest_is_worst": _FLAG, "engines": _TEXTS, "not_engines": _TEXTS}
 _SELECTOR_FIELDS = {"code": _TEXT, "items": _TEXTS, "item_suffix": _TEXTS, "item_contains": _TEXT, "exclude": _TEXTS,
                     "units": _TEXT, "engines": _TEXTS, "not_engines": _TEXTS, "only_not_ok": _FLAG,
                     "show_message": _FLAG}

@@ -6,7 +6,8 @@
 -- 2. Archive destinations (v$archive_dest): an archive destination that is configured
 --    (destination IS NOT NULL) and whose status is not VALID (e.g. ERROR, BAD PARAM) means ARCH
 --    cannot write archives; when online redo groups fill, the instance halts with error.
---    INACTIVE and DEFERRED destinations are unused or administratively disabled and are not failures.
+--    INACTIVE and DEFERRED destinations are unused or administratively disabled and are not failures; nor is an
+--    ALTERNATE one, which stands by until the destination it is the alternate of fails (2.10.0).
 --
 -- In a PDB session, v$recovery_file_dest or v$archive_dest may expose CDB data or 0 rows; an empty
 -- destination result inside a PDB is expected and not a failure.
@@ -83,7 +84,7 @@ SELECT
     CAST('state' AS varchar2(32)) AS metric_unit,
     CASE
         WHEN status = 'VALID' THEN 'OK'
-        WHEN status IN ('INACTIVE', 'DEFERRED') THEN 'OK'
+        WHEN status IN ('INACTIVE', 'DEFERRED', 'ALTERNATE') THEN 'OK'
         ELSE 'CRITICAL'
     END AS status,
     'destination=' || SUBSTR(destination, 1, 200) ||
@@ -91,7 +92,8 @@ SELECT
         ', binding=' || binding ||
         ', error=' || NVL(SUBSTR(error, 1, 200), 'none') ||
         CASE
-            WHEN status = 'VALID' OR status IN ('INACTIVE', 'DEFERRED') THEN ''
+            WHEN status IN ('VALID', 'INACTIVE', 'DEFERRED') THEN ''
+            WHEN status = 'ALTERNATE' THEN '; it stands by for another destination.'
             ELSE '; ARCH cannot write here - when online redo groups fill, the instance stops.'
         END AS message
 FROM v$archive_dest

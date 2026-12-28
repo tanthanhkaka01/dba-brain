@@ -16,7 +16,8 @@ scheduled run, which is exactly the situation a real recovery tends to be.
      "script_path": "assets/backup/oracle/oracle_rman_database.sh",
      "env": {"DOCKER_CONTAINER": "ora_dg_lab-primary",
              "BACKUP_DIR": "/opt/oracle/backup/dbops",
-             "RETENTION_DAYS": "14"},
+             "RETENTION_DAYS": "14", "ORACLE_SID": "ORCL", "ORACLE_BACKUP_METHOD": "rman", "RMAN_COMPRESSION": "none",
+             "RMAN_CONFIGURE": "skip", "BACKUP_FILES_READABLE_BY": "owner"},
      "host": {"runtime": "linux", "host": "203.0.113.188", "username": "ubuntu",
               "key_file": "data/ssh_keys/oracle-cloud.key"},
      "timeout": 7200}

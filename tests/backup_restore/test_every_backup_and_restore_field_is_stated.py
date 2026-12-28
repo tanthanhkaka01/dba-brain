@@ -79,6 +79,8 @@ def test_each_kind_of_record_states_its_switch_its_window_and_its_notify_rules()
         "oracle_backup_method",
         # Whether an RMAN entry's pieces are compressed - basic or none (2.2, 1.607).
         "oracle_rman_compression",
+        # Whose RMAN settings the database runs on, and who may read the files on a Linux host (2.10).
+        "oracle_rman_configure", "backup_files_readable_by",
         # Its tuning values (1.518 phase 3).
         "size_anomaly_factor", "size_history_min", "backfill_settle_seconds", "partial_settle_seconds",
         # How long backup-stop and each hashing may take (1.518 phase 4).
@@ -255,7 +257,7 @@ def _backup_document(**job_over) -> dict:
            "notify": copy.deepcopy(NOTIFY), "active": True, "env": {}}
     job.update(job_over)
     entry = whole("backup_entry", {
-        "backup_id": "PG_BASE", "db_type": "postgresql", "server_id": "PG-HOST", "backup_dir": "/backup/pg",
+        "backup_id": "PG_BASE", "db_type": "postgresql", "server_id": "PG-HOST", "backup_dir": "/backup/pg", "backup_files_readable_by": "owner",
         "cleanup_retention": 691200, "active": True, "env_secrets": {}, "scrub_files_per_run": 20,
         "server_metadata": {"enabled": False}, "size_anomaly_factor": 3.0, "size_history_min": 5,
         "backfill_settle_seconds": 600, "listing_timeout_seconds": 300, "stop_timeout_seconds": 120,

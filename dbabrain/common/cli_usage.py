@@ -452,7 +452,8 @@ SEALED_FILE_USAGE = (
     "                       recipient - public keys only, no passphrase. seal-tree: every clear file\n"
     "                       of the root the tree keeps, each opened again and held to its SHA-256\n"
     "                       (the clear files stay). seal-in-place: every report page and archived\n"
-    "                       log (logs/<name>_YYYYMMDD.log) sealed where it is, same name - public\n"
+    "                       log (logs/<name>_YYYYMMDD.log; a restore's over MCP a day after its\n"
+    "                       last line) sealed where it is, same name - public\n"
     "                       keys only; resumable, a sealed file is skipped. open: one file back, written\n"
     "                       to out with the mode it was sealed with. check: open without writing\n"
     "  root                 required. The tool root's FULL path (this command reads no configuration)\n"
@@ -729,7 +730,10 @@ CHECK_SECRET_USAGE = (
     "Statuses: OK | AUTH_FAILED | UNREACHABLE | CONNECT_FAILED | NOT_A_LOGIN (key material or a\n"
     "service token - there is nothing to log in to) | NO_TARGET (no config names the ref, or the\n"
     "one that does carries no host) | UNKNOWN_REF | NOT_OF_THESE_SERVERS (a ref asked for that is no\n"
-    "login of the server_ids asked for). Exit 1 if any secret resolved to NO_TARGET.\n"
+    "login of the server_ids asked for).\n"
+    "\n"
+    "Exit 0 when the check ran, whatever it found: a password that is refused is its answer, not its failure. What it found is\n"
+    "data.summary (how many of each status) and data.results; data.ok is false when a secret has no target.\n"
 )
 
 PROBE_HOST_USAGE = (
