@@ -307,6 +307,7 @@ def _host(tmp_path):
     for name, text in files.items():
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).write_text(text, encoding="utf-8", newline="\n")
+    (root / "etc/rc.local").chmod(0o755)                # systemd runs it only where it is executable; Git Bash takes every script for that
     (tmp_path / "owners").write_text(OWNERS, encoding="utf-8", newline="\n")
     return {"UNITS": UNITS, "ROOT": root.as_posix(), "OWNERS": (tmp_path / "owners").as_posix()}
 
