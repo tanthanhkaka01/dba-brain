@@ -169,6 +169,7 @@ def load_metric_targets(
                     "sid": (inventory_match or {}).get("sid"),
                     "sqlserver_driver": sqlserver_driver,
                     "sqlserver_tls_verify": item.get("sqlserver_tls_verify") is True,
+                    "sqlserver_encrypt": str(item.get("sqlserver_encrypt") or ""),
                     "major_version": major_version,
                     f"{item_db_type}_major_version": major_version,
                     "database": item.get("database") or service_name or db_name,

@@ -9,6 +9,7 @@ from collections.abc import Callable
 from typing import Any
 from pathlib import Path
 
+from dbabrain.db import another_pass
 from dbabrain.lib.secret_text import add_key_argument, set_key_env
 from dbabrain.lib.config import (
     DEFAULT_CONFIG_PATH,
@@ -41,6 +42,9 @@ from dbabrain.telegram.stored_secrets import mask_stored_secrets
 from dbabrain.telegram.workflow import run_bot_workflow
 from dbabrain.telegram.api import TelegramRateLimited, TelegramUnreachable
 from dbabrain.logging_ops.runtime_stdout import patch_stdout
+
+#: The commands the scheduler starts every second or two: one process of them runs pass after pass (db.another_pass).
+GO_ON = ("run-workflow", "ai-assist")
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -288,7 +292,7 @@ def _ai_command(args: argparse.Namespace, config: DbaBrainConfig, config_path: s
     if args.command == "ai-assist":
         from dbabrain.telegram.ai_assist import run_ai_assist
 
-        return run_ai_assist(config=config, config_path=config_path)
+        return run_ai_assist(config=config, config_path=config_path, budget_started_at=app_timeout.PROCESS_STARTED)
     from dbabrain.db.ai_assist_store import AiAssistStore
 
     store = AiAssistStore.from_config(config)
@@ -403,6 +407,17 @@ def main(argv: list[str]) -> int:
         print(json.dumps(answer, ensure_ascii=False))
         return 0
 
+    if args.command in GO_ON:
+        # Each pass with the arguments as they were given: the update offset is read from the file by every pass.
+        return another_pass.run_passes(
+            lambda: _run(argparse.Namespace(**vars(args))),
+            load_config=lambda: load_config(str(resolve_config_path("telegram", args.config))),
+            seconds=lambda config: config.telegram.process_seconds)
+    return _run(args)
+
+
+def _run(args: argparse.Namespace) -> int:
+    """One command, whole: its configuration read, its answer printed, its exit code."""
     logger = None
     try:
         config_path = str(resolve_config_path("telegram", args.config))

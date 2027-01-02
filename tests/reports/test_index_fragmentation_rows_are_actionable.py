@@ -40,6 +40,13 @@ def test_the_worst_index_is_listed_first_and_not_sorted_as_a_string():
     assert text.index("IX_a") < text.index("IX_b")
 
 
+def test_what_is_to_rebuild_is_counted_apart_from_what_is_to_reorganize():
+    """The page said 122 indexes *above the rebuild threshold*; 84 were, and the other 38 rows said REORGANIZE."""
+    text = "\n".join(_fragmented_section([_row(pct="85.0", size_mb="100.0", action="REBUILD"), _row(item="DB\\dbo.T.IX_b", pct="40.0", size_mb="30.0"),
+                                          _row(item="DB\\dbo.T.IX_c", pct="61.0", size_mb="5.0", action="")], None))
+    assert "To rebuild: 2, 105.0 MB. To reorganize: 1, 30.0 MB." in text
+
+
 def test_a_float_percentage_survives_being_read_as_a_number():
     assert _float("99.9") == 99.9
     assert _float("100.0%") == 100.0
@@ -65,7 +72,7 @@ def test_the_row_carries_the_size_because_that_is_what_the_rebuild_costs():
     text = "\n".join(_fragmented_section([_row(page_count="19585", size_mb="153.0")], None))
     assert "19,585" in text
     assert "153.0" in text
-    assert "Total 153.0 MB of index to rebuild" in text
+    assert "To rebuild: 0, 0.0 MB. To reorganize: 1, 153.0 MB." in text
 
 
 def test_the_page_reports_the_action_the_collector_chose_rather_than_recomputing_it():

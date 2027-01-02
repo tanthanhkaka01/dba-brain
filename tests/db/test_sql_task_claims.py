@@ -729,3 +729,34 @@ def test_without_a_retry_interval_a_failure_waits_the_repeat_interval(tmp_path):
         latest_any_runs=store.fetch_latest_sql_runs_by_run_key())
 
     assert due == [], "no retry_interval means a failure waits the full repeat_interval"
+
+
+def test_a_task_of_a_server_that_is_switched_off_is_left_out_and_said(tmp_path, monkeypatch, capsys):
+    """2.10.0.9: the listing says that nothing scheduled runs on such a server, and its SQL tasks signed in there all the same."""
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from tests.backup_restore.test_one_failing_item_does_not_stop_the_pass import patch_sql_runner
+
+    here, there = (sql_command(sql_id=1, sql_code="HERE"), replace(sql_target(sql_id=1), server_id="S-ON")), \
+        (sql_command(sql_id=2, sql_code="THERE"), replace(sql_target(sql_id=2), server_id="S-OFF"))
+    for name in ("load_sql_commands", "load_sql_targets"):
+        patch_sql_runner(monkeypatch, name, lambda *_a, **_k: {})
+    patch_sql_runner(monkeypatch, "load_stored_result_max_bytes", lambda _path: 100_000)
+    monkeypatch.setattr(runner.data_sources, "load_secret_text", lambda *_a, **_k: {})
+    monkeypatch.setattr(runner.data_sources, "load_inventory", lambda *_a, **_k: [
+        {"server_id": "S-ON", "databases": [{"active": False}, {"active": True}]}, {"server_id": "S-OFF", "databases": [{"active": False}]}])
+    monkeypatch.setattr(runner.data_sources, "load_all_credentials", lambda *_a, **_k: {})
+    patch_sql_runner(monkeypatch, "mark_stale_running_sql_runs", lambda **_k: None)
+    patch_sql_runner(monkeypatch, "due_sql_tasks", lambda **_k: [here, there])
+    logged, ran = [], []
+    patch_sql_runner(monkeypatch, "log_event", lambda _logger, *, message, **_k: logged.append(message))
+    patch_sql_runner(monkeypatch, "run_one_sql_task", lambda *, command, **_k: ran.append(command.sql_code) or True)
+    store = SimpleNamespace(
+        fetch_running_sql_runs=lambda: [], fetch_latest_done_or_running_sql_runs_by_run_key=lambda: {},
+        fetch_latest_sql_runs_by_run_key=lambda: {}, sql_run_started_since=lambda *_a: False)
+
+    result = runner.run_scheduler_scan(store=store, data_dir=tmp_path, dry_run=False, telegram_groups={}, logger=None)
+
+    assert ran == ["HERE"] and (result.success_count, result.skipped_count, result.due_count) == (1, 1, 1)
+    assert [line for line in logged if "THERE on S-OFF" in line and "instance-active" in line]

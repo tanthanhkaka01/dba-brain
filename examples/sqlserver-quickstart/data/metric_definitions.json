@@ -16,6 +16,7 @@
     {
       "metric_id": 1,
       "metric_code": "INSTANCE_STATUS",
+      "report_policy": { "alert_kind": "state" },
       "db_type": "sqlserver",
       "category": "availability",
       "default_importance": 5,
@@ -33,6 +34,7 @@
     {
       "metric_id": 2,
       "metric_code": "DATABASE_STATUS",
+      "report_policy": { "alert_kind": "state" },
       "db_type": "sqlserver",
       "category": "availability",
       "default_importance": 5,
@@ -49,6 +51,7 @@
     {
       "metric_id": 3,
       "metric_code": "INSTANCE_CONNECTIONS",
+      "report_policy": { "alert_kind": "state" },
       "db_type": "sqlserver",
       "category": "capacity",
       "default_importance": 4,
@@ -65,6 +68,7 @@
     {
       "metric_id": 4,
       "metric_code": "QUERY_LONG_RUNNING",
+      "report_policy": { "alert_kind": "state" },
       "db_type": "sqlserver",
       "category": "performance",
       "default_importance": 3,
@@ -91,7 +95,7 @@
       "execution_error_severity": "WARNING",
       "collector_type": "sql",
       "time_window": {"repeat_interval": 3600, "timeout": 60},
-      "report_policy": {"backup_health": {"role": "age"}},
+      "report_policy": {"alert_kind": "state", "backup_health": {"role": "age"}},
       "variants": [
         {"db_type": "sqlserver", "min_major_version": 11, "name": "sqlserver_modern_2012_plus", "file": "sqlserver/005_sqlserver_backup_age.sql"}
       ],
@@ -101,6 +105,7 @@
     {
       "metric_id": 6,
       "metric_code": "STORAGE_DATA_FILE_SPACE",
+      "report_policy": { "alert_kind": "state" },
       "db_type": "sqlserver",
       "category": "capacity",
       "default_importance": 5,
@@ -127,6 +132,7 @@
       "collector_type": "sql",
       "time_window": {"repeat_interval": 150, "timeout": 60},
       "report_policy": {
+        "alert_kind": "state",
         "severity_policy": {
           "default": "KEEP",
           "by_env": {

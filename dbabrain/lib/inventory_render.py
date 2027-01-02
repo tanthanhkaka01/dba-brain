@@ -23,6 +23,7 @@ import json
 import sys
 from pathlib import Path
 from dbabrain.lib.coerce import as_float
+from dbabrain.lib.json_io import atomic_write_text
 from dbabrain.lib.paths import TOOL_ROOT  # noqa: F401 - one definition, see that module
 from dbabrain.lib.target_flags import is_reports_enabled
 from dbabrain.lib.timezone import file_stamp, label_from_file_stamp
@@ -223,6 +224,8 @@ def merged_sql_resources(server):
 DEFAULT_INVENTORY = TOOL_ROOT / "data" / "database-inventory.json"
 
 HEALTH_BLOCKS = ["instance_health", "metric_severity", "metric_problems", "metric_freshness",
+                 # The alerts that came and went (2.11).
+                 "alerts_over",
                  # What Oracle and PostgreSQL collect under their own names (0.28.0). Listed for
                  # the reason `workload` is, below: a block that is not named here reaches the
                  # overlay and stops there.
@@ -453,8 +456,9 @@ def _merge_overlay(overlay: dict, inventory: dict) -> int:
     return updated
 
 def _write_inventory(path: Path, data: dict) -> None:
+    # Whole or not at all: written in place, a page built meanwhile read half of it, and a stop in the middle left half.
     text = json.dumps(data, indent=2, ensure_ascii=False)
-    path.write_bytes(text.replace("\n", "\r\n").encode("utf-8") + b"\r\n")  # CRLF, no BOM
+    atomic_write_text(path, text.replace("\n", "\r\n") + "\r\n")  # CRLF, no BOM
 
 def _g(obj, *keys, default=""):
     for key in keys:

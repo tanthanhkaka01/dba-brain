@@ -248,7 +248,8 @@ def test_each_engine_reads_its_own_views_with_the_same_filters(monkeypatch, engi
     session_trace.trace_sessions({"target": "X", "connection": _other(engine), "min_tran_seconds": 120})
     session_trace.trace_sessions({"target": "X", "connection": _other(engine), "session_id": 42, "blocking_only": True})
 
-    scan, one = (request["sql_text"] for request in recorder.requests)
+    # MySQL is asked first how it lists who waits.
+    scan, one = (request["sql_text"] for request in recorder.requests if "data_lock_waits'" not in request["sql_text"])
     assert view in scan and "dm_tran" not in scan and "context_info" not in scan
     # A transaction older than asked, or one that blocks another whatever its age (the Claude bench's S09).
     assert ">= 120 OR EXISTS" in scan and blocks in scan
@@ -259,7 +260,19 @@ def test_a_mysql_name_spelt_mariadb_is_read_as_mysql(monkeypatch):
     recorder = _Recorder()
     _patch(monkeypatch, recorder)
     answer = session_trace.trace_sessions({"target": "X", "connection": {**_other("mysql"), "db_type": "mariadb"}})
-    assert answer["db_type"] == "mysql" and "innodb_trx" in recorder.requests[0]["sql_text"]
+    assert answer["db_type"] == "mysql" and "innodb_trx" in recorder.requests[-1]["sql_text"]
+
+
+@pytest.mark.parametrize("has_table, reads, reads_not", [(1, "performance_schema.data_lock_waits w", "sys.innodb_lock_waits"),
+                                                          (0, "sys.innodb_lock_waits", "performance_schema.data_lock_waits w")])
+def test_mysql_8_is_asked_who_waits_by_key_and_an_older_one_by_its_view(monkeypatch, has_table, reads, reads_not):
+    """2.10.0.18: from 8.0 on the view of ``sys`` lists every row lock of the server, under the mutex each new lock needs."""
+    recorder = _Recorder(rows=[[has_table]], columns=["n"])
+    _patch(monkeypatch, recorder)
+    session_trace.trace_sessions({"target": "X", "connection": _other("mysql"), "blocking_only": True})
+    said = recorder.requests[-1]["sql_text"]
+    assert said.count(reads) >= 4 and reads_not not in said, "whom it waits for, who waits for it, and the two filters"
+    assert "{" not in said
 
 
 def test_an_oracle_row_is_read_whatever_case_it_answers_in_and_takes_no_sql_server_decoding(monkeypatch):

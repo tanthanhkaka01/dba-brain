@@ -1090,6 +1090,55 @@ def test_a_wal_segment_before_the_oldest_kept_base_was_the_cleanups(monkeypatch,
     assert [m["file"] for m in summary["missing"]] == ["new"]
 
 
+def _oracle_logs(monkeypatch, catalog, now, **check):
+    """A database with two level 0 (2026-12-15 at change 6464223, 2026-12-20 at 16961337), and logs all backed up on 2026-12-24 whose
+    files are gone, named by what is in them."""
+    import dataclasses
+
+    base, logs = (dataclasses.replace(job, cleanup_retention=14 * 86400) for job in (
+        _job(backup_id="ACME_DB", db_type="oracle", job="database"),
+        _job(backup_id="ACME_ARCH", db_type="oracle", job="archivelog", level="log")))
+    if not catalog.backup_history(server_id="ACME-192-0-2-250"):
+        for number, (day, change) in enumerate((("2026-12-15", "6464223"), ("2026-12-20", "16961337")), 1):
+            backup_module.record_in_catalog(catalog, base, _result(base, [_receipt("ORCL", "RMAN_L0", SHA_A, f"/b/l0_{number}", f"/b/l0_{number}")]),
+                                            job_run_id=number, started_at=f"{day}T09:25:00Z", finished_at=f"{day}T09:32:00Z")
+            with catalog.connect() as conn:
+                conn.execute("UPDATE backup_files SET chain_checkpoint = ?, chain_timeline = '7' WHERE file_name = ?", (change, f"l0_{number}"))
+        gone = {"before": ("3241903", "7"), "at_it": ("6464223", "7"), "after": ("6464224", "7"), "between": ("9764355", "7"),
+                "another_life": ("3241903", "6"), "no_place": (None, "7")}
+        backup_module.record_in_catalog(catalog, logs, _result(logs, [_receipt("ORCL", "ARCHIVELOG", SHA_B, f"/b/{name}", f"/b/{name}") for name in gone]),
+                                        job_run_id=9, started_at="2026-12-24T17:41:00Z", finished_at="2026-12-24T17:42:00Z")
+        with catalog.connect() as conn:
+            for name, (last, incarnation) in gone.items():
+                conn.execute("UPDATE backup_files SET chain_last = ?, chain_timeline = ? WHERE file_name = ?", (last, incarnation, name))
+    target = SimpleNamespace(host="192.0.2.10", port=22, username="u", key_file="", password_ref="",
+                             platform="linux", access="ssh", ssl=False)
+    monkeypatch.setattr(backup_module, "BackupCatalogStore", SimpleNamespace(from_config=lambda c: catalog))
+    monkeypatch.setattr(backup_module, "load_backup_jobs", lambda _p: [base, logs])
+    monkeypatch.setattr(backup_module, "resolve_backup_target", lambda *a, **k: target)
+    monkeypatch.setattr(backup_module.common_cli, "run", lambda *a, **k: {"files": [], "missing": []})
+    monkeypatch.setattr(backup_module, "utc_now_text", lambda: now)
+    summary = backup_module.verify_backup_files(app_config=SimpleNamespace(), config_path="x", backup_id="ACME_ARCH", **check)
+    return {one["file"]: one["why"] for one in summary["pruned"]}, {one["file"] for one in summary["missing"]}
+
+
+def test_an_old_log_backed_up_late_is_its_recovery_windows_and_not_an_attacks(monkeypatch, catalog):
+    """RMAN calls a log obsolete by what is in it: the first logs of a database, backed up on 2026-12-24, went on 2026-12-30, and dbabrain
+    stopped every delete on the estate over them. Before the level 0 the window starts from they are pruned; one that ends after it,
+    of another incarnation, or whose place nobody knows, is still gone."""
+    pruned, gone = _oracle_logs(monkeypatch, catalog, "2026-12-30T05:44:00Z")
+    assert set(pruned) == {"before", "at_it"} and gone == {"after", "between", "another_life", "no_place"}
+    assert pruned["before"].startswith("recovery window (") and "14.0 days" in pruned["before"] and "checkpoint 6464223" in pruned["before"]
+
+
+def test_a_file_called_gone_is_looked_at_again_only_when_a_person_asks(monkeypatch, catalog):
+    pruned, gone = _oracle_logs(monkeypatch, catalog, "2026-12-30T05:44:00Z")
+    assert _oracle_logs(monkeypatch, catalog, "2026-12-30T06:00:00Z") == ({}, set()), "a loss is said once"
+    # Three days later the window starts from the second level 0, and what ends before it is needed by nothing.
+    pruned, gone = _oracle_logs(monkeypatch, catalog, "2027-01-03T12:00:00Z", found_missing=True)
+    assert set(pruned) == {"after", "between"} and gone == {"another_life", "no_place"}
+
+
 def test_a_gone_file_is_held_to_every_window_that_prunes_its_folder(monkeypatch, catalog):
     """FULL, DIFF and LOG are often three entries writing ONE folder, and each script prunes the
     folder with its own window: the LOG entry's 7 days cut the FULL entry's files. Held only to its

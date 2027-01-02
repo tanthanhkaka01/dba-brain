@@ -16,6 +16,7 @@
     {
       "metric_id": 1,
       "metric_code": "INSTANCE_STATUS",
+      "report_policy": { "alert_kind": "state" },
       "db_type": "postgresql",
       "category": "availability",
       "default_importance": 5,
@@ -32,6 +33,7 @@
     {
       "metric_id": 2,
       "metric_code": "DATABASE_STATUS",
+      "report_policy": { "alert_kind": "state" },
       "db_type": "postgresql",
       "category": "availability",
       "default_importance": 5,
@@ -48,6 +50,7 @@
     {
       "metric_id": 3,
       "metric_code": "INSTANCE_CONNECTIONS",
+      "report_policy": { "alert_kind": "state" },
       "db_type": "postgresql",
       "category": "capacity",
       "default_importance": 4,
@@ -64,6 +67,7 @@
     {
       "metric_id": 4,
       "metric_code": "QUERY_LONG_RUNNING",
+      "report_policy": { "alert_kind": "state" },
       "db_type": "postgresql",
       "category": "performance",
       "default_importance": 3,
@@ -90,7 +94,7 @@
       "execution_error_severity": "WARNING",
       "collector_type": "sql",
       "time_window": {"repeat_interval": 300, "retry_interval": 60, "timeout": 15},
-      "report_policy": {"cost": "LIGHT", "minimum_version": 10, "role": "both"},
+      "report_policy": {"alert_kind": "state", "cost": "LIGHT", "minimum_version": 10, "role": "both"},
       "variants": [
         {"db_type": "postgresql", "min_major_version": 10, "name": "postgresql_10_plus", "file": "postgresql/056_postgresql_xid_wraparound.sql"}
       ],
@@ -108,7 +112,7 @@
       "execution_error_severity": "WARNING",
       "collector_type": "sql",
       "time_window": {"repeat_interval": 1800, "retry_interval": 300, "timeout": 30},
-      "report_policy": {"cost": "NORMAL", "minimum_version": 10, "role": "both", "top_n": 20},
+      "report_policy": {"alert_kind": "state", "cost": "NORMAL", "minimum_version": 10, "role": "both", "top_n": 20},
       "variants": [
         {"db_type": "postgresql", "min_major_version": 10, "name": "postgresql_10_plus", "file": "postgresql/055_postgresql_vacuum_health.sql", "per_database": true}
       ],
@@ -126,7 +130,7 @@
       "execution_error_severity": "WARNING",
       "collector_type": "sql",
       "time_window": {"repeat_interval": 900, "retry_interval": 120, "timeout": 20},
-      "report_policy": {"cost": "LIGHT", "minimum_version": 10, "role": "both"},
+      "report_policy": {"alert_kind": "state", "cost": "LIGHT", "minimum_version": 10, "role": "both"},
       "variants": [
         {"db_type": "postgresql", "min_major_version": 10, "name": "postgresql_10_plus", "file": "postgresql/057_postgresql_database_health.sql"}
       ],

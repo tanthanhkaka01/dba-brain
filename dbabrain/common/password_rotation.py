@@ -42,7 +42,7 @@ from typing import Any, Callable, Iterable
 from dbabrain.common import confirm, db_connect, sql_run
 from dbabrain.common.evidence import GateReport
 
-from dbabrain.lib import data_sources
+from dbabrain.lib import data_sources, pg_verifier
 from dbabrain.lib.data_sources import request_fill
 from dbabrain.lib.sql_text import sql_literal
 
@@ -108,6 +108,10 @@ def build_change_statement(db_type: str, username: str, new_password: str, old_p
 
     SQL Server and Oracle are given the old password too, so the statement is the *self-service*
     form and works for a login changing its own password without ``ALTER ANY LOGIN`` / ``ALTER USER``.
+
+    PostgreSQL's ``new_password`` is the verifier of it (:func:`change_statement` makes it), so a log of its DDL holds no password.
+    MySQL's names no account: ``CURRENT_USER()`` is the one that signed in. ``'user'@'%'`` was named here until 2.11, so where the
+    login is ``'user'@'10.%'`` the statement failed, or changed another account of that name and left this one as it was.
     """
     engine = db_connect.normalize_db_type(db_type)
     if engine not in SUPPORTED_ENGINES:
@@ -134,9 +138,32 @@ def build_change_statement(db_type: str, username: str, new_password: str, old_p
             f"REPLACE {_quote_identifier(old_password, 'double')}"
         )
     return (
-        f"ALTER USER {_quote_identifier(username, 'backtick')}@'%' "
+        f"ALTER USER CURRENT_USER() "
         f"IDENTIFIED BY {sql_literal(new_password, engine)}"
     )
+
+
+def change_statement(cursor: Any, engine: str, username: str, new_password: str, old_password: str) -> str:
+    """:func:`build_change_statement` for the server ``cursor`` is signed in to, asked first how it keeps a password."""
+    if engine == "postgresql":
+        [kept] = sql_run.query_rows(cursor, pg_verifier.SETTINGS, db_type=engine)
+        new_password = pg_verifier.verifier(new_password, username, encryption=kept["encryption"], iterations=kept["iterations"])
+    return build_change_statement(engine, username, new_password, old_password)
+
+
+#: MySQL keeps an account a name and a host it may come from: the others of this name keep the password they had.
+_OTHER_MYSQL_ACCOUNTS = ("SELECT CONCAT(user, '@', host) AS account FROM mysql.user WHERE user = SUBSTRING_INDEX(CURRENT_USER(), '@', 1) "
+                         "AND CONCAT(user, '@', host) <> CURRENT_USER() ORDER BY 1")
+
+
+def _other_accounts(cursor: Any, engine: str) -> str:
+    if engine != "mysql":
+        return ""
+    try:
+        others = [str(row["account"]) for row in sql_run.query_rows(cursor, _OTHER_MYSQL_ACCOUNTS, db_type=engine)]
+    except Exception:  # noqa: BLE001 - mysql.user is not every login's to read, and the password is changed already
+        return "; whether other accounts of this name keep the old password was not read (mysql.user)"
+    return f"; {', '.join(others)} keep(s) the old password: MySQL has an account for each host" if others else ""
 
 
 def select_refs(
@@ -311,17 +338,18 @@ def rotate_ref(
         return result
 
     generated = new_password or generate_password(password_length)
-    statement = build_change_statement(engine, str(target["username"]), generated, old_password)
 
     # Step 2 - change it.
+    others = ""
     try:
         cursor = connection.cursor()
-        cursor.execute(statement)
+        cursor.execute(change_statement(cursor, engine, str(target["username"]), generated, old_password))
         # Committed on every engine. connect_target opens without autocommit, so SQL Server ran the
         # ALTER LOGIN inside an implicit transaction that closing the connection rolled back: the
         # verify then met the old password and the rotation failed.
         # Oracle commits its DDL itself, where commit() is a no-op.
         connection.commit()
+        others = _other_accounts(cursor, engine)
     except Exception as exc:  # noqa: BLE001
         db_connect.close_quietly(connection)
         result.update(status="FAILED", detail=f"change statement rejected: {str(exc)[:200]}")
@@ -355,10 +383,10 @@ def rotate_ref(
                 result["_new_password"] = generated
             return result
         result.update(status="SUCCESS", stored=True,
-                      detail="changed, re-authenticated on a new connection, and stored")
+                      detail=f"changed, re-authenticated on a new connection, and stored{others}")
         return result
 
-    result.update(status="SUCCESS", detail="changed and re-authenticated on a new connection")
+    result.update(status="SUCCESS", detail=f"changed and re-authenticated on a new connection{others}")
     result["_new_password"] = generated
     return result
 
@@ -437,7 +465,7 @@ def _rollback(target: dict[str, Any], engine: str, current: str, previous: str,
         return f"ROLLBACK FAILED - could not reconnect: {str(exc)[:120]}"
     try:
         cursor = connection.cursor()
-        cursor.execute(build_change_statement(engine, str(target["username"]), previous, current))
+        cursor.execute(change_statement(cursor, engine, str(target["username"]), previous, current))
         connection.commit()  # every engine, for the reason the change itself is committed
         return "rolled back to the previous password"
     except Exception as exc:  # noqa: BLE001

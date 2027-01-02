@@ -485,6 +485,9 @@ ORDER BY latest_run DESC;
 ## Common Issues
 
 - Task is not due: check the latest `sql_runs` row, target interval, and time window.
+- Task is due and does not run: its server may be switched off in the inventory (`instance-active`). Nothing scheduled runs on such a server but a backup or
+  restore entry that is active itself, and since 2.11 a SQL task neither; the scan's log says `sql_tasks.runner.scan.server_off` with the tasks, and `list-tasks` answers `server_active: false`. A run by
+  hand (`run-sql-id`) still goes there.
 - `run-sql-id --force` behaves differently: it bypasses the active flag, the time window and the
   interval for **every** target of that SQL ID — including targets switched off on purpose. See
   *A forced run reaches EVERY target of the task* above.
@@ -719,8 +722,8 @@ instead:
 | A **second** target | it writes one, under a new `sql_id` |
 
 ```bash
-python -m dbabrain.common.cli sql-command-add @<request>.json   # WHAT runs
-python -m dbabrain.common.cli sql-target-add  @<request>.json   # WHERE it runs, one call per server
+python -m dbabrain.common.cli sql-command-add "@<request>.json"   # WHAT runs
+python -m dbabrain.common.cli sql-target-add  "@<request>.json"   # WHERE it runs, one call per server
 ```
 
 Full reference in [`13_common.md`](./13_common.md). The command half takes `script_path` (a file
@@ -794,9 +797,9 @@ nothing was closed. Until 0.26.0 this was a script calling `update_sql_run`.
 ### `run-sql-adhoc` — SQL that is not a task, against one `server_id` (0.30.0)
 
 ```bash
-python -m dbabrain.sql_tasks.cli run-sql-adhoc @q.json
+python -m dbabrain.sql_tasks.cli run-sql-adhoc "@q.json"
 # q.json: {"server_id": "<server_id>", "database": "master", "sql_file": "q.sql"}
-python -m dbabrain.sql_tasks.cli --dry-run run-sql-adhoc @q.json   # the request run-sql would get
+python -m dbabrain.sql_tasks.cli --dry-run run-sql-adhoc "@q.json"   # the request run-sql would get
 ```
 
 For reading a server by hand - its DMVs during an incident, say. `common.cli run-sql` takes a

@@ -18,7 +18,8 @@
 -- less about 25 % ("Server memory configuration options") - looser settings than that pass here,
 -- settings that starve the OS do not. One instance's view: two instances on one host each read the
 -- whole RAM, and their sum is the operator's to add. sys.dm_os_sys_memory is 2008 and later; the newer
--- columns are read through dynamic SQL in TRY / CATCH, so one file runs on every version.
+-- columns are read through dynamic SQL in TRY / CATCH, so one file runs on every version: 207 (no such column) and 208 (no
+-- such view) are the version's, and any other error is said as what it is.
 SET NOCOUNT ON;
 
 DECLARE @min_os_mb int = 2048;           -- the OS keeps at least this much ...
@@ -26,6 +27,7 @@ DECLARE @min_os_percent int = 10;        -- ... or this share of the RAM, whiche
 DECLARE @physical_mb bigint, @available_mb bigint, @state nvarchar(256);
 DECLARE @max_mb bigint, @min_mb bigint, @needed_mb bigint, @left_mb bigint;
 DECLARE @model nvarchar(64) = NULL, @ifi nvarchar(64) = NULL;   -- not nvarchar(1): ISNULL takes the first argument's type, and cut "n/a" to "n"
+DECLARE @model_why nvarchar(400) = N'not reported before 2016 SP1', @ifi_why nvarchar(400) = N'not reported before 2012 SP4 / 2016 SP1';
 
 SELECT @physical_mb = total_physical_memory_kb / 1024,
        @available_mb = available_physical_memory_kb / 1024,
@@ -41,12 +43,18 @@ SET @left_mb = CASE WHEN @max_mb >= @physical_mb THEN 0 ELSE @physical_mb - @max
 BEGIN TRY
     EXEC sp_executesql N'SELECT @m = sql_memory_model_desc FROM sys.dm_os_sys_info;',
                        N'@m nvarchar(60) OUTPUT', @m = @model OUTPUT;
-END TRY BEGIN CATCH END CATCH;
+END TRY
+BEGIN CATCH
+    IF ERROR_NUMBER() NOT IN (207, 208) SET @model_why = N'not read: ' + LEFT(ERROR_MESSAGE(), 300);
+END CATCH;
 BEGIN TRY
     EXEC sp_executesql N'SELECT TOP (1) @f = instant_file_initialization_enabled FROM sys.dm_server_services
                          WHERE servicename LIKE N''SQL Server (%'' OR servicename = N''MSSQLSERVER'';',
                        N'@f nvarchar(1) OUTPUT', @f = @ifi OUTPUT;
-END TRY BEGIN CATCH END CATCH;
+END TRY
+BEGIN CATCH
+    IF ERROR_NUMBER() NOT IN (207, 208) SET @ifi_why = N'not read: ' + LEFT(ERROR_MESSAGE(), 300);
+END CATCH;
 
 SELECT
     CAST('max_server_memory' AS varchar(64)) AS metric_item,
@@ -65,7 +73,7 @@ SELECT
          'Microsoft''s tuning start leaves about 25 pct plus thread stacks' AS varchar(1000)) AS message
 UNION ALL
 SELECT 'memory_model', ISNULL(@model, 'n/a'), 'model', 'OK',
-       'sql_memory_model=' + ISNULL(@model, 'not reported before 2016 SP1') + ' (reported, not graded)'
+       'sql_memory_model=' + ISNULL(@model, @model_why) + ' (reported, not graded)'
 UNION ALL
 SELECT 'instant_file_init', ISNULL(@ifi, 'n/a'), 'flag', 'OK',
-       'instant_file_initialization=' + ISNULL(@ifi, 'not reported before 2012 SP4 / 2016 SP1') + ' (reported, not graded)';
+       'instant_file_initialization=' + ISNULL(@ifi, @ifi_why) + ' (reported, not graded)';

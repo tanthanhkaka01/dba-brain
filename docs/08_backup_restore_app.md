@@ -24,7 +24,7 @@ five stages, each a part of this app, each with its own fields and its own recor
 | **1. Backup** | the entry's job writes FULL / DIFF / LOG (or the engine's own kinds) on its server, by schedule | each file catalogued with its bytes and SHA-256 measured on the source; the first checksum and size can never be changed (an `UPDATE` trigger, `trg_backup_files_first_checksum`); every catalog row chained to the one before (`row_hash`, `catalog-verify-chain`) | [Every backup run in the catalog](#every-backup-run-in-the-catalog-0340) |
 | **2. Offload** | `offload_enabled`: every file copied off the database host to the repository (`offload_server_id`, `offload_folder`); `offload_delete_source` then releases the source | the copy hashed on the repository and held to the source's bytes and SHA-256, copied again up to `offload_copy_max_retry`; the source deleted only after the repository copy is hashed **again**, never the newest chain (while `offload_source_keeps_newest_chain` is `true`), never an RMAN piece (an export's dump is released); a certificate or key never goes there (the vault) | [the offload](#where-a-backup-goes-after-it-is-written-the-offload_-fields-0340) |
 | **3. Seal** | `offload_encrypt`: each file lands as `<file>.age` (age, X25519) for the PUBLIC half of its server's key only, so the repository cannot read what it holds | `verify-encrypted-file` streams the `.age` back and decrypts it: the plaintext must be the backup's bytes and SHA-256; only then is the plain file deleted, one file per command. Keys: one ring per server_id, each key's private half sealed for dbabrain and the recovery key, a key never encrypts after its end and is never deleted | [Encrypted on the way](#the-repository-copy-dbabrainbackup_restoreoffloadpy) |
-| **4. Scrub** | after every successful run: older files re-hashed (`scrub_files_per_run`), ransomware markers looked for (`lib.integrity.RANSOM_MARKERS`), sizes held to their history; `verify-backup-files` on demand | a file changed after it was written or gone is CRITICAL; three or more, or one marker, engage the **lockdown**: no prune, delete or overwrite anywhere until a person ends it (`control.cli lockdown off`); `restore-candidates` picks a chain from before the first signal | [Is the file still there](#is-the-file-still-there-and-still-the-same-verify-backup-files) |
+| **4. Scrub** | after every successful run: older files re-hashed (`scrub_files_per_run`), ransomware markers looked for (`lib.integrity.RANSOM_MARKERS`), sizes held to their history; `verify-backup-files` on demand | a file changed after it was written or gone, or a marker, is CRITICAL, named, with how to turn the **lockdown** on - no prune, delete or overwrite anywhere until a person ends it. Nothing turns it on by itself (2.11): that is the DBA's to decide; `restore-candidates` picks a chain from before the first signal | [Is the file still there](#is-the-file-still-there-and-still-the-same-verify-backup-files) |
 | **5. Restore drill** | a restore entry restores the chain - latest or a point in time - onto a target named by server_id (`restore_from`: the server or the repository's proven copies) | every file held to its catalogued bytes and SHA-256 before the restore; the databases must open and answer; the engine checks them (`DBCC CHECKDB`, `pg_amcheck --heapallindexed`, RMAN `VALIDATE CHECK LOGICAL`); the run is recorded and its staging cleaned | [A restore is not done until the databases open](#a-restore-is-not-done-until-the-databases-open) |
 
 Stage 1 and 5 are on for every entry; 2, 3 and 4 are each stated on the entry (R50: no default
@@ -196,8 +196,8 @@ Both halves of `restore_config.json` are written by a command, so that no entry 
 is typed into a file in the clear:
 
 ```bash
-python -m dbabrain.backup_restore.cli backup-add @data/new_backup.json --key-base64 "<KEY>"
-python -m dbabrain.backup_restore.cli restore-add @data/new_restore.json --key-base64 "<KEY>"
+python -m dbabrain.backup_restore.cli backup-add "@data/new_backup.json" --key-base64 "<KEY>"
+python -m dbabrain.backup_restore.cli restore-add "@data/new_restore.json" --key-base64 "<KEY>"
 ```
 
 One JSON object in — inline, `@file` or `-` — the same contract `instance-add` takes. On Windows,
@@ -371,7 +371,7 @@ Verify with `list-backups` / `list-restores`, then `backup --dry-run` or `restor
 ### Switching entries off and on: `entry-active`
 
 ```bash
-python -m dbabrain.backup_restore.cli entry-active @request.json
+python -m dbabrain.backup_restore.cli entry-active "@request.json"
 # {"backup_ids": ["ACME_APPDB_FULL", "ACME_APPDB_LOG"], "restore_ids": ["ACME_APPDB_TO_LAB"],
 #  "active": false, "note": "Off: the lab VM is switched off."}
 ```
@@ -459,7 +459,7 @@ python -m dbabrain.backup_restore.cli restore-workflow --config config.json --re
 
 # Verify the restored databases open - common's check, the one the restore's Check step runs.
 # The request carries a password: @file.
-python -m dbabrain.common.cli verify-restore @verify.json
+python -m dbabrain.common.cli verify-restore "@verify.json"
 #   {"db_type": "sqlserver", "database_names": ["APPDB_Prod_DR"],
 #    "target": {"host": "...", "port": 1453, "username": "...", "password": "..."}}
 
@@ -520,7 +520,7 @@ next run.
 `ransom_markers`, `size_anomalies`, `scrub` (`output_backup_scrub_counted`: `checked`, `match`, each list
 counted as `mismatch_count`, `missing_count`, `pruned_count`, `unreadable_count`, `unhashed_count`,
 `hashed_late_count`, `discarded_count`, `damaged_count`, and `error`), `server_metadata`
-(`output_server_metadata_summary`), `lockdown` (`output_lockdown_engaged`). Every backup run of the suite is held
+(`output_server_metadata_summary`). Every backup run of the suite is held
 to it (`tests/conftest.py`).
 
 ## CLI as the cross-app boundary
@@ -1556,7 +1556,7 @@ another instance is refused - it says something untrue. Without it the source in
 refusal names the field.
 
 **The request names the entry, nothing more**: `restore-by-id` reads `restore_id`, `point_in_time`,
-`dry_run`, `copy_only`, `skip_transfer`, `config` (`REQUEST_KEYS`) and refuses any other key by name - a
+`dry_run`, `copy_only`, `skip_transfer`, `confirm_target`, `config` (`REQUEST_KEYS`) and refuses any other key by name - a
 `"databases"` key there never narrows what the entry restores.
 
 ## Where a restore lands, and what it may replace (0.39.0)
@@ -1618,6 +1618,19 @@ name it lands as exists on the target (the same read-only query); PostgreSQL and
 restore lays down the whole instance. The refusal names the lockdown (`... a lockdown is on: nothing is
 replaced until it is turned off ...`) and nothing is copied. A `true` entry onto a free SQL Server name goes
 on - it replaces nothing.
+
+### The first overwrite by hand names its target
+
+An entry with `overwrite_existing: true` and a wrong `target_server_id` replaces the databases of the wrong server, and its
+first run is the one where nobody has seen that yet. So the first restore **by hand** onto a target is told the target's name:
+
+- `restore-workflow --restore-id DRILL --confirm-target LAB-SQL-02`
+- `restore-by-id '{"restore_id": "DRILL", "confirm_target": "LAB-SQL-02"}'`, and `run-restore` over MCP the same.
+
+Without it the run is refused, naming the target, before a run is claimed or a file is copied. Another server's name is always
+refused. The entry is asked until one restore of it onto that target has finished (`restore_runs`: `restore`, `done`); a failed
+one, or a copy, does not count. **The schedule is not asked**, nor is a dry run, a copy only, or an entry that replaces nothing.
+`/spbot_restore` has no place for the name: it answers the refusal, and the first run is made in one of the ways above. The rule is `lib/restore/first_overwrite.py`.
 
 ### The four fields that decided a run from a default
 
@@ -2205,7 +2218,9 @@ same silent way:
 
 * `archive_command` (PostgreSQL) — `ALTER SYSTEM SET archive_command = '...'` then
   `SELECT pg_reload_conf()`. Verify with `SHOW archive_command` in a **new** session: the session
-  that ran the reload still reports the old value and will fool you.
+  that ran the reload still reports the old value and will fool you. PostgreSQL drops its own copy of a segment once the command
+  answers 0, so the command **syncs before it answers**; without it a host that stops can leave an empty file under the segment's name:
+  `f="<wal>/%f"; if [ -f "$f" ]; then cmp -s "%p" "$f" && sync "$f" "<wal>" && exit 0 || exit 1; fi; cp "%p" "$f.part" && sync "$f.part" && mv "$f.part" "$f" && sync "<wal>"`
 * `data/restore_config.json` — the `backup_dir` of that entry and its nested jobs. This is the
   container-side path, and entries for *other* hosts share the same string, so change only the
   ones whose `server_id` matches.
@@ -2696,7 +2711,7 @@ with the reason.
 longest ago first, so within days every file on disk has been re-read - ransomware encrypts last week's
 backups, not tonight's. A file changed after it was written, or gone, makes the run's alert **CRITICAL** and
 names it (`SCRUB: 1 stored backup file(s) changed after they were written ...`); the backup itself stands
-DONE. Three or more changed or gone engage the lockdown. Otherwise the message ends `- 20 older file(s)
+DONE. The alert says how to hold every prune, delete and overwrite while somebody looks; no run does it by itself (2.11). Otherwise the message ends `- 20 older file(s)
 re-hashed, all unchanged`. The run row's metadata carries `scrub`: `checked`, `match`, `error` and a count of
 each list of the scrub's answer - `mismatch_count`, `missing_count`, `pruned_count`, `unreadable_count`,
 `unhashed_count`, `hashed_late_count`, `discarded_count`, `damaged_count`.
@@ -2796,7 +2811,11 @@ held): a script cuts by the file's write time on the server, which lies between 
 end, so held to the end a file cut on the window's last seconds would read as gone. A PostgreSQL WAL
 segment is cut by position, not by age: `pg_archivecleanup` removes everything before the oldest kept
 base backup's START WAL, so a gone WAL segment that ended before the oldest present full base began is the
-cleanup's (`pg_archivecleanup: before the oldest base backup kept`).
+cleanup's (`pg_archivecleanup: before the oldest base backup kept`). **An archived log of Oracle goes by what is in it** (2.11): RMAN
+calls one obsolete when no restore inside the recovery window needs it, however lately it was backed up. A gone log whose last change is
+no later than the checkpoint of the level 0 the window starts from - the newest begun before the window did, else the oldest there is - is
+the window's (`recovery window (...): its last change ...`); one that ends after it, of another incarnation, or whose place the catalog does not hold, is gone.
+A file already called gone is not looked at again by a run; `verify-backup-files --found-missing` does, when a person asks.
 
 **A file the offload released while the scrub ran is the offload's.** The scrub lists its rows, then
 hashes them; the offload deletes a file at source once its repository copy is verified and marks the row
@@ -2809,7 +2828,7 @@ backup folder is listed by `lib.integrity.RANSOM_MARKERS` only - `read-me*.txt`,
 `*README*`, `*DECRYPT*`, `*RESTORE_FILES*`, `*HOW_TO_RECOVER*`, `*.locked`, `*.encrypted`, `*.crypt`,
 `*.crypted` - through `file-checksum`'s folder form, so a clean folder costs one listing. A hit is
 not a backup: the alert is CRITICAL (`RANSOM MARKERS in <folder>: ...`), the names are in the run's
-metadata, and the lockdown is engaged. A folder that could not be listed is said, *backup folder not
+metadata, and the alert says how to turn the lockdown on. A folder that could not be listed is said, *backup folder not
 looked at for ransom markers: <why>* - never read as a clean one. And each file of a **full** backup is held to the sizes of the same
 database's and type's earlier ones: the entry's `size_anomaly_factor` times the median or that
 fraction of it (3 written) is a WARNING (`SIZE far from its history: ...`, `size_anomalies`) - encrypted
@@ -2845,7 +2864,7 @@ written on any server, never half way. Each signature covers the node's id, so a
 not verify there.
 
 **The rows written before are signed once**, on the admin's word: `python -m dbabrain.backup_restore.cli
-catalog-sign-existing @sign.json` with `{"by": "<admin>", "apply": true}` (a dry run without `apply`). It reads the highest id
+catalog-sign-existing "@sign.json"` with `{"by": "<admin>", "apply": true}` (a dry run without `apply`). It reads the highest id
 of each signed table first - a later row was signed by its writer - and walks each entry as `catalog-verify-chain`
 does: a row whose hash holds is signed; a row from before the chain began is signed *as found*, counted apart; a row
 whose hash does not hold, and every row of its entry after it, is **refused** and named in `data_signing_refusals` -
@@ -2892,7 +2911,7 @@ it is the signatures (above), which nobody without the node's data key can write
 ### Correcting a file's type: `catalog-correct` (2.1)
 
 ```bash
-python -m dbabrain.backup_restore.cli catalog-correct @correct.json
+python -m dbabrain.backup_restore.cli catalog-correct "@correct.json"
 # {"file_id": 4711, "was": "FULL", "value": "EXP_DUMP", "reason": "an export catalogued before EXP_DUMP existed",
 #  "by": "<operator>", "apply": true}
 ```
@@ -2940,7 +2959,7 @@ before that rule is corrected by `catalog-correct-run` (below).
 ### Correcting a run row's record: `catalog-correct-run` (2.5.0)
 
 ```bash
-python -m dbabrain.backup_restore.cli catalog-correct-run @correct_run.json
+python -m dbabrain.backup_restore.cli catalog-correct-run "@correct_run.json"
 # {"table": "restore_runs", "run_id": 21577, "column": "phase", "value": "done",
 #  "reason": "the restore worked; only its answer broke its declaration",
 #  "by": "<operator>", "apply": true}

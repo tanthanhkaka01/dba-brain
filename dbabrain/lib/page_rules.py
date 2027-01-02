@@ -30,6 +30,9 @@ the shipped one.
 * ``metric_groups`` - the metrics drawn first (``primary``), as diagnostics, and as database sizes; the rest are detail.
 * ``table_rows`` - the most rows a table lists: ``catalog_files`` and ``catalog_logs`` per server, ``restores``, the
   workload's ``statements``, ``databases`` and ``waits``, ``latency_intervals`` per database, ``diagnostic_lines`` per source.
+* ``alert_history`` - the alerts a page keeps after they are over (:mod:`dbabrain.lib.alert_history`): the most ``rows`` each page
+  lists (``server``, ``fleet``); and ``items_per_metric``, how many of one metric's items the server page lists before it says how
+  many more there are.
 * ``restore_calendar`` - the most ``weeks`` a calendar draws, and the ``least_days`` it reaches back.
 * ``cost_threshold_for_parallelism`` - a finding at or under ``finding_at``, and the advised range
   ``advised_from`` - ``advised_to`` (under its start is drift).
@@ -50,6 +53,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from dbabrain.lib import report_settings
+
 __all__ = ["PAGE_RULES", "cost_advice", "cost_range", "debt_metrics", "graded_codes", "graded_window", "grades_by_value", "judged_rule", "newest_window", "on_the_fleet_page", "severity_by_value", "share_text", "span_text",
            "state_page_rules", "stated_page_rules", "superseded_by", "thresholds_text", "widest_seconds"]
 
@@ -59,7 +64,6 @@ PAGE_RULES = "page_rules"
 _OBJECTS = {
     "held": ("share", "min_samples"),
     "engine_cpu_percent": ("warning", "critical"),
-    "read_back_seconds": ("workload", "latency", "probe", "diagnostics", "query_store_findings"),
     "stale_after_seconds": ("server", "fleet", "volume"),
     "late_after": ("missed_runs", "at_least_seconds"),
     "charts": ("max_items", "max_database_items", "max_points", "min_points"),
@@ -75,7 +79,19 @@ _COUNTS = {"charts": _OBJECTS["charts"], "table_rows": _OBJECTS["table_rows"],
 _GROUPS = ("primary", "diagnostics", "database_size")
 _METERS = ("query_store_storage", "tablespace_used", "process_limit_used", "rollback_wait", "cache_hit", "recovery_area_unreclaimable",
            "host_used", "score")
-_KEYS = ("meters", "windows", "graded_window", "judged_metrics", "metric_groups", "standing_debt", "fleet_cards", *_OBJECTS)
+_KEYS = ("meters", "windows", "graded_window", "judged_metrics", "metric_groups", "standing_debt", "fleet_cards", "alert_history", *_OBJECTS)
+_HISTORY_PAGES = ("server", "fleet")
+#: How far back a block looks was stated here until 2.11 and is a setting of the block now (``lib.report_settings``):
+#: ``{key: {its name there: (page, block, subject)}}``.
+_MOVED = {
+    "read_back_seconds": {
+        "workload": ("server_metrics", "workload", ""), "latency": ("server_metrics", "latency", ""),
+        "probe": ("server_metrics", "latency", "INSTANCE_STATUS"), "diagnostics": ("server_metrics", "diagnostics", ""),
+        "query_store_findings": ("server_metrics", "query_store_findings", "")},
+    "alert_history.shown_seconds": {
+        f"{page}.{kind}": (*place, kind) for page, place in (("server", ("server_metrics", "incidents")), ("fleet", ("inventory", "came_and_went")))
+        for kind in report_settings.ALERT_KINDS},
+}
 _FLEET_COUNTS = ("critical_from_servers", "warning_from_servers", "names_most")
 #: What a standing debt may be worth to a verdict at most.
 _DEBT_AT_MOST = ("WARNING", "OK")
@@ -163,6 +179,14 @@ def _hold_judged(rules: dict[str, Any], where: str) -> None:
             _hold_order(metric, at)
 
 
+def _hold_history(history: Any, where: str) -> None:
+    _hold_fields(history, ("rows", "items_per_metric"), (), where)
+    _hold_fields(history["rows"], _HISTORY_PAGES, (), f"{where}.rows")
+    for record, name, at in (*((history["rows"], page, f"{where}.rows") for page in _HISTORY_PAGES), (history, "items_per_metric", where)):
+        if not isinstance(record[name], int) or isinstance(record[name], bool) or record[name] < 1:
+            raise ValueError(f"{at}.{name} must be a whole number, 1 or more")
+
+
 def stated_page_rules(document: Any) -> dict[str, Any]:
     """The rules ``reports_config.json`` states, whole. Raises ``ValueError`` naming what is missing or wrong: a limit
     taken from anywhere else would be one nobody configured."""
@@ -171,6 +195,11 @@ def stated_page_rules(document: Any) -> dict[str, Any]:
     hint = "run `dbabrain common upgrade-config` (step report-texts), which writes the shipped ones"
     if rules is None:
         raise ValueError(f"reports_config.json states no {PAGE_RULES}: {hint}")
+    for name in _MOVED:
+        if _taken(rules, name) is not None:
+            raise ValueError(f"{where}.{name} is stated there no more: how far back a block looks is in the store, beside the block "
+                             "(`dbabrain db report-setting`). Run `dbabrain common upgrade-config` (step report-texts), which takes "
+                             "it out and says how to keep a value of your own")
     try:
         _hold_fields(rules, _KEYS, (), where)
     except ValueError as exc:
@@ -200,6 +229,7 @@ def stated_page_rules(document: Any) -> dict[str, Any]:
         _hold_texts(debt["metrics"], f"{where}.standing_debt.metrics")
     if debt["verdict_at_most"] not in _DEBT_AT_MOST:
         raise ValueError(f"{where}.standing_debt.verdict_at_most must be one of: {', '.join(_DEBT_AT_MOST)}")
+    _hold_history(rules["alert_history"], f"{where}.alert_history")
     fleet = rules["fleet_cards"]
     _hold_fields(fleet, (*_FLEET_COUNTS, "always"), (), f"{where}.fleet_cards")
     for name in _FLEET_COUNTS:
@@ -208,6 +238,33 @@ def stated_page_rules(document: Any) -> dict[str, Any]:
     if fleet["always"] != []:
         _hold_texts(fleet["always"], f"{where}.fleet_cards.always")
     return rules
+
+
+def _taken(rules: Any, name: str, *, out: bool = False) -> Any:
+    """What ``rules`` states under the dotted ``name``, or ``None``; with ``out`` it is removed from them."""
+    *parents, last = name.split(".")
+    for parent in parents:
+        rules = rules.get(parent) if isinstance(rules, dict) else None
+    if not isinstance(rules, dict):
+        return None
+    return rules.pop(last, None) if out else rules.get(last)
+
+
+def _take_out_the_moved(stated: dict[str, Any]) -> list[dict[str, str]]:
+    """The periods that are settings of a block now, taken out; the command for each that was not the shipped one."""
+    changes, shipped = [], report_settings.declared()
+    for name, places in _MOVED.items():
+        held = _taken(stated, name, out=True)
+        if held is None:
+            continue
+        keep = []
+        for key, (page, block, subject) in places.items():
+            value = _taken(held, key)
+            if _number(value) and value != shipped.period(page, block, subject):
+                keep.append(f"dbabrain db report-setting --page {page} --block {block}{' --for ' + subject if subject else ''} --value {value:g}")
+        changes.append({"where": PAGE_RULES, "field": name, "value": "removed: it is in the store, beside the block it is of"
+                        + (f". To keep your own: {'; '.join(keep)}" if keep else "")})
+    return changes
 
 
 def state_page_rules(document: dict[str, Any], shipped: dict[str, Any]) -> list[dict[str, str]]:
@@ -222,7 +279,7 @@ def state_page_rules(document: dict[str, Any], shipped: dict[str, Any]) -> list[
     missing = [name for name in ours if name not in stated]
     for name in missing:
         stated[name] = ours[name]
-    changes = [{"where": PAGE_RULES, "field": name, "value": "the shipped setting"} for name in missing]
+    changes = [{"where": PAGE_RULES, "field": name, "value": "the shipped setting"} for name in missing] + _take_out_the_moved(stated)
     # A counter states no threshold since 2.7: the interval metrics grade it, by their own collector_env.
     for metric in stated["judged_metrics"] if isinstance(stated.get("judged_metrics"), list) else []:
         if not isinstance(metric, dict) or metric.get("how") != "counter":

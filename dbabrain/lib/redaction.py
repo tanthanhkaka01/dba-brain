@@ -144,6 +144,9 @@ def mask_sensitive_text(text: str) -> str:
     # The account's name is bounded: `a$a$a$...` begins a name at every letter.
     masked = re.sub(r"(?i)\b([A-Za-z][\w$#]{0,127})/(\"[^\"]+\"|'[^']+'|[^\s@/]+)(@\S+)", r"\1/***\3", masked)
     masked = re.sub(r"(?i)(identified\s+by\s+)" + _NOT_MASKED + r"(\"[^\"]+\"|'[^']+'|\S+)", r"\1***", masked)
+    # MySQL: IDENTIFIED WITH <plugin> BY 'x' | AS '<hash>', MariaDB: IDENTIFIED VIA <plugin> USING 'x' | PASSWORD('x').
+    masked = re.sub(r"(?i)(identified\s+(?:with|via)\s+[\w'\"`]{1,80}\s+(?:by|as|using)\s+(?:password\s*\(\s*)?)" + _NOT_MASKED
+                    + r"(\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|0x[0-9a-f]+)", r"\1***", masked)
     return masked
 
 

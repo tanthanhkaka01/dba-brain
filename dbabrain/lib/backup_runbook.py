@@ -807,6 +807,10 @@ def restore_runbook(entry: dict[str, Any], *, node: Node, twins: Mapping[str, di
     if not whole:
         guards.append("after the check, the target's own record of where each database stopped is held to what "
                       "was asked - the moment, or the end of the chain - and a difference fails the restore")
+    if overwrite:
+        guards.append(f"the first restore by hand onto {where} is told its name - --confirm-target {where}, or "
+                      "\"confirm_target\" in the request of restore-by-id - since this entry may replace databases there; "
+                      "the schedule is not asked, and neither is a run after one that finished")
     guards.append("restore-workflow and restore-by-id each takes the entry's run claim: while one run of it is in "
                   "flight, a second answers already-running and does nothing")
     if restore_from == "repository":

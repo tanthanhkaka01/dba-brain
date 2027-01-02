@@ -23,6 +23,7 @@ transport that carries it - PowerShell on a Windows node, impacket on Linux - is
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 __all__ = [
@@ -114,6 +115,10 @@ def runner_base(windows_directory: str, run_id: str) -> str:
     return f"{str(windows_directory).rstrip(chr(92))}\\Temp\\dbabrain_{run_id}"
 
 
+#: What may be the name of a variable handed to a script, over WMI as over SSH and WinRM (``common.remote_exec.shell_prelude``).
+ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
 def cmd_script(command: str, *, env: dict[str, str] | None = None, cwd: str | None = None) -> str:
     """A ``.cmd`` file's text: ``@echo off``, the environment, the folder, then the command.
 
@@ -122,6 +127,9 @@ def cmd_script(command: str, *, env: dict[str, str] | None = None, cwd: str | No
     that long; WMI offers no stdin to carry it instead."""
     lines = ["@echo off"]
     for name, value in (env or {}).items():
+        if not ENV_NAME.fullmatch(str(name)):
+            # Written into the script as it is: a name with a `"` and a `&` in it ends the `set` and is a command of its own.
+            raise ValueError(f"{name!r} is not a variable name a shell can set")
         # `set "NAME=value"`: inside the quotes cmd reads & | < > ^ as text. A `%` in a .cmd file
         # starts an expansion even there, so it is doubled. A `"` cannot be carried at all.
         text = str(value)

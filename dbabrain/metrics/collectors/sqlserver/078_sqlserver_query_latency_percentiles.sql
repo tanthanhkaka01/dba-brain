@@ -21,6 +21,8 @@
 -- joining runtime_stats, preventing unbounded scans of large Query Store repositories.
 -- Databases where Query Store is OFF or has no intervals in the window emit no rows.
 -- Availability Group secondary replicas that reject reads are skipped to avoid error 976.
+-- A database the login may not enter (error 916 ends the batch, and every other database's rows with it) is passed over and named
+-- in a row of its own, unit 'unreadable'; any other error of one database costs that one alone.
 
 SET NOCOUNT ON;
 
@@ -56,6 +58,15 @@ FROM sys.databases AS d
 WHERE d.database_id > 4
   AND d.state = 0
   AND d.is_read_only = 0
+  AND HAS_DBACCESS(d.name) = 1
+  AND NOT EXISTS (SELECT 1 FROM @ag_secondary AS s WHERE s.db_name = d.name COLLATE DATABASE_DEFAULT);
+
+INSERT INTO #metrics (metric_item, metric_value, metric_unit, status, message)
+SELECT CAST('not_read:' + d.name AS varchar(256)), NULL, 'unreadable', 'LOGGING',
+       CAST('database=' + d.name + ', not_read=the login may not enter this database' AS varchar(1000))
+FROM sys.databases AS d
+WHERE d.database_id > 4 AND d.state = 0 AND d.is_read_only = 0 AND d.is_query_store_on = 1
+  AND ISNULL(HAS_DBACCESS(d.name), 0) = 0
   AND NOT EXISTS (SELECT 1 FROM @ag_secondary AS s WHERE s.db_name = d.name COLLATE DATABASE_DEFAULT);
 
 OPEN db_cur;
@@ -165,10 +176,17 @@ BEGIN
     END;
     ';
 
-    EXEC sys.sp_executesql
-        @sql,
-        N'@lookback_minutes int',
-        @lookback_minutes = @lookback_minutes;
+    BEGIN TRY
+        EXEC sys.sp_executesql
+            @sql,
+            N'@lookback_minutes int',
+            @lookback_minutes = @lookback_minutes;
+    END TRY
+    BEGIN CATCH
+        INSERT INTO #metrics (metric_item, metric_value, metric_unit, status, message)
+        VALUES (CAST('not_read:' + @db AS varchar(256)), NULL, 'unreadable', 'LOGGING',
+                CAST('database=' + @db + ', not_read=' + REPLACE(ERROR_MESSAGE(), ',', ';') AS varchar(1000)));
+    END CATCH;
 
     FETCH NEXT FROM db_cur INTO @db;
 END;

@@ -22,6 +22,7 @@ label is a decision about the estate, not about a file format.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import json
 import re
@@ -46,6 +47,7 @@ from dbabrain.lib import metric_inputs_upgrade, store_reads_upgrade
 from dbabrain.lib import report_policy, sql_target_logins
 from dbabrain.lib import backup_evidence_upgrade
 from dbabrain.lib import scheduler_lease as scheduler_lease_rule
+from dbabrain.lib.file_lock import FileLock
 from dbabrain.lib.json_io import atomic_write_text, indent_of
 from dbabrain.lib.moved_commands import MOVED_COMMANDS
 from dbabrain.lib.paths import PACKAGED_CATALOGUE
@@ -268,6 +270,10 @@ Steps, in order (each one idempotent - a file already moved plans nothing):
                       unpack to gigabytes. One that states none is given the shipped command's and is
                       refused until then; a node's own value is kept. An earlier version does not
                       read the field (dbabrain/lib/earlier_defaults.py)
+  metric-history-limit  2.11: telegram_support_commands.json: the bot command that runs metric-history-report
+                      states maximum on its hours, the most a chat may ask for, and runs in the
+                      background. What it leaves out is given the shipped command's; what it states
+                      is kept (dbabrain/lib/earlier_defaults.py)
   store-admin-only    2.9: telegram_support_commands.json: a bot command that runs SQL of the sender's own
                       (action_type sql_to_xlsx, create_table_from_xlsx) states store_admin_only in its
                       action_config: true, it is an admin's alone on the server of dbabrain's store and
@@ -378,7 +384,7 @@ STEPS = ("reference-files", "package-rename", "field-names", "restore-machine-id
          "job-runs-archive", "notify-warning", "stated-sql-target-login", "scheduler-lease",
          "batch-workers", "backup-evidence", "table-file-limit", "console-levels",
          "store-admin-only", "pending-level-limit", "service-leave", "held-runs", "refused-logins", "stored-result",
-         "metric-results-archive")
+         "metric-results-archive", "metric-history-limit")
 
 
 #: The app command that was a report (0.22.0), and the report it becomes.
@@ -1201,12 +1207,13 @@ def _report_texts(root: Path, *, dry_run: bool, before_write: Any) -> dict[str, 
     """The shipped texts of the report pages written into a node's own files where it states none
     (0.39.0, lib.report_texts): each metric's What to do sentences, label and summary items in
     ``metric_definitions.json``, the ``health_areas`` table, the ``server_tables``, each ``page_rules`` setting, each area's and fleet card's text and
-    the environments whose asked restarts are no news in ``reports_config.json`` - the
+    the environments whose asked restarts are no news in ``reports_config.json``, the horizons of ``capacity_policy.json`` - the
     examples beside them too, as the other steps treat a worked example."""
     from dbabrain.common import scaffold
-    from dbabrain.lib import health_areas, page_rules, report_texts, server_tables
+    from dbabrain.lib import capacity_forecast, health_areas, page_rules, report_texts, server_tables
 
     plans = (("metric_definitions.json", scaffold.packaged_catalogue(), report_texts.state_metric_texts),
+             ("capacity_policy.json", scaffold.packaged_default("data/capacity_policy.json") or {}, capacity_forecast.state_horizons),
              ("reports_config.json", scaffold.packaged_default("data/reports_config.json") or {},
               lambda document, shipped: (health_areas.state_health_areas(document, shipped)
                                          + server_tables.state_server_tables(document, shipped)
@@ -1486,8 +1493,24 @@ def _scheduler_lease(root: Path, *, dry_run: bool, before_write: Any) -> list[di
     return files
 
 
+#: The files the bot, the console and the operator's own commands change under their lock (``lib.file_lock``), in the order
+#: ``telegram.updates`` takes two of them.
+LOCKED_FILES = ("telegram_groups.json", "telegram_support_commands.json", "telegram_users.json")
+
+
 def upgrade(request: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """Every step, with the locks of :data:`LOCKED_FILES` held while it writes: a level given between a step's read and its write
+    was put back to what the step had read."""
     root = shared_objects.data_root(request.get("data_dir") or None)
+    with contextlib.ExitStack() as held:
+        if request.get("dry_run", True) is False:
+            for name in LOCKED_FILES:
+                if (root / name).is_file():
+                    held.enter_context(FileLock(root / name))
+        return _upgrade(root, request)
+
+
+def _upgrade(root: Path, request: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     dry_run = request.get("dry_run", True) is not False
     wanted = request.get("steps") or list(STEPS)
     unknown = [step for step in wanted if step not in STEPS]
@@ -1615,6 +1638,13 @@ def upgrade(request: dict[str, Any]) -> tuple[str, dict[str, Any]]:
             files = _state_shipped_texts(root, "telegram_support_commands.json",
                                          scaffold.packaged_default("data/telegram_support_commands.json") or {},
                                          earlier_defaults.state_table_file_limit,
+                                         dry_run=dry_run, before_write=before_write)
+        elif step == "metric-history-limit":
+            from dbabrain.common import scaffold
+
+            files = _state_shipped_texts(root, "telegram_support_commands.json",
+                                         scaffold.packaged_default("data/telegram_support_commands.json") or {},
+                                         earlier_defaults.state_metric_history_limit,
                                          dry_run=dry_run, before_write=before_write)
         elif step == "store-admin-only":
             files = _state_shipped_texts(root, "telegram_support_commands.json", {},

@@ -153,7 +153,9 @@ tables of `store_open_tables` are read - metrics, SQL tasks, SLA, backups and re
 other people's MCP calls.
 
 **Restores.** `run-restore` runs a configured entry as the schedule and the command line do: it takes `restore_id`,
-`dry_run` (stated, no default) and `point_in_time`. A host, a path or a database is the entry's, and stated it is refused.
+`dry_run` (stated, no default), `point_in_time` and `confirm_target`. A host, a path or a database is the entry's, and stated it is refused.
+`confirm_target` is the target's `server_id` as the person asking says it: the first restore by hand of an entry that may replace databases
+is refused without it ([08](./08_backup_restore_app.md#the-first-overwrite-by-hand-names-its-target)).
 A dry run answers the plan; a real restore is started on the node and the answer says how to follow it in `read-store`.
 `check-instance` `restore` is the plan alone.
 
@@ -436,9 +438,9 @@ For Claude Desktop, Claude Code or another app **on the machine dbabrain runs on
    `users.json`, and the secret store.
 3. Register the node once ([the steps](#link-and-register-your-node), 2 to 5): that writes its admin user. Name that user
    as `local_user_id` in `data/mcp_tools.json`; until then every local call is refused, saying so.
-4. Put the secret key in **your own environment**, never in the app's configuration file: Windows
-   `setx DBABRAIN_SECRET_KEY "<passphrase>"` (a restarted app reads it); Linux / macOS `export DBABRAIN_SECRET_KEY=...`
-   in the profile the app is started from.
+4. Put the secret key in **your own environment**, never in the app's configuration file. Windows, where a restarted app reads it:
+   `[Environment]::SetEnvironmentVariable('DBABRAIN_SECRET_KEY', [Net.NetworkCredential]::new('', (Read-Host 'Passphrase' -AsSecureString)).Password, 'User')`.
+   Linux / macOS: `read -rsp 'Passphrase: ' DBABRAIN_SECRET_KEY; echo; export DBABRAIN_SECRET_KEY` in the shell the app is started from.
 5. Add the server:
    - **Claude Code:** `claude mcp add dbabrain --env DBABRAIN_HOME=D:/dbabrain -- dbabrain mcp serve`
    - **Claude Desktop:** in `claude_desktop_config.json`:
@@ -449,7 +451,7 @@ For Claude Desktop, Claude Code or another app **on the machine dbabrain runs on
      ```
 
 6. Check it without the app: `dbabrain mcp tools`, then
-   `dbabrain mcp call read-instance @request.json` with `{"request": {"view": "status", "server_id": "..."}}`.
+   `dbabrain mcp call read-instance "@request.json"` with `{"request": {"view": "status", "server_id": "..."}}`.
 
 `--home DIR` does what `DBABRAIN_HOME` does. The server is a process of that machine: an app in a cloud sandbox (Claude Code
 on the web) cannot start it - use the connector below. A session on your machine that you drive from the web or a phone
@@ -479,8 +481,8 @@ On a machine that reaches your databases:
 | 1 | `pip install "dbabrain[all]"`, then `dbabrain init` | a tool root; register your databases (`dbabrain common instance-add`) |
 | 2 | Switch Telegram on with a chat for the `critical` level ([07](./07_telegram_app.md)) | registration and every change of the users is said there; without it step 5 is refused (`no_notice_route`) |
 | 3 | `dbabrain key-request '{"server": "https://mcp.dbabrain.dev"}'` | open the printed link, sign in with your email, approve: the node's dbabrain key |
-| 4 | `dbabrain mcp connect` | links the node to your account with that key, then ends: it is not registered yet |
-| 5 | `dbabrain mcp register @admin.json` | you as the node's admin ([the request](#the-admins-commands)), and the registration certificate |
+| 4 | `dbabrain mcp connect` | links the node to your account with that key, then ends: it is not registered yet. An account has one link: it says which machine's it ended |
+| 5 | `dbabrain mcp register "@admin.json"` | you as the node's admin ([the request](#the-admins-commands)), and the registration certificate |
 | 6 | `dbabrain mcp connect`, kept running | the connection the calls come through. As a service: `dbabrain mcp connect --wait-for-link` in the schedule |
 | 7 | In the app, add the connector `https://mcp.dbabrain.dev/mcp` and sign in with the same email | your node's tools |
 
@@ -623,7 +625,7 @@ the node's data key. The node asks for that confirmation every quarter of the wi
 last good answer simply grows old, and the features stop, saying why. There is no grace, and a restore somebody asks for
 is refused too - so renew before the term, not after.
 
-A hand run without a certificate exits 0 and says how to get one; with one that no longer holds it exits 3.
+A hand run without a certificate, or with one that no longer holds, says how to get one and exits 3.
 
 **Where it lives.** The link, the account, dbabrain.dev's address, the certificate and its confirmation - and, from a
 relink until the registration after it, the link before - are one row of the

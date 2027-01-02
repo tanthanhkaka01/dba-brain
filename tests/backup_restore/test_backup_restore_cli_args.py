@@ -98,7 +98,7 @@ def test_restore_workflow_runs_a_script_driven_entry_on_demand(tmp_path, monkeyp
 
     monkeypatch.setattr(workflow, "run_scheduled_restores", fake_run)
     exit_code = main(["--config", str(config), "restore-workflow",
-                      "--restore-id", "CLOUD_MSSQL_TO_CLOUD2"])
+                      "--restore-id", "CLOUD_MSSQL_TO_CLOUD2", "--confirm-target", "DST"])
 
     assert exit_code == 0
     assert (seen["restore_id"], seen["force"], seen["on_demand"]) == ("CLOUD_MSSQL_TO_CLOUD2", True, True)
@@ -112,7 +112,8 @@ def test_a_script_driven_entry_that_fails_on_demand_exits_non_zero(tmp_path, mon
     monkeypatch.setattr(workflow, "run_scheduled_restores",
                         lambda **kw: {"ran": 1, "succeeded": 0, "failed": 1, "restores": []})
 
-    assert main(["--config", str(config), "restore-workflow", "--restore-id", "CLOUD_MSSQL_TO_CLOUD2"]) == 1
+    assert main(["--config", str(config), "restore-workflow", "--restore-id", "CLOUD_MSSQL_TO_CLOUD2",
+                 "--confirm-target", "DST"]) == 1
     assert "status=SUCCESS" not in capsys.readouterr().out
 
 

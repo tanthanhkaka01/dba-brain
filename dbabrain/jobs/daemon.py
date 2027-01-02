@@ -39,7 +39,7 @@ from dbabrain.db import DbaBrainStore
 from dbabrain.db.metric_store import MetricStore
 from dbabrain.db.sla_store import SlaStore
 from dbabrain.db.store import RunAlreadyClaimed
-from dbabrain.lib import app_timeout, daemon_state, node_identity, process_liveness, run_claim, store_outage
+from dbabrain.lib import app_timeout, daemon_state, folder_rights, node_identity, process_liveness, run_claim, store_outage
 from dbabrain.lib.process_liveness import (ask_process_to_stop, child_start_marker, own_group_kwargs,
                                            stop_process_tree)
 from dbabrain.lib import node_role as node_role_rule
@@ -52,6 +52,7 @@ from dbabrain.lib import scheduler_lease as scheduler_lease_rule
 from dbabrain.jobs import key_gate as key_gate_mod
 from dbabrain.jobs import key_watch
 from dbabrain.jobs import scheduler_lease as scheduler_lease_keeper
+from dbabrain.jobs import service_unit
 from dbabrain.jobs import memory_guard
 from dbabrain.jobs import sealed_node
 from dbabrain.lib import sealed_tree
@@ -142,6 +143,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                         help="Run one app command scan and exit after started commands finish. "
                              "Long-running services (timeout 0, e.g. the web host) are skipped, "
                              "because they never finish.")
+    parser.add_argument("--print-service", nargs="?", const="", default=None, choices=("", *service_unit.KINDS), metavar="|".join(service_unit.KINDS),
+                        help="Print the systemd unit (Linux) or the scheduled task (Windows) that keeps this node's daemon up, and how to put "
+                             "it in place. Starts and writes nothing.")
     parser.add_argument(
         "--key",
         default=None,
@@ -351,6 +355,11 @@ def wait_out_store_outage(error: Exception, *, waiter: store_outage.OutageWaiter
 def main(argv: list[str]) -> int:
     line_by_line()
     args = parse_args(argv)
+    if args.print_service is not None:
+        config = Path(resolve_config_path("jobs", args.config)).resolve()
+        print(service_unit.text(args.print_service, root=TOOL_ROOT.resolve(), config=config), end="")
+        print("\n" + service_unit.steps(args.print_service), file=sys.stderr)
+        return 0
     forwarded_key_args = build_forwarded_key_args(args)
     ensure_forwarded_secret_key_env(forwarded_key_args)
     # Before anything else can be left half-done: a SIGTERM arriving during startup must still
@@ -425,6 +434,9 @@ def main(argv: list[str]) -> int:
         data_dir = Path(args.data_dir).resolve()
         delay_seconds = max(1, int(args.delay_seconds))
         log_app_event(logger, "app.daemon.start", status="running", data_dir=str(data_dir), delay_seconds=delay_seconds)
+        # What the daemon runs is read from this folder: whoever may write there runs commands as this account.
+        for said in folder_rights.findings(data_dir.parent):
+            log_app_event(logger, "app.daemon.folder_rights", level="warning", status="warning", reason=said)
         # So something that is not this process can say how long DBA Brain has been up here.
         # `self-status` is asked that and cannot see it: it runs as a separate short-lived process
         # and deliberately opens no store. One small file in runtime/ answers it for free.

@@ -211,34 +211,33 @@ def create_metric_history_report(
     window_end_text = _format_utc(window_end)
 
     store = DbaBrainStore(sqlite_path)
-    rows = store.fetch_metric_report_results(
-        server_id=normalized_server_id,
-        metric_code=normalized_metric_code,
-        collected_at_gte=window_start_text,
-        collected_at_lte=window_end_text,
-    )
-    # A metric's history is not an alert: each row at its grade.
-    rows = _filter_rows_for_reports(rows, alert=False)
-    if not rows:
+    window = {"server_id": normalized_server_id, "metric_code": normalized_metric_code,
+              "collected_at_gte": window_start_text, "collected_at_lte": window_end_text}
+    # A metric's history is not an alert: each row at its grade. What a report leaves out it leaves out by metric and by target, so
+    # the counts are filtered and only the rows that are shown are read.
+    counted = _filter_rows_for_reports(store.fetch_metric_history_counts(**window), alert=False)
+    if not counted:
         raise ValueError(
             "No stored metric data found for "
             f"server_id={normalized_server_id}, metric_code={normalized_metric_code}, "
             f"window={window_start_text}..{window_end_text}."
         )
 
-    displayed_rows = rows[-line_limit:]
-    target_ids = sorted({str(row["target_id"] or "") for row in rows if str(row["target_id"] or "")})
+    row_count = sum(int(row["row_count"]) for row in counted)
+    displayed_rows = store.fetch_metric_history_newest(
+        **window, target_ids=sorted({str(row["target_id"] or "") for row in counted}), limit=line_limit)
+    target_ids = sorted({str(row["target_id"] or "") for row in counted if str(row["target_id"] or "")})
     target_id = target_ids[0] if len(target_ids) == 1 else ""
     report_text = _format_metric_history_report(
         rows=displayed_rows,
-        total_row_count=len(rows),
+        total_row_count=row_count,
         server_id=normalized_server_id,
         metric_code=normalized_metric_code,
         hours=hour_count,
         window_start=window_start,
         window_end=window_end,
         target_ids=target_ids,
-        status_counts=_status_counts(rows),
+        status_counts=_history_status_counts(counted),
     )
     report_id = store.insert_report(
         report_code=METRIC_HISTORY_CODE,
@@ -254,7 +253,7 @@ def create_metric_history_report(
             "hours": hour_count,
             "window_start": window_start_text,
             "window_end": window_end_text,
-            "row_count": len(rows),
+            "row_count": row_count,
             "displayed_row_count": len(displayed_rows),
             "target_id": target_id,
             "target_ids": target_ids,
@@ -268,7 +267,7 @@ def create_metric_history_report(
         "hours": hour_count,
         "window_start": window_start_text,
         "window_end": window_end_text,
-        "row_count": len(rows),
+        "row_count": row_count,
         "displayed_row_count": len(displayed_rows),
         "target_id": target_id,
         "target_ids": target_ids,
@@ -1433,7 +1432,7 @@ def _collect_only_metric_codes() -> set[str]:
 
 
 def _chart_summary_only_metric_codes() -> set[str]:
-    """Metrics whose per-item DETAIL must never reach a chart series - only their aggregate rows.
+    """Metrics whose per-item DETAIL must never reach a chart series - only their aggregate rows, and their alerts as findings.
 
     Separate from ``collect_only`` on purpose, because the two answer different questions:
 
@@ -2258,6 +2257,15 @@ def _target_config_line(target: object) -> str:
     name = str(target.connection_info.get("server_name") or target.instance_name or target.db_name or target.target_id).strip()
     ip = str(target.ip or "").strip()
     return f"{name} {ip}".strip()
+
+
+def _history_status_counts(counted: list[object]) -> dict[str, int]:
+    """:func:`_status_counts` of rows the store has counted (``row_count``)."""
+    counts = _status_counts([])
+    for row in counted:
+        for status, seen in _status_counts([row]).items():
+            counts[status] += seen * int(row["row_count"])
+    return counts
 
 
 def _status_counts(rows: list[object]) -> dict[str, int]:

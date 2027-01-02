@@ -15,8 +15,9 @@ from dbabrain.reports.server_series import QUERY_STORE_CODE  # noqa: F401 - one 
 from dbabrain.reports.server_series import (DISK_SIGNAL_CODE, DISK_SIGNAL_ITEM, OS_DISK_NOT_A_VOLUME_ITEMS, failing_disk,
                                              metric_summary_items)
 from dbabrain.lib import data_sources
-from dbabrain.lib.coerce import as_float
+from dbabrain.lib.coerce import as_epoch, as_float
 from dbabrain.lib.json_io import atomic_write_text
+from dbabrain.lib.text_format import some_of
 from dbabrain.lib.inventory_render import (  # moved to common: shared with control
     _norm_mount,
     is_database_online,  # noqa: F401 - one definition, re-exported for the report builders
@@ -28,11 +29,12 @@ from dbabrain.lib.inventory_render import (  # moved to common: shared with cont
 import datetime
 import json
 import re
+from typing import Any
 from pathlib import Path
 
 from dbabrain.lib import backup_policy
-from dbabrain.reports import backup_catalog_sections, protection, server_health, workload
-from dbabrain.lib import health_model, page_rules as rule_table, report_windows, server_place, severity_map, target_flags
+from dbabrain.reports import backup_catalog_sections, page_settings, protection, server_health, server_series, workload
+from dbabrain.lib import alert_history, health_model, page_rules as rule_table, principals, report_windows, server_place, severity_map, target_flags
 from dbabrain.reports.page_texts import page_rules
 from dbabrain.db.metric_store import MetricStore
 from dbabrain.lib.timezone import display_now, file_stamp, format_display
@@ -330,6 +332,22 @@ def one(code_map, code, item):
 SYSTEM_DATABASE_NAMES = frozenset({"master", "model", "msdb", "tempdb"})
 
 
+def _is_service(row) -> bool:
+    """A row of DATABASE_STATUS that is about a service of the instance - the SQL Server Agent - and no database: every
+    SQL Server said one database more than it has, and that one not online."""
+    return str(row.get("metric_unit") or "").lower() == "service"
+
+
+def _log_size_gb(daily, space) -> float | None:
+    """The size of a log by the newest reading that has one. ``DATABASE_LOG_SIZE`` is read once a day, ``LOG_FILE_SPACE`` every
+    few minutes with the size in its message: a log that grew since the morning stood with its old size beside how full it is now."""
+    size, at = (as_float(daily["metric_value"]), str(daily.get("collected_at") or "")) if daily else (None, "")
+    now_mb = as_float(parse_kv(space["message"]).get("log_size_mb")) if space else None
+    if now_mb is None or (size is not None and at > str(space.get("collected_at") or "")):
+        return size
+    return round(now_mb / 1024, 2)
+
+
 def build_database_health(code_map):
     """Per-database facts an operator judges a database by, all from live metrics.
 
@@ -339,10 +357,10 @@ def build_database_health(code_map):
     tells it wrong.
     """
     names = sorted({
-        item for (mc, item) in code_map
+        item for (mc, item), row in code_map.items()
         if mc in ("DATABASE_STATUS", "DATABASE_CONFIG", "DATABASE_CHECKDB",
                   "DATABASE_DATA_SIZE", "DATABASE_LOG_SIZE", "LOG_FILE_SPACE",
-                  QUERY_STORE_CODE) and item
+                  QUERY_STORE_CODE) and item and not _is_service(row)
     })
     # DATABASE_STATUS is the authority on which databases exist, when it ran: the size metrics are
     # daily and the log-space metric covers only databases with a log to measure, so a database
@@ -354,7 +372,7 @@ def build_database_health(code_map):
     # DATABASE_CHECKDB went on reporting findings against them. That is how master, model and msdb
     # could each carry a CHECKDB warning with no row anywhere on the page to attach it to.
     # A metric's own scope must never erase another metric's findings.
-    current = {item for item, _row in items_for(code_map, "DATABASE_STATUS")}
+    current = {item for item, row in items_for(code_map, "DATABASE_STATUS") if not _is_service(row)}
     if current:
         # System databases are exempt from the drop-detection above for the reason it exists at
         # all: nobody drops master. Keeping them costs nothing and is the only way a finding
@@ -404,7 +422,7 @@ def build_database_health(code_map):
             "last_good_checkdb": (chk_row["metric_value"] if chk_row else "") or "",
             "data_size_gb": (as_float(data_row["metric_value"]) if data_row
                              else (datafile_size_gb if len(names) == 1 else None)),
-            "log_size_gb": as_float(log_row["metric_value"]) if log_row else None,
+            "log_size_gb": _log_size_gb(log_row, logspace_row),
             # How many files each size is spread over, as the collectors count them: SQL Server's
             # size metrics carry `files` / `log_files`, Oracle's are its data files counted.
             "data_files": (_to_int_or_none(parse_kv(data_row["message"]).get("files")) if data_row
@@ -535,7 +553,7 @@ def build_database_users(code_map) -> dict[str, dict]:
     out: dict[str, dict] = {}
     for item, row in items_for(code_map, "DATABASE_USER_PERMISSIONS"):
         db, _, principal = str(item).partition("\\")
-        if not db or not principal:
+        if not db or not principal or str(row.get("metric_unit") or "").lower() in principals.NO_DATABASE_USER:
             continue
         entry = out.setdefault(db, {"users": 0, "high_privilege": 0, "owners": []})
         entry["users"] += 1
@@ -607,8 +625,9 @@ def build_security_health(code_map) -> dict:
         "failed_logins_24h": failed_total,
         "failed_logins_24h_status": failed_total_status,
         "failed_logins_24h_unread": failed_unread,
-        "failed_login_principals": principals[:10],
-        "passwords_over_threshold": passwords[:20],
+        # Whole: what a page names a few of, it counts first (text_format.some_of).
+        "failed_login_principals": principals,
+        "passwords_over_threshold": passwords,
         "password_threshold_days": _to_int((summary_kv or {}).get("threshold")) or 180,
         "dormant_logins": _to_int((summary_kv or {}).get("dormant")),
         # None where nothing was collected: "0 expired" is an answer nobody gave.
@@ -1107,7 +1126,7 @@ def build_index_health(code_map):
         return {}
     # Worst first: a page that leads with the databases carrying the most dead indexes.
     per_db.sort(key=lambda e: (e.get("droppable", 0), e.get("cold", 0)), reverse=True)
-    return {"totals": totals, "databases": per_db[:20]}
+    return {"totals": totals, "databases": per_db}
 
 
 def _blocking(code_map) -> dict:
@@ -1260,8 +1279,7 @@ def _compat_level_warnings(code_map):
     return [
         f"compatibility level {level} is below the engine native {native} "
         f"({len(names)} database{'s' if len(names) != 1 else ''}: "
-        f"{', '.join(sorted(n for n in names if n)[:6])}"
-        f"{', ...' if len(names) > 6 else ''})"
+        f"{some_of(sorted(n for n in names if n), 6)})"
         for level, names in sorted(behind.items())
     ]
 
@@ -1456,7 +1474,8 @@ def engine_own_facts(inst) -> list:
     if role:
         out.append(["Role" if inst.get("role") else "Open mode", role])
     if inst.get("platform"):
-        out.append(["Platform", inst["platform"]])
+        # The system the engine was built for. Not "Platform": the page's own fact of that name says which engine it is.
+        out.append(["Built for", inst["platform"]])
     if inst.get("charset"):
         out.append(["Character set", inst["charset"]])
     if inst.get("database_collation"):
@@ -1483,6 +1502,20 @@ def engine_own_facts(inst) -> list:
     if settings:
         out.append(["Server settings", settings])
     return out
+
+
+def _service_said(item: str, row: Any) -> dict[str, str]:
+    """One service of ``OS_SERVICE_STATUS`` as a page says it. ``auto_services`` is no service: it counts those that should run by
+    themselves and do not, and read as a service named so, in the state *1*. Their names are in the collector's message."""
+    state, status = str(row["metric_value"] or ""), str(row["status"] or "")
+    if item != "auto_services":
+        return {"name": item, "state": state, "status": status}
+    if state == "0":
+        return {"name": "Automatic services", "state": "all running", "status": status}
+    listed = re.search(r"not running[^:]*: (.+?)\. (?:Start it|\w+=)", str(row["message"] or ""))
+    names = [one.strip() for one in listed.group(1).split(";") if one.strip()] if listed else []
+    said = some_of(names, 3, between="; ")
+    return {"name": "Automatic services not running", "state": said or state, "status": status}
 
 
 def build_os_health(code_map):
@@ -1614,10 +1647,7 @@ def build_os_health(code_map):
         if item != "network" and not item.endswith((" send", " receive"))
     ]
 
-    services = [
-        {"name": item, "state": row["metric_value"] or "", "status": row["status"] or ""}
-        for item, row in sorted(latest_items_for(code_map, "OS_SERVICE_STATUS"))
-    ]
+    services = [_service_said(item, row) for item, row in sorted(latest_items_for(code_map, "OS_SERVICE_STATUS"))]
 
     def processes(code, rank_key):
         out = []
@@ -1869,7 +1899,7 @@ def _by_machine(servers: dict) -> dict[str, dict[str, dict]]:
 def build_server_overlay(server_id, ip, code_map, problems=None,
                          freshness=None, workload_rows=None, environment="",
                          edition_rule=None, vault=None, damaged=None, unwatched=None, policy_result=None,
-                         metrics_config=None, index_items=0, db_type="", record=None, machine=None):
+                         metrics_config=None, index_items=0, db_type="", record=None, machine=None, alerts_over=None):
     # When these blocks were true. Everything below is derived from metrics, so one stamp
     # covers them all — and a server the overlay never reaches keeps its old blocks with no
     # stamp at all, which is exactly how the report tells "live" from "last known".
@@ -1896,6 +1926,8 @@ def build_server_overlay(server_id, ip, code_map, problems=None,
         # The same grouped problem list the per-server page renders, so Priority Attention can be
         # built from what is actually wrong rather than re-derived from a hand-picked subset.
         "metric_problems": problems or [],
+        # What was alerted, or peaked, and is over: no finding of now, and counted in no severity.
+        "alerts_over": alerts_over or [],
         "metric_freshness": freshness or {},
         "instance_health": build_instance_health(code_map),
         "engine_facts": build_engine_facts(code_map),
@@ -1981,6 +2013,57 @@ def _freshness_block(rows: list[dict], *, now: int, days: int, platform: str = "
     from dbabrain.reports.server_report import build_freshness  # noqa: PLC0415 - same app, avoids a cycle
 
     return build_freshness(rows, now=now, days=days, platform=platform)
+
+
+def alerts_that_are_over(samples: dict[str, list[dict]], peaks: dict[str, list[dict]], *, servers: dict, problem_rows: dict[str, list[dict]],
+                         judged: dict[str, dict], records: dict[str, dict], now: int) -> dict[str, list[dict]]:
+    """``{server_id: alert_history.fleet_rows}``: what each server was alerted of, or peaked at, and is over.
+
+    ``samples`` and ``peaks`` are ``MetricStore.fetch_alert_samples`` and ``fetch_peaks``. Left out, as from the findings beside it:
+    what still stands (``problem_rows``; an event is told all the same), a sample another metric judges in the place of, a backup's
+    age where the policy grades it, and an alert that today's ``severity_map`` tells nobody."""
+    rules, settings, (kinds, _lasting) = page_rules(), page_settings.block_settings(), server_series.metric_alerts()
+    out: dict[str, list[dict]] = {}
+    for sid in {*samples, *peaks}:
+        code_map = servers.get(sid, ("", {}))[1]
+        standing = {(str(row.get("metric_code") or ""), str(row.get("metric_item") or health_model.COLLECTOR_ITEM))
+                    for row in problem_rows.get(sid, [])}
+        config = (records.get(sid.lower()) or {}).get("metrics")
+        held: dict[tuple[str, str], dict] = {}
+        for series in samples.get(sid, []):
+            code, item = str(series["metric_code"]), str(series["metric_item"])
+            rule = rule_table.judged_rule(rules, code, item) or {}
+            points = [[sample[0], as_float(sample[1]), sample[2] or ""] for sample in json.loads(series["samples"]) if sample[0] is not None]
+            own = {epoch: level for epoch, value, _status in points
+                   if "warning" in rule and (level := rule_table.severity_by_value(rule, value)) != "OK"}
+            held[(code, item)] = {"code": code, "item": item, "unit": str(series["metric_unit"] or ""), "points": points, "peaks": own}
+        for row in peaks.get(sid, []):
+            key = (str(row["metric_code"]), str(row["metric_item"]))
+            entry = held.setdefault(key, {"code": key[0], "item": key[1], "unit": str(row["metric_unit"] or ""), "points": [], "peaks": {}})
+            at = int(as_epoch(row["collected_at"]) or 0)
+            entry["points"].append([at, as_float(row["metric_value"]), "OK"])
+            entry["peaks"][at] = row["level"]
+        rows = []
+        for (code, item), entry in held.items():
+            entry["points"].sort(key=lambda point: point[0])
+            kind = alert_history.kind_of(code, item, kinds, rules)
+            # Counted over the time it is shown: *5 times* of a list that says today is not three days' five.
+            since = now - alert_history.shown_seconds("fleet", code, kind, settings)
+            alerts = [alert for alert in server_health.alerts_of(entry) if alert[0] >= since]
+            other = rule_table.superseded_by(rules, code, item)
+            if (not alerts or (other and any(key[0] == other and not _unread(row) for key, row in code_map.items()))
+                    or backup_policy.rule_of_row(judged.get(sid), code, item) is not None
+                    or health_model.severity_of(severity_map.alert_level(config, code, item, max(
+                        (alert[2] for alert in alerts), key=health_model.SEVERITY_RANK.__getitem__))) == "OK"):
+                continue
+            rows.append({"code": code, "label": server_series.metric_label(code), "item": "no answer" if item == health_model.COLLECTOR_ITEM else item,
+                         **alert_history.incident(alerts, kind=kind, unit=entry["unit"], once=alert_history.told_again(item, entry["unit"]),
+                                                  standing=(code, item) in standing,
+                                                  lowest_is_worst=bool((rule_table.judged_rule(rules, code, item) or {}).get("lowest_is_worst")))})
+        found = alert_history.fleet_rows(rows, now=now, settings=settings)
+        if found:
+            out[sid] = found
+    return out
 
 
 def build_metric_problems(rows: list[dict], *, now: int | None = None, platform: object = "",
@@ -2153,9 +2236,9 @@ def build_inventory_health(*, sqlite_path, config=None, output_dir=None, days=2,
     # collection, which is right for a current-state overlay and is exactly what a rate cannot be
     # computed from — so these rows are read whole, and capped at their own window so the fleet
     # page's `days` cannot decide how much history of a 15-minute metric gets loaded.
-    rules = page_rules()
+    rules, settings = page_rules(), page_settings.load(sqlite_path)
     workload_rows: dict[str, list[dict]] = {}
-    for row in store.fetch_health_metrics(codes=workload.WORKLOAD_CODES, days=rules["read_back_seconds"]["workload"] / 86400):
+    for row in store.fetch_health_metrics(codes=workload.WORKLOAD_CODES, days=settings.period("server_metrics", "workload") / 86400):
         workload_rows.setdefault(str(row.get("server_id") or row.get("ip") or ""), []).append(row)
     problem_rows = store.fetch_current_problems(days=int(days), judged_codes=rule_table.graded_codes(rules))
     # Disk latency, page life expectancy, CPU, the disk queue and the wait sample are judged here
@@ -2191,6 +2274,12 @@ def build_inventory_health(*, sqlite_path, config=None, output_dir=None, days=2,
     unwatched = _unwatched_by_server(records)
     judged = {sid: build_backup_policy(code_map, sid) for sid, (_ip, code_map) in servers.items()}
     problem_rows = {sid: leave_to_the_policy(problem_rows.get(sid, []), result) for sid, result in judged.items()}
+    # What came and went: the list above reads each metric's newest collection, and an alert that is over is in none of them.
+    back = alert_history.longest_shown("fleet", settings)
+    over = alerts_that_are_over(
+        store.fetch_alert_samples(seconds=back, judged_codes=[metric["code"] for metric in rules["judged_metrics"] if "warning" in metric]),
+        store.fetch_peaks(seconds=back, codes=server_series.metric_alerts()[1]),
+        servers=servers, problem_rows=problem_rows, judged=judged, records=records, now=now)
     machines = _by_machine(servers)
     overlay_servers = [
         build_server_overlay(
@@ -2215,6 +2304,7 @@ def build_inventory_health(*, sqlite_path, config=None, output_dir=None, days=2,
             index_items=index_items.get(sid, 0),
             record=records.get(sid.lower()),
             machine=machines.get(str(ip)),
+            alerts_over=over.get(sid),
         )
         for sid, (ip, code_map) in sorted(servers.items())
     ]

@@ -21,7 +21,7 @@ from conftest import metric_run
 from dbabrain.common import config_upgrade
 from dbabrain.db import lockdown_store, restart_notice
 from dbabrain.db.metric_store import MetricStore
-from dbabrain.lib import page_banner, restart_events
+from dbabrain.lib import restart_block, restart_events
 from dbabrain.metrics.models import MetricResult
 
 NOW = datetime.now(timezone.utc).replace(microsecond=0)
@@ -60,8 +60,7 @@ class Node:
 
     def block(self) -> tuple[str, str]:
         """``(the red block, the folded line under it)`` of the inventory page, as text."""
-        page = page_banner.render(title="Fleet inventory", restarts=restart_notice.page_restarts())
-        alert = page[page.index("<!--dbo:alert-->"):page.index("<!--/dbo:alert-->")]
+        alert = restart_block.render(*restart_notice.page_restarts())
         red, _tag, quiet = alert.partition('<details class="dbo-restarts dbo-restarts-quiet">')
         return tuple(" ".join(html.unescape(re.sub(r"<[^>]+>", " ", part)).split()) for part in (red, quiet))
 

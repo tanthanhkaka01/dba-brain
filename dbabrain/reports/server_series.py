@@ -12,9 +12,9 @@ import json
 import math
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 from dbabrain.lib import data_sources
-from dbabrain.lib import health_model, interval_rates, page_rules as rules_table, report_windows
+from dbabrain.lib import alert_history, backup_policy, health_model, interval_rates, page_rules as rules_table, report_windows
 from dbabrain.db.metric_store import MetricStore
 from dbabrain.lib.paths import DEFAULT_DATA_DIR
 from dbabrain.lib.time_window import window_of
@@ -107,6 +107,7 @@ METRIC_DEFINITIONS = DEFAULT_DATA_DIR / "metric_definitions.json"
 CRITICAL_STATUSES = health_model.CRITICAL_STATUSES
 WARNING_STATUSES = health_model.WARNING_STATUSES
 SEVERITY_RANK = health_model.SEVERITY_RANK
+_NOT_OK = CRITICAL_STATUSES | WARNING_STATUSES
 
 # Metric codes are what the collector calls things. A DBA scanning a page should read English -
 # and the English is each metric's own, `report_policy.label` in metric_definitions.json. It was a
@@ -114,6 +115,7 @@ SEVERITY_RANK = health_model.SEVERITY_RANK
 # a Linux journal the event log.
 _METRIC_LABELS: dict[str, str] | None = None
 _METRIC_SUMMARY_ITEMS: dict[str, tuple[str, ...]] | None = None
+_METRIC_ALERTS: tuple[dict[str, str], dict[str, float], frozenset[str]] | None = None
 
 
 def metric_labels(path: Path | None = None) -> dict[str, str]:
@@ -154,6 +156,32 @@ def metric_summary_items(path: Path | None = None) -> dict[str, tuple[str, ...]]
         found = {}
     if path is None:
         _METRIC_SUMMARY_ITEMS = found
+    return found
+
+
+def metric_alerts(path: Path | None = None) -> tuple[dict[str, str], frozenset[str]]:
+    """``(what each metric's alert is, the metrics that alert only on what lasts)`` from the catalog (``report_policy.alert_kind``;
+    ``collector_env``), cached. A kind that is no kind stops the page by the metric's name: read as something else, it would hide alerts."""
+    global _METRIC_ALERTS
+    if _METRIC_ALERTS is not None and path is None:
+        return _METRIC_ALERTS
+    kinds: dict[str, str] = {}
+    lasting: set[str] = set()
+    for entry in _catalog_entries(path):
+        code, definition = entry["code"], entry["definition"]
+        policy = definition.get("report_policy") if isinstance(definition.get("report_policy"), dict) else {}
+        kind = policy.get(alert_history.KIND_KEY)
+        if kind is not None:
+            if kind not in alert_history.KINDS:
+                raise ValueError(f"metric_definitions.json {code}: report_policy.{alert_history.KIND_KEY} must be one of: "
+                                 f"{', '.join(alert_history.KINDS)}")
+            kinds[code] = kind
+        # An interval metric that alerts on several in a row, or an instant whose collector asks both of its reads.
+        if kind == "instant" or any(str(name).startswith("SUSTAIN_") for name in definition.get("collector_env") or {}):
+            lasting.add(code)
+    found = (kinds, frozenset(lasting))
+    if path is None:
+        _METRIC_ALERTS = found
     return found
 
 
@@ -265,9 +293,10 @@ def _series_scale(code: str, item: str, unit: str, message: str,
 
 
 def _downsample(points: list) -> list:
-    """Keep at most ``page_rules.charts.max_points`` points by bucket-averaging numeric values (the last status of a
-    bucket wins). Straight decimation would drop the spike that made the chart worth looking at;
-    averaging keeps the shape and the page small."""
+    """Keep at most ``page_rules.charts.max_points`` points by bucket-averaging numeric values; a point has the worst status of
+    its samples, or the one alert of forty minutes left no mark on the chart. Straight decimation would drop the spike that
+    made the chart worth looking at; averaging keeps the shape and the page small. For drawing alone: what is counted or
+    dated is read from the samples (:func:`load_alert_history`)."""
     limit = page_rules()["charts"]["max_points"]
     if len(points) <= limit:
         return points
@@ -279,7 +308,7 @@ def _downsample(points: list) -> list:
         out.append([
             chunk[-1][0],
             round(sum(values) / len(values), 2) if values else None,
-            chunk[-1][2],
+            max(reversed(chunk), key=lambda point: SEVERITY_RANK[severity_of(point[2])])[2],
         ])
     return out
 
@@ -606,22 +635,28 @@ def _worst_items(live: dict) -> list[str]:
     return sorted(live, key=rank)
 
 
+def _summary_only_codes() -> set[str]:
+    """The metrics that are a list (``report_policy.chart_summary_only``)."""
+    from dbabrain.reports.metrics_reports import _chart_summary_only_metric_codes
+
+    return _chart_summary_only_metric_codes()
+
+
 def load_fleet_series(source: Any, *, days: int, as_of: str | None = None) -> dict[str, list[dict]]:
     """``{server_id: its series}`` for :func:`load_server_series`, read once for every server of the build.
 
-    A metric whose ``report_policy.chart_summary_only`` is set gives its aggregate rows only (``metric_unit``
-    ``summary``, set in the metric's SQL for this): MAINTENANCE_INDEX_USAGE emits one row per index, ~29,000 for a
-    large database, and an inventory of indexes has no line to plot. Not ``collect_only``: a metric can be maintenance
+    A metric whose ``report_policy.chart_summary_only`` is set gives its aggregate rows (``metric_unit``
+    ``summary``, set in the metric's SQL for this) and the rows that are an alert: MAINTENANCE_INDEX_USAGE emits one row per
+    index, ~29,000 for a large database, and an inventory of indexes has no line to plot. Its alerts are findings, and no chart
+    (``listed``, :func:`load_server_series`). Not ``collect_only``: a metric can be maintenance
     work rather than an alert (fragmentation) and small enough to chart per item. The messages asked for whole are
     those a figure is read from: the file sizes, and the counters a ``counter`` rule differences.
     """
-    from dbabrain.reports.metrics_reports import _chart_summary_only_metric_codes
-
     rules = page_rules()
     counters = {code for code in report_windows.history_codes(rules)
                 if any(rule["code"] == code and rule["how"] == "counter" for rule in rules["judged_metrics"])}
     return MetricStore(source).fetch_fleet_series(
-        days=int(days), as_of=as_of, summary_only_codes=_chart_summary_only_metric_codes(),
+        days=int(days), as_of=as_of, summary_only_codes=_summary_only_codes(),
         message_codes={*DATABASE_SIZE_CODES, *counters})
 
 
@@ -646,6 +681,13 @@ class _Samples:
             self.last_at, self.unit, self.message = other.last_at, other.unit, other.message
             self.error_type = other.error_type
         self._rows = sorted(self.samples + other.samples, key=lambda sample: sample[0] or 0)
+
+    def was_not_ok(self) -> bool:
+        """Whether any sample's status is a finding's - looked for in the text where the samples are not open yet: a server
+        has thousands of items, and most were never anything but OK."""
+        if self._rows is None:
+            return any(f'"{status}"' in self._text for status in _NOT_OK)
+        return any(str(sample[2] or "").upper() in _NOT_OK for sample in self._rows)
 
     @property
     def samples(self) -> list[list]:
@@ -683,12 +725,69 @@ def _size_series(rows: list[dict]) -> list[dict]:
             for (code, item), held in grouped.items()]
 
 
-def load_server_series(stored: list[dict], *, days: int) -> tuple[list[dict], list[dict]]:
+def open_series(stored: Iterable[Any]) -> list[_Samples]:
+    """One server's part of :func:`load_fleet_series`, to be read by more than one of the loaders below: each series is parsed
+    once, by the first that needs it. What is open already is given back."""
+    moments: dict[int, str] = {}
+    return [one if isinstance(one, _Samples) else _Samples(one, moments) for one in stored]
+
+
+#: Backup ages are graded by the policy, whatever their collector said: every item of them is read.
+_BY_POLICY = frozenset({"BACKUP_AGE", *backup_policy.BACKUP_LAST_RESULT_CODES})
+
+
+def load_alert_history(stored: Iterable[Any], *, days: int, peaks: Iterable[dict] = (),
+                       leave_out: Iterable[tuple[str, str]] = ()) -> list[dict]:
+    """Every item that had an alert in the window, with **all** its samples: what :func:`server_health.build_timeline` reads.
+
+    Not the charts' series: those keep the items of a metric's newest collection and reduce them to points, and an alert that
+    is over is lost by either. ``peaks``: the store's rows whose own sample was above OK (``MetricStore.fetch_peaks``).
+    ``leave_out``: the items another metric judges in the place of (:func:`_give_way`).
+
+    An entry has the shape the series have where the page's rules read one (``code``, ``item``, ``status``, ``points``), so the
+    severity map and the backup policy are the same two functions. ``moments`` are the times the metric was collected at all."""
+    rules, intervals, (kinds, _lasting) = page_rules(), metric_intervals(), metric_alerts()
+    peaked: dict[tuple[str, str], dict[int, str]] = {}
+    for row in peaks:
+        peaked.setdefault((str(row["metric_code"]), str(row["metric_item"])), {})[_epoch(row["collected_at"])] = row["level"]
+    by_code: dict[str, list[_Samples]] = {}
+    for one in open_series(stored):
+        by_code.setdefault(one.code, []).append(one)
+    left = set(leave_out)
+    out: list[dict] = []
+    for code, items in by_code.items():
+        # One sample an item, or an item that comes and goes by design: its state is in the problem list, and an incident
+        # needs a before and an after.
+        if _is_low_cadence(code, days=days, intervals=intervals):
+            continue
+        moments: list[int] = []
+        for one in items:
+            rule = rules_table.judged_rule(rules, code, one.item)
+            by_value = rule if rule is not None and "warning" in rule else None
+            if (code, one.item) in left or not (
+                    by_value or code in _BY_POLICY or (code, one.item) in peaked or one.was_not_ok()):
+                continue
+            points = [[sample[0], as_float(sample[1]), sample[2] or ""] for sample in one.samples if sample[0] is not None]
+            own = dict(peaked.get((code, one.item), {}))
+            if by_value:
+                own.update({epoch: level for epoch, value, _status in points
+                            if (level := rules_table.severity_by_value(by_value, value)) != "OK"})
+            found = [severity_of(status) for *_at, status in points] + list(own.values())
+            if not points or (code not in _BY_POLICY and max(SEVERITY_RANK[level] for level in found) < SEVERITY_RANK["WARNING"]):
+                continue
+            moments = moments or sorted({sample[0] for other in items for sample in other.samples if sample[0] is not None})
+            out.append({"code": code, "label": metric_label(code), "item": one.item, "unit": one.unit, "message": "",
+                        "status": max(found, key=SEVERITY_RANK.__getitem__), "points": points, "peaks": own, "moments": moments,
+                        "kind": alert_history.kind_of(code, one.item, kinds, rules)})
+    return out
+
+
+def load_server_series(stored: Iterable[Any], *, days: int) -> tuple[list[dict], list[dict]]:
     """Chartable series for one server, plus notes about anything deliberately left out.
 
     ``stored`` is the server's part of :func:`load_fleet_series`."""
     moments: dict[int, str] = {}
-    held = [_Samples(one, moments) for one in stored]
+    held = open_series(stored)
     # The database-size history is made of these two metrics' own rows; their used-percentage charts answer a
     # different question and stay.
     sizes = sorted((row for one in held if one.code in DATABASE_SIZE_CODES for row in one.rows()),
@@ -709,6 +808,7 @@ def load_server_series(stored: list[dict], *, days: int) -> tuple[list[dict], li
     omitted: list[dict] = []
     intervals = metric_intervals()
     min_points = page_rules()["charts"]["min_points"]
+    lists = _summary_only_codes()
     # A value repeats: a gauge that reads 0 all week is one text, read once.
     numbers: dict[Any, float | None] = {}
     # What a code judged per collection comes to, worked out for the first of its items: it is the same for every one.
@@ -729,7 +829,8 @@ def load_server_series(stored: list[dict], *, days: int) -> tuple[list[dict], li
             # will be — it is the metric saying it cannot run — and dropping it for having too
             # few samples is how a whole health area went back to reading "not collected"
             # instead of naming the credential that broke it.
-            and (low_cadence or item == health_model.COLLECTOR_ITEM or len(one.samples) >= min_points)
+            # So is an alert of a metric that is a list: only its alerts are read, so one sample is all a new one has.
+            and (low_cadence or item == health_model.COLLECTOR_ITEM or code in lists or len(one.samples) >= min_points)
         }
         dropped = len(items) - len(live)
         shown = min(len(live), item_limit)
@@ -798,6 +899,8 @@ def load_server_series(stored: list[dict], *, days: int) -> tuple[list[dict], li
                 entry["unread"] = True
             entry["tier"] = _tier(code)
             entry["lowCadence"] = low_cadence
+            # An alert of a list: the problem list says it, the list itself is a table, and there is nothing to draw.
+            entry["listed"] = code in lists and not entry.get("unread") and str(unit or "").lower() != "summary"
             _apply_report_window(entry, by_code[code], per_code)
             series.append(entry)
     _give_way(series)
@@ -874,13 +977,17 @@ def _apply_report_window(entry: dict, code_items: dict[str, _Samples],
                   for epoch, value in report_windows.io_interval_points(item_rows, metric["min_ios"])]
         if points:
             values = [point[1] for point in points if point[1] is not None]
+            # The figure is the hour's intervals read together, those with too few I/Os for a point of their own among them: a
+            # log written five times a quarter has it and no point, and stood at 0.05 beside "observed min 0.18". What was
+            # observed is both; the average stays that of the points.
+            observed = values if judged["value"] is None else [*values, judged["value"]]
             scale_min, scale_max, scale_kind, capacity = _series_scale(
-                entry["code"], entry["item"], judged["unit"], entry["message"], values)
+                entry["code"], entry["item"], judged["unit"], entry["message"], observed)
             entry.update({
                 "points": _downsample(points),
                 "min": scale_min, "max": scale_max, "scaleKind": scale_kind, "capacity": capacity,
-                "observedMin": round(min(values), 2) if values else None,
-                "observedMax": round(max(values), 2) if values else None,
+                "observedMin": round(min(observed), 2) if observed else None,
+                "observedMax": round(max(observed), 2) if observed else None,
                 "avg": round(sum(values) / len(values), 2) if values else None,
             })
     value = judged["value"]

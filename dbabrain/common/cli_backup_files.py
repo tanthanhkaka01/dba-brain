@@ -39,7 +39,7 @@ _HOST_BLOCK = """\
 
 LIST_USAGE = f"""\
 Usage: python -m dbabrain.common.cli list-backup-files '<json>'
-       python -m dbabrain.common.cli list-backup-files @request.json
+       python -m dbabrain.common.cli list-backup-files "@request.json"
        echo '<json>' | python -m dbabrain.common.cli list-backup-files -
 
 List the backups one engine holds, classified as full / diff / log. Reads no config: the request

@@ -138,6 +138,7 @@ def connection_block(target: MetricTarget | None, secrets: dict[str, str]) -> di
         "service_name": str(target.connection_info.get("service_name") or target.db_name or ""),
         "sqlserver_driver": str(target.connection_info.get("sqlserver_driver", "") or "").strip(),
         "sqlserver_tls_verify": target.connection_info.get("sqlserver_tls_verify") is True,
+        **({"sqlserver_encrypt": target.connection_info["sqlserver_encrypt"]} if target.connection_info.get("sqlserver_encrypt") else {}),
         "sql_access": target.sql_access,
     }
     try:

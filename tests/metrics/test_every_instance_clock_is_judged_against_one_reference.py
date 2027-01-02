@@ -287,8 +287,27 @@ def test_a_chrony_host_that_answers_but_is_not_synchronised_warns(tmp_path, leap
     runnable = tmp_path / "time_sync.sh"
     runnable.write_bytes(FAKE_CHRONY.encode() + (_OS / "linux" / "008_os_time_sync.sh").read_bytes().replace(b"\r\n", b"\n"))
     out = subprocess.run([BASH, str(runnable)], capture_output=True, env={**os.environ, "FAKE_LEAP": leap}, timeout=60)
-    [row] = json.loads(out.stdout.decode("utf-8"))
+    [row, _steps] = json.loads(out.stdout.decode("utf-8"))
     assert row["status"] == status and leap in row["message"]
+
+
+def _steps(lines):
+    done = subprocess.run([BASH, (_OS / "linux" / "008_os_time_sync.sh").as_posix()], capture_output=True, env={**os.environ, "TIME_LINES": lines}, timeout=60)
+    return json.loads(done.stdout.decode("utf-8"))[1]
+
+
+@pytest.mark.skipif(BASH is None, reason="needs bash")
+def test_a_clock_that_is_set_back_once_a_day_is_read_from_the_time_services_log():
+    """192.0.2.115: 70 to 77 s back at 12:00Z every day and right again within minutes; a read each hour had met two of the last four."""
+    row = _steps("1798545600.1 h chronyd[7]: Backward time jump detected!\n1798545660.2 h chronyd[7]: System clock wrong by 76.906818 seconds\n"
+                 "1798545700.3 h chronyd[7]: System clock wrong by -2.5 seconds\n1798545800.4 h chronyd[7]: System clock wrong by 0.000214 seconds")
+    assert (row["metric_item"], row["metric_value"], row["status"]) == ("clock_steps", "76.9068", "LOGGING")
+    assert "clock_steps=2, jumps=1" in row["message"] and "at=2026-12-29T12:01:00Z" in row["message"]
+
+
+@pytest.mark.skipif(BASH is None, reason="needs bash")
+def test_a_clock_nobody_set_has_no_step():
+    assert (_steps("")["metric_value"], _steps("")["status"]) == ("0", "OK")
 
 
 def test_a_windows_host_on_its_hardware_clock_warns_and_the_hypervisor_source_does_not():

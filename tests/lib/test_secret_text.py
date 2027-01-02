@@ -26,7 +26,7 @@ def test_decrypt_with_wrong_key_raises():
 
 def test_decrypt_without_key_raises():
     blob = secret_text.encrypt_secret_text(SECRETS, KEY)
-    with pytest.raises(RuntimeError, match="No decryption key"):
+    with pytest.raises(RuntimeError, match="No passphrase"):
         secret_text.decrypt_secret_text(blob, "")
 
 

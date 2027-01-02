@@ -33,9 +33,10 @@ def test_the_issues_metric_no_longer_reports_coverage():
     """The noisy half. Its absence here is the whole fix."""
     sql = ISSUES_SQL.read_text(encoding="utf-8")
 
-    # No coverage rows, and no second result set to carry them.
+    # No coverage rows. The one other kind of row names a database that could not be entered (2.11), never one whose store is off.
     assert "query_store_coverage" not in sql
-    assert "UNION ALL" not in sql
+    assert sql.count("UNION ALL") == 1 and "'not_read:' + c.database_name" in sql.split("UNION ALL")[1]
+    assert "QUERY_STORE_OFF" not in sql.split("UNION ALL")[1]
     assert "no query history is being captured" not in sql
     # QUERY_STORE_OFF itself stays: it is still a reason to skip a database, just not a finding.
     assert "WHEN d.is_query_store_on = 0 THEN 'QUERY_STORE_OFF'" in sql

@@ -1,6 +1,6 @@
-/* Site kit 1.22.7: the shared design of a family of static sites (and, from 1.2.0, of app pages: .k-app; from 1.3.0, of
+/* Site kit 1.31.1: the shared design of a family of static sites (and, from 1.2.0, of app pages: .k-app; from 1.3.0, of
    Bootstrap / Tabler app pages too: bs/, README "Bootstrap and Tabler apps").
-   Fonts: Manrope, Space Grotesk, JetBrains Mono, Noto Serif, Nunito (SIL OFL 1.1, fonts/), latin, latin-ext and Vietnamese. Icons: Phosphor (MIT, icons/).
+   Fonts: Manrope, Space Grotesk, JetBrains Mono, Noto Serif, Nunito, Montserrat (SIL OFL 1.1, fonts/), latin, latin-ext and Vietnamese. Icons: Phosphor (MIT, icons/).
    Colours (1.22.0): one set of twenty, --k-c1 .. --k-c20 ("Colours" below); three more sets and labels for colour-blind readers.
    Works with no framework and under a Content-Security-Policy of 'self': no inline styles needed.
    Light and dark: [data-theme] on <html> (set by kit.js), else the system's choice.
@@ -50,6 +50,11 @@
 @font-face { font-family: 'Nunito'; font-style: normal; font-weight: 600; font-display: swap; src: url(fonts/nunito/nunito-latin-ext-600-normal.woff2) format('woff2'); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
 @font-face { font-family: 'Nunito'; font-style: normal; font-weight: 700; font-display: swap; src: url(fonts/nunito/nunito-latin-ext-700-normal.woff2) format('woff2'); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
 
+/* 1.29.0: Montserrat (<html data-k-font="montserrat">), a wide face that stays clear at small sizes; one file a subset holds every weight. */
+@font-face { font-family: 'Montserrat'; font-style: normal; font-weight: 100 900; font-display: swap; src: url(fonts/montserrat/montserrat-latin-wght-normal.woff2) format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: 'Montserrat'; font-style: normal; font-weight: 100 900; font-display: swap; src: url(fonts/montserrat/montserrat-vietnamese-wght-normal.woff2) format('woff2'); unicode-range: U+0102-0103, U+0110-0111, U+0128-0129, U+0168-0169, U+01A0-01A1, U+01AF-01B0, U+0300-0301, U+0303-0304, U+0308-0309, U+0323, U+0329, U+1EA0-1EF9, U+20AB; }
+@font-face { font-family: 'Montserrat'; font-style: normal; font-weight: 100 900; font-display: swap; src: url(fonts/montserrat/montserrat-latin-ext-wght-normal.woff2) format('woff2'); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+
 /* ---------- Tokens ---------- */
 :root {
     color-scheme: light;
@@ -62,6 +67,7 @@
     --k-font-sans: 'Manrope', 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif;
     --k-font-display: 'Space Grotesk', 'Manrope', 'Segoe UI', system-ui, sans-serif;
     --k-font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --k-font-label: var(--k-font-mono);      /* the small capitals above a heading, a menu's part, a column's name on a phone (1.29.0) */
 
     --k-accent: light-dark(var(--k-accent-light), var(--k-accent-dark));
     --k-on-accent: light-dark(var(--k-on-accent-light), var(--k-on-accent-dark));
@@ -209,7 +215,7 @@ hr { border: 0; border-top: 1px solid var(--k-line); margin: 32px 0; }
 .k-section__head--left { margin-left: 0; text-align: left; }
 .k-section__head > p { color: var(--k-muted); font-size: 1.06rem; margin: 0; }
 .k-section__head > p + p { margin-top: 12px; }
-.k-eyebrow { display: inline-block; font: 600 .74rem/1.4 var(--k-font-mono); text-transform: uppercase; letter-spacing: .14em; color: var(--k-accent); margin-bottom: 12px; }
+.k-eyebrow { display: inline-block; font: 600 .74rem/1.4 var(--k-font-label); text-transform: uppercase; letter-spacing: .14em; color: var(--k-accent); margin-bottom: 12px; }
 .k-lead { font-size: clamp(1.04rem, 1rem + .3vw, 1.18rem); color: var(--k-muted); }
 .k-subhead { margin: 56px 0 20px; font-size: 1.3rem; }
 .k-grid { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); }
@@ -241,7 +247,7 @@ hr { border: 0; border-top: 1px solid var(--k-line); margin: 32px 0; }
    actions' width - a page with no language button (dbabrain.dev's /mcp/privacy/) had every item 23 px to the right of the
    others' (the owner: "this page seems out of step with the other pages"). */
 @media (min-width: 1280px) {
-    .k-nav { display: flex; align-items: center; gap: 2px; margin-left: 28px; margin-right: auto; }
+    .k-nav { display: flex; align-items: center; gap: 2px; margin-left: 18px; margin-right: auto; }
     .k-header__actions { margin-left: 0; }
     .k-menu { display: none; }
 }
@@ -277,7 +283,7 @@ summary.k-icon-btn::-webkit-details-marker, .k-dropdown > summary::-webkit-detai
 .k-menu__links { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; padding-bottom: 12px; border-bottom: 1px solid var(--k-line); }
 .k-menu__links a { padding: 10px 12px; border-radius: 10px; color: var(--k-text); font-weight: 600; font-size: .94rem; text-decoration: none; }
 .k-menu__links a:hover, .k-menu__links a[aria-current], .k-menu__links a.is-active { background: var(--k-surface-2); color: var(--k-ink); }
-.k-menu__label { margin: 14px 12px 6px; font: 600 .7rem/1.4 var(--k-font-mono); text-transform: uppercase; letter-spacing: .14em; color: var(--k-muted); }
+.k-menu__label { margin: 14px 12px 6px; font: 600 .7rem/1.4 var(--k-font-label); text-transform: uppercase; letter-spacing: .14em; color: var(--k-muted); }
 .k-menu__cta { width: 100%; margin-top: 12px; }
 
 /* ---------- Buttons, badges, chips ---------- */
@@ -294,6 +300,15 @@ summary.k-icon-btn::-webkit-details-marker, .k-dropdown > summary::-webkit-detai
 .k-btn--sm { min-height: 36px; padding: 7px 14px; font-size: .85rem; border-radius: 10px; }
 .k-btn--lg { min-height: 52px; padding: 12px 22px; font-size: 1rem; }
 .k-btn--block { width: 100%; }
+/* Work under way (1.23.0; kitBusy in kit.js): the button pressed turns a ring in the place of its words, at the width it had - a
+   toolbar's buttons stay where they are (1.22.2) - and the pointer turns over the whole page until the work ends. */
+.k-btn[aria-busy="true"] { --k-ring: var(--k-ink); position: relative; color: transparent; }
+.k-btn--primary[aria-busy="true"] { --k-ring: var(--k-on-accent); }
+.k-btn--ink[aria-busy="true"] { --k-ring: var(--k-bg); }
+.k-btn[aria-busy="true"]::after { content: ""; position: absolute; inset: 0; width: 16px; height: 16px; margin: auto; border: 2px solid var(--k-ring); border-right-color: transparent; border-radius: 50%; animation: k-turn .7s linear infinite; }
+@keyframes k-turn { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) { .k-btn[aria-busy="true"]::after { animation-duration: 3s; } }
+[aria-busy="true"], [data-k-busy], [data-k-busy] * { cursor: progress !important; }
 .k-actions { display: flex; flex-wrap: wrap; gap: 12px; }
 .k-pill { display: inline-flex; align-items: center; gap: 8px; padding: 5px 12px; border: 1px solid var(--k-line); border-radius: 999px; background: var(--k-surface-2); color: var(--k-muted); font: 600 .7rem/1.3 var(--k-font-sans); text-transform: uppercase; letter-spacing: .08em; }
 .k-pill__dot { width: 6px; height: 6px; border-radius: 50%; background: var(--k-ok); flex: none; }
@@ -422,15 +437,22 @@ a.k-card { display: block; color: var(--k-text); text-decoration: none; }
 .k-mark--none .k-icon { color: var(--k-muted); }
 .k-mark--yes { color: var(--k-ink); font-weight: 600; }
 @media (max-width: 639.98px) {
-    /* On a phone each row becomes a card; data-label names the column. */
-    .k-compare, .k-compare tbody, .k-compare tr, .k-compare th, .k-compare td { display: block; width: auto !important; }
-    .k-compare thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); }
-    .k-compare tr { border-bottom: 1px solid var(--k-line); }
-    .k-compare tbody tr:last-child { border-bottom: 0; }
-    .k-compare th, .k-compare td { border-bottom: 0; padding: 10px 16px; }
-    .k-compare tbody th { padding-top: 16px; }
-    .k-compare td:last-child { padding-bottom: 16px; }
-    .k-compare td[data-label]::before { content: attr(data-label); display: block; margin-bottom: 4px; font: 600 .66rem/1.3 var(--k-font-mono); text-transform: uppercase; letter-spacing: .1em; color: var(--k-muted); }
+    /* On a phone each row becomes a card; data-label names the column. .k-table--cards (1.24.0): kit.js sets it on a .k-table that is
+       wider than its place, and writes the labels; the row's first cell is the card's title. */
+    :is(.k-compare, .k-table--cards), :is(.k-compare, .k-table--cards) :is(tbody, tr, th, td) { display: block; width: auto !important; }
+    :is(.k-compare, .k-table--cards) thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); }
+    :is(.k-compare, .k-table--cards) tr { border-bottom: 1px solid var(--k-line); }
+    :is(.k-compare, .k-table--cards) tbody tr:last-child { border-bottom: 0; }
+    :is(.k-compare, .k-table--cards) :is(th, td) { border-bottom: 0; padding: 10px 16px; }
+    :is(.k-compare, .k-table--cards) tbody :is(th, td):first-child { padding-top: 16px; }
+    :is(.k-compare, .k-table--cards) td:last-child { padding-bottom: 16px; }
+    .k-table--cards td { overflow-wrap: anywhere; white-space: normal; }
+    /* 1.24.1: code may break anywhere, so a column of it shrank to a few letters (CERTI / FICAT / E) and no such table was ever too wide.
+       Only where kit.js can make cards (it sets the role): a table without column heads would scroll sideways. */
+    .k-table[role="table"] code { overflow-wrap: break-word; }
+    .k-table--cards td:first-child { font-weight: 700; color: var(--k-ink); }
+    .k-table--cards td:empty { display: none; }
+    :is(.k-compare td, .k-table--cards td:not(:first-child))[data-label]::before { content: attr(data-label); display: block; margin-bottom: 4px; font: 600 .66rem/1.3 var(--k-font-label); text-transform: uppercase; letter-spacing: .1em; color: var(--k-muted); }
     .k-compare td.is-ours[data-label]::before { color: var(--k-accent); }
 }
 
@@ -440,7 +462,7 @@ a.k-card { display: block; color: var(--k-text); text-decoration: none; }
 .k-plan { position: relative; display: flex; flex-direction: column; padding: 32px; background: var(--k-surface); border: 1px solid var(--k-line); border-radius: var(--k-radius-lg); }
 .k-plan--featured { border: 2px solid var(--k-accent); box-shadow: var(--k-shadow-lg); }
 .k-plan__flag { position: absolute; top: -13px; left: 50%; transform: translateX(-50%); padding: 4px 12px; border-radius: 999px; background: var(--k-accent); color: var(--k-on-accent); font: 600 .66rem/1.3 var(--k-font-sans); text-transform: uppercase; letter-spacing: .1em; white-space: nowrap; }
-.k-plan__name { font: 600 .74rem/1.4 var(--k-font-mono); text-transform: uppercase; letter-spacing: .14em; color: var(--k-muted); margin: 0 0 12px; }
+.k-plan__name { font: 600 .74rem/1.4 var(--k-font-label); text-transform: uppercase; letter-spacing: .14em; color: var(--k-muted); margin: 0 0 12px; }
 .k-plan__price { margin: 0 0 8px; font: 700 2.6rem/1 var(--k-font-display); letter-spacing: -.03em; color: var(--k-ink); }
 .k-plan__price small { font: 400 .9rem var(--k-font-sans); letter-spacing: 0; color: var(--k-muted); }
 .k-plan__desc { color: var(--k-muted); margin: 0; }
@@ -487,7 +509,7 @@ a.k-card { display: block; color: var(--k-text); text-decoration: none; }
 @media (min-width: 900px) { .k-footer__grid { grid-template-columns: 1.5fr repeat(3, minmax(0, 1fr)); } .k-footer__about { grid-column: auto; } }
 .k-footer__about p { margin: 12px 0 0; }
 .k-footer .k-brand, .k-footer .k-brand:hover { color: var(--k-ink); }
-.k-footer h2 { margin: 0 0 12px; font: 600 .7rem/1.4 var(--k-font-mono); text-transform: uppercase; letter-spacing: .14em; color: var(--k-ink); }
+.k-footer h2 { margin: 0 0 12px; font: 600 .7rem/1.4 var(--k-font-label); text-transform: uppercase; letter-spacing: .14em; color: var(--k-ink); }
 .k-footer ul { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .k-footer a { color: var(--k-muted); text-decoration: none; }
 .k-footer a:hover { color: var(--k-ink); }
@@ -559,7 +581,7 @@ a.k-card { display: block; color: var(--k-text); text-decoration: none; }
 .k-side__head { display: flex; align-items: center; gap: 8px; flex: none; height: var(--k-topbar-h); padding: 0 14px; border-bottom: 1px solid var(--k-line); }
 .k-side__head .k-brand__mark { width: 30px; height: 30px; }
 .k-side__nav { flex: 1; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 2px; padding: 10px 8px; }
-.k-side__label { margin: 16px 10px 4px; font: 600 .68rem/1.4 var(--k-font-mono); text-transform: uppercase; letter-spacing: .14em; color: var(--k-muted); white-space: nowrap; }
+.k-side__label { margin: 16px 10px 4px; font: 600 .68rem/1.4 var(--k-font-label); text-transform: uppercase; letter-spacing: .14em; color: var(--k-muted); white-space: nowrap; }
 .k-side__label:first-child { margin-top: 4px; }
 .k-side__link { display: flex; align-items: center; gap: 12px; min-height: 40px; padding: 8px 10px; border-radius: 10px; color: var(--k-text); font: 600 .9rem/1.2 var(--k-font-sans); text-decoration: none; white-space: nowrap; cursor: pointer; list-style: none; }
 .k-side__link::-webkit-details-marker { display: none; }
@@ -578,7 +600,7 @@ a.k-card { display: block; color: var(--k-text); text-decoration: none; }
 .k-topbar { position: sticky; top: 0; z-index: 40; display: flex; align-items: center; gap: 8px; height: var(--k-topbar-h); padding: 0 var(--k-gutter); background: var(--k-header-bg); -webkit-backdrop-filter: saturate(1.4) blur(12px); backdrop-filter: saturate(1.4) blur(12px); border-bottom: 1px solid var(--k-line); }
 .k-topbar__title { display: grid; min-width: 0; margin-right: auto; padding-left: 4px; }
 /* The small line over a page's title: the kit's top bar and kit-bs's Tabler page head (.sk-title) alike. */
-.k-topbar__title small, .sk-title .page-pretitle { font: 600 .64rem/1.3 var(--k-font-mono); text-transform: uppercase; letter-spacing: .14em; color: var(--k-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.k-topbar__title small, .sk-title .page-pretitle { font: 600 .64rem/1.3 var(--k-font-label); text-transform: uppercase; letter-spacing: .14em; color: var(--k-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .k-topbar__title b { font: 700 1.05rem/1.25 var(--k-font-display); color: var(--k-ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .k-side-backdrop { position: fixed; inset: 0; z-index: 55; background: rgb(9 9 13 / .45); }
 .k-side-backdrop[hidden] { display: none; }
@@ -646,6 +668,9 @@ a.k-card { display: block; color: var(--k-text); text-decoration: none; }
 .k-side__section :is(a.k-side__link, .k-side__group > summary.k-side__link) { min-height: 36px; font-size: .86rem; }
 [data-k-tiles] .k-side__section :is(a.k-side__link, .k-side__group > summary.k-side__link) > .k-icon:first-child { width: 14px; height: 14px; padding: 5px; border-radius: 7px; }
 .k-side__section .k-side__sub { padding-left: 38px; }
+/* 1.28.0: a tree - a section with groups in it, each with its count (.k-side__count, before the chevron). */
+.k-side__count { flex: none; margin-left: auto; color: var(--k-muted); font: 600 .74rem/1 var(--k-font-mono); }
+.k-side__count + .k-side__chev { flex: none; margin-left: 0; }
 .k-side__sep { flex: none; height: 1px; margin: 10px 8px; background: var(--k-line); }
 /* 1.11.1: the menu never scrolls sideways - parts one step in made it a pixel wider than its column, and a desktop browser's
    vertical scrollbar then added a horizontal one (the owner's screenshot of 2026-11-30); a long name ends in an
@@ -665,12 +690,14 @@ a.k-card { display: block; color: var(--k-text); text-decoration: none; }
     background: var(--k-tile, var(--k-accent)); background-image: linear-gradient(160deg, rgb(255 255 255 / .24), rgb(255 255 255 / 0) 55%);
     box-shadow: 0 1px 2px rgb(0 0 0 / .18), inset 0 -1px 0 rgb(0 0 0 / .12); }
 .k-nav__tile .k-icon, .k-menu__tile .k-icon { width: 14px !important; height: 14px !important; color: #fff; transform: none !important; }
-.k-nav__link { gap: 7px; color: var(--k-text); }
+/* 1.27.0: closer together, for a sixth item beside the search - the row still ends where the content does, from 1280 px on. */
+.k-nav__link { gap: 6px; padding-inline: 7px; color: var(--k-text); }
 .k-nav__link[aria-current] { background: var(--k-surface-2); color: var(--k-ink); }
-.k-nav .k-nav__caret { width: 12px; height: 12px; color: var(--k-muted); }
+.k-nav .k-nav__caret { width: 10px; height: 10px; margin-left: -2px; color: var(--k-muted); }
 .k-nav .k-dropdown[open] > summary .k-nav__caret { transform: rotate(180deg); }
 .k-nav .k-dropdown[open] > summary { background: var(--k-surface-2); color: var(--k-ink); }
 .k-nav .k-dropdown__panel { left: -8px; right: auto; }
+.k-nav .k-dropdown__item:not(:has(small)) { align-items: center; }
 .k-nav .k-nav__menu:nth-last-child(-n+3) .k-dropdown__panel { left: auto; right: -8px; }
 .k-dropdown__icon[data-k-color] { color: var(--k-on-tile); background: var(--k-tile);
     background-image: linear-gradient(160deg, rgb(255 255 255 / .24), rgb(255 255 255 / 0) 55%); box-shadow: 0 1px 2px rgb(0 0 0 / .18); }
@@ -688,7 +715,8 @@ a.k-card { display: block; color: var(--k-text); text-decoration: none; }
 .k-dropdown__sub:hover, .k-dropdown__sub[aria-current] { background: var(--k-surface-2); color: var(--k-ink); }
 [data-k-owner][hidden] { display: none !important; }
 /* The owner's item is one more in the row: below 1440px only its tile (its name in its title), so the row still fits. */
-@media (max-width: 1439.98px) { .k-nav .k-nav__link[data-k-owner] > span:last-child { display: none; } }
+.k-nav .k-nav__link[data-k-owner] { padding-inline: 4px; }
+.k-nav .k-nav__link[data-k-owner] > span:last-child { display: none; }
 /* The phone menu: the same items, each group under its own tile. */
 .k-menu__nav { display: grid; gap: 2px; padding-bottom: 8px; }
 .k-menu__nav > .k-menu__label { display: flex; align-items: center; gap: 10px; margin: 10px 2px 2px; font: 700 .92rem/1.3 var(--k-font-display); text-transform: none; letter-spacing: 0; color: var(--k-ink); }
@@ -825,7 +853,7 @@ html:has(.k-subnav) { scroll-padding-top: calc(var(--k-header-h) + 60px); }
 @media print { .k-toasts { display: none !important; } }
 
 /* Stat cards: a label, a value, a note, on a k-card; a state's stripe on the left (k-stat--bad | warn | ok | info). */
-.k-section-title { margin: 0 0 10px; font: 600 .72rem/1.4 var(--k-font-mono); text-transform: uppercase; letter-spacing: .14em; color: var(--k-muted); }
+.k-section-title { margin: 0 0 10px; font: 600 .72rem/1.4 var(--k-font-label); text-transform: uppercase; letter-spacing: .14em; color: var(--k-muted); }
 .k-stats + .k-section-title, .k-stats + .k-note { margin-top: 24px; }
 .k-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: 12px; }
 .k-stat { overflow: hidden; padding: 16px 18px; border-radius: var(--k-radius-sm); }
@@ -858,6 +886,9 @@ html:has(.k-subnav) { scroll-padding-top: calc(var(--k-header-h) + 60px); }
 .k-menu-item:hover { background: var(--k-surface-2); color: var(--k-ink); }
 .k-menu-item.active { color: var(--k-accent); }
 
+/* 1.27.0: code may break anywhere, and a table let its columns shrink until AUTH_FAILED stood there as AUTH_FAILE / D. In a table it breaks where
+   scripts/build.py put a <wbr>, behind the _ / . = : of a name, and a column keeps the width of its longest word. */
+.k-table :is(th, td) code { overflow-wrap: break-word; }
 /* A segmented switch (a sign-in page's languages): buttons side by side, the chosen one .active. */
 .k-seg { display: inline-flex; gap: 2px; padding: 3px; border: 1px solid var(--k-line); border-radius: 10px; }
 .k-seg__btn { min-width: 36px; height: 30px; padding: 0 8px; border: 0; border-radius: 7px; background: transparent; color: var(--k-muted); font: 600 .76rem/1 var(--k-font-mono); cursor: pointer; }
@@ -967,6 +998,8 @@ body.k-app-fill { overflow: hidden; }
 html[data-k-font="serif"] { --k-font-sans: 'Noto Serif', Georgia, 'Times New Roman', serif; --k-font-display: 'Noto Serif', Georgia, 'Times New Roman', serif; }
 /* 1.22.0: "nunito" - a rounded face, for the text and the headings (code stays in the mono). */
 html[data-k-font="nunito"] { --k-font-sans: 'Nunito', 'Segoe UI', system-ui, sans-serif; --k-font-display: 'Nunito', 'Segoe UI', system-ui, sans-serif; }
+/* 1.29.0: "montserrat" - a wide sans, one family for the text, the headings and the small labels (code stays in the mono). */
+html[data-k-font="montserrat"] { --k-font-sans: 'Montserrat', 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif; --k-font-display: var(--k-font-sans); --k-font-label: var(--k-font-sans); }
 
 /* ---------- The page's neutrals, chosen by the site (1.22.0) ----------
    <html data-k-surface="catppuccin">: Catppuccin Latte and Mocha (MIT) for light and dark: the background,
@@ -1037,3 +1070,52 @@ html[data-k-surface="catppuccin"] {
     .k-assist__panel { position: fixed; left: 8px; right: 8px; bottom: calc(76px + env(safe-area-inset-bottom)); width: auto; height: min(34rem, calc(100vh - 100px)); }
 }
 @media print { .k-assist { display: none !important; } }
+
+/* ---------- Reading and finding (1.26.0) ----------
+   .k-crumbs: where a page stands, links and the page's own name. .k-read on an article: its head, its headings (.k-toc) and its body; from
+   1100 px the headings stand beside the text and stay in sight, below that they are one closed line under the head.
+   A details[data-k-wide-open="1100"] is opened by kit.js on a window of that width.
+   Search: [data-k-search] in the header, .k-search-field on a page, the dialog .k-search made by kit.js. [data-k-filter] filters a list. */
+.k-crumbs { display: flex; flex-wrap: wrap; gap: 4px 10px; margin: 0 0 18px; color: var(--k-muted); font: 600 .88rem/1.4 var(--k-font-sans); }
+.k-crumbs a { color: var(--k-accent); text-decoration: none; }
+.k-crumbs a:hover { text-decoration: underline; }
+.k-crumbs > * + *::before { content: "/"; margin-right: 10px; color: var(--k-muted); font-weight: 400; }
+.k-section:has(> .k-container > .k-read) { padding-top: 48px; }
+.k-toc { margin: 24px 0 8px; border: 1px solid var(--k-line); border-radius: var(--k-radius); font: 500 .9rem/1.4 var(--k-font-sans); }
+.k-toc > summary { display: flex; align-items: center; justify-content: space-between; min-height: 44px; padding: 10px 16px; color: var(--k-ink); font-weight: 700; cursor: pointer; list-style: none; }
+.k-toc > summary::-webkit-details-marker { display: none; }
+.k-toc > summary::after { content: ""; width: 8px; height: 8px; margin: -4px 2px 0 12px; border: solid var(--k-muted); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.k-toc[open] > summary::after { margin-top: 4px; transform: rotate(-135deg); }
+.k-toc nav { display: grid; padding: 0 16px 12px; }
+.k-toc nav a { padding: 7px 0 7px 14px; border-left: 2px solid var(--k-line); color: var(--k-muted); text-decoration: none; overflow-wrap: anywhere; }
+.k-toc nav a:hover { color: var(--k-ink); }
+.k-toc nav a.is-active { border-left-color: var(--k-accent); color: var(--k-ink); font-weight: 700; }
+@media (min-width: 1100px) {
+    .k-read { display: grid; grid-template-columns: minmax(0, 46rem) 270px; justify-content: space-between; column-gap: 48px; max-width: none; }
+    .k-read > .k-read__head, .k-read > .k-read__body { grid-column: 1; min-width: 0; }
+    .k-read > .k-toc { grid-column: 2; grid-row: 1 / span 2; align-self: start; position: sticky; top: calc(var(--k-header-h) + 28px); max-height: calc(100vh - var(--k-header-h) - 56px); margin: 0; padding-left: 4px; overflow-y: auto; border: 0; }
+    .k-read > .k-toc > summary { min-height: 0; padding: 0 0 10px; color: var(--k-muted); font: 600 .72rem/1.4 var(--k-font-label); letter-spacing: .12em; text-transform: uppercase; }
+    .k-js .k-read > .k-toc > summary { pointer-events: none; }
+    .k-js .k-read > .k-toc > summary::after { display: none; }
+    .k-read > .k-toc nav { padding: 0; }
+}
+@media print { .k-toc { display: none; } }
+.k-icon-btn[data-k-search] { text-decoration: none; }
+.k-search-field { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 52px; padding: 0 16px; border: 1px solid var(--k-line-strong); border-radius: var(--k-radius); background: var(--k-surface); color: var(--k-muted); font: 500 1rem/1.4 var(--k-font-sans); text-align: left; cursor: text; }
+.k-search-field:hover { border-color: var(--k-accent); }
+.k-search-field > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.k-search-field kbd { margin-left: auto; padding: 1px 8px; border: 1px solid var(--k-line); border-radius: 6px; font: 600 .78rem/1.6 var(--k-font-mono); }
+:root:not(.k-js) :is(.k-search-field, [data-k-filter]) { display: none; }
+@media (pointer: coarse) { .k-search-field kbd { display: none; } }
+.k-search { width: min(720px, calc(100vw - 32px)); margin-top: min(12vh, 110px); }
+.k-search[open] { display: flex; flex-direction: column; }
+.k-search__bar { display: flex; align-items: center; gap: 12px; flex: none; padding: 10px 14px 10px 18px; border-bottom: 1px solid var(--k-line); color: var(--k-muted); }
+.k-search__bar input { flex: 1; min-width: 0; height: 44px; border: 0; outline: 0; background: transparent; color: var(--k-ink); font: 500 1.05rem/1.4 var(--k-font-sans); }
+.k-search__bar input::-webkit-search-cancel-button { display: none; }
+.k-search__state { flex: none; margin: 0; padding: 12px 18px 8px; color: var(--k-muted); font-size: .88rem; }
+.k-search__list { flex: 1; min-height: 0; margin: 0; padding: 0 8px 10px; overflow-y: auto; list-style: none; }
+.k-search__list a { display: block; padding: 10px; border-radius: 10px; color: var(--k-text); text-decoration: none; }
+.k-search__list a:hover, .k-search__list a:focus { outline: none; background: var(--k-surface-2); }
+.k-search__list b { display: block; color: var(--k-ink); font: 700 .98rem/1.35 var(--k-font-sans); overflow-wrap: anywhere; }
+.k-search__list span { display: block; margin-top: 2px; color: var(--k-muted); font-size: .88rem; line-height: 1.5; }
+@media (max-width: 575.98px) { .k-search { width: 100vw; height: 100dvh; max-height: none; margin: 0; border: 0; border-radius: 0; } }

@@ -481,6 +481,10 @@ def _switch(client, place: _Place, *, remote_dir: str, container: str, secret_ke
                                          f"{{{{.Config.Image}}}}' {shlex.quote(container)}")
     print(f"container {container}: {state.strip()}")
     ssh_run(client, f"docker exec {shlex.quote(container)} dbabrain --version")
+    # A file of the node's own goes on hiding the package's after its reason has gone: said when the package has just changed.
+    _code, hidden, _err = ssh_capture(client, f"docker exec {shlex.quote(container)} dbabrain metrics own-files --hiding")
+    if hidden.strip():
+        print(f"container {container}: {hidden.strip()}")
     return state.strip(), handed, backup
 
 

@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from dbabrain.reports import inventory_health, inventory_report
 from dbabrain.reports.inventory_health import build_inventory_health
 from dbabrain.reports.server_report import TEMPLATE_HTML as SERVER_PAGE
 from dbabrain.reports.server_sections import build_server_detail
@@ -265,6 +266,21 @@ def test_a_hammered_login_becomes_a_triage_card_at_the_collectors_severity(secur
     assert card["sev"] == "warn"
     assert "aws_admin" in card["body"] and "10,064" in card["body"]
     assert "raise the alert threshold" in card["action"]   # says what NOT to do, too
+
+
+def test_a_list_that_is_cut_says_how_many_there_are_and_how_many_it_leaves_out():
+    """The page said 20 logins of a server where 25 had an old password: the list was cut where it was read, and counted after."""
+    code_map = {("SECURITY_LOGIN_HEALTH", f"password_old\\login{n:02}"): _old_password(n) for n in range(25)}
+    code_map |= {("SECURITY_FAILED_LOGINS", f"failed_login\\login{n:02}"): {**_old_password(n), "metric_value": str(n + 1), "message": ""} for n in range(12)}
+    model = {"security": inventory_report._build_security({"security_health": inventory_health.build_security_health(code_map)})}
+    said = dict(build_server_detail(model)["security"])
+    assert said["Passwords older than 180 days"].startswith("25 login(s), oldest 1,024 days: login24 1,024d, ")
+    assert said["Passwords older than 180 days"].endswith(" and 15 more") and said["Failed logins by login"].endswith(" and 2 more")
+
+
+def _old_password(n):
+    return {"metric_value": str(1000 + n), "message": f"password_age_days={1000 + n}, last_set=2024-01-01", "status": "WARNING",
+            "collected_at": "2026-12-30T00:00:00Z", "metric_unit": "days"}
 
 
 def test_stale_passwords_are_listed_and_warned_about(secured):

@@ -6,7 +6,7 @@
 * while on: ``prune-backups --apply`` and ``delete-backup`` are refused, a SQL Server restore loses
   its ``overwrite_existing`` (the step then refuses an ONLINE database), ad-hoc SQL that writes is
   refused, the offload copies but deletes nothing at the source;
-* the scrub engages it by itself on three or more files changed or gone in one run (D6);
+* no run turns it on: three files changed or gone, or ransomware's marks, are a CRITICAL alert that says how to (2.11);
 * ``control.cli lockdown`` turns it on and off, never without a reason and a typed yes.
 """
 
@@ -92,32 +92,26 @@ def test_a_sql_server_restore_loses_its_overwrite(monkeypatch):
         assert steps[0]["request"]["overwrite_existing"] is expected
 
 
-def test_the_scrub_engages_it_on_three_changed_files(monkeypatch, tmp_path):
+def test_no_run_turns_it_on_by_itself_and_the_alert_says_how_to(monkeypatch, tmp_path):
+    """It did until 2.11, on three files changed or gone: twice, and nobody had attacked anything. What was found is said as loudly
+    as before; whether to stop every delete is the DBA's to decide."""
     import tests.backup_restore.test_every_backup_run_records_its_files_and_their_checksums as receipts
     from dbabrain.backup_restore import backup as backup_module
     from dbabrain.db.backup_catalog import BackupCatalogStore
 
-    engaged = []
-
-    class _Lockdowns:
-        @classmethod
-        def from_config(cls, config):
-            return cls()
-
-        def engage(self, *, reason, by):
-            engaged.append((reason, by))
-            return {"lockdown_id": 7, "already_on": False}
-
-    monkeypatch.setattr(L, "LockdownStore", _Lockdowns)
+    lockdowns = L.LockdownStore(tmp_path / "locks.sqlite")
+    monkeypatch.setattr(L.LockdownStore, "from_config", classmethod(lambda cls, config, **_kw: lockdowns))
     monkeypatch.setattr(backup_module, "verify_backup_files", lambda **k: {
         "checked": 20, "match": 17, "missing": [{"file": "c.bak"}],
         "mismatch": [{"file": "a.bak"}, {"file": "b.bak"}]})
+    monkeypatch.setattr(backup_module, "_ransom_markers", lambda item, **k: {"checked": True, "error": None, "markers": ["read-me3.txt"]})
     catalog = BackupCatalogStore(tmp_path / "catalog.sqlite")
     catalog.initialize()
     row = receipts._scheduled(monkeypatch, catalog, receipts._job(),
                               [receipts._line("A", "FULL", "/b/a.bak")])
-    assert engaged and "2 changed and 1 gone" in engaged[0][0]
-    assert "LOCKDOWN ON" in row["message"] and row["metadata"]["lockdown"]["lockdown_id"] == 7
+    assert lockdowns.active() is None
+    assert row["level"] == "critical" and "2 stored backup file(s) changed" in row["message"] and "1 gone: a.bak, b.bak, c.bak" in row["message"]
+    assert row["message"].count("dbabrain control lockdown on") == 2 and "LOCKDOWN ON" not in row["message"]
 
 
 def test_the_cli_refuses_without_a_reason_or_a_yes(monkeypatch, tmp_path, capsys):

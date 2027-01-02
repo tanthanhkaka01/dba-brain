@@ -119,7 +119,7 @@ def evaluate(handover: dict, env: dict | None = None) -> list[dict]:
     status = min(levels, key=order.__getitem__) if len(intervals) >= sustain else "OK"
     above = sum(1 for value in levels if value != "OK")
     pct, seconds = first["pct"], first["seconds"]
-    message = (f"busy {pct:.0f}% over {seconds:.0f}s, sustained {above} of {sustain}, "
+    message = (f"busy {pct:.0f}% over {seconds:.0f}s, {store_reads.sustained_text(above, sustain, levels)}, "
                f"busy_pct={pct:.1f}, interval_seconds={seconds:.0f}, interval_clock={first['clock']}, "
                f"counters_since={reads[0]['since'] or 'unknown'}, {limits}, {_sources(used)}")
     return [_row(f"{pct:.1f}", status, message)]

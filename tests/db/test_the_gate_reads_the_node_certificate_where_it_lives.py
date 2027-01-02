@@ -134,11 +134,11 @@ def test_a_certificate_whose_data_key_the_stores_keyring_does_not_hold_closes_th
     assert "which this node's keyring does not hold" in decision.sentence
 
 
-def test_a_node_never_registered_is_refused_and_exits_0_at_the_door(node, capsys):
+def test_a_node_never_registered_is_refused_and_exits_3_at_the_door(node, capsys):
     decision = _gate(node, "reports")
 
     assert not decision.allowed and decision.state == "none"
-    assert dk.said_at_the_door(decision, app="reports") == 0
+    assert dk.said_at_the_door(decision, app="reports") == dk.EXIT_NEEDS_KEY
     assert "dbabrain mcp register" in capsys.readouterr().err
 
 

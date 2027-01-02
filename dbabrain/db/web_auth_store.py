@@ -42,6 +42,7 @@ no sweeper job has to be running for a stale session to stop working.
 from __future__ import annotations
 
 import hashlib
+import secrets
 
 from dbabrain.lib import errors
 from datetime import datetime, timedelta, timezone
@@ -58,9 +59,10 @@ from dbabrain.lib import web_auth
 #: 3 — added web_users.must_change_password, set on the bootstrap admin (0.25.0 review).
 WEB_AUTH_SCHEMA_VERSION = 3
 
-#: The account a store with no users at all gets on first use, to be changed at its first sign-in.
+#: The first account of a console: :meth:`WebAuthStore.first_sign_in`.
 BOOTSTRAP_USERNAME = "admin"
-BOOTSTRAP_PASSWORD = "admin"
+#: What its password was until 2.11, on every node nobody had signed in to. It opens nothing now (``WebApp._post_login``).
+SHIPPED_PASSWORD = "admin"
 
 #: Why a login was refused. Recorded per attempt, and deliberately *not* what the user is told —
 #: see :meth:`WebAuthStore.authenticate`.
@@ -175,13 +177,12 @@ class WebAuthStore:
     # ------------------------------------------------------------------ #
     def create_user(self, *, username: str, password: str, level: int,
                     display_name: str = "", email: str = "", actor: str = "",
-                    note: str = "", password_ref: str = "", must_change_password: bool = False,
-                    check_quality: bool = True) -> int:
+                    note: str = "", password_ref: str = "", must_change_password: bool = False) -> int:
         """Register an account. Refuses a username that is already active."""
         self.initialize()
         name = web_auth.normalize_username(username)
         user_level = web_auth.coerce_level(level)
-        encoded = web_auth.hash_password(password, check_quality=check_quality)
+        encoded = web_auth.hash_password(password)
         if self.get_user(name) is not None:
             raise WebAuthError(
                 f"User '{name}' already exists and is active. Change its password or level "
@@ -269,41 +270,26 @@ class WebAuthStore:
         self.revoke_user_sessions(int(user["web_user_id"]), reason="account disabled")
         return int(user["web_user_id"])
 
-    def ensure_bootstrap_admin(self) -> bool:
-        """On a store with no account at all, create ``admin`` / ``admin`` (level 100), to be changed
-        at its first sign-in. Returns True when it was created.
+    def first_sign_in(self, *, actor: str) -> str:
+        """Make the first account, ``admin`` (level 100), with a password nobody has had, and return that password - once, for
+        whoever runs the command (``webhost.cli bootstrap-admin``). It is changed at its first sign-in, and only its hash is kept.
 
-        Only when the table is empty - disabled rows included - so a deployment that removed or
-        renamed its admin never gets one back by itself. The password is stored as a PBKDF2 hash
-        in this store like every other; nothing is written to the secret store.
+        Until 2.11 the first visit of the sign-in page made ``admin`` / ``admin`` and the page printed it: on every address of the
+        network, so whoever came first was the admin of the node. No account is made by a visit any more.
+
+        An ``admin`` that has not signed in yet gets another password: the first may be lost, or be the one of before 2.11. ``""``
+        when ``admin`` is somebody's already - its password is theirs, and this never resets one. A store that already holds
+        other accounts gets it all the same: one that outlived its first node held a person's alone, and nobody could sign in.
         """
-        self.initialize()
-        with self.connect() as conn:
-            row = conn.execute("SELECT COUNT(*) AS n FROM web_users").fetchone()
-        if int(row["n"] or 0):
-            return False
-        return self.add_bootstrap_admin(actor="bootstrap",
-                                        note="created on first run; password must be changed at "
-                                             "first sign-in")
-
-    def add_bootstrap_admin(self, *, actor: str, note: str = "") -> bool:
-        """Add the first-run ``admin`` / ``admin`` to a store that already holds other accounts.
-
-        The first run creates it only on an empty table, and a store that outlived its first node
-        never gets one: a node once reused a store whose only account was a person's, made by an
-        earlier test run, and nobody could sign in (*dbabrain is a public tool - admin/admin for
-        the first sign-in*). Asked for by name (``webhost.cli bootstrap-admin``), so it never
-        comes back by itself. Changed at its first sign-in like the first run's. False when an
-        active ``admin`` already exists - its password is somebody's, and this never resets one.
-        """
+        if self.get_user(BOOTSTRAP_USERNAME) is not None and not self.bootstrap_pending():
+            return ""
+        password = secrets.token_urlsafe(15)
         if self.get_user(BOOTSTRAP_USERNAME) is not None:
-            return False
-        self.create_user(username=BOOTSTRAP_USERNAME, password=BOOTSTRAP_PASSWORD, level=100,
-                         display_name="Administrator", actor=actor,
-                         note=note or "added by bootstrap-admin; password must be changed at "
-                                      "first sign-in",
-                         must_change_password=True, check_quality=False)
-        return True
+            self.set_password(username=BOOTSTRAP_USERNAME, password=password, actor=actor, revoke_sessions=True, must_change_password=True)
+        else:
+            self.create_user(username=BOOTSTRAP_USERNAME, password=password, level=100, display_name="Administrator", actor=actor,
+                             note="made by bootstrap-admin; password must be changed at first sign-in", must_change_password=True)
+        return password
 
     def bootstrap_pending(self) -> bool:
         """Is the first-run ``admin`` still waiting for its first password change?"""

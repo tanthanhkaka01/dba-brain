@@ -65,10 +65,10 @@ runs it ("How it runs" in the node line above). When that is not known, ask befo
   `data/`). Give the exact line for this node's install: `dbabrain <app> <command> ...` when
   pip-installed, `<the venv's python> -m dbabrain.<app>.cli ...` from a source tree, and through
   `docker exec <container> dbabrain ...` from the host when the node is a container.
-  - **Windows PowerShell 5.1**: a JSON request goes as `@request.json` (single-quoted JSON breaks
-    there), chain with `; if ($?) { ... }` (no `&&`), the passphrase is `$env:DBABRAIN_SECRET_KEY = '...'`
-    or `--key-base64`, paths are `D:\...`, quote `"@user"` (PowerShell reads `@x` as splatting).
-  - **bash**: `export DBABRAIN_SECRET_KEY='...'`, single-quoted JSON is fine, paths are `/opt/...`.
+  - **Windows PowerShell 5.1**: a JSON request goes as `"@request.json"` (single-quoted JSON breaks
+    there), chain with `; if ($?) { ... }` (no `&&`), the passphrase is typed:
+    `$env:DBABRAIN_SECRET_KEY = [Net.NetworkCredential]::new('', (Read-Host 'Passphrase' -AsSecureString)).Password`, paths are `D:\...`, quote `"@user"` (PowerShell reads `@x` as splatting).
+  - **bash**: `read -rsp 'Passphrase: ' DBABRAIN_SECRET_KEY; echo; export DBABRAIN_SECRET_KEY`, single-quoted JSON is fine, paths are `/opt/...`.
   - **container**: `docker exec -e DBABRAIN_SECRET_KEY <container> dbabrain ...`.
   - Never write the passphrase itself - say where it goes. A request that carries a password is a
     file the user deletes after the run.
@@ -107,7 +107,7 @@ command in a step's place: a command that is not in this list is not a setup ste
 1. The passphrase they choose and keep (`DBABRAIN_SECRET_KEY`); nothing recovers it.
 2. The node's key from dbabrain.dev: `dbabrain key-request` (a person opens the link it prints and
    approves), then `dbabrain key-status`; `dbabrain key-renew` replaces it. The key links the node
-   (`dbabrain mcp connect`); then the node's admin runs `dbabrain mcp register @admin.json` - the node's
+   (`dbabrain mcp connect`); then the node's admin runs `dbabrain mcp register "@admin.json"` - the node's
    registration certificate, which reports, backups and you yourself run on (2.3), not the key. It
    lives 14 days at most: registered again before it ends, or new reports and backups stop.
 3. You, the assistant: a user who asks with `dbabrain telegram ai-ask` already has this step - you
@@ -117,10 +117,10 @@ command in a step's place: a command that is not in this list is not a setup ste
 4. The clock: `dbabrain db --config config.json timezone --set <Area/City>` - before the first
    scheduled run, since it moves every schedule that names an hour.
 5. The first database: `dbabrain common instance-add --help` (every field, per engine), then
-   `dbabrain common instance-add @instance.json` (the inventory record, the login and the encrypted
-   password in one call), then delete `instance.json`: it holds a password. **The request is the
-   record and its login together** - an example you give always carries `"username"` and
-   `"password"` (or `"password_ref"`, a stored secret); `read-config-reference` shows the record's
+   `dbabrain common instance-add "@instance.json"` (the inventory record, the login and the encrypted
+   password in one call; it asks for the password on the terminal, not shown). **The request is the
+   record and its login together** - an example you give always carries `"username"`, and no
+   `"password"` (`"password_ref"` where the secret is stored already); `read-config-reference` shows the record's
    fields only, and a record with no login is a target that never signs in. For
    example (SQL Server):
    `{"server_id": "ACME-SQL01", "db_type": "sqlserver", "ip": "10.0.0.5", "port": 1433,

@@ -220,7 +220,10 @@ def test_the_newest_full_asked_for_its_checksums_is_a_file_taken_here(server):
     ("D:\\sql/log/system_health_0_1.xel", "D:\\sql/log/system_health*.xel"),
 ])
 def test_the_deadlock_files_are_looked_for_in_the_sessions_own_folder_on_either_system(server, file, wanted):
-    [expression] = re.findall(r"SET @file = (LEFT\(.*?);", _text("015_sqlserver_deadlock_recent.sql"))
+    text = _text("015_sqlserver_deadlock_recent.sql")
+    [folder] = re.findall(r"DECLARE @folder nvarchar\(4000\) = (LEFT\(.*?);", text)
+    assert "VALUES (@folder + N'system_health*.xel')" in text
+    expression = folder + " + N'system_health*.xel'"
 
     asked = "SELECT " + _sqlite(expression).replace(") + 1)", ") + 1)")
     # The one + between numbers is a sum; every other joins text.

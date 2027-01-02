@@ -29,7 +29,7 @@
 --                     this login is one, and is skipped otherwise (run it with sysadmin, skip it
 --                     without) - the summary says sysadmin=skipped rather than an undercount that reads
 --                     as clean.
--- Requires VIEW SERVER STATE (sessions), securityadmin / EXECUTE on xp_readerrorlog (error log),
+-- Requires VIEW SERVER STATE (sessions), securityadmin, VIEW ANY ERROR LOG (2022) or EXECUTE on xp_readerrorlog (error log),
 -- and VIEW ANY DEFINITION (principals). A missing right drops only that signal (TRY/CATCH), and the summary says
 -- "not read" of it, never 0; the metric never fails and never returns CRITICAL.
 SET NOCOUNT ON;
@@ -79,7 +79,11 @@ END TRY BEGIN CATCH SET @unread = @unread + N'|password_old|'; END CATCH;
 BEGIN TRY
     IF OBJECT_ID('tempdb..#elf') IS NOT NULL DROP TABLE #elf;
     CREATE TABLE #elf (LogDate datetime, ProcessInfo nvarchar(100), LogText nvarchar(4000));
-    INSERT INTO #elf (LogDate, ProcessInfo, LogText) EXEC sys.xp_readerrorlog 0, 1, N'Login failed';
+    -- The role opens sp_readerrorlog, not the extended procedure beneath it (060 says the same).
+    IF HAS_PERMS_BY_NAME(N'master.sys.xp_readerrorlog', N'OBJECT', N'EXECUTE') = 1
+        INSERT INTO #elf (LogDate, ProcessInfo, LogText) EXEC sys.xp_readerrorlog 0, 1, N'Login failed';
+    ELSE
+        INSERT INTO #elf (LogDate, ProcessInfo, LogText) EXEC master.sys.sp_readerrorlog 0, 1, N'Login failed';
 
     INSERT INTO #login (kind, principal, metric_val, unit, detail)
     SELECT 'FAILED_LOGIN', g.login_name, CAST(g.cnt AS nvarchar(12)), 'count',
@@ -104,7 +108,10 @@ END TRY BEGIN CATCH SET @unread = @unread + N'|failed|'; END CATCH;
 BEGIN TRY
     IF OBJECT_ID('tempdb..#els') IS NOT NULL DROP TABLE #els;
     CREATE TABLE #els (LogDate datetime, ProcessInfo nvarchar(100), LogText nvarchar(4000));
-    INSERT INTO #els (LogDate, ProcessInfo, LogText) EXEC sys.xp_readerrorlog 0, 1, N'Login succeeded';
+    IF HAS_PERMS_BY_NAME(N'master.sys.xp_readerrorlog', N'OBJECT', N'EXECUTE') = 1
+        INSERT INTO #els (LogDate, ProcessInfo, LogText) EXEC sys.xp_readerrorlog 0, 1, N'Login succeeded';
+    ELSE
+        INSERT INTO #els (LogDate, ProcessInfo, LogText) EXEC master.sys.sp_readerrorlog 0, 1, N'Login succeeded';
 
     INSERT INTO #login (kind, principal, metric_val, unit, detail)
     SELECT 'DORMANT', g.login_name,

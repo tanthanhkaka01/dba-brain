@@ -1056,6 +1056,24 @@ def _every_test_runs_on_a_declared_role(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_test_keeps_a_host_key_in_this_node_s_file(monkeypatch, tmp_path_factory):
+    """``common.ssh`` keeps the key of each SSH host it meets in ``runtime/ssh_known_hosts`` of the tool root: here that is the
+    operator's own, and a made-up host of a test has no place in it."""
+    monkeypatch.setenv("DBABRAIN_SSH_KNOWN_HOSTS", str(tmp_path_factory.getbasetemp() / "ssh_known_hosts"))
+
+
+@pytest.fixture(autouse=True)
+def _no_page_reads_the_store_another_test_named(monkeypatch):
+    """A run that publishes names its store once for all its pages (``db.lockdown_store.watch_for_pages``), and that is module
+    state. A test that ran the reports command left this machine's own configuration named: a page built by a later test of the
+    same process asked the operator's store what its blocks are called, and stopped."""
+    from dbabrain.db import lockdown_store
+
+    for name, empty in (("_PAGE_SOURCE", []), ("_NOTICE", []), ("READ_ONCE", {})):
+        monkeypatch.setattr(lockdown_store, name, empty)
+
+
+@pytest.fixture(autouse=True)
 def _the_display_timezone_starts_at_its_default(monkeypatch):
     """Every test starts with the display zone unbound — UTC — and leaves nothing bound behind.
 

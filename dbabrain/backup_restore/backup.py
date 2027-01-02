@@ -444,11 +444,11 @@ def _jobs_of_entry(index: int, entry: Any) -> list[BackupJob]:
                 raise ValueError(f"{backup_id}.{job_name}.env.RMAN_COMPRESSION {stated_compression!r} is not the "
                                  f"entry's oracle_rman_compression {compression!r}.")
             job_env = {**job_env, "RMAN_COMPRESSION": compression}
-        for value, name, field in ((configure, "RMAN_CONFIGURE", "oracle_rman_configure"),  # noqa: F402
-                                   (readers, "BACKUP_FILES_READABLE_BY", "backup_files_readable_by")):
+        for value, name, said_as in ((configure, "RMAN_CONFIGURE", "oracle_rman_configure"),
+                                     (readers, "BACKUP_FILES_READABLE_BY", "backup_files_readable_by")):
             stated_here = str(job_env.get(name) or "").strip().lower()
             if value and stated_here and stated_here != value:
-                raise ValueError(f"{backup_id}.{job_name}.env.{name} {stated_here!r} is not the entry's {field} {value!r}.")
+                raise ValueError(f"{backup_id}.{job_name}.env.{name} {stated_here!r} is not the entry's {said_as} {value!r}.")
             if value:
                 job_env = {**job_env, name: value}
         level = raw_job.get("level")
@@ -739,7 +739,7 @@ def record_in_catalog(
             # When this file's backup began, from its FILE line. NULL where the script did not say,
             # not the run's start: a WAL segment the server archived was written before the run.
             "backup_started_at": entry.get("backup_started_at"),
-            "backup_ended_at": finished_at, "size_bytes": entry.get("size_bytes"),
+            "backup_ended_at": finished_at, "size_bytes": entry.get("size_bytes"), "mtime_utc": entry.get("mtime_utc"),
             "checksum_algo": integrity.SHA256, "checksum_after_backup": entry.get("sha256"),
             "engine_verify": entry.get("engine_verify"),
             "engine_verify_text": entry.get("engine_verify_text") or "", "verdict": verdict,
@@ -1000,6 +1000,7 @@ def found_backup_files(job: "BackupJob", *, engine: str, folder: str, host: dict
             # As the scripts' receipts say: a PostgreSQL backup is the cluster's, an RMAN piece the
             # database's - the entry's SID, refused by the caller when it states none.
             database = "cluster" if engine == "postgresql" else str(job.env.get("ORACLE_SID") or "")
+        short = integrity.wal_not_whole(name, item.get("size_bytes"), file_type)
         found["rows"].append(({
             "server_id": job.server_id, "engine": engine, "database_name": database,
             "file_name": name, "file_type": file_type, "file_path": file_path,
@@ -1010,10 +1011,10 @@ def found_backup_files(job: "BackupJob", *, engine: str, folder: str, host: dict
             "host_path": str(item["path"]), "container_name": container,
             "size_bytes": item.get("size_bytes"), "mtime_utc": item.get("mtime_utc"),
             "checksum_after_backup": item.get("sha256"),
-            "verdict": "ok",
-            "engine_verify": "not_run", "baseline": "backfill", "state": "present", "on_disk": 1,
+            "verdict": "verify_failed" if short else "ok",
+            "engine_verify": "failed" if short else "not_run", "baseline": "backfill", "state": "present", "on_disk": 1,
             "checksum_matches": 1,
-            "engine_verify_text": _BACKFILL_NOTES.get(engine, _BACKFILL_NOTE),
+            "engine_verify_text": short or _BACKFILL_NOTES.get(engine, _BACKFILL_NOTE),
             # A WAL segment's place in the log is its name and size (2.1.0).
             **(chain_coordinates.postgresql_wal(name, item.get("size_bytes")) if file_type == "WAL" else {}),
         }, relative))
@@ -1032,6 +1033,7 @@ def verify_backup_files(
     key: str | None = None,
     key_base64: str | None = None,
     unhashed_of_run: int | None = None,
+    found_missing: bool = False,
 ) -> dict[str, Any]:
     """Is each catalogued backup file still on disk, and still the bytes the backup wrote?
 
@@ -1049,12 +1051,15 @@ def verify_backup_files(
 
     ``unhashed_of_run``: only the files that backup run could not hash, finished now within their entry's window -
     a recover step's part of it (2.5.0).
+
+    ``found_missing``: the files an earlier check found gone, and those alone, when a person asks (2.11): one that is back is
+    held to its checksum, one its retention took is marked pruned. No scheduled check asks for them - a loss is said once.
     """
     from dbabrain.backup_restore.spec_builder import host_block
 
     catalog = BackupCatalogStore.from_config(app_config)
     files = catalog.files_to_check(server_id=server_id or "", backup_id=backup_id or "", limit=limit,
-                                   unhashed_of_run=unhashed_of_run)
+                                   unhashed_of_run=unhashed_of_run, found_missing=found_missing)
     jobs: dict[str, BackupJob] = {}
     # Every job's retention, per FOLDER: any job writing a folder prunes it with its own window - a
     # LOG entry's 7 days cut the FULL entry's files beside it (separate entries, one directory) -
@@ -1071,6 +1076,7 @@ def verify_backup_files(
     server_rows: dict[tuple[str, str], list[dict[str, Any]]] = {}
     now_utc = utc_now_text()
     bases: dict[str, str | None] = {}
+    level_0: dict[tuple[str, str], list[dict[str, Any]]] = {}
     by_entry: dict[str, list[dict[str, Any]]] = {}
     for row in files:
         by_entry.setdefault(str(row["backup_id"]), []).append(row)
@@ -1119,7 +1125,8 @@ def verify_backup_files(
                     retention, str(row.get("file_type") or ""), _written_from(row), now_utc=now_utc)
                 for retention in retentions.get((job.server_id, job.backup_dir.rstrip("/\\")), [])) if reason), "")
             if not item and not why:
-                why = _cut_by_archivecleanup(catalog, row, bases)
+                why = _cut_by_archivecleanup(catalog, row, bases) or _before_the_level_0_needed(
+                    catalog, row, level_0, retentions.get((job.server_id, job.backup_dir.rstrip("/\\")), []), now_utc=now_utc)
             if why:
                 catalog.set_backup_file(row["file_id"], state="pruned", on_disk=0, pruned_by=why)
                 summary["pruned"].append({"server_id": row["server_id"], "file": row["file_name"], "why": why})
@@ -1318,6 +1325,32 @@ def _cut_by_archivecleanup(catalog: Any, row: dict[str, Any], bases: dict[str, s
     return ""
 
 
+def _before_the_level_0_needed(catalog: Any, row: dict[str, Any], taken: dict[tuple[str, str], list[dict[str, Any]]],
+                               retentions: list[Any], *, now_utc: str) -> str:
+    """Why a gone archived log of Oracle was its recovery window's, or ``""`` (2.11). RMAN calls a log obsolete by what
+    is in it, not by when it was backed up: old logs backed up late went five days after their backup, and 23 of them were
+    told as an attack. The level 0 a restore inside the window starts from is the newest one begun before the window did - the oldest
+    there is, where none is that old; a log whose last change is no later than that one's checkpoint is needed by nothing. One
+    that ends after it, gone, is still the signal, and so is one whose place, incarnation or level 0 the catalog does not know."""
+    if str(row.get("file_type") or "").upper() != "ARCHIVELOG":
+        return ""
+    ends = chain_coordinates.as_int(row.get("chain_last"))
+    windows = [retention.window_for("RMAN_L0") for retention in retentions]
+    if ends is None or not row.get("chain_timeline") or not windows or None in windows:
+        return ""
+    place = (str(row.get("server_id") or ""), str(row.get("database_name") or ""))
+    if place not in taken:
+        taken[place] = catalog.level_0_runs(server_id=place[0], database_name=place[1])
+    runs = [run for run in taken[place] if run["incarnation"] == row["chain_timeline"]]
+    opens = (coerce.as_epoch(now_utc) or 0) - max(windows)
+    before = [run for run in runs if (coerce.as_epoch(run["started_at"]) or opens + 1) <= opens]
+    needed = before[-1] if before else runs[0] if runs else None
+    if needed is None or needed["checkpoint"] is None or ends > needed["checkpoint"]:
+        return ""
+    return (f"recovery window ({cleanup_retention.describe(max(windows))}): its last change {ends} is before the level 0 of "
+            f"{needed['started_at']} (checkpoint {needed['checkpoint']}), the oldest a restore needs")
+
+
 #: How long the transport waits past a hashing's own limit (``hash_timeout_seconds``): the process's start and
 #: the answer's way back, never a second limit on the hashing itself.
 _HASH_MARGIN_SECONDS = 300
@@ -1471,16 +1504,6 @@ def where_without_a_repository(item: Any, catalog_summary: dict[str, Any] | None
         return f"- {files} file(s) on {item.server_id} only - this entry has no repository"
     return (f"- {files} file(s) on {item.server_id}; nothing of this run for the repository"
             if files else f"- no file written on {item.server_id}")
-
-
-def _engage_lockdown(app_config: Any, metadata: dict[str, Any], *, reason: str, by: str) -> str:
-    """Turn the lockdown on and answer the words the alert carries."""
-    try:
-        engaged = lockdown_store.LockdownStore.from_config(app_config).engage(reason=reason, by=by)
-        metadata["lockdown"] = {"lockdown_id": engaged.get("lockdown_id"), "already_on": engaged.get("already_on")}
-        return " - LOCKDOWN ON: no prune, delete or overwrite until it is turned off"
-    except Exception as exc:  # noqa: BLE001 - the alert must still go out
-        return f" - the lockdown could not be engaged: {type(exc).__name__}: {exc}"
 
 
 @declared(answers="output_ransom_check")
@@ -2197,12 +2220,10 @@ def run_claimed_backup_job(
         metadata["ransom_check"] = ransom_check
         message += f" - backup folder not looked at for ransom markers: {ransom_check['error']}"
     if markers:
-        # Not a backup: an attack. CRITICAL, and the lockdown engaged like a canary hit.
+        # Not a backup: an attack. CRITICAL, named - and what to do about it is the DBA's.
         level = "critical"
         metadata["ransom_markers"] = markers[:20]
-        message += f" - RANSOM MARKERS in {item.backup_dir}: {', '.join(markers[:5])}"
-        message += _engage_lockdown(app_config, metadata, reason=f"ransomware markers in the backup folder of "
-                                    f"{item.label}: {', '.join(markers[:3])}", by=f"markers:{item.label}")
+        message += f" - RANSOM MARKERS in {item.backup_dir}: {', '.join(markers[:5])} - {lockdown_store.BY_HAND}"
     anomalies, sizes_unread = _size_anomalies(catalog, item, catalog_summary)
     if sizes_unread:
         message += f" - file sizes not held to their history: {sizes_unread}"
@@ -2258,15 +2279,9 @@ def run_claimed_backup_job(
             # A stored backup changed after it was written, or vanished: the ransomware signal.
             # CRITICAL whatever tonight's backup did - the backup stands, this is another finding.
             level = "critical"
-            if len(changed) + len(gone) >= lockdown_store.AUTO_ENGAGE_FILES:
-                # An attack is not waited out: no prune, no delete, no overwrite from now on.
-                message += _engage_lockdown(
-                    app_config, metadata, by=f"scrub:{item.label}",
-                    reason=f"the scrub of {item.label} found {len(changed)} changed and {len(gone)} "
-                           "gone stored backup file(s)")
             names = ", ".join(str(f.get("file")) for f in [*changed, *gone][:5])
             message += (f" - SCRUB: {len(changed)} stored backup file(s) changed after they were written, "
-                        f"{len(gone)} gone: {names}")
+                        f"{len(gone)} gone: {names} - {lockdown_store.BY_HAND}")
         elif scrub.get("checked"):
             message += f" - {scrub['checked']} older file(s) re-hashed, all unchanged"
     if server_metadata_result is not None:

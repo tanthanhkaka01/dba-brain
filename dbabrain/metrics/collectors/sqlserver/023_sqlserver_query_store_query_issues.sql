@@ -74,9 +74,12 @@ CREATE TABLE #qs_cov
     database_name sysname,
     db_state      varchar(30),
     desired_on    bit,
-    skip_reason   varchar(40) NULL
+    skip_reason   varchar(40) NULL,
+    not_read      nvarchar(400) NULL
 );
 
+-- A database the login may not enter ends the whole batch when it is read (error 916, or 297 from inside INSERT ... EXEC), and
+-- took the findings of every other database with it. It is passed over and named; any other error of one database is its own (TRY, below).
 INSERT INTO #qs_cov (database_name, db_state, desired_on, skip_reason)
 SELECT
     d.name,
@@ -88,10 +91,13 @@ SELECT
         -- A non-readable AG secondary rejects query_store reads (error 976); that is expected on a
         -- secondary, not a fault, so it is skipped without being reported as a problem.
         WHEN sys.fn_hadr_is_primary_replica(d.name) = 0 THEN 'AG_SECONDARY'
+        WHEN ISNULL(HAS_DBACCESS(d.name), 0) = 0 THEN 'NO_ACCESS'
         ELSE NULL
     END
 FROM sys.databases AS d
 WHERE d.database_id > 4;
+
+UPDATE #qs_cov SET not_read = N'the login may not enter this database' WHERE skip_reason = 'NO_ACCESS';
 
 INSERT INTO #qs_db
 SELECT
@@ -102,7 +108,7 @@ SELECT
         ELSE 'QUERY_STORE_OFF'
     END AS query_store_status
 FROM #qs_cov
--- skip_reason already encodes every exclusion (not online, Query Store off, AG secondary), so the
+-- skip_reason already encodes every exclusion (not online, Query Store off, AG secondary, no access), so the
 -- scan list is simply the rows with no reason to skip.
 WHERE skip_reason IS NULL;
 
@@ -120,8 +126,17 @@ CREATE TABLE #qs_raw
     max_duration_sec decimal(38, 6),
     avg_cpu_sec decimal(38, 6),
     max_cpu_sec decimal(38, 6),
-    execution_type tinyint
+    execution_type tinyint,
+    replica_group_id bigint NULL
 );
+
+-- Query Store for secondary replicas (2022 on trace flag 12606, 2025): the runs of a readable secondary are sent to the primary and
+-- kept beside its own, by replica_group_id; 1 is the primary. A plan that is slow over there reads as slow here, so a finding whose
+-- rows are not the primary's alone says so.
+DECLARE @group_column nvarchar(40) = CASE WHEN EXISTS (
+    SELECT 1 FROM sys.all_columns AS c JOIN sys.all_objects AS o ON o.object_id = c.object_id
+    WHERE o.name = 'query_store_runtime_stats' AND o.schema_id = SCHEMA_ID('sys') AND c.name = 'replica_group_id')
+    THEN N'rs.replica_group_id' ELSE N'NULL' END;
 
 -- Queries worth a baseline lookup, and the per-plan baseline read for them.
 CREATE TABLE #qs_cand
@@ -167,7 +182,8 @@ BEGIN
         rs.max_duration / 1000000.0 AS max_duration_sec,
         rs.avg_cpu_time / 1000000.0 AS avg_cpu_sec,
         rs.max_cpu_time / 1000000.0 AS max_cpu_sec,
-        rs.execution_type
+        rs.execution_type,
+        ' + @group_column + N'
     FROM ' + QUOTENAME(@db) + N'.sys.query_store_plan qsp
     JOIN ' + QUOTENAME(@db) + N'.sys.query_store_runtime_stats rs
         ON qsp.plan_id = rs.plan_id
@@ -175,13 +191,18 @@ BEGIN
       AND rs.last_execution_time <= @to_utc;
     ';
 
-    INSERT INTO #qs_raw
-    EXEC sp_executesql
-        @sql,
-        N'@from_utc datetime, @to_utc datetime, @utc_offset_min int',
-        @from_utc = @p_FromUtc,
-        @to_utc = @p_ToUtc,
-        @utc_offset_min = @p_UtcOffsetMin;
+    BEGIN TRY
+        INSERT INTO #qs_raw
+        EXEC sp_executesql
+            @sql,
+            N'@from_utc datetime, @to_utc datetime, @utc_offset_min int',
+            @from_utc = @p_FromUtc,
+            @to_utc = @p_ToUtc,
+            @utc_offset_min = @p_UtcOffsetMin;
+    END TRY
+    BEGIN CATCH
+        UPDATE #qs_cov SET not_read = LEFT(REPLACE(ERROR_MESSAGE(), N',', N';'), 400) WHERE database_name = @db;
+    END CATCH;
 
     FETCH NEXT FROM db_cur INTO @db;
 END;
@@ -637,6 +658,9 @@ SELECT
         -- The query's bad plans together - what the frequency finding is judged on.
         + ', query_bad_plan_count=' + ISNULL(CAST(query_bad_plan_count AS varchar(20)), '0')
         + ', query_bad_cpu_sec=' + ISNULL(CAST(CAST(query_bad_cpu_sec AS decimal(18,2)) AS varchar(40)), 'NULL')
+        + ISNULL((SELECT CASE WHEN MAX(g.replica_group_id) > 1 THEN ', replica_groups=' + CAST(MIN(g.replica_group_id) AS varchar(20)) + '-'
+                              + CAST(MAX(g.replica_group_id) AS varchar(20)) + ' (runs of a secondary replica are among them; 1 is the primary)' END
+                  FROM #qs_raw AS g WHERE g.database_name = issue_rows.database_name AND g.query_id = issue_rows.query_id AND g.plan_id = issue_rows.plan_id), '')
         + ', cpu_baseline_window=last_7_days'
         -- Both windows are printed because a reader who sees a 6-hour baseline next to a
         -- 30-minute alert window can tell "this just happened" from "this is what it is
@@ -649,6 +673,16 @@ SELECT
         AS varchar(4000)
     ) AS message
 FROM issue_rows
+
+UNION ALL
+SELECT
+    CAST('not_read:' + c.database_name AS varchar(256)),
+    CAST(NULL AS varchar(32)),
+    CAST('unreadable' AS varchar(32)),
+    CAST('LOGGING' AS varchar(32)),
+    CAST('db_name=' + c.database_name + ', not_read=' + c.not_read AS varchar(4000))
+FROM #qs_cov AS c
+WHERE c.not_read IS NOT NULL
 
 ORDER BY
     status ASC,

@@ -45,13 +45,14 @@ restore, the SRE commands, the MCP tools that change something and the AI assist
 registration certificate.
 
 ```bash
-export DBABRAIN_SECRET_KEY='<passphrase>'          # yours to choose and keep; PowerShell: $env:DBABRAIN_SECRET_KEY = '...'
+read -rsp 'Passphrase: ' DBABRAIN_SECRET_KEY; echo; export DBABRAIN_SECRET_KEY   # yours to choose and keep; typed, not shown
+# PowerShell: $env:DBABRAIN_SECRET_KEY = [Net.NetworkCredential]::new('', (Read-Host 'Passphrase' -AsSecureString)).Password
 dbabrain key-request '{"server": "https://mcp.dbabrain.dev"}'   # dbabrain.dev's address, stated - no default;
                                                    # open the link it prints, sign in with your email, approve
                                                    # Telegram on, with a chat for the `critical` level (below): every
                                                    # registration is said there, and is refused without one
 dbabrain mcp connect                               # links the node with that key, then ends
-dbabrain mcp register @admin.json                  # the node and its admin (the linked email): the certificate
+dbabrain mcp register "@admin.json"                  # the node and its admin (the linked email): the certificate
 dbabrain ai-key                                    # optional: the assistant, on your own Anthropic key
 dbabrain telegram ai-ask "What do I set up next?"
 dbabrain db --config config.json timezone --set <Area/City>   # the clock, before anything is scheduled - init writes UTC
@@ -161,7 +162,7 @@ against a file nobody had been told to create.
 ### 2.2 Name the instance - one command
 
 `instance-add` writes the inventory record, its login and the encrypted password in one call; the
-password never reaches the disk in the clear. Write the request to a file, run it, delete the file:
+password never reaches the disk in the clear. Write the request to a file and run it - the password is not in it, it is asked for:
 
 ```json
 {
@@ -174,13 +175,16 @@ password never reaches the disk in the clear. Write the request to a file, run i
   "instance_name": "MSSQLSERVER",
   "major_version": 16,
   "service_name": "SALESDB-PROD",
-  "username": "monitor_user",
-  "password": "<the password>"
+  "os": "Windows Server 2022",
+  "platform": "windows",
+  "server_name": "salesdb01",
+  "owner": "DBA",
+  "username": "monitor_user"
 }
 ```
 
 ```bash
-dbabrain common instance-add @instance.json      # then delete instance.json: it holds a password
+dbabrain common instance-add "@instance.json"    # asks for the password on the terminal, not shown
 dbabrain common instance-add --help              # every field, per engine
 ```
 
@@ -219,18 +223,17 @@ that touches it reads the passphrase from **`DBABRAIN_SECRET_KEY`** - set it in 
 command line (argv is readable by every process on the machine):
 
 ```bash
-export DBABRAIN_SECRET_KEY='<passphrase>'          # PowerShell: $env:DBABRAIN_SECRET_KEY = '<passphrase>'
+read -rsp 'Passphrase: ' DBABRAIN_SECRET_KEY; echo; export DBABRAIN_SECRET_KEY
+# PowerShell: $env:DBABRAIN_SECRET_KEY = [Net.NetworkCredential]::new('', (Read-Host 'Passphrase' -AsSecureString)).Password
 export PYTHONIOENCODING=utf-8                      # a Windows console is cp1252
 ```
 
 `instance-add` (2.2) and `key-request` (§1) already wrote theirs. Any other secret - an OS login, the
-bot token - goes in **one at a time with `secret-set`, the request on stdin**:
+bot token - goes in **one at a time with `secret-set`**, which asks for its value on the terminal and shows nothing
+(a script sends `{"ref": ..., "value": ...}` on stdin to `secret-set -`):
 
 ```bash
-dbabrain common secret-set - <<'JSON'
-{"ref": "TELEGRAM_BOT_TOKEN", "value": "<the token>"}
-JSON
-# PowerShell: '{"ref": "TELEGRAM_BOT_TOKEN", "value": "<the token>"}' | dbabrain common secret-set -
+dbabrain common secret-set TELEGRAM_BOT_TOKEN
 ```
 
 **`encrypt-secret` is for one thing: loading many secrets at once from `secrets/secret_text.json`

@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
-from dbabrain.lib import field_names, sql_access
+from dbabrain.lib import field_names, sql_access, stated_facts
 from dbabrain.sql_tasks import adhoc
 from dbabrain.sql_tasks import python_source as python_source_module
 from dbabrain.sql_tasks.python_source import PythonSource, PythonSourceError, batches
@@ -476,9 +476,20 @@ def run_scheduler_scan(
 
     due_pairs = due_sql_tasks(commands=commands, targets=targets,
                               latest_runs=latest_done_or_running_runs, latest_any_runs=latest_any_runs)
+    # A server switched off (`instance-active`) is signed in to by nothing on a schedule: the listing says so, and until 2.11 a SQL
+    # task was the exception. Said in one line a scan, for its schedule still says that it should run.
+    off = stated_facts.servers_switched_off(inventory)
+    left = [(command, target) for command, target in due_pairs if target.server_id in off]
+    due_pairs = [pair for pair in due_pairs if pair not in left]
+    if left:
+        tasks = ", ".join(f"{command.sql_code} on {target.server_id}" for command, target in left)
+        said = f"not run, their server is switched off in the inventory (instance-active): {tasks}"
+        log_event(logger, level="logging", message=f"sql_tasks.runner.scan.server_off|scope=sql_tasks|tasks={len(left)}|reason={said}")
+        if dry_run:
+            print(said)
     success_count = 0
     error_count = 0
-    skipped_count = 0
+    skipped_count = len(left)
     for command, target in due_pairs:
         if dry_run:
             print(

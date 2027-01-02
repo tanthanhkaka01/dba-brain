@@ -101,7 +101,7 @@ def test_the_fragmented_table_shows_the_measurements_rather_than_dashes(monkeypa
 
 
 def test_the_rendered_table_carries_the_size_it_totals():
-    """`Total N MB of index to rebuild` is summed from `size_mb`. With the parse broken it summed
+    """`To rebuild: N, X MB` is summed from `size_mb`. With the parse broken it summed
     to zero and the line disappeared, so the page could not say how big the job was."""
     from dbabrain.reports.index_report import _fragmented_section
 
@@ -111,7 +111,7 @@ def test_the_rendered_table_carries_the_size_it_totals():
           "size_mb": "29.5", "stats_updated": "2026-09-11T00:46:42", "action": "REBUILD"}],
         None))
 
-    assert "29.5 MB of index to rebuild" in rendered
+    assert "To rebuild: 1, 29.5 MB." in rendered
     assert "| 9/21 " in rendered
     assert "NONCLUSTERED " in rendered and "NONCLUSTERED INDEX" not in rendered
     assert "3,781" in rendered

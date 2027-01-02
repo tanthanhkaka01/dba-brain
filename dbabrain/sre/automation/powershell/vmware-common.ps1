@@ -17,7 +17,7 @@ function Set-DbSreConfigFromPayload {
   $script:TemplateVmx = Join-Path $script:TemplateDir "$script:TemplateName.vmx"
   $script:TemplateSnapshotName = $RawConfig.vmware.template_snapshot_name
 
-  $script:GuestUser = $RawConfig.credentials.guest_user
+  $script:GuestUser = [string]$RawConfig.credentials.guest_user
   $script:GuestPassword = $RawConfig.credentials.guest_password
   $script:RootUser = $RawConfig.credentials.root_user
   $script:RootPassword = $RawConfig.credentials.root_password
@@ -966,35 +966,6 @@ function ConvertTo-Base64Utf8 {
   return [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($normalized))
 }
 
-function Invoke-SshCommand {
-  param(
-    [Parameter(Mandatory = $true)]
-    [string]$TargetHost,
-    [Parameter(Mandatory = $true)]
-    [string]$Command,
-    [string]$User = $script:GuestUser
-  )
-
-  $sshArgs = @(
-    "-o", "ConnectTimeout=10",
-    "-o", "ServerAliveInterval=10",
-    "-o", "ServerAliveCountMax=2",
-    "-o", "StrictHostKeyChecking=no",
-    "-o", "UserKnownHostsFile=/dev/null",
-    "-o", "BatchMode=yes"
-  )
-  if ($script:SshIdentityFile) {
-    $sshArgs += @("-i", $script:SshIdentityFile)
-  }
-  $sshArgs += @("$User@$TargetHost", $Command)
-
-  $Output = & ssh @sshArgs 2>&1
-  return @{
-    Output   = $Output
-    ExitCode = $LASTEXITCODE
-  }
-}
-
 function Invoke-PlinkCommand {
   param(
     [Parameter(Mandatory = $true)]
@@ -1003,7 +974,10 @@ function Invoke-PlinkCommand {
     [string]$RemoteCommand,
     [string]$User = $script:GuestUser,
     [string]$Password = $script:GuestPassword,
-    [int]$TimeoutSec = 120
+    [int]$TimeoutSec = 120,
+    # What the command reads on its standard input: a script that holds a password goes here ("bash -s"), never into RemoteCommand,
+    # which every login of the guest reads in its process list. Between braces, so that bash has read the whole of it before it runs any.
+    [string]$InputText = ""
   )
 
   if (-not (Test-Path $script:PlinkExe)) {
@@ -1055,6 +1029,12 @@ function Invoke-PlinkCommand {
   $proc = New-Object System.Diagnostics.Process
   $proc.StartInfo = $psi
   $null = $proc.Start()
+  if ($InputText) {
+    # LF alone, and no byte-order mark: bash reads either as part of the first command.
+    $bytes = (New-Object System.Text.UTF8Encoding($false)).GetBytes(($InputText -replace "`r`n", "`n"))
+    $proc.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+    $proc.StandardInput.BaseStream.Flush()
+  }
   $proc.StandardInput.Close()
 
   # Read stdout and stderr asynchronously to prevent the deadlock that occurs
@@ -1073,6 +1053,44 @@ function Invoke-PlinkCommand {
   $allOutput = @($stdout, $stderr) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
 
   return @{ Output = $allOutput; ExitCode = $proc.ExitCode }
+}
+
+function Assert-GuestLogin {
+  # Before it is written into sudoers and into the name of a file there: a login's form and nothing else, and no other name in the place
+  # of an empty one. Root without a password went to a fixed name here, whatever the configuration said.
+  param([string]$User)
+  if ($User -cnotmatch '^[a-z_][a-z0-9_-]{0,31}$') {
+    throw "credentials.guest_user of sre_config.json must be the guests' login, in a Linux login's form (small letters, digits, _ and -); it is '$User'."
+  }
+}
+
+function Invoke-GuestScript {
+  # A script that holds the guest's password, run through VMware Tools. vmrun offers no standard input, and what it is told to run
+  # stands in the guest's process list: so the script goes as a file, into a folder only its login may open, and both are removed.
+  param(
+    [Parameter(Mandatory = $true)] [string]$VmxPath,
+    [Parameter(Mandatory = $true)] [string]$User,
+    [Parameter(Mandatory = $true)] [string]$Password,
+    [Parameter(Mandatory = $true)] [string]$Script,
+    [Parameter(Mandatory = $true)] [string]$LogPath
+  )
+
+  $Login = @("-gu", $User, "-gp", $Password)
+  $Folder = "/tmp/db-sre-" + [guid]::NewGuid().ToString("N")
+  $LocalScript = [System.IO.Path]::GetTempFileName()
+  try {
+    [System.IO.File]::WriteAllText($LocalScript, ($Script -replace "`r`n", "`n"), (New-Object System.Text.UTF8Encoding($false)))
+    # mkdir without -p: a folder of that name somebody else made first is a failure, not a place to put a password.
+    $Made = Invoke-VmrunWithOutput -Arguments ($Login + @("runScriptInGuest", $VmxPath, "/bin/bash", "mkdir -m 0700 $Folder"))
+    if ($Made.ExitCode -ne 0) { return $Made }
+    $Copied = Invoke-VmrunWithOutput -Arguments ($Login + @("copyFileFromHostToGuest", $VmxPath, $LocalScript, "$Folder/run.sh"))
+    if ($Copied.ExitCode -ne 0) { return $Copied }
+    return Invoke-VmrunWithOutput -Arguments ($Login + @("runScriptInGuest", $VmxPath, "/bin/bash", "/bin/bash $Folder/run.sh > $LogPath 2>&1"))
+  }
+  finally {
+    Remove-Item -LiteralPath $LocalScript -Force -ErrorAction SilentlyContinue
+    $null = Invoke-VmrunWithOutput -Arguments ($Login + @("runScriptInGuest", $VmxPath, "/bin/bash", "rm -rf $Folder"))
+  }
 }
 
 function Wait-SshAvailable {
@@ -1203,7 +1221,10 @@ elif command -v netplan &>/dev/null; then
   log 'Using netplan'
   sudo_cmd mkdir -p /etc/netplan
   sudo_cmd sh -c 'for f in /etc/netplan/*.yaml; do [ -f "`$f" ] && mv "`$f" /tmp/; done; true'
-  printf 'network:\n  version: 2\n  renderer: networkd\n  ethernets:\n    %s:\n      optional: true\n      dhcp4: false\n      addresses:\n        - $TargetIp/$Cidr\n      routes:\n        - to: default\n          via: $Gateway\n      nameservers:\n        addresses: [$DnsString]\n' "`$TARGET_IFACE" | sudo_cmd tee /etc/netplan/99-db-sre-static.yaml >/dev/null
+  printf 'network:\n  version: 2\n  renderer: networkd\n  ethernets:\n    %s:\n      optional: true\n      dhcp4: false\n      addresses:\n        - $TargetIp/$Cidr\n      routes:\n        - to: default\n          via: $Gateway\n      nameservers:\n        addresses: [$DnsString]\n' "`$TARGET_IFACE" > ~/.db-sre-static.yaml
+  # A file, not a pipe: the input of sudo_cmd is the password, so what was piped into it never reached the command.
+  sudo_cmd install -m 600 "`$HOME/.db-sre-static.yaml" /etc/netplan/99-db-sre-static.yaml
+  rm -f ~/.db-sre-static.yaml
   sudo_cmd netplan generate
   log 'Static IP configured: $TargetIp/$Cidr'
 else
@@ -1239,11 +1260,8 @@ log 'Reboot scheduled via systemd (t+2s). Exiting cleanly.'
 exit 0
 "@
 
-    $Encoded = ConvertTo-Base64Utf8 -Value $bashScript
-    $RemoteCmd = "printf '%s' '$Encoded' | base64 -d | bash 2>&1"
-
     Write-Host "  Connecting via SSH to $CurrentIp ..."
-    $result = Invoke-PlinkCommand -TargetHost $CurrentIp -User $GuestUser -Password $GuestPassword -RemoteCommand $RemoteCmd -TimeoutSec 120
+    $result = Invoke-PlinkCommand -TargetHost $CurrentIp -User $GuestUser -Password $GuestPassword -RemoteCommand "bash -s 2>&1" -InputText "{`n$bashScript`n}`n" -TimeoutSec 120
     $result.Output | ForEach-Object { Write-Host "  $_" }
 
     if ($result.ExitCode -ne 0) {
@@ -1313,6 +1331,7 @@ function Invoke-SshDeployHostKey {
       throw "No ExpectedIp for $($Vm.Name). Ensure fix-guest-identity ran first."
     }
 
+    Assert-GuestLogin -User $GuestUser
     Write-Host "Deploying host SSH key + NOPASSWD sudo to $($Vm.Name) ($TargetIp) via SSH ..."
 
     $bashScript = @"
@@ -1321,14 +1340,11 @@ mkdir -p ~/.ssh && chmod 700 ~/.ssh
 PUBKEY=`$(printf '%s' '$PubKeyEncoded' | base64 -d)
 grep -qxF -- "`$PUBKEY" ~/.ssh/authorized_keys 2>/dev/null || echo "`$PUBKEY" >> ~/.ssh/authorized_keys
 chmod 600 ~/.ssh/authorized_keys
-printf '%s\n' '$EscapedPassword' | sudo -S bash -c "echo 'tuser ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/tuser-nopasswd && chmod 440 /etc/sudoers.d/tuser-nopasswd"
+printf '%s\n' '$EscapedPassword' | sudo -S bash -c "echo '$GuestUser ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/$GuestUser-nopasswd && chmod 440 /etc/sudoers.d/$GuestUser-nopasswd"
 echo "deployed on `$(hostname)"
 "@
 
-    $Encoded = ConvertTo-Base64Utf8 -Value $bashScript
-    $RemoteCmd = "printf '%s' '$Encoded' | base64 -d | bash 2>&1"
-
-    $result = Invoke-PlinkCommand -TargetHost $TargetIp -User $GuestUser -Password $GuestPassword -RemoteCommand $RemoteCmd -TimeoutSec 60
+    $result = Invoke-PlinkCommand -TargetHost $TargetIp -User $GuestUser -Password $GuestPassword -RemoteCommand "bash -s 2>&1" -InputText "{`n$bashScript`n}`n" -TimeoutSec 60
     $result.Output | ForEach-Object { Write-Host "  $_" }
 
     if ($result.ExitCode -ne 0) {
@@ -1361,6 +1377,7 @@ function Deploy-HostSshKeyToInventory {
       continue
     }
 
+    Assert-GuestLogin -User $Credential.User
     Write-Host "Deploying SSH key and NOPASSWD sudo to $($Vm.Name) ..."
 
     $PubKeyEncoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($PubKey))
@@ -1370,17 +1387,11 @@ mkdir -p ~/.ssh && chmod 700 ~/.ssh
 PUBKEY=`$(printf '%s' '$PubKeyEncoded' | base64 -d)
 grep -qF -- "`$PUBKEY" ~/.ssh/authorized_keys 2>/dev/null || echo "`$PUBKEY" >> ~/.ssh/authorized_keys
 chmod 600 ~/.ssh/authorized_keys
-echo '$EscapedPassword' | sudo -S bash -c "echo 'tuser ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/tuser-nopasswd && chmod 440 /etc/sudoers.d/tuser-nopasswd"
+printf '%s\n' '$EscapedPassword' | sudo -S bash -c "echo '$($Credential.User) ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/$($Credential.User)-nopasswd && chmod 440 /etc/sudoers.d/$($Credential.User)-nopasswd"
 echo "deployed on `$(hostname)"
 "@
 
-    $Encoded = ConvertTo-Base64Utf8 -Value $bashScript
-    $RunScript = "printf '%s' '$Encoded' | base64 -d | /bin/bash > /tmp/db-sre-deploy-key.log 2>&1"
-
-    $RunResult = Invoke-VmrunWithOutput -Arguments @(
-      "-gu", $Credential.User, "-gp", $Credential.Password,
-      "runScriptInGuest", $Vm.VmxPath, "/bin/bash", $RunScript
-    )
+    $RunResult = Invoke-GuestScript -VmxPath $Vm.VmxPath -User $Credential.User -Password $Credential.Password -Script $bashScript -LogPath "/tmp/db-sre-deploy-key.log"
 
     $LocalLog = [System.IO.Path]::GetTempFileName()
     $CopyResult = Invoke-VmrunWithOutput -Arguments @(
@@ -1622,17 +1633,7 @@ ip route
 sudo_cmd sync
 "@
 
-    $EncodedBashScript = ConvertTo-Base64Utf8 -Value $bashScript
-    $GuestExecScript = "printf '%s' '$EncodedBashScript' | base64 -d | /bin/bash > /tmp/db-sre-fix.log 2>&1"
-
-    $RunResult = Invoke-VmrunWithOutput -Arguments @(
-      "-gu", $GuestUser,
-      "-gp", $GuestPassword,
-      "runScriptInGuest",
-      $Vm.VmxPath,
-      "/bin/bash",
-      $GuestExecScript
-    )
+    $RunResult = Invoke-GuestScript -VmxPath $Vm.VmxPath -User $GuestUser -Password $GuestPassword -Script $bashScript -LogPath "/tmp/db-sre-fix.log"
 
     $Output = $RunResult.Output
     $ExitCode = $RunResult.ExitCode

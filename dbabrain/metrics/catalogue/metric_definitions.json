@@ -80,6 +80,7 @@
       ],
       "max_rows": 500,
       "report_policy": {
+        "alert_kind": "state",
         "label": "Instance up",
         "action": "Check the service is running and the port is reachable from the collector."
       },
@@ -159,6 +160,7 @@
       ],
       "max_rows": 500,
       "report_policy": {
+        "alert_kind": "state",
         "label": "Database state",
         "action": "A database is not available: check the engine's log, then bring it back or restore it.",
         "action_by_db_type": {
@@ -239,6 +241,7 @@
       ],
       "max_rows": 500,
       "report_policy": {
+        "alert_kind": "state",
         "label": "Sessions",
         "action": "Session count is unusually high: check for an application not closing connections, or a pool sized larger than the server can serve."
       }
@@ -311,6 +314,7 @@
       ],
       "max_rows": 500,
       "report_policy": {
+        "alert_kind": "state",
         "label": "Long-running queries",
         "action": "Identify the query and its plan; kill it if it is a runaway, index it if it is not."
       }
@@ -393,6 +397,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "label": "Backup age",
         "technical_error": {
           "collapse_enabled": true,
@@ -493,6 +498,7 @@
       ],
       "max_rows": 500,
       "report_policy": {
+        "alert_kind": "state",
         "label": "Data file space",
         "action": "The data file is near its allocated size: grow it deliberately rather than letting autogrowth stall a transaction."
       }
@@ -570,6 +576,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "label": "Log file space",
         "technical_error": {
           "collapse_enabled": true,
@@ -669,6 +676,7 @@
       ],
       "max_rows": 500,
       "report_policy": {
+        "alert_kind": "state",
         "label": "TempDB space",
         "action": "Find the query spilling to temporary space; consider giving it more.",
         "action_by_db_type": {
@@ -784,6 +792,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "label": "Blocking",
         "collapse": {
           "enabled": true,
@@ -919,6 +928,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "label": "Failed jobs",
         "collapse": {
           "enabled": true,
@@ -1039,6 +1049,7 @@
       ],
       "max_rows": 500,
       "report_policy": {
+        "alert_kind": "state",
         "label": "Availability (AG, mirroring, log shipping)",
         "action": "A replica or standby is behind: failover would lose data. Check its transport and how far its apply lags.",
         "action_by_db_type": {
@@ -1117,6 +1128,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "instant",
         "label": "CPU & memory (engine)",
         "collapse": {
           "enabled": true,
@@ -1232,6 +1244,7 @@
       ],
       "max_rows": 500,
       "report_policy": {
+        "alert_kind": "state",
         "label": "Disk free space",
         "action": "Free space or extend the volume before writes stop."
       }
@@ -1311,6 +1324,7 @@
       ],
       "max_rows": 500,
       "report_policy": {
+        "alert_kind": "instant",
         "label": "Wait statistics",
         "action": "One kind of wait dominates what the sessions are doing: read which - storage, memory, CPU or contention inside the engine - and find the queries waiting on it.",
         "action_by_db_type": {
@@ -1359,7 +1373,8 @@
           "file": "sqlserver/015_sqlserver_deadlock_recent.sql",
           "sql_settings": {
             "deadlock_status_window_seconds": 150,
-            "deadlock_critical_24h": 5
+            "deadlock_critical_24h": 5,
+            "folder_files_max": 2000
           }
         },
         {
@@ -1392,6 +1407,7 @@
       ],
       "max_rows": 500,
       "report_policy": {
+        "alert_kind": "event",
         "label": "Deadlocks",
         "action": "Review the deadlock's details; usually two statements taking locks in a different order.",
         "action_by_db_type": {
@@ -1467,6 +1483,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "label": "Backup jobs",
         "backup_health": {
           "role": "job_status"
@@ -1551,6 +1568,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "label": "Recent error log entries",
         "collapse": {
           "enabled": true,
@@ -1674,6 +1692,7 @@
       ],
       "max_rows": 500,
       "report_policy": {
+        "alert_kind": "state",
         "label": "Log reuse wait",
         "action": "The log's space cannot be reused: find what holds it - a log backup that is not running is the usual one.",
         "action_by_db_type": {
@@ -1768,6 +1787,7 @@
       ],
       "max_rows": 500,
       "report_policy": {
+        "alert_kind": "instant",
         "label": "Disk latency",
         "action": "Storage is slow: check the datastore, and whether one file is hotter than the rest."
       },
@@ -1850,6 +1870,7 @@
       "max_rows": 500,
       "note": "Corruption on every engine: SQL Server's msdb.dbo.suspect_pages, Oracle's v$database_block_corruption (what RMAN found), PostgreSQL's checksum failures (12+), each CRITICAL within 30 days.",
       "report_policy": {
+        "alert_kind": "state",
         "label": "Suspect pages",
         "action": "Suspect pages mean corruption: restore the affected pages or blocks from backup, then check the whole database - DBCC CHECKDB on SQL Server, RMAN VALIDATE on Oracle, amcheck on PostgreSQL."
       }
@@ -1955,6 +1976,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "label": "Last backup result",
         "backup_health": {
           "role": "last_result"
@@ -2031,6 +2053,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "label": "Query Store — heavy queries",
         "enabled": true,
         "condition_grouping": {
@@ -2126,6 +2149,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "instant",
         "label": "CPU",
         "collapse": {
           "enabled": true,
@@ -2199,6 +2223,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "label": "Memory",
         "collapse": {
           "enabled": true,
@@ -2278,6 +2303,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "label": "Disk usage",
         "collapse": {
           "enabled": true,
@@ -2349,6 +2375,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "collapse": {
           "enabled": true,
           "event_code": "MONITORING_CMD_UNAVAILABLE",
@@ -2419,6 +2446,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "label": "Services",
         "collapse": {
           "enabled": true,
@@ -2499,6 +2527,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "label": "Pending reboot",
         "collapse": {
           "enabled": true,
@@ -2571,6 +2600,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "label": "Uptime",
         "collapse": {
           "enabled": true,
@@ -2643,6 +2673,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "label": "Time sync",
         "collapse": {
           "enabled": true,
@@ -2719,6 +2750,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "label": "TCP ports",
         "collapse": {
           "enabled": true,
@@ -2817,6 +2849,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "label": "Sleeping sessions with open transaction",
         "enabled": true,
         "condition_grouping": {
@@ -3000,6 +3033,7 @@
       ],
       "max_rows": 500,
       "report_policy": {
+        "alert_kind": "state",
         "summary_items": [
           "lock_scan_sampled"
         ],
@@ -3067,6 +3101,7 @@
       ],
       "max_rows": 500,
       "report_policy": {
+        "alert_kind": "state",
         "label": "Waiting / rolling back",
         "action": "A request stuck waiting or rolling back holds its locks: find what it waits on before killing it — rollback cannot be hurried."
       }
@@ -3123,6 +3158,7 @@
       ],
       "max_rows": 500,
       "report_policy": {
+        "alert_kind": "state",
         "label": "Instance configuration"
       }
     },
@@ -3178,6 +3214,7 @@
       ],
       "max_rows": 500,
       "report_policy": {
+        "alert_kind": "state",
         "label": "Database settings"
       }
     },
@@ -3233,6 +3270,7 @@
       ],
       "max_rows": 500,
       "report_policy": {
+        "alert_kind": "instant",
         "label": "Page life expectancy",
         "action": "Buffer pool is churning: review max server memory, missing indexes and plan-cache bloat."
       }
@@ -3253,11 +3291,11 @@
         "to_month": null,
         "from_day": null,
         "to_day": null,
-        "from_hour": 1,
-        "to_hour": 6,
+        "from_hour": null,
+        "to_hour": null,
         "from_minute": null,
         "to_minute": null,
-        "repeat_interval": 72000,
+        "repeat_interval": 3600,
         "timeout": 60
       },
       "collector_type": "sql",
@@ -3297,8 +3335,9 @@
         }
       ],
       "max_rows": 500,
-      "note": "One code, both engines: 'what does this instance run on a schedule, and is it working' is the same question everywhere, and the catalog already maps codes per engine this way (LOG_FILE_SPACE reads the FRA on Oracle and the transaction log on SQL Server). Oracle 8i reads dba_jobs (DBMS_JOB), 10g+ reads dba_scheduler_jobs, SQL Server reads msdb. Every variant keeps metric_value = ENABLED/DISABLED and starts its message with enabled=/last_outcome=, because reports/inventory_health.py parses those by name. No job at all is an answer, not a failure (empty_result_is_ok): SQL Server on Linux runs no Agent unless mssql-conf enables it, Express has none, and many Oracle schemas schedule nothing - each read NO_DATA, a finding, before 0.30.0.",
+      "note": "One code, both engines: 'what does this instance run on a schedule, and is it working' is the same question everywhere, and the catalog already maps codes per engine this way (LOG_FILE_SPACE reads the FRA on Oracle and the transaction log on SQL Server). Oracle 8i reads dba_jobs (DBMS_JOB), 10g+ reads dba_scheduler_jobs, SQL Server reads msdb. Every variant keeps metric_value = ENABLED/DISABLED and starts its message with enabled=/last_outcome=, because reports/inventory_health.py parses those by name. No job at all is an answer, not a failure (empty_result_is_ok): SQL Server on Linux runs no Agent unless mssql-conf enables it, Express has none, and many Oracle schemas schedule nothing - each read NO_DATA, a finding, before 0.30.0. Every hour since 2.11, not once a night: the page's table said until the next night that a job had succeeded which had failed at 10:00; it is some twenty rows a server and half a second.",
       "report_policy": {
+        "alert_kind": "state",
         "label": "SQL Agent jobs"
       }
     },
@@ -3361,6 +3400,7 @@
       ],
       "note": "Status is policy-driven: 'unknown' used to be reported as OK, so a server that has never proven its integrity looked identical to one that proves it nightly. Grouped per instance because the finding is 'this instance never runs CHECKDB', not 112 separate database findings — the metric produces one row per database and the estate has 112 of them.",
       "report_policy": {
+        "alert_kind": "state",
         "label": "Last CHECKDB",
         "enabled": true,
         "condition_grouping": {
@@ -3497,6 +3537,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "label": "File placement",
         "action": "A database's backups sit on the drive or the host that holds its data: send them off the host - a share or object storage - so a failed disk or ransomware cannot take both."
       }
@@ -3561,6 +3602,7 @@
       ],
       "max_rows": 500,
       "report_policy": {
+        "alert_kind": "state",
         "label": "SQL Agent job runtime",
         "action": "A scheduled job is running longer than the limit set for it: find what it is doing or waiting on before stopping it.",
         "action_by_db_type": {
@@ -3604,6 +3646,7 @@
       ],
       "max_rows": 500,
       "report_policy": {
+        "alert_kind": "state",
         "label": "Tablespace free space",
         "action": "The tablespace has little space left to hand out, autoextend included: add a datafile or enlarge one before a segment fails to extend."
       }
@@ -3650,6 +3693,7 @@
       ],
       "max_rows": 500,
       "report_policy": {
+        "alert_kind": "state",
         "label": "Process limit",
         "action": "Processes or sessions are near the configured limit, where new connections are refused (ORA-00020): find what holds them - an application not closing connections, or sessions left dead - before raising PROCESSES, which needs a restart."
       }
@@ -3690,6 +3734,7 @@
       ],
       "max_rows": 500,
       "report_policy": {
+        "alert_kind": "state",
         "action": "Killed sessions and threads with no session hold slots of the process limit, and another kill only adds to them: fix the client that abandons its connections, turn on Dead Connection Detection (SQLNET.EXPIRE_TIME), and clear what is left with an instance restart in a maintenance window."
       }
     },
@@ -3751,6 +3796,7 @@
       ],
       "max_rows": 500,
       "report_policy": {
+        "alert_kind": "state",
         "label": "Shared pool",
         "action": "The shared pool has little free memory, the step before ORA-04031: look for literal SQL that should use bind variables, then give the pool more (shared_pool_size, or sga_target where memory is automatic)."
       }
@@ -3809,6 +3855,7 @@
       ],
       "max_rows": 500,
       "report_policy": {
+        "alert_kind": "state",
         "label": "Library cache",
         "action": "Statements are being parsed again instead of found in the library cache: look for literal SQL that should use bind variables and for objects being invalidated, then check the shared pool's size."
       }
@@ -3881,6 +3928,7 @@
       ],
       "max_rows": 500,
       "report_policy": {
+        "alert_kind": "state",
         "label": "Buffer cache hit ratio",
         "action": "More reads go to disk than the buffer cache serves: find the statements doing the physical reads (Top disk-read SQL) and index or rewrite them before giving the cache more memory."
       }
@@ -3927,6 +3975,7 @@
       ],
       "max_rows": 500,
       "report_policy": {
+        "alert_kind": "state",
         "label": "Top disk-read SQL"
       }
     },
@@ -3972,6 +4021,7 @@
       ],
       "max_rows": 500,
       "report_policy": {
+        "alert_kind": "state",
         "label": "Replication",
         "action": "A standby is behind or not streaming: on the standby read wal_receiver - none running or not streaming is its connection to the primary (primary_conninfo, the network, the slot); on the primary read the replay lag in bytes and seconds, then check the standby's disk and load."
       },
@@ -3993,6 +4043,7 @@
         "timeout": 15
       },
       "report_policy": {
+        "alert_kind": "state",
         "label": "Replication role",
         "cost": "LIGHT",
         "minimum_version": 10,
@@ -4025,6 +4076,7 @@
         "timeout": 20
       },
       "report_policy": {
+        "alert_kind": "state",
         "label": "Replication slots",
         "cost": "LIGHT",
         "minimum_version": 10,
@@ -4065,6 +4117,7 @@
         "timeout": 15
       },
       "report_policy": {
+        "alert_kind": "state",
         "label": "WAL archiving",
         "cost": "LIGHT",
         "minimum_version": 10,
@@ -4110,6 +4163,7 @@
         "timeout": 15
       },
       "report_policy": {
+        "alert_kind": "state",
         "label": "Long transactions",
         "cost": "LIGHT",
         "minimum_version": 10,
@@ -4149,6 +4203,7 @@
         "timeout": 30
       },
       "report_policy": {
+        "alert_kind": "state",
         "label": "Autovacuum keeping up",
         "cost": "NORMAL",
         "minimum_version": 10,
@@ -4187,6 +4242,7 @@
         "timeout": 15
       },
       "report_policy": {
+        "alert_kind": "state",
         "label": "Transaction ID wraparound",
         "cost": "LIGHT",
         "minimum_version": 10,
@@ -4224,6 +4280,7 @@
         "timeout": 20
       },
       "report_policy": {
+        "alert_kind": "state",
         "label": "Database health",
         "cost": "LIGHT",
         "minimum_version": 10,
@@ -4267,6 +4324,7 @@
         "timeout": 30
       },
       "report_policy": {
+        "alert_kind": "state",
         "label": "Invalid indexes",
         "cost": "HEAVY",
         "minimum_version": 10,
@@ -4338,6 +4396,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "label": "OS",
         "collapse": {
           "enabled": true,
@@ -4410,6 +4469,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "instant",
         "label": "Network",
         "collapse": {
           "enabled": true,
@@ -4491,6 +4551,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "label": "System log errors",
         "collapse": {
           "enabled": true,
@@ -4567,6 +4628,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "instant",
         "label": "Top process by CPU",
         "collapse": {
           "enabled": true,
@@ -4633,6 +4695,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "label": "Top process by memory",
         "collapse": {
           "enabled": true,
@@ -4711,6 +4774,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "label": "CPU totals (host and database process)",
         "_note": "Cumulative CPU totals since boot - the host's busy and idle time, and the database process's - deliberately ungraded, like PERFORMANCE_WORKLOAD_COUNTERS: the report subtracts two collections to get an interval. OS_CPU_USAGE is the graded reading of the moment; this is what the Workload section of the server report turns into the host's and the database's CPU over 15 minutes, an hour and a day.",
         "collect_only": true,
@@ -4773,6 +4837,7 @@
         "MAX_PAIR_SECONDS": 2700
       },
       "report_policy": {
+        "alert_kind": "state",
         "label": "CPU busy over the interval",
         "severity": {
           "default": "WARNING",
@@ -4849,6 +4914,7 @@
       ],
       "max_rows": 500,
       "report_policy": {
+        "alert_kind": "state",
         "action": "Review who holds administrative rights on this database; remove what is not needed.",
         "action_by_db_type": {
           "sqlserver": "Review who holds db_owner on this database; remove what is not needed."
@@ -4908,6 +4974,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "action": "A constraint that is disabled or not validated no longer guarantees the data: validate and enable it.",
         "action_by_db_type": {
           "sqlserver": "An untrusted or disabled constraint no longer guarantees the data and the optimizer stops using it: re-check it WITH CHECK.",
@@ -4963,6 +5030,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "action": "An identity column or sequence is close to the end of its range, and every INSERT that takes a key from it fails when it gets there: widen the column / sequence (int to bigint, a larger MAXVALUE) in a planned window before it does.",
         "action_by_db_type": {
           "sqlserver": "An IDENTITY column or SEQUENCE is close to its type's limit (error 8115 when it is reached): plan ALTER COLUMN to bigint, or a reseed only where the old keys are gone.",
@@ -5025,6 +5093,7 @@
       ],
       "max_rows": 500,
       "report_policy": {
+        "alert_kind": "state",
         "summary_items": [
           "certificates :: summary"
         ],
@@ -5060,7 +5129,11 @@
           "db_type": "sqlserver",
           "min_major_version": 0,
           "name": "sqlserver_all",
-          "file": "sqlserver/060_sqlserver_failed_logins.sql"
+          "file": "sqlserver/060_sqlserver_failed_logins.sql",
+          "sql_settings": {
+            "window_hours": 48,
+            "most_addresses": 200
+          }
         },
         {
           "db_type": "postgresql",
@@ -5083,6 +5156,7 @@
       ],
       "max_rows": 500,
       "report_policy": {
+        "alert_kind": "state",
         "summary_items": [
           "failed_logins :: 24h"
         ],
@@ -5141,6 +5215,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "summary_items": [
           "index_fragmentation :: summary",
           "table_fragmentation :: summary"
@@ -5211,6 +5286,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "summary_items": [
           "statistics_age :: summary"
         ],
@@ -5280,6 +5356,7 @@
       ],
       "max_rows": 500,
       "report_policy": {
+        "alert_kind": "state",
         "summary_items": [
           "login_health :: summary"
         ],
@@ -5317,6 +5394,7 @@
       "file": "docker/009_docker_container_stats.sh",
       "max_rows": 500,
       "report_policy": {
+        "alert_kind": "state",
         "action": "Check the container on its docker host (`docker ps -a`, `docker logs <name>`): one that stopped or keeps restarting takes its database with it; memory near its limit is the limit to raise or the query to find."
       },
       "note": "2.1.0: oom_killed (WARNING, CRITICAL while restarting), health (the image's HEALTHCHECK: unhealthy CRITICAL) and a stopped container's exit code and error."
@@ -5348,6 +5426,7 @@
       "collector_type": "docker",
       "file": "oracle/201_oracle_backup_health.sh",
       "report_policy": {
+        "alert_kind": "state",
         "collapse": {
           "enabled": true,
           "event_code": "MONITORING_CMD_UNAVAILABLE",
@@ -5406,6 +5485,7 @@
       "collector_type": "docker",
       "file": "oracle/202_oracle_restore_validation.sh",
       "report_policy": {
+        "alert_kind": "state",
         "collapse": {
           "enabled": true,
           "event_code": "MONITORING_CMD_UNAVAILABLE",
@@ -5485,6 +5565,7 @@
       ],
       "max_rows": 500,
       "report_policy": {
+        "alert_kind": "state",
         "label": "Database data size"
       }
     },
@@ -5540,6 +5621,7 @@
       ],
       "max_rows": 500,
       "report_policy": {
+        "alert_kind": "state",
         "label": "Database log size"
       }
     },
@@ -5552,7 +5634,7 @@
       "active": true,
       "connection_error_severity": "WARNING",
       "execution_error_severity": "WARNING",
-      "note": "repeat_interval 72000s, matching MAINTENANCE_INDEX_FRAGMENTATION and MAINTENANCE_INDEX_USAGE, so the whole maintenance group answers for the same night and index-usage-report --days 3 always finds a run. With from_hour 1 to_hour 6 that is one run per night. The SQL uses SAMPLED mode (1% of pages), which is the expensive one, but the whole estate measured 2.9s because no instance has a heap over 1000 pages - the cost is in the heaps found, and there are none. timeout stays 600s; revisit if a large heap ever appears.",
+      "note": "repeat_interval 72000s, matching MAINTENANCE_INDEX_FRAGMENTATION and MAINTENANCE_INDEX_USAGE, so the whole maintenance group answers for the same night and index-usage-report --days 3 always finds a run. With from_hour 1 to_hour 6 that is one run per night. The SQL uses SAMPLED mode (1% of pages), which is the expensive one. Until 2.11 it asked for every heap of a database at once, which no version takes, and said 0 heaps and OK everywhere: the 2.9 s and the 600 s that stood here were of a metric that read nothing. The largest server holds 161 GB of heaps, one of them 18.6 GB in its rows. The SQL starts no new heap after budget_seconds (900) and says which were left; timeout 1200 is above that, because past the timeout the whole answer is lost, and below APP-METRICS' own, which is the budget of the whole pass.",
       "time_window": {
         "from_year": null,
         "to_year": null,
@@ -5565,7 +5647,7 @@
         "from_minute": null,
         "to_minute": null,
         "repeat_interval": 72000,
-        "timeout": 600
+        "timeout": 1200
       },
       "max_rows": 5000,
       "collector_type": "sql",
@@ -5596,6 +5678,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "summary_items": [
           "heap_fragmentation :: summary"
         ],
@@ -5660,6 +5743,7 @@
       ],
       "max_rows": 500,
       "report_policy": {
+        "alert_kind": "state",
         "action": "The transaction log has too many virtual log files, which slows recovery and startup: shrink the log after a log backup, grow it back in a few large steps, and set a fixed growth in MB."
       }
     },
@@ -5716,6 +5800,7 @@
       ],
       "max_rows": 100000,
       "report_policy": {
+        "alert_kind": "state",
         "collect_only": true,
         "chart_summary_only": true,
         "action": "An index is disabled or invalid, so no query can use it: rebuild it, or drop it if it is not wanted.",
@@ -5760,6 +5845,7 @@
       ],
       "max_rows": 500,
       "report_policy": {
+        "alert_kind": "state",
         "summary_items": [
           "* :: dead_tuple_backlog"
         ],
@@ -5809,6 +5895,7 @@
       ],
       "note": "A dead or unreferenced linked server is a configuration fact, not a live condition: it stays true until somebody changes it. Reported 4x a day and grouped per instance rather than hourly per linked server, which put 4 identical WARNINGs into every hourly report. Severity still distinguishes 'unreachable and code calls it' from 'unreachable and unreferenced' - see reports/server_report.build_linked_servers.",
       "report_policy": {
+        "alert_kind": "state",
         "label": "Linked servers",
         "enabled": true,
         "condition_grouping": {
@@ -5914,6 +6001,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "label": "Query Store — not capturing",
         "enabled": true,
         "condition_grouping": {
@@ -5998,6 +6086,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "enabled": true,
         "condition_grouping": {
           "enabled": true,
@@ -6075,6 +6164,7 @@
         "timeout": 120
       },
       "report_policy": {
+        "alert_kind": "state",
         "backup_health": {
           "role": "last_result"
         },
@@ -6098,6 +6188,7 @@
     {
       "metric_id": 83,
       "metric_code": "SECURITY_SERVER_PRINCIPALS",
+      "report_policy": { "alert_kind": "state" },
       "db_type": "multi",
       "category": "security",
       "default_importance": 1,
@@ -6151,6 +6242,7 @@
     {
       "metric_id": 84,
       "metric_code": "TOP_BUFFER_GETS_SQL",
+      "report_policy": { "alert_kind": "state" },
       "db_type": "oracle",
       "category": "performance",
       "default_importance": 3,
@@ -6227,6 +6319,7 @@
       "max_rows": 500,
       "note": "An UNUSABLE index is not a slow index, it is an absent one: queries silently full-scan and DML on the table fails with ORA-01502. ALTER TABLE MOVE, partition maintenance and direct-path loads all produce it as a side effect without announcing what they broke. Checks dba_ind_partitions as well as dba_indexes, because a partitioned index carries its state per partition and reads N/A at the index level - looking only at dba_indexes misses exactly the indexes partition maintenance breaks.",
       "report_policy": {
+        "alert_kind": "state",
         "action": "An index or index partition is UNUSABLE: queries full-scan without it and DML on its table can fail with ORA-01502. Rebuild it (ALTER INDEX ... REBUILD, or REBUILD PARTITION)."
       }
     },
@@ -6265,6 +6358,7 @@
       ],
       "max_rows": 500,
       "report_policy": {
+        "alert_kind": "state",
         "_note": "First run against a real instance found 76 objects already invalid in one application schema - 73 views, 2 functions, 1 procedure. That is a true finding and a real backlog, but it is a backlog: it stays exactly as it is until someone recompiles, so alerting on it would repeat every report cycle forever, which is the repeating-alert pattern this project deliberately stops. collect_only keeps every row in the store and in the inventory report while keeping it out of the warning/critical reports. Turn this off once a schema is clean, and a newly invalidated object after a release becomes the alert it should be.",
         "collect_only": true,
         "action": "Stored code or views are INVALID and fail when next called: recompile them (ALTER ... COMPILE, or DBMS_UTILITY.COMPILE_SCHEMA) and read the compile errors of what stays invalid."
@@ -6274,6 +6368,7 @@
     {
       "metric_id": 87,
       "metric_code": "TOP_SEGMENT_SIZE",
+      "report_policy": { "alert_kind": "state" },
       "db_type": "oracle",
       "category": "capacity",
       "default_importance": 2,
@@ -6350,6 +6445,7 @@
       "max_rows": 500,
       "note": "A dictionary-managed segment that reaches MAX_EXTENTS fails with ORA-01631 while the tablespace still shows gigabytes free - so TABLESPACE_FREE_SPACE reports healthy right up to the failed insert. 8i-only by design; see the unsupported reason on the 9i+ variant.",
       "report_policy": {
+        "alert_kind": "state",
         "action": "A segment is near its MAXEXTENTS and its next extent will fail (ORA-01631 / ORA-01632) however much space the tablespace has: raise MAXEXTENTS in its STORAGE clause, then rebuild it with larger extents."
       }
     },
@@ -6387,6 +6483,7 @@
       ],
       "max_rows": 1000,
       "report_policy": {
+        "alert_kind": "state",
         "_note": "An inventory of several hundred rows per instance, all status OK - the same shape as MAINTENANCE_INDEX_USAGE, and kept out of the warning/critical reports for the same reason. It feeds the per-server index page.",
         "collect_only": true
       },
@@ -6435,6 +6532,7 @@
       "max_rows": 500,
       "note": "Too few rollback segments for the transaction concurrency makes sessions queue on the segment headers: a general slowdown with no slow SQL to point at, which is the kind of incident that gets blamed on 'the database' for a week. The waits/gets ratio is the standard reading; shrinks and extends are in the message because a segment that repeatedly extends and shrinks back to OPTIMAL needs a bigger OPTIMAL, not more segments.",
       "report_policy": {
+        "alert_kind": "state",
         "action": "Transactions are waiting for a rollback segment header: create more rollback segments and bring them online; a segment that keeps extending and shrinking wants a larger OPTIMAL instead."
       }
     },
@@ -6497,6 +6595,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "_note": "Raw cumulative counters, deliberately ungraded: the collector records totals and the report subtracts two collections to get an interval (dbabrain.lib.interval_rates). collect_only keeps them out of the warning/critical reports -- a counter that ticks is not a finding -- and chart_summary_only keeps them out of the generic chart grid, where a since-boot total plots as a straight ramp on every item. The Workload section of the server report is what renders them, as rates.",
         "collect_only": true,
         "chart_summary_only": true
@@ -6554,6 +6653,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "_note": "Raw cumulative counters, deliberately ungraded: the collector records totals and the report subtracts two collections to get an interval (dbabrain.lib.interval_rates). collect_only keeps them out of the warning/critical reports -- a counter that ticks is not a finding -- and chart_summary_only keeps them out of the generic chart grid, where a since-boot total plots as a straight ramp on every item. The Workload section of the server report is what renders them, as rates.",
         "collect_only": true,
         "chart_summary_only": true
@@ -6612,6 +6712,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "_note": "Raw cumulative counters, deliberately ungraded: the collector records totals and the report subtracts two collections to get an interval (dbabrain.lib.interval_rates). collect_only keeps them out of the warning/critical reports -- a counter that ticks is not a finding -- and chart_summary_only keeps them out of the generic chart grid, where a since-boot total plots as a straight ramp on every item. The Workload section of the server report is what renders them, as rates.",
         "collect_only": true,
         "chart_summary_only": true
@@ -6669,6 +6770,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "_note": "Gauges, deliberately ungraded: each value is a reading of the moment, not a total, so the report summarises several of them into latest/min/max over a window rather than subtracting two (dbabrain.lib.interval_rates.window_gauge). collect_only keeps them out of the warning/critical reports -- none of these has a threshold that holds on every instance, and the single-reading conclusion is the mistake the Memory section exists to prevent. chart_summary_only keeps them out of the generic chart grid. The Memory block of the server report is what renders them.",
         "collect_only": true,
         "chart_summary_only": true
@@ -6727,6 +6829,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "_note": "Raw cumulative counters, one row per database, deliberately ungraded: the report subtracts two collections per database (dbabrain.lib.interval_rates). collect_only keeps them out of the warning/critical reports -- a counter that ticks is not a finding -- and chart_summary_only keeps them out of the generic chart grid. The Transaction log block under Workload on the server report is what renders them.",
         "collect_only": true,
         "chart_summary_only": true
@@ -6785,6 +6888,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "_note": "Raw cumulative totals per query_hash, deliberately ungraded: the report subtracts two collections per query to rank the interval's work (dbabrain.lib.interval_rates). collect_only keeps them out of the warning/critical reports, and chart_summary_only keeps a row per statement out of the generic chart grid. The Top queries block under Workload on the server report is what renders them.",
         "collect_only": true,
         "chart_summary_only": true
@@ -6836,6 +6940,7 @@
       "max_rows": 200,
       "note": "ADR (Automatic Diagnostic Repository) tracks critical database errors (internal ORA-00600, ORA-07445, process crashes, block corruption) as incidents. Querying v$diag_incident, v$diag_problem, and v$diag_info provides direct SQL-level visibility into incidents from both CDB and PDB connections without needing host file access to alert logs.",
       "report_policy": {
+        "alert_kind": "state",
         "action": "Oracle recorded an incident or has an open critical Health Monitor finding: read the alert log and the incident's trace file, and look up its problem key (adrci, show incident) before it repeats."
       }
     },
@@ -6899,6 +7004,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "_note": "Execution-weighted plan latency percentiles per Query Store interval, deliberately ungraded: collectors record and never grade latency numbers. collect_only keeps them out of warning/critical reports, and chart_summary_only keeps per-interval rows out of the generic chart grid.",
         "collect_only": true,
         "chart_summary_only": true
@@ -6966,6 +7072,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "_note": "Raw cumulative wait event histogram buckets since startup, deliberately ungraded: the report subtracts two collections to determine interval wait distributions (dbabrain.lib). collect_only keeps them out of warning/critical reports, and chart_summary_only keeps bucket rows out of the generic chart grid.",
         "collect_only": true,
         "chart_summary_only": true
@@ -7033,6 +7140,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "_note": "Raw cumulative execution totals from pg_stat_statements, deliberately ungraded: consecutive collections are subtracted downstream in dbabrain.lib to calculate interval workload rates and top query rankings. collect_only keeps them out of warning/critical reports, and chart_summary_only keeps per-query rows out of the generic chart grid.",
         "collect_only": true,
         "chart_summary_only": true
@@ -7098,8 +7206,9 @@
         }
       ],
       "max_rows": 50,
-      "note": "Queries waiting for workspace memory: two samples 5 s apart inside one run. Pending > 5 in the second sample CRITICAL, > 0 in both WARNING; RESOURCE_SEMAPHORE waiters now in the message.",
+      "note": "Queries waiting for workspace memory: two samples 5 s apart inside one run. Pending > 5 in both samples CRITICAL, > 0 in both WARNING (2.11: over 5 in the second alone is a peak of the pages, sample_level, and no alert); RESOURCE_SEMAPHORE waiters now in the message.",
       "report_policy": {
+        "alert_kind": "instant",
         "action": "Queries are queueing for a memory grant: find the queries holding the largest grants (sys.dm_exec_query_memory_grants), fix their plans or statistics, and check max server memory."
       }
     },
@@ -7161,6 +7270,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "_note": "Cumulative checkpoint counters since stats_reset, recorded and not graded: the approved rule - requested share >= 40 % WARNING, >= 70 % CRITICAL - applies to an interval, two collections subtracted, which nothing computes yet.",
         "collect_only": true,
         "chart_summary_only": true
@@ -7254,6 +7364,7 @@
       "max_rows": 100,
       "note": "I/O latency now, not since start: two reads of the file stats 10 s apart inside one run, per database and file type. Log writes 20 / 50 ms, data reads 50 / 200 ms, at least 20 operations; data writes reported, not graded (checkpoint bursts). Ten seconds are a moment, so the row is CRITICAL only when the newest SUSTAIN_SAMPLES samples were (graders/sustained_latency.py, on this metric's own earlier rows); a burst is BURST_AT_MOST. PERFORMANCE_IO_LATENCY keeps the cumulative per-file rows the reports difference.",
       "report_policy": {
+        "alert_kind": "instant",
         "action": "Storage is slow right now for a database's log writes or data reads: check the volume and the storage under it, and what else is writing there - a backup, a checkpoint, another machine."
       }
     },
@@ -7317,6 +7428,7 @@
       "max_rows": 50,
       "note": "SQL Server's own incidents: a memory dump within 120 minutes CRITICAL, within 7 days WARNING; sp_server_diagnostics components (2012+) - error CRITICAL, warning WARNING. The nearest thing SQL Server has to Oracle's ADR.",
       "report_policy": {
+        "alert_kind": "state",
         "action": "SQL Server wrote a memory dump or reports one of its components in warning or error: read the error log around that time and the dump's text file, and open a support case if it repeats."
       }
     },
@@ -7340,6 +7452,7 @@
       "default_importance": 4,
       "note": "The PostgreSQL server log: a container's through docker logs, a host install's log_directory files through the host login (host_fallback; PG_LOG_FILE / PG_LOG_DIRECTORY in collector_env, else the packagings' places, two clusters named and not guessed between). A day read; PANIC / corrupt pages / disk full / out of memory / a backend killed by a signal CRITICAL within 120 minutes and WARNING after; other FATALs, connection exhaustion and PostgreSQL's own 'checkpoints are occurring too frequently' WARNING; failed logins counted. A server logging to syslog or journald is not read.",
       "report_policy": {
+        "alert_kind": "state",
         "action": "The PostgreSQL server log holds a PANIC, a corrupt page, a full disk, an out-of-memory, a crashed backend or repeated FATALs: read the lines the message quotes and fix that cause first."
       }
     },
@@ -7419,6 +7532,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "edition_rule": {
           "_note": "An instance in one of these environments running one of these editions is named as a finding on the server page and in the inventory. An edition is matched as a word of what the engine reports (INSTANCE_STATUS).",
           "production_environments": [
@@ -7488,6 +7602,7 @@
         "FRESH_READ_SECONDS": 600
       },
       "report_policy": {
+        "alert_kind": "event",
         "label": "Data encryption changed",
         "action": "A database's encryption at rest changed since the last read: confirm who changed it and why; if it was turned off, turn it back on and find where the unencrypted files and backups went.",
         "action_by_db_type": {
@@ -7536,6 +7651,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "collapse": {
           "enabled": true,
           "event_code": "MONITORING_CMD_UNAVAILABLE",
@@ -7561,7 +7677,7 @@
         },
         "action": "Who can administer this host changed since the last read - an account, a key or a remote-login setting: confirm the change was intended with whoever made it, and undo it if nobody did.",
         "action_by_platform": {
-          "windows": "The local Administrators or Remote Desktop Users group, or the Remote Desktop setting, changed since the last read: confirm the change was intended, and remove the account or turn the setting back if nobody asked for it.",
+          "windows": "The local Administrators or Remote Desktop Users group, a group whose rights end at an administrator's (Backup Operators, Hyper-V Administrators, docker-users), a key OpenSSH takes, or a sign-in setting changed since the last read: confirm the change was intended, and remove the account or the key, or turn the setting back, if nobody asked for it.",
           "linux": "A rule of sudoers, a member of a group that writes to a socket of root's (docker, lxd), an account with a login shell or uid 0, a key that opens an account or an sshd login setting changed since the last read: confirm the change was intended, and remove it if nobody asked for it."
         }
       },
@@ -7617,6 +7733,7 @@
         "FRESH_READ_SECONDS": 600
       },
       "report_policy": {
+        "alert_kind": "event",
         "label": "Host administrators changed",
         "severity": {
           "default": "WARNING",
@@ -7627,7 +7744,7 @@
         },
         "action": "Who can administer this host changed since the last read - an account, a key or a remote-login setting: confirm the change was intended with whoever made it, and undo it if nobody did.",
         "action_by_platform": {
-          "windows": "The local Administrators or Remote Desktop Users group, or the Remote Desktop setting, changed since the last read: confirm the change was intended, and remove the account or turn the setting back if nobody asked for it.",
+          "windows": "The local Administrators or Remote Desktop Users group, a group whose rights end at an administrator's (Backup Operators, Hyper-V Administrators, docker-users), a key OpenSSH takes, or a sign-in setting changed since the last read: confirm the change was intended, and remove the account or the key, or turn the setting back, if nobody asked for it.",
           "linux": "A rule of sudoers, a member of a group that writes to a socket of root's (docker, lxd), an account with a login shell or uid 0, a key that opens an account or an sshd login setting changed since the last read: confirm the change was intended, and remove it if nobody asked for it."
         }
       },
@@ -7678,10 +7795,12 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "label": "Open ports",
         "chart_summary_only": true,
         "summary_items": [
-          "listeners"
+          "listeners",
+          "sections"
         ],
         "action": "Nothing to do: kept for watching. For a port nobody can explain, look at the program that holds it, then stop it or bind it to this host alone."
       },
@@ -7734,9 +7853,11 @@
         "CHANGE_ADDED_STATUS": "LOGGING",
         "CHANGE_REMOVED_STATUS": "LOGGING",
         "CHANGE_CHANGED_STATUS": "LOGGING",
+        "CHANGE_LEAVE_OUT": "listen:udp:68 listen:udp:546",
         "FRESH_READ_SECONDS": 600
       },
       "report_policy": {
+        "alert_kind": "event",
         "label": "Open ports changed",
         "action": "Nothing to do: kept for watching. A port opened or closed, or another program holds it: if nobody can say why, look at the program.",
         "chart_summary_only": true
@@ -7805,6 +7926,7 @@
       ],
       "max_rows": 5000,
       "report_policy": {
+        "alert_kind": "state",
         "label": "Highest rights",
         "chart_summary_only": true,
         "summary_items": [
@@ -7863,6 +7985,7 @@
         "FRESH_READ_SECONDS": 600
       },
       "report_policy": {
+        "alert_kind": "event",
         "label": "Highest rights changed",
         "action": "Nothing to do: kept for watching. Somebody was given a right that leads to the whole instance, or lost one: confirm it with whoever did it.",
         "chart_summary_only": true
@@ -7913,6 +8036,7 @@
         "HOST_LOGON_MAX_EVENTS": 5000
       },
       "report_policy": {
+        "alert_kind": "state",
         "label": "Failed logons on the host",
         "chart_summary_only": true,
         "summary_items": [
@@ -7967,6 +8091,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "label": "Shared folders",
         "chart_summary_only": true,
         "summary_items": [
@@ -8026,6 +8151,7 @@
         "FRESH_READ_SECONDS": 600
       },
       "report_policy": {
+        "alert_kind": "event",
         "label": "Shared folders changed",
         "action": "Nothing to do: kept for watching. A folder was shared, is no longer, or lets in others than before: confirm it with whoever did it.",
         "chart_summary_only": true
@@ -8071,6 +8197,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "label": "Firewall, antivirus and ways in",
         "chart_summary_only": true,
         "action": "Nothing to do: kept for watching. For something that is off and nobody decided so, switch it on."
@@ -8127,6 +8254,7 @@
         "FRESH_READ_SECONDS": 600
       },
       "report_policy": {
+        "alert_kind": "event",
         "label": "Firewall or antivirus changed",
         "action": "Nothing to do: kept for watching. Something that guards the host was switched on or off since the read before: confirm it with whoever did it.",
         "chart_summary_only": true
@@ -8195,6 +8323,7 @@
       ],
       "max_rows": 2000,
       "report_policy": {
+        "alert_kind": "state",
         "label": "How the instance is guarded",
         "chart_summary_only": true,
         "summary_items": [
@@ -8253,6 +8382,7 @@
         "FRESH_READ_SECONDS": 600
       },
       "report_policy": {
+        "alert_kind": "event",
         "label": "How the instance is guarded, changed",
         "action": "Nothing to do: kept for watching. A door was opened or closed on the instance since the read before: confirm it with whoever did it.",
         "chart_summary_only": true
@@ -8363,6 +8493,7 @@
         "reference_timeout_seconds": 2
       },
       "report_policy": {
+        "alert_kind": "state",
         "label": "Clock",
         "action": "Point the host's time service at the domain's time source (w32tm /config /syncfromflags:domhier, or chrony / timesyncd on Linux) and check a hypervisor's own time sync is not setting the guest's clock."
       },
@@ -8426,6 +8557,7 @@
         "reference_timeout_seconds": 2
       },
       "report_policy": {
+        "alert_kind": "state",
         "label": "OS clock",
         "collapse": {
           "enabled": true,
@@ -8482,6 +8614,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "label": "Service inventory",
         "summary_items": [
           "services"
@@ -8546,6 +8679,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "instant",
         "label": "CPU saturation",
         "collapse": {
           "enabled": true,
@@ -8623,6 +8757,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "label": "Memory pressure",
         "collapse": {
           "enabled": true,
@@ -8713,6 +8848,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "instant",
         "label": "Disk latency",
         "collapse": {
           "enabled": true,
@@ -8789,6 +8925,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "instant",
         "label": "TCP health",
         "collapse": {
           "enabled": true,
@@ -8861,6 +8998,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "label": "Inodes and file handles",
         "collapse": {
           "enabled": true,
@@ -8950,6 +9088,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "label": "Backup chain identity",
         "action": "Take a FULL of the database now (or confirm the next scheduled FULL comes before the next DIFF / LOG); then find out who restored, swapped, attached or recreated it - or what switches its recovery model."
       },
@@ -9005,6 +9144,7 @@
       ],
       "max_rows": 50,
       "report_policy": {
+        "alert_kind": "state",
         "label": "Redo log switches",
         "action": "The redo logs fill faster than the 15 to 20 minutes they are sized for: each switch checkpoints, and sessions wait on 'checkpoint not complete' or 'log file switch'. Add larger groups (ALTER DATABASE ADD LOGFILE ... SIZE) and drop the small ones once INACTIVE, or find the load writing the redo (a batch, a missing NOLOGGING on a rebuild)."
       },
@@ -9055,6 +9195,7 @@
       ],
       "max_rows": 200,
       "report_policy": {
+        "alert_kind": "state",
         "label": "Prepared or in-doubt transactions",
         "action": "A two-phase transaction was left between its phases: it holds its locks (and on PostgreSQL the xmin horizon) with no session behind it. Ask the transaction manager or the other database to finish it; if it is gone, decide it by hand - COMMIT PREPARED / ROLLBACK PREPARED 'gid' on PostgreSQL, COMMIT FORCE / ROLLBACK FORCE 'local_tran_id' on Oracle - after checking what the other side did.",
         "action_by_db_type": {
@@ -9108,6 +9249,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "label": "Filesystem health",
         "collapse": {
           "enabled": true,
@@ -9179,6 +9321,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "label": "Patch age",
         "collapse": {
           "enabled": true,
@@ -9263,6 +9406,7 @@
       ],
       "max_rows": 200,
       "report_policy": {
+        "alert_kind": "state",
         "summary_items": [
           "databases"
         ],
@@ -9309,6 +9453,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "label": "Kernel memory settings",
         "collapse": {
           "enabled": true,
@@ -9379,6 +9524,7 @@
       ],
       "max_rows": 10,
       "report_policy": {
+        "alert_kind": "state",
         "label": "Control file and redo multiplexing",
         "action": "Keep two copies of each in two places. Control file: ALTER SYSTEM SET control_files = '<old>', '<new on another disk>' SCOPE = SPFILE, shut down, copy the file, start up. Redo: ALTER DATABASE ADD LOGFILE MEMBER '<file on another disk>' TO GROUP <n> for each group (no restart). On ASM a single member is mirrored by the disk group unless its redundancy is external."
       },
@@ -9411,6 +9557,7 @@
         "timeout": 120
       },
       "report_policy": {
+        "alert_kind": "state",
         "label": "Autovacuum turned off",
         "cost": "HEAVY",
         "minimum_version": 10,
@@ -9469,6 +9616,7 @@
       ],
       "max_rows": 10,
       "report_policy": {
+        "alert_kind": "state",
         "label": "SQL Server memory settings",
         "action": "Cap max server memory so the OS keeps the larger of 2 GB and 10 % of the RAM (more with SSIS, SSRS, other instances or applications on the host): EXEC sp_configure 'max server memory (MB)', <MB>; RECONFIGURE; - it takes effect at once, no restart; the buffer pool gives back what is above the new cap."
       },
@@ -9512,6 +9660,7 @@
       ],
       "max_rows": 10,
       "report_policy": {
+        "alert_kind": "state",
         "label": "Undo health",
         "action": "ORA-30036: add space to the undo tablespace now (ALTER DATABASE DATAFILE ... RESIZE, or ADD DATAFILE, AUTOEXTEND ON) - writes are failing. ORA-01555 or queries outrunning the undo kept: size the undo tablespace for the longest query (longest_query_s x the undo generated a second, from v$undostat), or tune the query; a guaranteed retention (RETENTION GUARANTEE) moves the failures onto the writes."
       },
@@ -9552,6 +9701,7 @@
       ],
       "max_rows": 60,
       "report_policy": {
+        "alert_kind": "state",
         "summary_items": [
           "job_owners"
         ],
@@ -9604,6 +9754,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "event",
         "label": "Host restart",
         "collapse": {
           "enabled": true,
@@ -9715,6 +9866,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "event",
         "label": "Instance restart",
         "thresholds": {},
         "suppress": {
@@ -9764,6 +9916,7 @@
       ],
       "max_rows": 10,
       "report_policy": {
+        "alert_kind": "instant",
         "label": "Worker threads",
         "action": "Worker threads are running out: find what holds them (blocking chains, parallel queries, a flood of sessions) before logins wait on THREADPOOL; raise max worker threads only after that."
       },
@@ -9804,6 +9957,7 @@
       ],
       "max_rows": 10,
       "report_policy": {
+        "alert_kind": "state",
         "label": "CPU schedulers and memory nodes offline",
         "action": "SQL Server is not using CPUs or memory it was given: check the edition's core limit against the VM's sockets and cores (present fewer sockets with more cores each), and any affinity mask."
       },
@@ -9850,6 +10004,7 @@
       ],
       "max_rows": 10,
       "report_policy": {
+        "alert_kind": "state",
         "label": "Memory pressure (last hours)",
         "action": "SQL Server or the OS signalled low memory: check max server memory against the RAM, what else runs on the host, and the queries holding the largest memory grants."
       },
@@ -9894,6 +10049,7 @@
       ],
       "max_rows": 200,
       "report_policy": {
+        "alert_kind": "state",
         "label": "Version store",
         "action": "A snapshot transaction has been open for hours and the version store cannot be cleaned behind it: find the session named in the message and end its transaction."
       },
@@ -9948,7 +10104,8 @@
       ],
       "max_rows": 100,
       "report_policy": {
-        "label": "Days until a disk is full",
+        "alert_kind": "state",
+        "label": "Days until the databases' growth fills a disk",
         "action": "At the rate its databases grew, this volume fills within the days shown: add space, move a database, or find what grew."
       },
       "note": "SQL Server 2012+ (2.1.0): per volume holding data files, its free space over the growth a day of the databases on it, read from their FULL backups' sizes in msdb over 30 days (at least 7 between two) - < 14 days WARNING (Redgate's default), < 7 CRITICAL. Free space inside the files not counted. Every 6 hours."
@@ -9991,6 +10148,7 @@
       ],
       "max_rows": 500,
       "report_policy": {
+        "alert_kind": "state",
         "label": "Backup integrity",
         "action": "A backup is damaged, or the key to restore encrypted data is not kept: take a new FULL WITH CHECKSUM, and back up the certificate with its private key to a place off this server."
       },
@@ -10045,6 +10203,7 @@
       ],
       "max_rows": 10,
       "report_policy": {
+        "alert_kind": "state",
         "label": "SQL Server version support",
         "action": "This SQL Server version gets no more fixes, or its service pack is older than the oldest Microsoft supports: plan the upgrade, or apply the service pack and the latest cumulative update."
       },
@@ -10077,6 +10236,7 @@
         "timeout": 30
       },
       "report_policy": {
+        "alert_kind": "state",
         "label": "Vacuum horizon",
         "cost": "LIGHT",
         "minimum_version": 10,
@@ -10126,6 +10286,7 @@
         "timeout": 30
       },
       "report_policy": {
+        "alert_kind": "state",
         "label": "Autovacuum workers",
         "cost": "LIGHT",
         "minimum_version": 10,
@@ -10174,6 +10335,7 @@
         "timeout": 60
       },
       "report_policy": {
+        "alert_kind": "state",
         "label": "Oldest tables by transaction ID age",
         "cost": "LIGHT",
         "minimum_version": 10,
@@ -10228,6 +10390,7 @@
       ],
       "max_rows": 200,
       "report_policy": {
+        "alert_kind": "state",
         "label": "Datafiles offline or to recover",
         "action": "A datafile needs media recovery, is offline, or was left in backup mode: recover the file and bring it online (RECOVER DATAFILE, ALTER DATABASE DATAFILE ... ONLINE), or end the backup (ALTER TABLESPACE ... END BACKUP) once its copy is done."
       },
@@ -10290,6 +10453,7 @@
         "ORACLE_ALERT_MAX_ROWS": 50
       },
       "report_policy": {
+        "alert_kind": "state",
         "label": "Alert log (8i file)",
         "action": "The instance wrote an ORA- error to its alert log: read the lines around that time in the file (and the trace file it names); ORA-600 / 7445 is an internal error for Oracle Support, ORA-1578 / 1110 damage, ORA-4031 the shared pool, ORA-257 / 19809 a full archive destination."
       },
@@ -10337,6 +10501,7 @@
       ],
       "max_rows": 200,
       "report_policy": {
+        "alert_kind": "state",
         "label": "NOLOGGING since the last backup",
         "action": "A NOLOGGING operation changed this file after its newest backup: a restore from that backup leaves the blocks corrupt. Back the file up again (RMAN BACKUP DATAFILE), and on a database with a standby set ALTER DATABASE FORCE LOGGING."
       },
@@ -10390,6 +10555,7 @@
       ],
       "max_rows": 200,
       "report_policy": {
+        "alert_kind": "state",
         "label": "Database load (AAS)",
         "action": "More sessions are active in the database than it has CPUs: read where the time goes (the CPU and wait shares in the message, PERFORMANCE_WAIT_STATS, TOP_BUFFER_GETS_SQL) before adding CPU."
       },
@@ -10438,6 +10604,7 @@
       ],
       "max_rows": 200,
       "report_policy": {
+        "alert_kind": "state",
         "label": "Oracle's own alerts",
         "action": "Oracle raised an alert it has not cleared: the message carries its reason and the action Oracle suggests."
       },
@@ -10497,6 +10664,7 @@
       ],
       "max_rows": 200,
       "report_policy": {
+        "alert_kind": "state",
         "label": "PGA",
         "action": "The PGA is close to pga_aggregate_limit, past which Oracle ends the sessions using the most (ORA-04036): find them (v$process.pga_alloc_mem), and raise the limit or the memory before the next peak."
       },
@@ -10548,6 +10716,7 @@
       ],
       "max_rows": 200,
       "report_policy": {
+        "alert_kind": "state",
         "label": "Guaranteed restore points",
         "action": "A guaranteed restore point is still kept: its flashback logs stay in the recovery area until it is dropped. Drop it once it is no longer needed (DROP RESTORE POINT name)."
       },
@@ -10595,6 +10764,7 @@
       ],
       "max_rows": 200,
       "report_policy": {
+        "alert_kind": "state",
         "label": "Default passwords and profiles",
         "action": "An open account still has the password Oracle shipped: change it or lock the account. A profile with no lock-out or no password verify function is reported for review."
       },
@@ -10633,6 +10803,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "label": "Certificates",
         "collapse": {
           "enabled": true,
@@ -10703,6 +10874,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "label": "Disk I/O totals",
         "_note": "Each disk's reads, writes and the milliseconds they took since boot - deliberately ungraded (LOGGING), like OS_CPU_COUNTERS: OS_DISK_LATENCY_INTERVAL subtracts two collections. Linux /proc/diskstats per whole disk; Windows per volume, the 32-bit I/O counts (count_bits=32) with the 64-bit time sums (AvgDiskRead/WriteQueueLength, 100 ns) - never the 32-bit Avg. Disk sec timers, which wrap in minutes. counters_since (the boot) and counter_clock_s (the host's up time) make a pair honest.",
         "collect_only": true,
@@ -10767,6 +10939,7 @@
         "FRESH_READ_SECONDS": 600
       },
       "report_policy": {
+        "alert_kind": "state",
         "label": "Disk latency over the interval",
         "severity": {
           "default": "WARNING",
@@ -10822,6 +10995,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "label": "Network totals",
         "_note": "Each interface's packet, error, drop and byte totals and its link speed - deliberately ungraded (LOGGING): OS_NETWORK_INTERVAL subtracts two collections. Linux /sys/class/net/<if>/statistics and speed; Windows Get-NetAdapterStatistics (64-bit) and the adapter's Speed. counters_since (the boot) and counter_clock_s (the host's up time) make a pair honest.",
         "collect_only": true,
@@ -10892,6 +11066,7 @@
         "FRESH_READ_SECONDS": 600
       },
       "report_policy": {
+        "alert_kind": "state",
         "label": "Network over the interval",
         "severity": {
           "default": "WARNING",
@@ -10942,6 +11117,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "label": "Memory event totals",
         "_note": "Linux only: /proc/vmstat oom_kill, pswpin, pswpout and pgmajfault since boot - deliberately ungraded (LOGGING): OS_OOM_KILLS_INTERVAL subtracts two collections. A counter the kernel does not keep (oom_kill before 4.13) is n/a, never 0.",
         "collect_only": true,
@@ -10999,6 +11175,7 @@
         "FRESH_READ_SECONDS": 600
       },
       "report_policy": {
+        "alert_kind": "event",
         "label": "OOM kills since the last read",
         "severity": {
           "default": "WARNING",
@@ -11067,6 +11244,7 @@
         "FRESH_READ_SECONDS": 600
       },
       "report_policy": {
+        "alert_kind": "state",
         "label": "Log write latency over the interval",
         "severity": {
           "default": "WARNING",
@@ -11148,6 +11326,7 @@
         "FRESH_READ_SECONDS": 600
       },
       "report_policy": {
+        "alert_kind": "state",
         "label": "Workload rates over the interval",
         "severity": {
           "default": "WARNING",
@@ -11218,6 +11397,7 @@
         "FRESH_READ_SECONDS": 600
       },
       "report_policy": {
+        "alert_kind": "state",
         "label": "Requested checkpoints over the interval",
         "severity": {
           "default": "WARNING",
@@ -11283,6 +11463,7 @@
         "FRESH_READ_SECONDS": 600
       },
       "report_policy": {
+        "alert_kind": "event",
         "label": "Role, timeline or cluster changed",
         "severity": {
           "default": "WARNING",
@@ -11349,6 +11530,7 @@
         "FRESH_READ_SECONDS": 600
       },
       "report_policy": {
+        "alert_kind": "event",
         "label": "Settings changed",
         "severity": {
           "default": "WARNING",
@@ -11415,6 +11597,7 @@
         "FRESH_READ_SECONDS": 600
       },
       "report_policy": {
+        "alert_kind": "event",
         "label": "Instance configuration changed",
         "action": "Nothing to do: kept for watching. A server setting is another than at the read before - xp_cmdshell among them: confirm it with whoever set it.",
         "chart_summary_only": true
@@ -11494,6 +11677,7 @@
         "FRESH_READ_SECONDS": 600
       },
       "report_policy": {
+        "alert_kind": "state",
         "label": "Datafile read time over the interval (8i / 9i)",
         "severity": {
           "default": "WARNING",
@@ -11560,6 +11744,7 @@
         "FRESH_READ_SECONDS": 600
       },
       "report_policy": {
+        "alert_kind": "event",
         "label": "PGA overran its target",
         "severity": {
           "default": "WARNING",
@@ -11619,6 +11804,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "label": "Wait time by class (totals)",
         "_note": "Each wait class's time waited and the instance's DB time since startup, raw and deliberately ungraded, like OS_CPU_COUNTERS: ORACLE_WAIT_CLASS_SHARE differences two collections into the share of DB time each class took over the interval.",
         "collect_only": true,
@@ -11679,6 +11865,7 @@
         "FRESH_READ_SECONDS": 600
       },
       "report_policy": {
+        "alert_kind": "state",
         "label": "Share of DB time by wait class",
         "severity": {
           "default": "WARNING",
@@ -11746,6 +11933,7 @@
         "FRESH_READ_SECONDS": 600
       },
       "report_policy": {
+        "alert_kind": "event",
         "label": "DBMS_JOB failed since the last read",
         "severity": {
           "default": "WARNING",
@@ -11820,6 +12008,7 @@
         "FRESH_READ_SECONDS": 600
       },
       "report_policy": {
+        "alert_kind": "state",
         "label": "Data file read latency over the interval",
         "severity": {
           "default": "WARNING",
@@ -11908,6 +12097,7 @@
         "FRESH_READ_SECONDS": 600
       },
       "report_policy": {
+        "alert_kind": "state",
         "label": "I/O read latency over the interval",
         "severity": {
           "default": "WARNING",
@@ -12007,6 +12197,7 @@
       ],
       "max_rows": 5000,
       "report_policy": {
+        "alert_kind": "state",
         "label": "Database files",
         "chart_summary_only": true
       },
@@ -12045,6 +12236,7 @@
         }
       ],
       "report_policy": {
+        "alert_kind": "state",
         "label": "Containers",
         "chart_summary_only": true,
         "summary_items": [
@@ -12054,6 +12246,533 @@
       },
       "max_rows": 1000,
       "note": "Every container of a Linux host under Docker or Podman, running or not: its image, health, start, restarts, what the engine does when it stops, its memory limit and the ports it publishes. DOCKER_CONTAINER_STATS reads the containers of the databases somebody registered; this lists the ones nobody named. Its rows are LOGGING and alert nobody: they are read on the server page (reports_config.json server_tables)."
+    },
+    {
+      "metric_id": 386,
+      "metric_code": "PERFORMANCE_MEMORY_PARTS",
+      "db_type": "multi",
+      "category": "performance",
+      "default_importance": 1,
+      "empty_result_is_ok": false,
+      "active": true,
+      "connection_error_severity": "LOGGING",
+      "execution_error_severity": "LOGGING",
+      "time_window": {
+        "from_year": null,
+        "to_year": null,
+        "from_month": null,
+        "to_month": null,
+        "from_day": null,
+        "to_day": null,
+        "from_hour": null,
+        "to_hour": null,
+        "from_minute": null,
+        "to_minute": null,
+        "repeat_interval": 10800,
+        "timeout": 60
+      },
+      "collector_type": "sql",
+      "sql_settings": {
+        "min_part_mb": 1
+      },
+      "store_reads": {
+        "source": "metric_results",
+        "metric_code": "PERFORMANCE_MEMORY_PARTS",
+        "target": "same",
+        "items": null,
+        "fields": [
+          "metric_value",
+          "started"
+        ],
+        "reads": 9,
+        "max_age_seconds": 93600,
+        "statuses": [
+          "LOGGING"
+        ]
+      },
+      "grader": {
+        "file": "graders/memory_parts.py",
+        "node_reads": [],
+        "reference_timeout_seconds": null
+      },
+      "collector_env": {
+        "RECENT_SECONDS": 86400,
+        "RECENT_TOLERANCE_SECONDS": 5400,
+        "MIN_UP_SECONDS": 86400
+      },
+      "variants": [
+        {
+          "db_type": "sqlserver",
+          "min_major_version": 11,
+          "name": "sqlserver_2012_plus",
+          "file": "sqlserver/127_sqlserver_memory_parts.sql"
+        },
+        {
+          "db_type": "sqlserver",
+          "min_major_version": 0,
+          "max_major_version": 10,
+          "name": "sqlserver_legacy_2008r2",
+          "file": "sqlserver/legacy_2008r2/127_sqlserver_memory_parts.sql"
+        },
+        {
+          "db_type": "oracle",
+          "min_major_version": 10,
+          "name": "oracle_10g_plus",
+          "file": "oracle/134_oracle_memory_parts.sql"
+        },
+        {
+          "db_type": "oracle",
+          "min_major_version": 0,
+          "max_major_version": 9,
+          "name": "oracle_8i_9i_legacy",
+          "file": "oracle/legacy_8i/134_oracle_memory_parts.sql"
+        },
+        {
+          "db_type": "postgresql",
+          "min_major_version": 10,
+          "name": "postgresql_10_plus",
+          "file": "postgresql/093_postgresql_memory_parts.sql"
+        },
+        {
+          "db_type": "postgresql",
+          "max_major_version": 9,
+          "name": "postgresql_before_10",
+          "supported": false,
+          "unsupported_reason": "pg_stat_activity names the kind of a process (backend_type) from 10."
+        },
+        {
+          "db_type": "mysql",
+          "name": "mysql_unsupported",
+          "supported": false,
+          "unsupported_reason": "MySQL keeps it in performance_schema.memory_summary_global_by_event_name: not authored."
+        }
+      ],
+      "max_rows": 500,
+      "report_policy": {
+        "alert_kind": "state",
+        "label": "Memory by part",
+        "chart_summary_only": true,
+        "summary_items": [
+          "memory"
+        ],
+        "action": "Nothing to do: kept for watching. A part that takes as much every day as it took on the average since the restart gives nothing back: search for its name and the engine's version before giving the instance more memory."
+      },
+      "note": "What an instance's memory is spent on, a row a part: SQL Server's memory clerks with the data pages and what is free, Oracle's SGA components and the processes' PGA, PostgreSQL's shared memory and what its processes hold of their own (Linux; pg_read_file of /proc). It grades nothing. Every three hours: nine reads are a day, and graders/memory_parts.py says against the read of a day ago how much each part grew. Parts under min_part_mb are one row."
+    },
+    {
+      "metric_id": 387,
+      "metric_code": "SECURITY_HOST_SESSIONS",
+      "db_type": "multi",
+      "category": "security",
+      "default_importance": 1,
+      "empty_result_is_ok": false,
+      "active": true,
+      "connection_error_severity": "LOGGING",
+      "execution_error_severity": "LOGGING",
+      "time_window": {
+        "from_year": null,
+        "to_year": null,
+        "from_month": null,
+        "to_month": null,
+        "from_day": null,
+        "to_day": null,
+        "from_hour": null,
+        "to_hour": null,
+        "from_minute": null,
+        "to_minute": null,
+        "repeat_interval": 3600,
+        "timeout": 90
+      },
+      "collector_type": "cmd",
+      "variants": [
+        {
+          "platform": "windows",
+          "name": "windows_powershell",
+          "file": "os/windows/036_security_host_sessions.ps1"
+        },
+        {
+          "platform": "linux",
+          "name": "linux_bash",
+          "file": "os/linux/036_security_host_sessions.sh"
+        }
+      ],
+      "collector_env": {
+        "HOST_SESSION_LEFT_SECONDS": 86400
+      },
+      "report_policy": {
+        "alert_kind": "state",
+        "label": "Who is signed in on the host",
+        "chart_summary_only": true,
+        "summary_items": [
+          "sessions"
+        ],
+        "action": "Look at what runs in the session (the server page lists its programs), then sign it out: signing out ends them without saving. Closing the Remote Desktop window is not signing out. A group policy ends disconnected sessions by itself, never the console's."
+      },
+      "max_rows": 500,
+      "note": "Every desktop session (Windows) and terminal (Linux) open on a host: whose, what the account may do, since when, from where and how long nobody has touched it. WARNING: a domain administrator's session, on a host that is no domain controller, untouched for HOST_SESSION_LEFT_SECONDS; every other row is LOGGING. An account is judged by its groups, not by its name. No password or hash is read."
+    },
+    {
+      "metric_id": 388,
+      "metric_code": "SECURITY_HOST_CREDENTIALS",
+      "db_type": "multi",
+      "category": "security",
+      "default_importance": 1,
+      "empty_result_is_ok": false,
+      "active": true,
+      "connection_error_severity": "LOGGING",
+      "execution_error_severity": "LOGGING",
+      "time_window": {
+        "from_year": null,
+        "to_year": null,
+        "from_month": null,
+        "to_month": null,
+        "from_day": null,
+        "to_day": null,
+        "from_hour": null,
+        "to_hour": null,
+        "from_minute": null,
+        "to_minute": null,
+        "repeat_interval": 21600,
+        "timeout": 90
+      },
+      "collector_type": "cmd",
+      "variants": [
+        {
+          "platform": "windows",
+          "name": "windows_powershell",
+          "file": "os/windows/037_security_host_credentials.ps1"
+        },
+        {
+          "platform": "linux",
+          "name": "linux_bash",
+          "file": "os/linux/037_security_host_credentials.sh"
+        }
+      ],
+      "report_policy": {
+        "alert_kind": "state",
+        "label": "Credentials kept on the host",
+        "chart_summary_only": true,
+        "summary_items": [
+          "credentials"
+        ],
+        "action": "Give the service or task an account that reaches no further than this host needs - a managed service account for SQL Server - and then change the password of the one it had. A password in clear in the registry: switch the automatic sign-in off and delete DefaultPassword."
+      },
+      "max_rows": 500,
+      "note": "Where a host keeps an account's password or what stands for it: services, scheduled tasks, IIS pools, the automatic sign-in, running programs (Windows); private keys, password files, share passwords, Kerberos tickets (Linux) - and what guards the memory of Windows. WARNING: a domain administrator's on a host that is no domain controller, a password in clear in the registry or in memory, on Linux a file every account may read; every other row is LOGGING. Names and settings only: no password, key or hash is read."
+    },
+    {
+      "metric_id": 389,
+      "metric_code": "SECURITY_HOST_THREATS",
+      "db_type": "multi",
+      "category": "security",
+      "default_importance": 1,
+      "empty_result_is_ok": false,
+      "active": true,
+      "connection_error_severity": "LOGGING",
+      "execution_error_severity": "LOGGING",
+      "time_window": {
+        "from_year": null,
+        "to_year": null,
+        "from_month": null,
+        "to_month": null,
+        "from_day": null,
+        "to_day": null,
+        "from_hour": null,
+        "to_hour": null,
+        "from_minute": null,
+        "to_minute": null,
+        "repeat_interval": 3600,
+        "timeout": 90
+      },
+      "collector_type": "cmd",
+      "variants": [
+        {
+          "platform": "windows",
+          "name": "windows_powershell",
+          "file": "os/windows/038_security_host_threats.ps1"
+        },
+        {
+          "platform": "linux",
+          "name": "linux_bash",
+          "file": "os/linux/038_security_host_threats.sh"
+        }
+      ],
+      "collector_env": {
+        "HOST_THREAT_DAYS": 30,
+        "HOST_THREAT_RECENT_SECONDS": 86400
+      },
+      "report_policy": {
+        "alert_kind": "state",
+        "label": "What the antivirus found on the host",
+        "chart_summary_only": true,
+        "summary_items": [
+          "threats"
+        ],
+        "action": "A finding that still stands: look at the file where it lies without opening it, and remove it or let the antivirus do so; if it ran, take the host off the network and change the passwords typed or kept on it. One that was dealt with: ask how it came to this host - a download, a share, a session - and whether the same file reached other hosts."
+      },
+      "max_rows": 500,
+      "note": "What a host's own antivirus found on it, and what became of it: Microsoft Defender's history on Windows (HOST_THREAT_DAYS back), the lines FOUND of ClamAV's logs on Linux. ERROR: a finding that still stands - only seen, an action that failed, active now, or its file still there. WARNING: one that was dealt with less than HOST_THREAT_RECENT_SECONDS ago. Older ones, and what a person allowed, are LOGGING. A state Defender does not name is asked of the file itself. The findings of another product are not read, and a row says so; a command line is never kept."
+    },
+    {
+      "metric_id": 390,
+      "metric_code": "SECURITY_HOST_CONNECTIONS",
+      "db_type": "multi",
+      "category": "security",
+      "default_importance": 1,
+      "empty_result_is_ok": false,
+      "active": true,
+      "connection_error_severity": "LOGGING",
+      "execution_error_severity": "LOGGING",
+      "time_window": {
+        "from_year": null,
+        "to_year": null,
+        "from_month": null,
+        "to_month": null,
+        "from_day": null,
+        "to_day": null,
+        "from_hour": null,
+        "to_hour": null,
+        "from_minute": null,
+        "to_minute": null,
+        "repeat_interval": 3600,
+        "timeout": 90
+      },
+      "collector_type": "cmd",
+      "variants": [
+        {
+          "platform": "windows",
+          "name": "windows_powershell",
+          "file": "os/windows/039_security_host_connections.ps1"
+        },
+        {
+          "platform": "linux",
+          "name": "linux_bash",
+          "file": "os/linux/039_security_host_connections.sh"
+        }
+      ],
+      "collector_env": {
+        "HOST_WATCHED_ADDRESSES": "none"
+      },
+      "report_policy": {
+        "alert_kind": "state",
+        "label": "Where the host calls out to",
+        "chart_summary_only": true,
+        "summary_items": [
+          "connections"
+        ],
+        "action": "A connection to a watched address: find the program that holds it and what started it (SECURITY_HOST_AUTOSTART lists what starts by itself), before anything else is done on this host; then take the host off the network. For an address nobody can explain, look at the program that calls it."
+      },
+      "max_rows": 500,
+      "note": "The connections a host opened itself, by program: one row an address that is no private one, one row a port for private addresses; those it took, and those to itself, are counted. On Linux the containers' networks are read too, each program named with its container; one that cannot be entered is said to be unread. SECURITY_HOST_LISTENERS says where a host can be reached; a program that calls out opens no port. WARNING: a connection to an address or IPv4 network of HOST_WATCHED_ADDRESSES (parted by spaces or commas; none, as shipped, for nobody). Every other row is LOGGING. What is read is the moment of the read: a call that began and ended between two reads is in none."
+    },
+    {
+      "metric_id": 391,
+      "metric_code": "SECURITY_HOST_AUTOSTART",
+      "db_type": "multi",
+      "category": "security",
+      "default_importance": 1,
+      "empty_result_is_ok": false,
+      "active": true,
+      "connection_error_severity": "LOGGING",
+      "execution_error_severity": "LOGGING",
+      "time_window": {
+        "from_year": null,
+        "to_year": null,
+        "from_month": null,
+        "to_month": null,
+        "from_day": null,
+        "to_day": null,
+        "from_hour": null,
+        "to_hour": null,
+        "from_minute": null,
+        "to_minute": null,
+        "repeat_interval": 21600,
+        "timeout": 180
+      },
+      "collector_type": "cmd",
+      "variants": [
+        {
+          "platform": "windows",
+          "name": "windows_powershell",
+          "file": "os/windows/040_security_host_autostart.ps1"
+        },
+        {
+          "platform": "linux",
+          "name": "linux_bash",
+          "file": "os/linux/040_security_host_autostart.sh"
+        }
+      ],
+      "report_policy": {
+        "alert_kind": "state",
+        "label": "What starts by itself on the host",
+        "chart_summary_only": true,
+        "summary_items": [
+          "autostart",
+          "sections"
+        ],
+        "action": "An entry somebody else can replace: give its program and its folder to administrators alone, or move it where only they write. One in an account's own folder, or that nobody can explain: look at the program without running it, and at when the entry came (the changes under the table), before it is removed.",
+        "action_by_platform": {
+          "windows": "A service, a task or a Run entry whose program an account that is no administrator may write, or that lies in an account's profile: take that right away (icacls) or move the program under Program Files; one nobody can explain is looked at before it is switched off - its program, its folder, when the entry came.",
+          "linux": "A unit or a cron line that runs as root from a file an account that is not root may write: give the file and its folder to root (chown root, chmod go-w); one nobody can explain is looked at before it is disabled."
+        }
+      },
+      "max_rows": 1000,
+      "note": "What starts by itself on a host, as whom, and who could put another program in its place. Windows: services that start with Windows (the DLL where svchost carries one), enabled scheduled tasks, the Run and RunOnce keys of the machine and of each signed-in account, the Startup folders, Winlogon's Shell and Userinit. Linux: enabled systemd services and timers, the system's and the accounts' crontabs, the cron folders, rc.local, ld.so.preload. An entry outside the Windows folder (root's own places on Linux) is a row whose value is its program; the others are one row a section. WARNING: an entry that starts for the whole machine whose program an account that is no administrator can replace - write the file, or take it out of its folder - or that lies in an account's profile. Every other row is LOGGING, also one whose folder such an account may only add a file to. Only the program and the files a carrier's command names are kept, never the rest of a command. On Windows the copies of a service that each signed-in account gets are one entry, and a service Windows itself switches between automatic and on demand (HOST_SWITCHED_SERVICES of the metric's collector_env; BITS and TrustedInstaller where it is not stated) is one either way."
+    },
+    {
+      "metric_id": 392,
+      "metric_code": "SECURITY_HOST_AUTOSTART_CHANGE",
+      "db_type": "multi",
+      "category": "security",
+      "default_importance": 1,
+      "empty_result_is_ok": false,
+      "active": true,
+      "connection_error_severity": "LOGGING",
+      "execution_error_severity": "LOGGING",
+      "time_window": {
+        "from_year": null,
+        "to_year": null,
+        "from_month": null,
+        "to_month": null,
+        "from_day": null,
+        "to_day": null,
+        "from_hour": null,
+        "to_hour": null,
+        "from_minute": null,
+        "to_minute": null,
+        "repeat_interval": 21600,
+        "timeout": 30
+      },
+      "collector_type": "store",
+      "file": "store/inventory_change.py",
+      "store_reads": {
+        "source": "metric_results",
+        "metric_code": "SECURITY_HOST_AUTOSTART",
+        "target": "same",
+        "items": null,
+        "fields": [
+          "metric_value",
+          "metric_unit"
+        ],
+        "reads": 2,
+        "max_age_seconds": 2592000,
+        "statuses": [
+          "OK",
+          "LOGGING",
+          "WARNING"
+        ]
+      },
+      "collector_env": {
+        "CHANGE_ADDED_STATUS": "LOGGING",
+        "CHANGE_REMOVED_STATUS": "LOGGING",
+        "CHANGE_CHANGED_STATUS": "LOGGING",
+        "FRESH_READ_SECONDS": 600
+      },
+      "report_policy": {
+        "alert_kind": "event",
+        "label": "What starts by itself changed",
+        "action": "Nothing to do: kept for watching. Something starts by itself that did not at the read before, does so no more, or starts another program: confirm it with whoever installed or removed it. CHANGE_ADDED_STATUS states the level a new entry is told at.",
+        "chart_summary_only": true
+      },
+      "max_rows": 500,
+      "note": "The comparison of the two newest reads of SECURITY_HOST_AUTOSTART (store/inventory_change.py): an entry that came, one that went, one whose program is another; the row of a section's own places is another when one of its entries is. Its rows are LOGGING and alert nobody: they are read on the server page (reports_config.json server_tables). An entry that is a WARNING of its own is compared too."
+    },
+    {
+      "metric_id": 393,
+      "metric_code": "SECURITY_ANALYSIS_SERVICES",
+      "db_type": "multi",
+      "category": "security",
+      "default_importance": 1,
+      "empty_result_is_ok": false,
+      "active": true,
+      "connection_error_severity": "LOGGING",
+      "execution_error_severity": "LOGGING",
+      "time_window": {
+        "from_year": null,
+        "to_year": null,
+        "from_month": null,
+        "to_month": null,
+        "from_day": null,
+        "to_day": null,
+        "from_hour": null,
+        "to_hour": null,
+        "from_minute": null,
+        "to_minute": null,
+        "repeat_interval": 21600,
+        "timeout": 90
+      },
+      "collector_type": "cmd",
+      "variants": [
+        {
+          "platform": "windows",
+          "name": "windows_powershell",
+          "file": "os/windows/041_security_analysis_services.ps1"
+        }
+      ],
+      "report_policy": {
+        "alert_kind": "state",
+        "label": "Who administers Analysis Services",
+        "chart_summary_only": true,
+        "summary_items": [
+          "analysis_services"
+        ],
+        "action": "Nothing to do: kept for watching. For an administrator nobody can explain, take the account out of the server's role."
+      },
+      "max_rows": 500,
+      "note": "The members of the server administrators' role of each SQL Server Analysis Services of a host, and whether the host's own administrators are that without being a member. Its rights are its own: no login or role of SQL Server says anything of it. Its rows are LOGGING and alert nobody: they are read on the server page (reports_config.json server_tables). A host without the service has one row, the count."
+    },
+    {
+      "metric_id": 394,
+      "metric_code": "OS_DISK_DAYS_TO_FULL",
+      "db_type": "multi",
+      "category": "os",
+      "default_importance": 4,
+      "empty_result_is_ok": false,
+      "active": true,
+      "connection_error_severity": "WARNING",
+      "execution_error_severity": "WARNING",
+      "time_window": {
+        "from_year": null,
+        "to_year": null,
+        "from_month": null,
+        "to_month": null,
+        "from_day": null,
+        "to_day": null,
+        "from_hour": null,
+        "to_hour": null,
+        "from_minute": null,
+        "to_minute": null,
+        "repeat_interval": 21600,
+        "timeout": 30
+      },
+      "collector_type": "store",
+      "file": "store/os_disk_days_to_full.py",
+      "store_reads": {
+        "source": "metric_results_by_day",
+        "metric_code": "OS_DISK_USAGE",
+        "or_metric_code": "STORAGE_DISK_FREE_SPACE",
+        "target": "same",
+        "items": null,
+        "fields": [
+          "free_gb",
+          "total_gb"
+        ],
+        "reads": 15,
+        "max_age_seconds": 1296000,
+        "statuses": [
+          "OK",
+          "LOGGING",
+          "WARNING",
+          "CRITICAL"
+        ]
+      },
+      "report_policy": {
+        "alert_kind": "state",
+        "label": "Days until a disk is full",
+        "action": "At the pace of the last two weeks this disk is full within the days shown. Find what grew: databases, logs, backups kept too long, reports; then free space, move it, or extend the volume. How near is a finding, and a volume's own limits: capacity_policy.json."
+      },
+      "max_rows": 200,
+      "note": "Since 2.11, on every host whose disks are read: in how many days each volume is full, by its free space of the last 15 days, one read a day (store/os_disk_days_to_full.py, lib/capacity_forecast.py) - a store metric, run on the node every 6 hours, reaching no host. Where the host is not read, the engine's STORAGE_DISK_FREE_SPACE is its source. WARNING under warning_days_to_full of capacity_policy.json (30 as shipped), CRITICAL under critical_days_to_full (7). The server page's Capacity forecast draws these rows. STORAGE_DAYS_TO_FULL is another figure: what the databases of a SQL Server alone would take, by their FULL backups."
     }
   ]
 }

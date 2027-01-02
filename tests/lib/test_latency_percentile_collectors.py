@@ -217,6 +217,14 @@ def test_sqlserver_078_keys_metric_item_by_database_and_interval_start_utc():
     assert "p99_ms=" in code
 
 
+def test_sqlserver_078_passes_over_a_database_it_may_not_enter_and_names_it():
+    """2.11.0.1: error 916 of one database ended the batch, and with it the rows of every other."""
+    code = re.sub(r"\s+", " ", _clean_sql(SQLSERVER_078))
+    assert "AND HAS_DBACCESS(d.name) = 1" in code
+    assert "'not_read:' + d.name" in code and "not_read=the login may not enter this database" in code
+    assert code.index("BEGIN TRY EXEC sys.sp_executesql") < code.index("BEGIN CATCH INSERT INTO #metrics")
+
+
 def test_sqlserver_078_never_emits_warning_or_critical_status():
     """Collectors record and never grade; status must strictly be LOGGING."""
     code = _clean_sql(SQLSERVER_078)

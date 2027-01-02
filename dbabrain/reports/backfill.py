@@ -77,7 +77,7 @@ def backfill_dated_reports(*, sqlite_path, dates: list[str], config=None, days: 
             as_of=as_of, archive_only=True, order=[str(model.get("server_id") or "") for model in models])
         links = build_server_pages(
             sqlite_path=sqlite_path, models=models, output_dir=out_dir, stamp=stamp,
-            snapshot_date=date_text, days=int(days), inventory_href="database-inventory.html",
+            snapshot_date=date_text, days=int(days),
             as_of=as_of, archive_only=True)
         results.append({
             "date": date_text,

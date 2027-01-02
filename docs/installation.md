@@ -239,13 +239,14 @@ The five-minute version, against a throwaway PostgreSQL container, is
    a registered node; collecting metrics, SQL tasks, SLA checks and the web console need no registration:
 
    ```bash
-   export DBABRAIN_SECRET_KEY='<passphrase>'          # PowerShell: $env:DBABRAIN_SECRET_KEY = '<passphrase>'
+   read -rsp 'Passphrase: ' DBABRAIN_SECRET_KEY; echo; export DBABRAIN_SECRET_KEY
+   # PowerShell: $env:DBABRAIN_SECRET_KEY = [Net.NetworkCredential]::new('', (Read-Host 'Passphrase' -AsSecureString)).Password
    dbabrain key-request '{"server": "https://mcp.dbabrain.dev"}'   # dbabrain.dev's address - no default;
                                                       # open the link it prints, sign in, approve
                                                       # then Telegram on, with a chat for the `critical` level:
                                                       # without one the registration is refused
    dbabrain mcp connect                               # links the node with that key, then ends
-   dbabrain mcp register @admin.json                  # the certificate: the node and its admin - again every 14 days
+   dbabrain mcp register "@admin.json"                  # the certificate: the node and its admin - again every 14 days
    dbabrain ai-key                                    # optional: the assistant, on your own Anthropic key
    dbabrain telegram ai-ask "What do I set up next?"
    ```
@@ -257,9 +258,9 @@ The five-minute version, against a throwaway PostgreSQL container, is
    ([16](./16_mcp_app.md#link-and-register-your-node)). [`first_run.md`](./first_run.md) has the whole walk.
 3. **Set the clock, before anything is scheduled.** `init` writes UTC:
    `dbabrain db --config config.json timezone --set <Area/City>`.
-4. **Add one database - one command.** `dbabrain common instance-add @instance.json` writes the
+4. **Add one database - one command.** `dbabrain common instance-add "@instance.json"` writes the
    inventory record, the login and the encrypted password together (`dbabrain common instance-add
-   --help` lists every field, per engine); delete `instance.json` after, it holds a password. Do not
+   --help` lists every field, per engine); it asks for the login's password on the terminal, not shown. Do not
    hand-edit `data/db_instances.json`, `data/users.json` and `secrets/secret_text.json` and then run
    `encrypt-secret`: that command replaces the whole store with the plaintext file, so once
    `key-request`, `instance-add` or `secret-set` has put a secret in the store it refuses - the file
@@ -297,6 +298,7 @@ sends anywhere.
 ## Upgrading
 
 ```bash
+dbabrain db backup-store --folder /srv/copies               # by the version that runs now (from 2.11): the way back
 pip install --upgrade dbabrain
 python -m dbabrain.db.cli --config config.json init      # idempotent; applies any schema change
 python -m dbabrain.common.cli upgrade-config '{}'        # what the new version would move in data/

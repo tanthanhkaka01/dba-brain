@@ -57,6 +57,18 @@ def _read(at, *rows, first_id=1):
     return {"collected_at": at, "items": items}
 
 
+def test_a_port_a_client_opens_for_seconds_is_no_change_where_the_setting_names_it():
+    """The DHCP client's: 84 changes of one host's ports, and every one of them its own."""
+    before = _read(T1, ("listen:tcp:1433", "any", "listener"))
+    after = _read(T2, ("listen:tcp:1433", "any", "listener"), ("listen:udp:68", "address", "listener"), ("listen:tcp:4444", "any", "listener"), first_id=10)
+    leave = {"CHANGE_LEAVE_OUT": "listen:udp:68 listen:udp:546"}
+    told = {name: [row["metric_item"] for row in inventory_change.evaluate(_handover(after, before), env) if row["metric_unit"] == "change"]
+            for name, env in (("named", {**HOST_ENV, **leave}), ("not", HOST_ENV))}
+    assert told == {"named": ["change:added:listen:tcp:4444"], "not": ["change:added:listen:tcp:4444", "change:added:listen:udp:68"]}
+    stated = next(metric for metric in json.loads(SHIPPED.read_text(encoding="utf-8"))["metrics"] if metric["metric_code"] == "SECURITY_HOST_LISTENERS_CHANGE")
+    assert stated["collector_env"]["CHANGE_LEAVE_OUT"] == leave["CHANGE_LEAVE_OUT"]
+
+
 def _member(item, value="member", unit="account"):
     return (item, value, unit)
 
@@ -138,6 +150,23 @@ def test_a_section_only_one_of_the_two_reads_is_made_of_is_a_baseline_and_not_ne
                   _member("uid0:root", "uid 0"), _member("uid0:toor", "uid 0"), first_id=90)
     assert _kinds(inventory_change.changes(after, later)) == [("removed", "key:dev:SHA256:a"), ("removed", "sudo:dev")], (
         "a section whose last item went is news: both reads say they are made of it")
+
+
+def test_a_section_listed_in_another_way_is_a_baseline_and_the_others_are_still_compared():
+    """A collector that gave each program a row of its own told 595 changes on 70 hosts; no host had changed."""
+    before = _read(T1, ("sections", "task|service", "summary"), _member("service:windows", "12 services"), _member("task:a", "x"))
+    after = _read(T2, ("sections", "task|service@2", "summary"), _member("service:windows", "11 services"), _member("service:sshd", "auto"),
+                  _member("task:a", "x"), _member("task:b", "y"), first_id=50)
+    assert _kinds(inventory_change.changes(before, after)) == [("added", "task:b")]
+    assert inventory_change.evaluate(_handover(after, before), HOST_ENV)[-1]["message"].endswith(
+        "listed in another way than at the read before, the baseline: service")
+
+    later = _read(T3, ("sections", "task|service@2", "summary"), _member("service:windows", "11 services"), _member("task:a", "x"),
+                  _member("task:b", "y"), first_id=90)
+    assert _kinds(inventory_change.changes(after, later)) == [("removed", "service:sshd")], "the same way twice is compared"
+
+    unsaid = _read(T1, _member("service:windows", "12 services"), _member("task:a", "x"))
+    assert _kinds(inventory_change.changes(unsaid, after)) == [("added", "task:b")], "a read that says nothing was listed the first way"
 
 
 def test_the_first_read_is_the_baseline_and_reports_nothing():

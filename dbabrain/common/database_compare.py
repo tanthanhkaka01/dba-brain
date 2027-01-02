@@ -18,7 +18,10 @@ read takes.
 **Rows come from the engine's catalog unless ``exact``**: SQL Server's ``sys.partitions`` (kept current by the
 engine), PostgreSQL's ``reltuples``, MySQL's ``table_rows`` and Oracle's ``num_rows`` (the last three as of the
 statistics - estimates, and said so in ``rows_from``). ``exact`` counts each table with ``COUNT(*)``: true numbers,
-at the cost of reading every table on both sides - on a production database, a by-hand choice.
+at the cost of reading every table on both sides - on a production database, a by-hand choice. **A table that runs its owner's
+code when it is counted is not counted** and is named in ``not_counted`` with what it runs - a policy that filters rows, a function an
+index of PostgreSQL calls - since it would run with this login's rights, commonly an administrator's; ``run_source_code: true``
+counts it.
 """
 
 from __future__ import annotations
@@ -26,7 +29,7 @@ from __future__ import annotations
 import fnmatch
 from typing import Any, Mapping
 
-from dbabrain.common import sql_run
+from dbabrain.common import schema_catalog, schema_copy_engines, sql_run
 from dbabrain.lib import errors
 
 
@@ -85,7 +88,34 @@ def _matches(patterns: list[str], schema: str, table: str) -> bool:
     return any(fnmatch.fnmatchcase(name, pattern.lower()) for pattern in patterns for name in names)
 
 
-def _read(side: dict[str, Any], *, patterns: list[str], exact: bool, timeout: int) -> tuple[str, dict[str, Any]]:
+def _runs_when_counted(cursor: Any, db_type: str, schema: str) -> dict[str, str]:
+    """Each table of ``schema`` that runs code of its owner's when its rows are counted, and what: a policy that filters it, and on PostgreSQL
+    what an index, a partition key or statistics call as the statement is planned. It would run with this login's rights."""
+    if db_type == "sqlserver":
+        return {table: f"the security policy {policy} filters it" for table, policy in schema_catalog.filtered_tables(cursor, schema).items()}
+    if db_type != "postgresql":
+        return {}
+    engine = schema_copy_engines.PostgreSQL()
+    found = {str(row["name"]): "its row level security policies filter it" for row in sql_run.query_rows(
+        cursor, "SELECT c.relname::text AS name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+                f"WHERE n.nspname = {engine.literal(schema)} AND c.relkind IN ('r', 'p') AND row_security_active(c.oid)", db_type=db_type)}
+    for (kind, table, name), what in engine.source_code(cursor, schema).items():
+        if what["on_read"]:
+            found.setdefault(table, f"its {' '.join(filter(None, (kind, name)))} calls {what['calls']}")
+    # A partitioned table is counted through its partitions: what one of them runs, it runs.
+    parents = {str(row["child"]): str(row["parent"]) for row in sql_run.query_rows(
+        cursor, "SELECT c.relname::text AS child, p.relname::text AS parent FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid "
+                "JOIN pg_class p ON p.oid = i.inhparent JOIN pg_namespace n ON n.oid = p.relnamespace "
+                f"WHERE n.nspname = {engine.literal(schema)}", db_type=db_type)}
+    for child in list(found):
+        parent = parents.get(child)
+        while parent:
+            found.setdefault(parent, f"its partition {child}: {found[child]}")
+            parent = parents.get(parent)
+    return found
+
+
+def _read(side: dict[str, Any], *, patterns: list[str], exact: bool, timeout: int, run_code: bool = False) -> tuple[str, dict[str, Any], dict[str, str]]:
     try:
         resolved = sql_run.resolve_stated_connection({"connection": dict(side["connection"])},
                                                      database=side["database"], what=f"compare-databases {side['target']}")
@@ -106,13 +136,20 @@ def _read(side: dict[str, Any], *, patterns: list[str], exact: bool, timeout: in
             if _matches(patterns, schema, table):
                 count = row.get("row_count")
                 rows[f"{schema}.{table}"] = None if count is None else int(count)
+        not_counted: dict[str, str] = {}
+        if exact and not run_code:
+            for schema in sorted({name.split(".", 1)[0] for name in rows}):
+                not_counted |= {f"{schema}.{table}": why for table, why in _runs_when_counted(cursor, db_type, schema).items() if f"{schema}.{table}" in rows}
         if exact:
             for name in sorted(rows):
+                if name in not_counted:
+                    rows[name] = None
+                    continue
                 schema, table = name.split(".", 1)
                 rows[name] = int(sql_run.query_value(
                     cursor, f"SELECT COUNT(*) FROM {_quoted(db_type, schema)}.{_quoted(db_type, table)}",
                     db_type=db_type) or 0)
-        return db_type, rows
+        return db_type, rows, not_counted
     finally:
         connection.close()
 
@@ -131,8 +168,9 @@ def compare_databases(request: Any) -> dict[str, Any]:
     patterns = [str(item) for item in (request.get("tables") or []) if str(item).strip()]
     exact = bool(request.get("exact", False))
     timeout = int(request.get("timeout_seconds") or 300)
-    engine, left = _read(source, patterns=patterns, exact=exact, timeout=timeout)
-    other, right = _read(destination, patterns=patterns, exact=exact, timeout=timeout)
+    run_code = bool(request.get("run_source_code", False))
+    engine, left, left_out = _read(source, patterns=patterns, exact=exact, timeout=timeout, run_code=run_code)
+    other, right, right_out = _read(destination, patterns=patterns, exact=exact, timeout=timeout, run_code=run_code)
     if other != engine:
         raise CompareError(f"source is {engine}, destination {other}: one engine on both sides")
     # Case aside: a restored copy keeps its names, but an engine folding case would show every table twice.
@@ -155,6 +193,8 @@ def compare_databases(request: Any) -> dict[str, Any]:
         "exact": exact,
         "rows_from": "COUNT(*) per table" if exact else _ROWS_FROM[engine],
         "tables": tables,
+        "not_counted": [{"side": side, "table": name, "why": why} for side, found in (("source", left_out), ("destination", right_out))
+                        for name, why in sorted(found.items())],
         "only_in_source": only_left,
         "only_in_destination": only_right,
         "same_count": len(tables) - len(differing),

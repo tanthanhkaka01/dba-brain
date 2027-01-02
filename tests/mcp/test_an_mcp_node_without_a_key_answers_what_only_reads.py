@@ -199,7 +199,7 @@ def test_connect_still_needs_the_key_up_front(node, monkeypatch, capsys):
     import dbabrain.mcp.relay as relay
 
     monkeypatch.setattr(relay, "connect_node", lambda *a, **k: pytest.fail("connect ran without a key"))
-    assert cli.main(["connect"]) == 0  # never had a key: a state, said, exit 0 (as in 1.0.0)
+    assert cli.main(["connect"]) == 3  # never had a key: said, and no success - it linked nothing (0 until 2.11)
     assert "dbabrain key-request" in capsys.readouterr().err
 
 

@@ -27,11 +27,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from dbabrain.lib import data_sources, engine_sections, page_banner, page_kit, page_style, report_archive
+from dbabrain.lib import engine_sections, page_banner, page_kit, page_style, report_archive, report_blocks
 from dbabrain.lib import sealed_tree as _sealed
 from dbabrain.lib.json_io import atomic_write_text
-from dbabrain.db import lockdown_store
+from dbabrain.db import report_declaration, report_head
 from dbabrain.db.metric_store import MetricStore
+from dbabrain.lib.store_reads import UNREADABLE_UNIT
 from dbabrain.lib.timezone import display_now, format_display, format_display_text, format_offset, offset_minutes
 from dbabrain.db import DbaBrainStore
 from dbabrain.reports import long_table
@@ -41,6 +42,12 @@ INDEX_REPORT_CODE = "rp_index_usage_by_server"
 INDEX_REPORT_TYPE = "index_usage"
 INDEX_METRIC_CODE = "MAINTENANCE_INDEX_USAGE"
 FRAGMENTATION_METRIC_CODE = "MAINTENANCE_INDEX_FRAGMENTATION"
+#: The tables without a clustered index. Each of the other two leaves them out by what it asks (``index_id > 0``), so who planned
+#: the rebuilds of a night from this page did not know of them (2.11).
+HEAP_METRIC_CODE = "MAINTENANCE_HEAP_FRAGMENTATION"
+
+#: What each of the metrics reads, as the page names it beside a database it could not read.
+_READS = {INDEX_METRIC_CODE: "index usage", FRAGMENTATION_METRIC_CODE: "fragmentation", HEAP_METRIC_CODE: "heaps"}
 
 #: Oracle's index rows. A separate code, not an Oracle variant of the usage metric, because Oracle
 #: records no per-index usage unless each index is put into ``ALTER INDEX ... MONITORING USAGE`` —
@@ -59,6 +66,10 @@ DEFAULT_DETAIL_LIMIT = 25
 # Resolution lives in dbabrain.lib.report_archive: the SLA app links to its published page too,
 # and two copies of "where are the reports" is how a link starts 404ing.
 from dbabrain.lib.data_sources import report_base_url  # noqa: E402,F401
+
+
+#: What the page is made of.
+_PAGE_CODES = [INDEX_METRIC_CODE, ORACLE_INDEX_METRIC_CODE, FRAGMENTATION_METRIC_CODE, HEAP_METRIC_CODE]
 
 
 def server_dashboard_url(server_id: str) -> str:
@@ -166,23 +177,21 @@ def collect_index_rows(store_source, *, days: int = 3,
     replaces the previous picture wholly, so mixing two runs would double-count every index.
     """
     rows = MetricStore(store_source).fetch_newest_collections(
-        codes=[INDEX_METRIC_CODE, ORACLE_INDEX_METRIC_CODE, FRAGMENTATION_METRIC_CODE],
-        days=int(days), as_of=as_of)
+        codes=_PAGE_CODES, days=int(days), as_of=as_of)
 
     newest: dict[str, str] = {}
-    # Fragmentation keeps its own clock. It is a separate metric on a separate schedule, so its
-    # newest run almost never carries the same timestamp as the index inventory's — dating it
-    # from `newest` would filter every fragmentation row away instead of de-duplicating them.
-    newest_fragmentation: dict[str, str] = {}
+    # Fragmentation keeps its own clock, and so do the heaps. Each is a separate metric on a separate
+    # schedule, so its newest run almost never carries the same timestamp as the index inventory's — dating
+    # it from `newest` would filter every row of it away instead of de-duplicating them.
+    newest_of: dict[tuple[str, str], str] = {}
     for row in rows:
         server = str(row["server_id"] or "")
         stamp = str(row["collected_at"] or "")
         if not server:
             continue
         code = str(row["metric_code"])
-        if code == FRAGMENTATION_METRIC_CODE:
-            if stamp > newest_fragmentation.get(server, ""):
-                newest_fragmentation[server] = stamp
+        if code in (FRAGMENTATION_METRIC_CODE, HEAP_METRIC_CODE):
+            newest_of[code, server] = max(stamp, newest_of.get((code, server), ""))
             continue
         # Both index codes date a server's run: an Oracle server has no usage rows at all, and
         # taking the newest stamp only from those would leave its own rows filtered out by the
@@ -202,10 +211,27 @@ def collect_index_rows(store_source, *, days: int = 3,
             "totals": {}, "databases": [], "disabled": [], "droppable": [], "fragmented": [],
             # The fragmentation run's own time: it runs on its own schedule, and its list sat under
             # the usage run's stamp as if read with it.
-            "fragmentation_as_of": newest_fragmentation.get(server, ""),
+            "fragmentation_as_of": newest_of.get((FRAGMENTATION_METRIC_CODE, server), ""),
+            "heaps": [], "heaps_as_of": newest_of.get((HEAP_METRIC_CODE, server), ""), "not_read": [],
             "indexes": [],
         })
         code = str(row["metric_code"])
+
+        if str(row["metric_unit"] or "") == UNREADABLE_UNIT:
+            # A database (or one heap) the collector could not read: said on the page, or its absence reads as nothing found.
+            if str(row["collected_at"] or "") == newest_of.get((code, server), newest.get(server, "")):
+                fields = _kv(row["message"] or "")
+                table = ".".join(part for part in (fields.get("schema"), fields.get("table")) if part)
+                entry["not_read"].append({"what": _READS.get(code, code), "database": fields.get("db", ""), "table": table,
+                                          "why": fields.get("why", "") or str(row["message"] or "")})
+            continue
+
+        if code == HEAP_METRIC_CODE:
+            fields = _kv(row["message"] or "")
+            if str(row["collected_at"] or "") == entry["heaps_as_of"] and fields.get("table"):
+                entry["heaps"].append({"item": str(row["metric_item"] or ""), "forwarded_pct": str(row["metric_value"] or ""),
+                                       **{key: fields.get(key, "") for key in ("rows", "size_mb", "page_fullness_pct")}})
+            continue
 
         if code == ORACLE_INDEX_METRIC_CODE:
             if str(row["collected_at"] or "") != newest.get(server, ""):
@@ -248,7 +274,7 @@ def collect_index_rows(store_source, *, days: int = 3,
             # not a series. Without it every daily sample in the window stacks up, so one index
             # sitting at 96% for three days reads as three separate fragmented indexes — which is
             # how APPDB_Prod reported "Fragmented (26)" on a day it had 4.
-            if str(row["collected_at"] or "") != newest_fragmentation.get(server, ""):
+            if str(row["collected_at"] or "") != entry["fragmentation_as_of"]:
                 continue
             message = str(row["message"] or "")
             if "action=REBUILD" in message or "action=REORGANIZE" in message:
@@ -388,6 +414,26 @@ def html_file_name(server_id: str) -> str:
     return f"index-usage_{_slug(server_id)}.html"
 
 
+#: The words each block's heading in the report's text holds; what stands above the first heading is the summary.
+_HEADINGS = {"clustered_disabled": "disabled CLUSTERED index(es)", "unusable": "UNUSABLE index(es)", "disabled": "Disabled indexes",
+             "never_analyzed": "Never analyzed", "by_database": "By database", "drop_candidates": "rop candidates",
+             "not_read": "Not read", "fragmented": "Fragmented", "heaps": "Heaps to rebuild", "all_indexes": "All indexes"}
+
+
+def _parts(text: str) -> dict[str, str]:
+    """The report's text by the page's declared blocks (``lib.report_blocks``), ``""`` for one this server has none of. A
+    heading no block is declared for is said by its words: the page is not built with a part nobody knows."""
+    parts = {"summary": [], **{code: [] for code in _HEADINGS}}
+    code = "summary"
+    for line in text.splitlines():
+        if line.startswith("### "):
+            code = next((name for name, words in _HEADINGS.items() if words in line), "")
+            if not code:
+                raise report_blocks.BlockError(f"the index report has a part no block is declared for: {line[4:]}")
+        parts[code].append(line)
+    return {name: "\n".join(lines) for name, lines in parts.items()}
+
+
 def _markdown_tables_to_html(text: str) -> str:
     """Turn the report's pipe tables into real HTML tables, leave everything else as text.
 
@@ -481,7 +527,7 @@ def peer_status(entry: dict[str, Any]) -> str:
     """
     if any(d.get("clustered") for d in entry.get("disabled", [])):
         return "crit"
-    if entry.get("disabled") or entry.get("fragmented") or (entry.get("droppable") and not entry.get("short_sample")):
+    if entry.get("disabled") or entry.get("fragmented") or entry.get("heaps") or (entry.get("droppable") and not entry.get("short_sample")):
         return "warn"
     return "ok"
 
@@ -569,38 +615,37 @@ def write_index_report_html(entry: dict[str, Any], text: str, out_dir: Path,
     server_id = str(entry.get("server_id") or "")
     engine = engine_sections.section_label(engine_sections.section_of(entry.get("engine") or "sqlserver"))
     # The report text is shared with Telegram and opens with its own title line; on the page the
-    # masthead says it, so the line is not repeated under it.
+    # masthead says it, so the line is not repeated under it. Nor are its two links to other reports: a chat has no menu,
+    # and a page has.
     body = "\n".join(line for line in text.splitlines()
-                      if not line.startswith(("Index Usage Report", "Index Inventory Report")))
+                      if not line.startswith(("Index Usage Report", "Index Inventory Report", "Server dashboard: ",
+                                              "Fleet inventory: ")))
     page = (
         "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width, initial-scale=1'>"
         f"<title>Index Usage — {_escape(server_id)}</title>"
         "<style>" + page_style.CSS + _INDEX_PAGE_CSS + long_table.CSS + page_banner.CSS + "</style></head><body>"
         '<header class="masthead"><div class="wrap">'
-        + page_banner.render(alert=lockdown_store.page_notice(), console=data_sources.console_href(),
-            title="Index Usage",
-            scope=server_id,
+        + report_head.head(INDEX_PAGE, scope=server_id,
             # The moment the numbers were measured, not the moment the file was written. A page
             # rebuilt for a past day by the backfill must say that day, or the stamp is a lie that
             # looks like a fact.
             snapshot_at=format_display_text(entry.get("collected_at")),
-            here=INDEX_PAGE,
             # Only the pages this report root actually holds. A root whose SLA app has never run
             # has no sla.html, and offering it produces the one thing every page rule here
             # forbids: a link that 404s. The menu's entry is the list of these pages, which a whole pass
             # writes before them; every index page carries a picker over the others too.
-            links=page_banner.siblings_present(lambda name: (out_dir / name).exists()))
-        + f'<h1 class="title">{_escape(server_id)}</h1>'
+            held=lambda name: (out_dir / name).exists())
+        + f'<!--dbo:block:title--><h1 class="title">{_escape(server_id)}</h1>'
         + f'<p class="subtitle">{_escape(engine)} · index '
         + ("inventory" if engine == "Oracle" else "usage") + _age_html(entry.get("collected_at")) + "</p>"
         + _kpi_strip(entry)
-        + "</div></header><div class=\"wrap content\">"
-        + _peer_nav_html(peers or [], server_id)
-        + _markdown_tables_to_html(body)
-        + "</div>" + _AGE_JS + "</body></html>"
+        + "<!--/dbo:block:title--></div></header><div class=\"wrap content\"><!--dbo:blocks-->"
+        + report_blocks.mark("picker", _peer_nav_html(peers or [], server_id))
+        + "".join(report_blocks.mark(code, _markdown_tables_to_html(part)) for code, part in _parts(body).items())
+        + "<!--/dbo:blocks--></div>" + _AGE_JS + "</body></html>"
     )
-    page = page_kit.inline(page)
+    page = page_kit.inline(report_head.body("index_usage", page))
     if stamp:
         atomic_write_text(out_dir / report_archive.archive_name(stamp, html_file_name(entry["server_id"])), page, made_again=True)
     if archive_only:
@@ -628,7 +673,7 @@ def write_index_report_html(entry: dict[str, Any], text: str, out_dir: Path,
 _INDEX_PAGE_CSS = (
     # The restart caveat is Tabler's warning alert (lib.page_kit.ALIASES); only its size is the page's.
     ".banner{font-size:17px;font-weight:700;line-height:1.35;margin:18px 0 6px}"
-    ".content > p{margin:6px 0}"
+    ".content [data-block] > p{margin:6px 0}"
     ".content thead th:first-child,.content tbody td:first-child{width:34%}"
     ".content tbody td:first-child{overflow-wrap:anywhere;min-width:200px}"
 )
@@ -717,6 +762,12 @@ def _float(value: Any) -> float:
         return -1.0
 
 
+def _action_of(row: dict[str, Any]) -> str:
+    """The collector's own verdict on a fragmented index; only a row stored before the collector carried one is judged here, and then
+    with the collector's threshold, not a different one."""
+    return str(row.get("action") or ("REBUILD" if _float(row.get("pct")) >= 60 else "REORGANIZE"))
+
+
 def _fragmented_section(fragmented: list[dict[str, Any]], limit: int | None, *, as_of: str = "") -> list[str]:
     """The fragmented table, with enough on each row to decide what to do about it.
 
@@ -750,7 +801,9 @@ def _fragmented_section(fragmented: list[dict[str, Any]], limit: int | None, *, 
         heading += f" · fragmentation read {format_display_text(as_of)}"
     out = [heading, ""]
     if total_mb > 0:
-        out += [f"Total {total_mb:,.1f} MB of index to rebuild. "
+        rebuild_mb = sum(max(_float(row.get("size_mb")), 0) for row in fragmented if _action_of(row) == "REBUILD")
+        rebuild = sum(1 for row in fragmented if _action_of(row) == "REBUILD")
+        out += [f"To rebuild: {rebuild}, {rebuild_mb:,.1f} MB. To reorganize: {len(fragmented) - rebuild}, {total_mb - rebuild_mb:,.1f} MB. "
                 "Fragmentation is measured in LIMITED mode, so record count and page density are "
                 "not collected — they need a SAMPLED scan.", ""]
 
@@ -760,9 +813,7 @@ def _fragmented_section(fragmented: list[dict[str, Any]], limit: int | None, *, 
     shown, hidden = _cap(ordered, limit)
     for row in shown:
         pct = row.get("pct") or "?"
-        # The collector's own verdict; only fall back to recomputing it for a row stored before
-        # the collector carried one, and then with the collector's threshold, not a different one.
-        action = row.get("action") or ("REBUILD" if _float(pct) >= 60 else "REORGANIZE")
+        action = _action_of(row)
         pages = row.get("page_count") or ""
         out.append(
             f"| `{_index_label(row['item'])}` | {row.get('partition') or '-'} "
@@ -773,6 +824,34 @@ def _fragmented_section(fragmented: list[dict[str, Any]], limit: int | None, *, 
         out.append(f"| _... and {hidden} more_ | | | | | | | |")
     out.append("")
     return out
+
+
+def _not_read_section(not_read: list[dict[str, Any]]) -> list[str]:
+    """The databases (and heaps) a metric could not read, by name: two databases of one server were left out of *Fragmented* on
+    every night they were watched, and the page said *Fragmented (69)* and no more."""
+    out = [f"### Not read ({len(not_read)})", "", "What is not read is in none of the lists below, and its absence there says nothing of it.", "",
+           "| Database | Table | What was asked | Why |", "| --- | --- | --- | --- |"]
+    out += [f"| {row['database'] or '-'} | {row['table'] or '-'} | {row['what']} | {row['why'].replace('|', ' ')} |"
+            for row in sorted(not_read, key=lambda row: (row["database"], row["what"], row["table"]))]
+    return [*out, ""]
+
+
+def _heaps_section(heaps: list[dict[str, Any]], limit: int | None, *, as_of: str = "") -> list[str]:
+    """The tables without a clustered index that a rebuild would do something for, the largest first.
+
+    Two reasons, each with its own number: forwarded records (a read of such a row costs a second read) and pages that stand
+    mostly empty (what a purge left; a heap gives nothing back by itself)."""
+    room_mb = sum(max(_float(row["size_mb"]), 0) * (100 - max(_float(row["page_fullness_pct"]), 0)) / 100 for row in heaps)
+    out = [f"### Heaps to rebuild ({len(heaps)})" + (f" · heaps read {format_display_text(as_of)}" if as_of else ""), "",
+           "Tables without a clustered index. `ALTER INDEX` does nothing for them: `ALTER TABLE ... REBUILD` does, and rebuilds every "
+           f"nonclustered index of the table with it. Room in their pages: {room_mb:,.0f} MB.", "",
+           "| Table | Size MB | Rows | Forwarded | Pages full | Recommend action |", "| --- | ---: | ---: | ---: | ---: | --- |"]
+    shown, hidden = _cap(sorted(heaps, key=lambda row: _float(row["size_mb"]), reverse=True), limit)
+    out += [f"| `{_index_label(row['item'])}` | {row['size_mb'] or '-'} | {_int(row['rows']):,} | {row['forwarded_pct'] or '?'}% "
+            f"| {row['page_fullness_pct'] or '?'}% | ALTER TABLE ... REBUILD, or a clustered index |" for row in shown]
+    if hidden:
+        out.append(f"| _... and {hidden} more_ | | | | | |")
+    return [*out, ""]
 
 
 def _index_label(item: Any) -> str:
@@ -976,8 +1055,13 @@ def format_index_report(entry: dict[str, Any], *, limit: int | None = DEFAULT_DE
             f"| disabled | {totals.get('disabled', 0)} | ALTER INDEX ... DISABLE was run |",
             f"| droppable | {of_sample('droppable')} | nonclustered, not unique, no constraint, never read |"]
     if totals.get("fragmented") or entry.get("fragmented"):
-        out.append(f"| fragmented | {len(entry.get('fragmented') or [])} | above the rebuild threshold |")
+        to_rebuild = sum(1 for row in entry.get("fragmented") or [] if _action_of(row) == "REBUILD")
+        out.append(f"| fragmented | {len(entry.get('fragmented') or [])} | 30 % or more: {to_rebuild} to rebuild, the others to reorganize |")
+    if entry.get("heaps"):
+        out.append(f"| heaps | {len(entry['heaps'])} | tables without a clustered index that a rebuild would do something for |")
     out.append("")
+    if entry.get("not_read"):
+        out += _not_read_section(entry["not_read"])
     clustered = [d for d in entry.get("disabled", []) if d.get("clustered")]
     if clustered:
         out += [f"### CRITICAL — {len(clustered)} disabled CLUSTERED index(es)",
@@ -1012,13 +1096,15 @@ def format_index_report(entry: dict[str, Any], *, limit: int | None = DEFAULT_DE
                 "",
                 "| Database | Total | Cold | Disabled | Droppable | Recommend action |",
                 "| --- | ---: | ---: | ---: | ---: | --- |"]
-        shown, _hidden = _cap(listed, limit)
+        shown, hidden = _cap(listed, limit)
         for row in shown:
             drop = row.get("droppable", 0)
             action = ("wait — short sample" if drop and short else "review the drop candidates above" if drop
                       else "no action — cold indexes here are constraints or clustered")
             out.append(f"| {row['database']} | {row.get('indexes_total', 0)} | {row.get('cold', 0)} "
                        f"| {row.get('disabled', 0)} | {drop} | {action} |")
+        if hidden:
+            out.append(f"| _... and {hidden} more_ | | | | | |")
         out.append("")
 
     droppable = sorted(entry.get("droppable", []), key=lambda r: r["writes"], reverse=True)
@@ -1042,6 +1128,9 @@ def format_index_report(entry: dict[str, Any], *, limit: int | None = DEFAULT_DE
     fragmented = entry.get("fragmented") or []
     if fragmented:
         out += _fragmented_section(fragmented, limit, as_of=str(entry.get("fragmentation_as_of") or ""))
+    heaps = entry.get("heaps") or []
+    if heaps:
+        out += _heaps_section(heaps, limit, as_of=str(entry.get("heaps_as_of") or ""))
 
     every = entry.get("indexes") or []
     if every:
@@ -1072,8 +1161,9 @@ def format_index_report(entry: dict[str, Any], *, limit: int | None = DEFAULT_DE
             out.append(f"| _... and {hidden} more_ |" + " |" * 15)
         out.append("")
 
-    if not (clustered or other_disabled or droppable or fragmented):
-        out.append("No disabled indexes, no drop candidates and nothing fragmented.")
+    if not (clustered or other_disabled or droppable or fragmented or heaps):
+        out.append("No disabled indexes, no drop candidates and nothing fragmented"
+                   + (" in what was read." if entry.get("not_read") else "."))
     return "\n".join(out).rstrip() + "\n"
 
 
@@ -1125,22 +1215,20 @@ def write_index_list(fleet: dict[str, dict[str, Any]], out_dir: Path, *, order: 
     newest = max((str(entry.get("collected_at") or "") for entry in fleet.values()), default="")
     head = "".join(f"<th>{name}</th>" for name in ("Server", "Engine", "Read at", "Counters cover")) + "".join(
         f"<th class='num-cell'>{name}</th>" for name in ("Indexes", "Drop candidates", "Disabled or unusable", "Fragmented"))
-    page = page_kit.inline(
+    page = page_kit.inline(report_head.body("index_usage_list",
         "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width, initial-scale=1'><title>Index usage</title>"
         "<style>" + page_style.CSS + page_banner.CSS + '</style></head><body><header class="masthead"><div class="wrap">'
-        + page_banner.render(alert=lockdown_store.page_notice(), console=data_sources.console_href(), title="Index usage",
-                             snapshot_at=format_display_text(newest), here=INDEX_PAGE,
-                             state=("", f"{len(rows)} servers read" + (f"; {len(left)} no longer collected" if left else "")),
-                             links=page_banner.siblings_present(lambda name: name == INDEX_PAGE or (out_dir / name).exists()))
-        + '<h1 class="title">Index usage</h1><p class="subtitle">one report per server: which indexes are used, disabled, '
+        + report_head.head(INDEX_PAGE, snapshot_at=format_display_text(newest), held=lambda name: (out_dir / name).exists(),
+                           state=("", f"{len(rows)} servers read" + (f"; {len(left)} no longer collected" if left else "")))
+        + "<!--dbo:block:title-->" + '<h1 class="title">Index usage</h1><p class="subtitle">one report per server: which indexes are used, disabled, '
         "fragmented, and which nobody read since the counters began"
-        + _age_html(newest) + '</p></div></header><div class="wrap content">'
-        + f"<div class='table-responsive'><table class='table table-sm'><thead><tr>{head}</tr></thead><tbody>{''.join(rows)}</tbody></table></div>"
-        + (f"<h3 class='part'>Not collected any more</h3><p class='subtitle'>The last pass read no index metric of these servers. Their pages are as "
+        + _age_html(newest) + '</p><!--/dbo:block:title--></div></header><div class="wrap content"><!--dbo:blocks-->'
+        + report_blocks.mark("servers", f"<div class='table-responsive'><table class='table table-sm'><thead><tr>{head}</tr></thead><tbody>{''.join(rows)}</tbody></table></div>")
+        + report_blocks.mark("not_collected", f"<h3 class='part'>Not collected any more</h3><p class='subtitle'>The last pass read no index metric of these servers. Their pages are as "
            "they were last written.</p><div class='table-responsive'><table class='table table-sm'><thead><tr><th>Page</th>"
            f"<th>Last written</th></tr></thead><tbody>{stale}</tbody></table></div>" if stale else "")
-        + "</div>" + _AGE_JS + "</body></html>")
+        + "<!--/dbo:blocks--></div>" + _AGE_JS + "</body></html>"))
     if stamp:
         atomic_write_text(out_dir / report_archive.archive_name(stamp, INDEX_PAGE), page, made_again=True)
     path = out_dir / INDEX_PAGE
@@ -1158,14 +1246,13 @@ def _made_of(readings: list[dict[str, Any]], out_dir: Path, *, days: int, limit:
              order: list[str] | None) -> str:
     """Everything a build of the index pages is made of, in one word: the newest reading of each index metric on each
     server, and what the pages carry around it - the menu with its version, its links and a lockdown's notice, the
-    clock, the pages lying beside them. Two builds of one word write the same pages.
+    numbers and names this node set for their blocks, the clock, the pages lying beside them. Two builds of one word write the
+    same pages.
 
     ``day`` is part of it, so the day's own copy is written on each day."""
     stated = [
         readings,
-        page_banner.render(alert=lockdown_store.page_notice(), console=data_sources.console_href(), title="",
-                           here=INDEX_PAGE, links=page_banner.siblings_present(
-                               lambda name: name == INDEX_PAGE or (out_dir / name).exists())),
+        report_head.head(INDEX_PAGE, held=lambda name: (out_dir / name).exists()), sorted(report_declaration.page_blocks().items()),
         report_base_url(), format_offset(offset_minutes()), sorted(path.name for path in out_dir.glob("index-usage_*.html")),
         int(days), int(limit), day, order or []]
     return hashlib.sha256(json.dumps(stated, sort_keys=True, default=str).encode("utf-8")).hexdigest()
@@ -1209,7 +1296,7 @@ def create_index_reports(*, sqlite_path: str | Path, days: int = 3,
         # Asked before the rows are read: a reading that lands between the two is in the pages and not in what they are
         # recorded as made of, and the next pass builds again.
         readings = MetricStore(sqlite_path).fetch_newest_readings(
-            codes=[INDEX_METRIC_CODE, ORACLE_INDEX_METRIC_CODE, FRAGMENTATION_METRIC_CODE], days=int(days))
+            codes=_PAGE_CODES, days=int(days))
         around = {"days": days, "limit": limit, "day": day, "order": order}
         standing = _still_stand(Path(output_dir), _made_of(readings, Path(output_dir), **around)) if when_changed else None
         if standing is not None:

@@ -62,6 +62,15 @@ def read_json_request(source: str) -> dict[str, Any]:
     return parse_json_request(payload_text)
 
 
+def _quotes_taken(payload_text: str) -> str:
+    """What to do where a shell took the double quotes out of an inline request, or nothing: ``{server_id: ACME-1}`` arrived."""
+    text = payload_text.strip()
+    if not (text[:1] in ("{", "'") and ":" in text and '"' not in text):
+        return ""
+    return (". It holds no double quote: the shell took them, as Windows PowerShell 5.1 and cmd do with an inline request. Write the request "
+            "to a file and name it, quoted: \"@request.json\"")
+
+
 def parse_json_request(payload_text: str) -> dict[str, Any]:
     """The request a text holds, or ``ValueError`` saying why it is none - the last step of
     :func:`read_json_request`, on its own for a command's standing form, which reads a
@@ -69,7 +78,7 @@ def parse_json_request(payload_text: str) -> dict[str, Any]:
     try:
         request = json.loads(payload_text)
     except json.JSONDecodeError as exc:
-        raise ValueError(f"request is not valid JSON: {exc}") from exc
+        raise ValueError(f"request is not valid JSON: {exc}{_quotes_taken(payload_text)}") from exc
     if not isinstance(request, dict):
         raise ValueError("request must be a JSON object.")
     return request

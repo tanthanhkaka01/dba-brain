@@ -443,7 +443,7 @@ the engine verified the file:
 | --- | --- | --- |
 | `mssql_backup_database.sh` / `.ps1` | `.bak` / `.trn` written | `RESTORE VERIFYONLY ... WITH CHECKSUM` - every page checksum re-read (`WITH CHECKSUM` since 0.34.0). Windows hashes through .NET: PowerShell 2.0 has no `Get-FileHash` |
 | `pg_basebackup_database.sh` | base backup **directory** (`FULL_BASE` / `INCR_BASE`); the sha256 is its `backup_manifest`'s, which holds a checksum of every file | `pg_verifybackup` against that manifest; without `pg_waldump` the files are still checked (`-n`, said in the note); an incremental, which it cannot judge alone, is `not_run` |
-| `pg_archive_wal.sh` | archived WAL segment after `CATALOG_AFTER` (the newest the catalog holds - PostgreSQL writes the archive, not the job), at most `CATALOG_MAX_FILES` (200) a run, before the cleanup | `not_run` - a segment is checked when it is replayed |
+| `pg_archive_wal.sh` | archived WAL segment after `CATALOG_AFTER` (the newest the catalog holds - PostgreSQL writes the archive, not the job), at most `CATALOG_MAX_FILES` (200) a run, before the cleanup, with when it was archived (`written`) | `not_run` - a segment is checked when it is replayed; `failed` for one that is not the cluster's `wal_segment_size` (empty, or cut off), with its place in the log |
 | `oracle_rman_database.sh` / `_archivelog.sh` | backup piece RMAN names (`piece handle=... tag=...`), its type from the tag (`DBOPS_L0` → `RMAN_L0`, `DBOPS_ARCH` → `ARCHIVELOG`, ...) | `VALIDATE BACKUPSET` on the sets this run completed |
 | `oracle_exp_windows.cmd` | the `exp` dump (`EXP_DUMP`, with the job's `EXP_PARAMS`; `ORACLE_BACKUP_METHOD` must be `exp`) of an Oracle 8i database on Windows Server 2003, run over `wmi` under cmd.exe; **its sha256 is empty** - NT 5 has none - and `run_backup` fills it over the share (`file-checksum`, above) before the run is done, the size checked against the line's | `imp` with `IMP_VERIFY_PARAMS` (`EXP_VERIFY imp_show`; `full=y show=y`) reads the whole dump back and writes nothing to the database; `none` leaves it `not_run` |
 
@@ -1385,7 +1385,7 @@ commands, with the rights of the login the request states; an app (MCP, the bot)
 | --- | --- | --- |
 | `table-info` `{"object": "dbo.Orders"}` | `columns` (type, length, nullable, identity, computed, default), `indexes` (keys, included, filter, unique, primary, disabled), `row_count`, `reserved_mb` | SQL Server, PostgreSQL, Oracle, MySQL |
 | `object-source` `{"object": "dbo.usp_x"}` | `objects`: each definition of that name - procedure, function, view, trigger (Oracle: package, type, from `ALL_SOURCE`) | the four |
-| `db-activity` `{"view": ...}` | `requests` running now, `blocking`, `waits` now, `top_queries` since the plans were cached, `deadlocks` (SQL Server 2017+: the last `max_rows` from system_health, a row per process with its statement, the locks held and waited for), `errorlog` (SQL Server: `sp_readerrorlog` - not the xp, which `VIEW ANY ERROR LOG` does not open - newest line first - `log_number` 0 the current log to 99, `search` a substring; run-sql refuses it as an EXEC, so this is an agent's only way to the log; 2022+ needs `VIEW ANY ERROR LOG`, earlier `securityadmin`, and the refusal says so; PostgreSQL the newest log file but `log_number` in `pg_ls_logdir()`, its last 1 MiB read by `pg_read_file` - `logging_collector` must be on, and when it is off the answer says where the log goes instead; needs `pg_monitor` + `pg_read_server_files`; Oracle 12.2+ `V$DIAG_ALERT_EXT`; MySQL 8.0.22+ `performance_schema.error_log` - those two keep one log, `log_number` 0 only; each refusal names the grant); `max_rows` 1-1000 (50). PostgreSQL and Oracle have no `deadlocks` view: refused, naming the views they have | SQL Server, PostgreSQL (`top_queries` needs `pg_stat_statements`), Oracle - and Oracle 8i behind its bridge (`requests`, `blocking` from `V$LOCK`, `waits` from `V$SESSION_WAIT` with the idle events named, `top_queries` by logical reads and hash value; `errorlog` answers that 8i keeps the alert log as a file only and names `background_dump_dest`); MySQL every view (`blocking` from `sys.innodb_lock_waits` - row locks, a metadata lock shows in `waits`; `waits` from the process list, InnoDB's `LOCK WAIT` named - `performance_schema.events_waits_current` ships switched off; `deadlocks` the latest one `SHOW ENGINE INNODB STATUS` keeps, a row per transaction, the victim first - `blocking`, `waits` of others and `deadlocks` need `PROCESS`, and the refusal says so) |
+| `db-activity` `{"view": ...}` | `requests` running now, `blocking`, `waits` now, `top_queries` since the plans were cached, `deadlocks` (SQL Server 2017+, an older one is refused with its version: the last `max_rows` from system_health, a row per process with its statement, the locks held and waited for), `errorlog` (SQL Server: `sp_readerrorlog` - not the xp, which `VIEW ANY ERROR LOG` does not open - newest line first - `log_number` 0 the current log to 99, `search` a substring; run-sql refuses it as an EXEC, so this is an agent's only way to the log; 2022+ needs `VIEW ANY ERROR LOG`, earlier `securityadmin`, and the refusal says so; PostgreSQL the newest log file but `log_number` in `pg_ls_logdir()`, its last 1 MiB read by `pg_read_file` - `logging_collector` must be on, and when it is off the answer says where the log goes instead; needs `pg_monitor` + `pg_read_server_files`; Oracle 12.2+ `V$DIAG_ALERT_EXT`; MySQL 8.0.22+ `performance_schema.error_log` - those two keep one log, `log_number` 0 only; each refusal names the grant); `max_rows` 1-1000 (50). PostgreSQL and Oracle have no `deadlocks` view: refused, naming the views they have | SQL Server, PostgreSQL (`top_queries` needs `pg_stat_statements`), Oracle - and Oracle 8i behind its bridge (`requests`, `blocking` from `V$LOCK`, `waits` from `V$SESSION_WAIT` with the idle events named, `top_queries` by logical reads and hash value; `errorlog` answers that 8i keeps the alert log as a file only and names `background_dump_dest`); MySQL every view (`blocking` from `sys.innodb_lock_waits` - row locks, a metadata lock shows in `waits`; `waits` from the process list, InnoDB's `LOCK WAIT` named - `performance_schema.events_waits_current` ships switched off; `deadlocks` the latest one `SHOW ENGINE INNODB STATUS` keeps, a row per transaction, the victim first - `blocking`, `waits` of others and `deadlocks` need `PROCESS`, and the refusal says so) |
 | `query-plan` `{"sql_text": ...}` | the estimated plan - **compiled, never run** (SQL Server `SHOWPLAN_XML`, with `estimated_cost`, `top_operators`, `missing_indexes`; PostgreSQL and MySQL `EXPLAIN` without `ANALYZE`; Oracle `EXPLAIN PLAN` under a statement id of its own, read back through `DBMS_XPLAN.DISPLAY` and `PLAN_TABLE` for the cost and operators, then rolled back - `PLAN_TABLE` is a session-private temporary table; one statement only, a `GO` line refused) | the four |
 
 A name is checked to be a name (letters, digits, `_ $ # @ -`, spaces, dots, and `[ ] " \`` around a part) and
@@ -1401,7 +1401,7 @@ What a restored copy holds that the live database lost - the answer an incident 
 minus source), `only_in_source`, `only_in_destination`, `same_count`, `differing_count`:
 
 ```bash
-python -m dbabrain.common.cli compare-databases @request.json
+python -m dbabrain.common.cli compare-databases "@request.json"
 # {"source": {"target": "<server_id>", "database_name": "SALES"},
 #  "destination": {"database_name": "SALES_restored"}, "tables": ["dbo.Order*"], "exact": false}
 ```
@@ -1411,6 +1411,9 @@ python -m dbabrain.common.cli compare-databases @request.json
 - **The catalog unless `exact`.** SQL Server's `sys.partitions` is current; PostgreSQL's `reltuples`, MySQL's
   `table_rows` and Oracle's `num_rows` are statistics, and `rows_from` says so. `exact: true` counts each table
   with `COUNT(*)` on both sides - every table read, so on a production database a by-hand choice.
+- **A table whose count runs its owner's code is not counted**, and is named in `not_counted` with what it runs: a security policy that
+  filters it, and on PostgreSQL what an index, a partition key or statistics call while the statement is planned. It would run with the
+  rights of the login of the comparison. `run_source_code: true` counts it; over MCP it is not offered.
 - **One engine on both sides**, and a table named differently only in case is one table. Nothing is written; a
   side that names no database, or the same database twice, is refused before anything connects.
 
@@ -1724,7 +1727,7 @@ to a command of its own is a second prompt written app-side, which is the thing 
 to prevent.
 
 ```bash
-python -m dbabrain.common.cli authorize @data/request.json
+python -m dbabrain.common.cli authorize "@data/request.json"
 ```
 
 ```json
@@ -1773,7 +1776,7 @@ know it came back* — and answers it the same way for **Windows and Ubuntu/Linu
 
 | Entry point | CLI | What it does | Platforms |
 | --- | --- | --- | --- |
-| `host_facts(request)` | `host-facts` | Read-only. Uptime, disks, services, pending reboot, identity (`whoami`, the login the facts were read as) — **one fact shape on both platforms** | Windows + Linux |
+| `host_facts(request)` | `host-facts` | Read-only. Uptime, disks, services, pending reboot, identity (`whoami`, the login the facts were read as) — **one fact shape on both platforms**. The last boot of a Linux host is told by its journal (2.11), by the last line of the boot's first ten minutes: a clock is set as a host starts. `uptime -s`, which moves whenever the clock is set, answers only where no journal can be read | Windows + Linux |
 | `service_control(request)` | `host-service` | `status` (read-only) / `start` / `stop` / `restart`, then wait for the end state | Windows services + systemd units |
 | `restart_host(request)` | `host-restart` | Restart and prove it came back: state before → wait down → wait up → wait services → state after | Windows + Linux |
 | `host_updates.host_updates(request)` | `host-updates` | The OS updates a host waits for: `list` (read-only) or `install`, then what is left and whether a reboot is needed (`restart: true` hands it to `host-restart`) | Windows (WinRM / SSH, PowerShell 3+) + Linux (apt, dnf, yum) |
@@ -1814,13 +1817,13 @@ One contract for every operation that changes a host, so there is nothing per-co
 
 ```bash
 # what state is this host in (read-only)
-python -m dbabrain.common.cli host-facts @facts.json
+python -m dbabrain.common.cli host-facts "@facts.json"
 # {"target": "ACME-192-0-2-250", "services": ["MSSQL$APPDB"],
 #  "access": {"method": "winrm", "host": "192.0.2.250", "port": 5985, "platform": "windows",
 #             "username": "svc_dbops", "auth_type": "password", "password": "..."}}
 
 # restart it and wait for its services — Windows or Ubuntu, same request
-python -m dbabrain.common.cli host-restart @restart.json
+python -m dbabrain.common.cli host-restart "@restart.json"
 # {"target": "ACME-192-0-2-250", "services": ["MSSQL$APPDB", "SQLAgent$APPDB"], "access": {...},
 #  "reason": "clear PendingFileRenameOperations before CU26", "confirm": true}
 ```
@@ -2055,7 +2058,7 @@ result["columns"], result["rows"], result["row_count"], result["truncated"]
 ```
 
 ```bash
-python -m dbabrain.common.cli run-sql @request.json     # or - to read the object from stdin
+python -m dbabrain.common.cli run-sql "@request.json"     # or - to read the object from stdin
 # request.json: {"connection": {...}, "target": "ACME-192-0-2-115", "sql_text": "SELECT 1 AS x"}
 ```
 
@@ -2073,7 +2076,7 @@ a metric's `.sql` here reports a failure the collector would never have hit, whi
 Nothing is rolled back in this mode, so use it for read-only SQL:
 
 ```bash
-python -m dbabrain.common.cli run-sql @request.json
+python -m dbabrain.common.cli run-sql "@request.json"
 # {"connection": {...}, "target": "ACME-192-0-2-245", "autocommit": true, "timeout_seconds": 240,
 #  "sql_file": "dbabrain/metrics/collectors/sqlserver/legacy_2008r2/069_sqlserver_linked_server_status.sql"}
 ```
@@ -2179,7 +2182,7 @@ What is refused is what is *known* to be impossible — Oracle below 12.1 in thi
 both ways out named in the message:
 
 ```bash
-python -m dbabrain.common.cli run-sql @request.json
+python -m dbabrain.common.cli run-sql "@request.json"
 # {"target": "ACME-192-0-2-136", "major_version": 8,
 #  "connection": {"db_type": "oracle", "host": "192.0.2.136", "port": 1521, "service_name": "LEGACY",
 #                 "username": "dbops", "password": "..."},
@@ -2200,13 +2203,16 @@ TLS refusal — with every attempt and every loser's error kept:
 
 ```json
 "tool": {"tool": "auto", "chosen_by": "default",
-         "actual": {"driver": "ODBC Driver 18 for SQL Server", "encryption": "optional",
+         "actual": {"driver": "ODBC Driver 18 for SQL Server", "encryption": "yes",
                     "fell_back": false, "attempts": [...]}}
 ```
 
-The driver order does not change with the version: a 2008 R2 instance completes on Driver 18 with
-`Encrypt=optional`, which encrypts whenever the server offers a certificate, and Driver 17 /
-`Encrypt=no` first would be plaintext (`sqlserver_driver_candidates`).
+**Every byte is encrypted first** (2.11): the walk begins with `Encrypt=yes;TrustServerCertificate=yes`. `optional`, which it began with, is the
+driver's name for the old `no`: the login packet is encrypted and nothing after it, unless the server forces it. The handshake is the same one, so
+it costs nothing: 25 instances from 2008 R2 to 2025 took it in the time they took before. A server that cannot is reached as before and asked
+once a process. **`"sqlserver_encrypt": "require"`** on an instance (`db_instances.json`) never steps down - encrypted, or an error - so nobody on
+the way can talk the connection into plaintext; `pymssql`, the last resort, is then not used, for it may be asked to encrypt and not do it. Whom
+one talks to is proven by `sqlserver_tls_verify` alone. The driver order does not change with the version.
 
 **`target_profile.observed_version`** is what the *server* said, read off the open connection at no round
 trip, and `target_profile.version_drift` appears when it disagrees with the `major_version` somebody typed.
@@ -2217,7 +2223,7 @@ That is every request (rules R09). The **`connection` block** is required
 ([`lib/connection_spec.py`](./14_lib.md)), no inventory file is opened, and `target` is only a label:
 
 ```bash
-python -m dbabrain.common.cli run-sql @request.json
+python -m dbabrain.common.cli run-sql "@request.json"
 # {"connection": {"db_type": "sqlserver", "host": "192.0.2.5", "username": "monitor",
 #                 "password": "...", "major_version": 16, "label": "lab-mssql"},
 #  "sql_text": "SELECT 1"}
@@ -2247,7 +2253,7 @@ host still wants `sh`. On a Windows container host the guarantee is the command 
 verified against a live one.
 
 ```bash
-run-cmd @request.json   # {"access": {...}, "target": "ACME-192-0-2-249-PG-5433", "profile": {"runtime": "docker"},
+run-cmd "@request.json"   # {"access": {...}, "target": "ACME-192-0-2-249-PG-5433", "profile": {"runtime": "docker"},
                         #  "command": "psql --version", "confirm": true, "assume_yes": true}
 #   -> psql (PostgreSQL) 18.4          … stated runtime: inside the container
 # without "runtime": bash: psql: command not found   … the host, unchanged
@@ -2419,7 +2425,7 @@ metrics and a `run-sql` that names none run as). `instance-add` writes its login
 with `keep_default` it adds another and the default stays.
 
 ```bash
-python -m dbabrain.common.cli instance-add @dba_login.json --key-base64 ...
+python -m dbabrain.common.cli instance-add "@dba_login.json" --key-base64 ...
 # {"server_id": "ACME-192-0-2-50", "db_type": "sqlserver", "ip": "192.0.2.50",
 #  "username": "dba", "password": "...", "credential_name": "MSSQL_ACME_192_0_2_50_DBA",
 #  "role": "dba", "keep_default": true}
@@ -2625,7 +2631,7 @@ times somebody most wants to know what version they are talking to.
 ```bash
 python -m dbabrain.common.cli self-status '{}'              # JSON envelope
 python -m dbabrain.common.cli self-status '{"format":"txt"}' # the chat listing
-python -m dbabrain.common.cli self-status @req.json          # {"format":"txt","last_runs":{...}} - stated
+python -m dbabrain.common.cli self-status "@req.json"          # {"format":"txt","last_runs":{...}} - stated
 ```
 
 **What this node schedules.** The listing ends with one line per app command from
@@ -3003,11 +3009,15 @@ of the node's own it answers through dbabrain.dev, for the accounts dbabrain.dev
 store is decrypted, the ref added, and the whole of it re-encrypted with the same key
 (`lib.secret_text.set_secret_text`, which `instance-add` uses for database passwords).
 
-```powershell
-'{"ref": "TELEGRAM_BOT_TOKEN", "value": "<token>"}' | python -m dbabrain.common.cli secret-set -
+```bash
+python -m dbabrain.common.cli secret-set TELEGRAM_BOT_TOKEN      # on a terminal: asks for the value, not shown
+<what gives the request> | python -m dbabrain.common.cli secret-set -      # {"ref": "TELEGRAM_BOT_TOKEN", "value": "<token>"}
 ```
 
-- **Stdin only**, as every command whose request has to carry a secret's value (rules R14). Still
+- **On a terminal the value is asked for.** The first secret of a node asks for the passphrase once more as well: whatever stands
+  in `DBABRAIN_SECRET_KEY` becomes the passphrase of the store, and one typed wrong was found at the next shell. `ai-key`,
+  `instance-add`, `remote-credential-add` and `key-request` ask the same, and `instance-add` asks for a login's password its request leaves out.
+- **A request comes on stdin only**, as every command whose request has to carry a secret's value (rules R14). Still
   one JSON object, but inline JSON puts the secret in argv (readable by every process on the box) and
   `@file` is the plaintext this exists to avoid. Both are refused with the reason; the commands are
   listed and checked on their own in `tests/common/test_common_cli_json_contract.py` (`STDIN_ONLY_COMMANDS`).
@@ -3055,7 +3065,7 @@ of the folder. Sealed, the key stays a file standard tools read, encrypted in Op
 
 ```bash
 python -m dbabrain.common.cli seal-ssh-key '{"key_file": "/app/tools/dbabrain/data/ssh_keys/repo.key", "passphrase_ref": "SSH_KEY_REPO"}'
-python -m dbabrain.common.cli seal-ssh-key @request.json   # {"key_file", "passphrase_ref", "generate": true, "comment"}
+python -m dbabrain.common.cli seal-ssh-key "@request.json"   # {"key_file", "passphrase_ref", "generate": true, "comment"}
 ```
 
 - **In this order**, so a failure leaves the key as it was: read the key (a key already encrypted is
@@ -3084,7 +3094,7 @@ into memory at unlock and writes through it
 
 ```bash
 python -m dbabrain.common.cli sealed-file '{"action": "init", "root": "/app/tools/dbabrain", "recovery_recipients": ["age1..."]}'
-python -m dbabrain.common.cli sealed-file @request.json   # {"action": "seal" | "open" | "check", "root", "path", "source", "out"}
+python -m dbabrain.common.cli sealed-file "@request.json"   # {"action": "seal" | "open" | "check", "root", "path", "source", "out"}
 python -m dbabrain.common.cli sealed-file '{"action": "seal-tree", "root": "/app/tools/dbabrain"}'
 python -m dbabrain.common.cli sealed-file '{"action": "seal-in-place", "root": "/app/tools/dbabrain", "max_bytes": 10000000000}'
 ```
@@ -3404,7 +3414,7 @@ it from the inventory to its metrics page to its index report. Nothing reversibl
 mapping file, no key. A table that turned the showcase back into the estate would *be* the estate.
 
 ```bash
-python -m dbabrain.common.cli build-showcase @data/showcase.json
+python -m dbabrain.common.cli build-showcase "@data/showcase.json"
 ```
 
 A build of a hundred pages takes many minutes. It says where it is on stderr, a line at a time and never a page's name;
@@ -3649,6 +3659,10 @@ every engine:
 A default needs no care on any engine: the copy states every value itself, so no server works one out. On PostgreSQL a function is the server's own when
 it is the catalog's, or an extension's that a superuser owns, and is not volatile - a check may call `lo_export`, which
 writes a file.
+
+**On SQL Server the plan says as well** what it does not carry as it is: a `rowversion`, which each row has anew; a module whose text names
+the source's schema, with how often - its own name is written for the destination's schema, its body is not; and a login that may not see
+security policies, from which one may hide rows. A check or a foreign key disabled on the source is disabled on the copy.
 
 The plan's `notes` name each one, with the function; the command's one line lists what was left out. **`run_source_code: true`**
 copies them as they are and lets the server run them, and the notes say what runs. It is a separate consent from

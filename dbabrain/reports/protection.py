@@ -30,6 +30,7 @@ import re
 from typing import Any
 
 from dbabrain.lib.store_reads import CHANGE_UNIT, SUMMARY_UNIT, UNREADABLE_UNIT
+from dbabrain.lib.text_format import some_of
 
 ENCRYPTION_CODE = "SECURITY_DATA_ENCRYPTION"
 HOST_ADMINS_CODE = "SECURITY_HOST_ADMINS"
@@ -162,7 +163,7 @@ _MARKED_SETTINGS = {"sshd:permitrootlogin": {"yes"}, "sshd:passwordauthenticatio
 
 
 def build_admins(code_map: dict) -> dict:
-    """Who can be an administrator on the host: accounts by what gives them the right, who may log on, settings, keys."""
+    """Who can be an administrator on the host: accounts by what gives them the right, settings, keys."""
     rows = _rows(code_map, HOST_ADMINS_CODE)
     if not rows:
         return {"collected": False}
@@ -170,7 +171,6 @@ def build_admins(code_map: dict) -> dict:
     settings: list[dict] = []
     keys: list[dict] = []
     unreadable: list[dict] = []
-    logons: dict[str, dict] = {}
     read_as, root_access, signed_in_as = "", "", ""
     for item, row in rows:
         unit = str(row.get("metric_unit") or "").lower()
@@ -186,13 +186,13 @@ def build_admins(code_map: dict) -> dict:
             read_as, root_access, signed_in_as = value, fields.get("root_access", ""), fields.get("signed_in_as", "")
         elif unit == SUMMARY_UNIT:
             continue
-        elif name.startswith("account:"):
-            logons.setdefault(name[len("account:"):], {})["shell"] = value
-        elif name.startswith("password:"):
-            logons.setdefault(name[len("password:"):], {})["password"] = value
+        elif name.startswith(("account:", "password:")):
+            continue  # who may sign in at all: a table of the server page (reports_config.json server_tables)
         elif name.startswith("sudo:"):
+            # A rule for a group none of whose members is here: the collector says whether the host knows the group at all.
+            about = message.partition(", ")[2].rpartition(", file=")[0] if name[len("sudo:"):][:1] in ("%", "+") else ""
             accounts.append({"group": "sudo", "account": name[len("sudo:"):], "kind": value, "sid": "",
-                             "source": "without a password" if "NOPASSWD" in value else ""})
+                             "source": "; ".join(part for part in ("without a password" if "NOPASSWD" in value else "", about) if part)})
         elif name.startswith("socket:"):
             group, _, account = name[len("socket:"):].partition(":")
             accounts.append({"group": group, "account": account, "kind": value, "sid": "",
@@ -224,8 +224,6 @@ def build_admins(code_map: dict) -> dict:
         "readAs": read_as,
         "signedInAs": signed_in_as,
         "rootAccess": root_access,
-        "logons": [{"account": account, "shell": said.get("shell", ""), "password": said.get("password", "")}
-                   for account, said in sorted(logons.items(), key=lambda pair: pair[0].casefold())],
         "accounts": accounts,
         "settings": settings,
         "keys": keys,
@@ -267,7 +265,7 @@ def build_protection(code_map: dict, *, environment: str = "", edition: str = ""
         plain = [entry["name"] for entry in encryption["items"] if entry["notEncrypted"]]
         if plain:
             scope = encryption["items"][0]["scope"]
-            listed = ", ".join(plain[:6]) + (", ..." if len(plain) > 6 else "")
+            listed = some_of(plain, 6)
             findings.append(
                 f"data files not encrypted at rest: {len(plain)} of {encryption['total']} "
                 f"{scope}{'s' if encryption['total'] != 1 else ''} ({listed}) - a copy of the files "

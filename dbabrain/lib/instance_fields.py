@@ -110,6 +110,7 @@ TABLE: dict[str, dict[str, str]] = {
     "sql_access": _engines(OPTIONAL),
     "sqlserver_driver": _only(sqlserver=OPTIONAL),
     "sqlserver_tls_verify": _only(sqlserver=OPTIONAL),
+    "sqlserver_encrypt": _only(sqlserver=OPTIONAL),
     # What runs against it, and how a person reads it.
     "metrics": _every(OPTIONAL),
     "report_policy": _every(OPTIONAL),

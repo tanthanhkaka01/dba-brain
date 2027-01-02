@@ -137,6 +137,13 @@ def test_a_value_cmd_cannot_hold_is_refused_rather_than_cut():
         wmi_run.cmd_script("set X", env={"X": 'say "hi"'})
 
 
+@pytest.mark.parametrize("name", ['X" & del C:\\x & set "Y', "A B", "1X", "", "X=1", "X\n"])
+def test_a_variables_name_that_is_none_is_refused_as_every_other_shell_refuses_it(name):
+    """R5-03: the name went into the script of cmd as it came; over SSH and WinRM it was held to a name's form."""
+    with pytest.raises(ValueError, match="variable"):
+        wmi_run.cmd_script("set X", env={name: "1"})
+
+
 def test_the_runner_is_one_command_line_cmd_can_read_whole():
     base = wmi_run.runner_base("C:\\WINDOWS\\", "abc")
     line = wmi_run.runner_command_line(key=wmi_run.run_key("abc"), base=base)

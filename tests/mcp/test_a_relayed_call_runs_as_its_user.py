@@ -291,7 +291,7 @@ def test_list_targets_says_how_many_it_lists_then_how_many_are_active_and_switch
 
     assert [item["server_id"] for item in answer["data"]["targets"]] == ["SQL-A", "SQL-B", "PG-A"]
     assert answer["message"] == ("3 target(s) you can address: 2 active, 1 switched off (active: false) - listed, "
-                                 "and nothing scheduled runs on those.")
+                                 "and nothing scheduled runs on those, except a backup or restore entry that is active itself.")
     assert (answer["metrics"]["target_count"], answer["metrics"]["active_count"]) == (3, 2)
 
 

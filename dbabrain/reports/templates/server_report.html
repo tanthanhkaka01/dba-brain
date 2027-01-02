@@ -51,6 +51,12 @@
 
   /* ---------- Verdict ---------- */
   .verdict{display:grid; grid-template-columns:minmax(230px,1fr) 2fr; gap:14px; margin-bottom:18px}
+  /* On a phone one under another. Side by side the verdict's cards need 433 px, and an engine's label with a server's name of
+     31 characters 421: the page slid sideways as a whole. */
+  @media (max-width:640px){
+    .verdict,.picker{grid-template-columns:minmax(0,1fr)}
+    .picker button{white-space:normal; overflow-wrap:anywhere}
+  }
   .vcard{padding:16px 18px}
   .vcard.crit{background:var(--crit-bg); border-color:var(--crit-line)}
   .vcard.warn{background:var(--warn-bg); border-color:var(--warn-line)}
@@ -174,10 +180,14 @@
   table.rpt details li{font-size:11.5px; margin-bottom:2px}
   .sec-tools{float:right; font-size:11.5px; color:var(--muted); font-weight:400}
   .ffilters{margin:4px 0 8px}
-  .ffilter{font-size:12px; color:var(--muted); margin-right:12px; display:inline-block}
-  .ffilter select, .ffilter input{display:inline-block; width:auto; margin-left:4px}
-  /* A table's remark: advice under the row's own name, in words. */
-  table.rpt .st-remark{font-family:inherit; font-size:12px; color:var(--warn)}
+  .ffilter{font-size:12px; color:var(--muted); margin-right:12px; display:inline-block; max-width:100%}
+  .ffilter select, .ffilter input{display:inline-block; width:auto; max-width:100%; margin-left:4px}
+  /* A table's remark: advice under the row it is about, as wide as the table. In the first column it was as narrow as a
+     word of that column, and one row of twelve columns was a screen high. */
+  table.rpt td.st-remark{font-size:12px; color:var(--warn); padding-top:0; white-space:normal}
+  table.rpt tr.st-said > td{border-bottom:0; padding-bottom:2px}
+  /* Twelve headings on one line each left the sentences of the last column four letters a line, past the table's edge. */
+  table.rpt th.st-head{white-space:normal; vertical-align:bottom}
   td.num{text-align:right}
 
   /* ---------- Problems ---------- */
@@ -206,7 +216,8 @@
 
   /* ---------- Status cards (categorical, never charted) ---------- */
   .cards{display:flex; flex-wrap:wrap; gap:6px}
-  .chip{background:var(--surface); border:1px solid var(--line); border-radius:7px; padding:6px 10px; font-size:12px}
+  /* What an event of the host's log says is one long word: unbroken it was wider than a phone on half of an estate's pages. */
+  .chip{background:var(--surface); border:1px solid var(--line); border-radius:7px; padding:6px 10px; font-size:12px; overflow-wrap:anywhere}
   .chip.crit{background:var(--crit-bg); border-color:var(--crit-line); color:var(--crit)}
   .chip.warn{background:var(--warn-bg); border-color:var(--warn-line); color:var(--warn)}
   .chip b{font-weight:650}
@@ -280,29 +291,31 @@ __BANNER_CSS__
 <header class="masthead">
   <div class="wrap">
     __PAGE_BANNER__
-    <!-- The restarts of the server picked, filled by select(): only this server's. -->
-    <div id="restartBlock"></div>
+    <!--dbo:block:title-->
     <h1 class="title" id="hostTitle">Server health</h1>
     <p class="subtitle" id="hostMeta">last __WINDOW_DAYS__ days · snapshot __SNAPSHOT_DATE__</p>
-    <a class="back" id="inventoryLink" href="__INVENTORY_HREF__">← back to the fleet inventory report</a>
-    <!-- Per-server, so it has to be rewritten by select() rather than baked in once. Hidden until
-         a server is chosen: a link to a page that has not been published yet is a 404, and a 404
-         is worse than no link because it looks like it should work. -->
-    <a class="back" id="indexUsageLink" href="#" style="display:none">index usage report →</a>
     <!-- The server's backup and restore files, found from the header (the section was on the
          page and nothing at the top said so). Shown only when the server's file holds files; it
          opens the folded section and goes to it. -->
     <a class="back" id="backupFilesLink" href="#backupFiles" style="display:none">backup &amp; restore files ↓</a>
+    <!--/dbo:block:title-->
   </div>
 </header>
 
 <div class="wrap">
-  <div class="picker" id="picker"></div>
-  <div id="body"><div class="empty">Loading…</div></div>
+  <!-- The restarts of the server picked, filled by select(): only this server's. -->
+  <!--dbo:blocks-->
+  <!--dbo:block:restarts--><div id="restartBlock"></div><!--/dbo:block:restarts-->
+  <!--dbo:block:picker--><div class="picker" id="picker"></div><!--/dbo:block:picker-->
+  <!--dbo:later--><div id="body"><div data-block="collection"><div class="empty">Loading…</div></div></div><!--/dbo:later-->
+  <!--/dbo:blocks-->
 </div>
 
 <script>
 const SERVERS = __SERVERS__;   /* [{slug, name, ip, platform, engine, status, score, file}] — index only */
+const PERIODS = __PERIODS__;   /* how far back a block looks: a setting of the block, in the store — lib.report_settings */
+const BLOCKS = __BLOCKS__;   /* the blocks select() draws, in order — lib.report_blocks declares them, the store may number them another way */
+const NAMES = __NAMES__;   /* the blocks this node named: what each ships as, and its name here */
 const ENGINE_SECTIONS = __ENGINE_SECTIONS__;   /* [[key, label], ...] in page order — lib.engine_sections */
 const VERSION = "__STAMP__";   /* cache-buster: a rebuilt page must not serve yesterday's series */
 const WINDOW_DAYS = "__WINDOW_DAYS__";
@@ -469,12 +482,15 @@ function clockFact(c){
   if (c.zone != null) small.push(`zone ${zoneText(c.zone)}`);
   /* The time source's own name is long (*VM IC Time Synchronization Provider*): on hover; here, its state. */
   if (c.sync) small.push(`NTP ${sev(c.syncStatus || "OK") === "OK" ? "synced" : sev(c.syncStatus).toLowerCase()}`);
+  /* Set by how much in the last day, as the time service wrote it down: right again minutes later, so few hourly reads meet it. */
+  if (c.steps) small.push(c.stepLargest ? `set by ${signed(c.stepLargest)} at ${String(c.stepAt||"").slice(11,16)} UTC` : `jumped ${c.steps}×`);
   const hover = [
     c.offset != null ? `SQL ${signed(c.offset)}${c.uncertainty!=null?` (±${c.uncertainty} s)`:""}: ${c.offsetMessage||""}` : "",
     c.osOffset != null ? `OS ${signed(c.osOffset)}${c.osUncertainty!=null?` (±${c.osUncertainty} s)`:""}: ${c.osOffsetMessage||""}` : "",
     (c.offset != null || c.osOffset != null) ? `against ${c.reference||"the reference"}` : "",
     c.zone != null ? `zone ${zoneText(c.zone)}: ${c.zoneMessage||""}` : "",
     c.sync ? `NTP synchronized: ${c.sync} - ${c.syncMessage||""}` : "",
+    c.steps ? `the last day: ${c.stepMessage||""}` : "",
     (c.offsetAt || c.syncAt) ? `read ${when(c.offsetAt || c.syncAt)}` : ""].filter(Boolean).join("\n");
   const tone = worst === "CRITICAL" ? "crit" : worst === "WARNING" ? "warn" : "";
   return `<div class="fact clock-fact" title="${esc(hover)}"><div class="k">Clock <span class="sev ${cls(worst)}">${esc(worst)}</span></div>`
@@ -956,7 +972,7 @@ const memValue = (v, unit) => unit === "kb" ? memKB(v)
   : unit === "flag" ? (v ? "YES" : "no")
   : (v == null ? "—" : Math.round(v).toLocaleString("en-US"));
 
-function memoryBlock(m){
+function memoryBlock(m, tables){
   if (!m || !m.available || !(m.groups||[]).length) return "";
   const wins = m.windows || [];
   const head = wins.map(x=>`<th class="nowrap">${esc(x.label)}<span class="code">${
@@ -1005,7 +1021,10 @@ function memoryBlock(m){
       is the number everyone reaches for and the weakest evidence here: it drops whenever a large
       scan lands and recovers on its own. The rows above it are what settle the question — if
       nothing waited for a memory grant and the pool is holding its target, then a low page life
-      expectancy is the workload reading data, not the instance being short of memory.${
+      expectancy is the workload reading data, <b>or the cache pressed by a part that does not give its
+      memory back</b>: a pool that is full on its first day stays at its target whoever fills it.
+      ${tables.length ? `Who holds it is said right under this: ${tables.map(t=>`<a href="#table-${esc(t.key)}">${esc(t.title)}</a>`).join(", ")}.`
+        : `Who holds it is not read on this server.`}${
       nodes ? ` This instance has <b>${esc(String(Math.round(nodes)))} NUMA nodes</b>, and the
       instance-wide figure is a combination of them rather than the worst of them — so the node row
       is the one that shows a single node under pressure.` : ""}${
@@ -1106,6 +1125,9 @@ function queryStoreBlock(q){
    the KIND of finding, so three regressed queries became one series with one query's message, a
    kind seen for the first time had too few samples to be drawn, and a regression that cleared left
    no trace at all. A day is kept so the morning after a plan flip still shows what happened. */
+/* The databases a metric passed over: said, or the list beside it reads as the whole instance. */
+const notReadNote = list => !(list||[]).length ? "" : `<p class="sec-note"><b>Not read:</b> ${
+  list.map(d=>`<span class="mono">${esc(d.database)}</span> (${esc(d.why)})`).join(", ")}.</p>`;
 function queryStoreFindingsBlock(q){
   if (!q || !q.summary || !q.summary.collected) return "";
   const s = q.summary;
@@ -1113,10 +1135,10 @@ function queryStoreFindingsBlock(q){
   const kind = k => String(k||"").replace(/^QUERY_/, "").replace(/_/g, " ").toLowerCase();
   const sev = v => v==="CRITICAL" ? "crit" : v==="WARNING" ? "warn" : "";
   if (!q.findings.length){
-    return `<details class="fold"><summary>Query Store findings — none in the last ${esc(s.window)}</summary>
+    return `<details class="fold"><summary>Query Store findings — none</summary>
       <div class="in"><p class="sec-note">QUERY_STORE_QUERY_ISSUES last ran at ${when(s.asOf)} and has
       reported no query on a worse plan, and no heavy, long or blocked execution, in the last
-      ${esc(s.window)}.</p></div></details>`;
+      ${esc(s.window)}.</p>${notReadNote(q.notRead)}</div></details>`;
   }
   const rows = q.findings.map(f=>`<tr class="${f.now ? sev(f.severity) : ""}">
       <td>${f.now ? `<span class="sev ${sev(f.severity)}">NOW</span>` : `<span class="sev">cleared</span>`}</td>
@@ -1135,7 +1157,7 @@ function queryStoreFindingsBlock(q){
     </tr>`).join("");
   const head = (s.now ? `${s.now} happening now` + (s.criticalNow ? ` (${s.criticalNow} critical)` : "")
                       : "nothing happening now")
-    + (s.cleared ? ` · ${s.cleared} cleared` : "") + ` · last ${s.window}`;
+    + (s.cleared ? ` · ${s.cleared} cleared` : "");
   return `<details class="fold" open>
     <summary>Query Store findings — ${esc(head)}</summary>
     <div class="in">
@@ -1146,7 +1168,7 @@ function queryStoreFindingsBlock(q){
       plan run often: its average CPU now, what the cheapest other plan of the same query averaged
       over seven days, and the peak ratio between them; its CPU is judged for the whole query, all its
       bad plans together, and shown beside the plan's own when there is more than one. The other kinds are one execution being
-      heavy, long or blocked. CPU, ratio, duration and reads are the peaks over the day.</p>
+      heavy, long or blocked. CPU, ratio, duration and reads are the peaks over the day.</p>${notReadNote(q.notRead)}
     <div class="tbl-wrap"><table class="rpt">
       <thead><tr><th></th><th>Worst</th><th>Finding</th><th>Database</th><th>Query / plan</th>
         <th>First seen</th><th>Last seen</th><th>Reports</th><th>CPU per run</th><th>Avg CPU</th>
@@ -1215,7 +1237,7 @@ function latencyBlock(l){
         });
       });
       blocks.push(`<h3 class="sub">SQL Server Query Store latency</h3>
-        <p class="sec-note">${esc(l.sqlserver.nature)}</p>
+        <p class="sec-note">${esc(l.sqlserver.nature)}</p>${notReadNote(l.sqlserver.notRead)}
         <div class="tbl-wrap"><table class="rpt">
           <thead><tr><th>Database</th><th>Interval start</th><th>Interval end</th>
             <th>Executions</th><th>Plans</th><th>p50 (ms)</th><th>p95 (ms)</th><th>p99 (ms)</th>
@@ -1223,7 +1245,7 @@ function latencyBlock(l){
           <tbody>${rows.join("")}</tbody></table></div>`);
     } else {
       blocks.push(`<h3 class="sub">SQL Server Query Store latency</h3>
-        <p class="sec-note">${esc(l.sqlserver.reason || "No completed intervals in the window.")}</p>`);
+        <p class="sec-note">${esc(l.sqlserver.reason || "No completed intervals in the window.")}</p>${notReadNote(l.sqlserver.notRead)}`);
     }
   }
 
@@ -1765,8 +1787,9 @@ function serverDetailBlock(s){
   const proc = p => `<span class="chip"><b>${esc(p.process)}</b>${p.cpu_percent!=null?" · CPU "+esc(p.cpu_percent)+"%":""}${
       p.memory_mb!=null?" · RAM "+esc(ram(p.memory_mb)):""}${p.process_count?` <span class="c">×${esc(p.process_count)}</span>`:""}</span>`;
   const services = (s.services||[]).map(x=>{
-    const bad = String(x.status||"").toUpperCase()!=="OK";
-    return `<span class="chip${bad?" crit":""}"><b>${esc(x.name)}</b> ${esc(x.state)}</span>`;
+    // By its own grade: a WARNING drawn as a CRITICAL one sent its reader looking for a failure.
+    const tone = {CRITICAL: " crit", ERROR: " crit", WARNING: " warn"}[String(x.status||"").toUpperCase()] || "";
+    return `<span class="chip${tone}"><b>${esc(x.name)}</b> ${esc(x.state)}</span>`;
   });
   const network = (s.network||[]).map(n=>`<span class="chip"><b>${esc(n.interface)}</b> ${esc(n.ip_address||"")}${
       n.speed_mbps?` · ${esc(n.speed_mbps)} Mb/s`:""}${n.send_mbps!=null?` · send ${esc(n.send_mbps)} Mb/s`:""}${
@@ -1977,7 +2000,8 @@ function jobsBlock(j){
   const head = `${s.enabled} enabled`
     + (s.disabled ? ` · ${s.disabled} disabled (not listed)` : "")
     + (s.failing ? ` · ${s.failing} failing` : "")
-    + (s.neverRun ? ` · ${s.neverRun} never run` : "");
+    + (s.neverRun ? ` · ${s.neverRun} never run` : "")
+    + (s.asOf ? ` · as of ${when(s.asOf)}` : "");
   /* Open when a job is failing, folded when the schedule is simply running — the same rule the
      linked-server, backup and Query Store sections above it use. */
   return `<details class="fold"${s.failing ? " open" : ""}>
@@ -1997,6 +2021,37 @@ function jobsBlock(j){
     </div></details>`;
 }
 
+/* Who tried to get in and did not, an address and way a row. The tables of failed logons beside the other lists show the
+   newest read, a day: whoever came last week was on no page. */
+function refusedBlock(r){
+  if (!r || !r.rows) return "";
+  const said = r.rows.length ? `${r.addresses} address(es), ${r.times.toLocaleString()} time(s)` : r.notRead.length ? "not read" : "nobody";
+  const rows = r.rows.map(x=>`<tr>
+      <td class="nowrap mono">${esc(x.address)}${x.name ? `<span class="code">${esc(x.name)}</span>` : ""}</td>
+      <td class="nowrap">${esc(x.way)}</td>
+      <td class="nowrap">${esc(x.kind)}</td>
+      <td class="nowrap mono">${x.times.toLocaleString()}</td>
+      <td class="wrapcell">${x.accounts.length ? esc(x.accounts.join(", ")) : "—"}</td>
+      <td class="nowrap mono">${x.unknownNames || "—"}</td>
+      <td class="wrapcell">${esc(x.reasons.join("; ") || "—")}</td>
+      <td class="nowrap mono">${esc(when(x.first))}</td>
+      <td class="nowrap mono">${esc(when(x.last))}</td></tr>`).join("");
+  return `<details class="fold"><summary>Refused — who tried to get in — ${said}</summary>
+    <div class="in">
+    <p class="sec-note">Every address this server refused: a failed login of the engine, a connection the engine closed because it was no
+      login, a failed logon of the host. One attempt counts once, however many reads saw it. It tells nobody: an address that is
+      busy every day is a program with an old password, and one that tried many names in an hour was looking for a way in. A name that no
+      account has is counted, the most in one read, and not shown: it may be a password typed in the wrong field.</p>${
+    r.since.map(s=>`<p class="sec-note"><b>Not the whole period:</b> of ${esc(s.what)} this is kept since ${esc(when(s.at))}.</p>`).join("")}${
+    r.short.map(s=>`<p class="sec-note"><b>Not every attempt:</b> the log of ${esc(s.what)} holds ${esc(s.holds)} and is written over before it is read again.</p>`).join("")}${
+    r.notRead.map(s=>`<p class="sec-note"><b>Not read:</b> the log of ${esc(s.what)}: ${esc(s.why)}</p>`).join("")}${
+    rows ? `<div class="tbl-wrap"><table class="rpt">
+      <thead><tr><th>Address</th><th>Way</th><th>What</th><th>Times</th><th>Accounts that exist</th><th>Names no account has</th>
+        <th>Why</th><th>First</th><th>Last</th></tr></thead>
+      <tbody>${rows}</tbody></table></div>` : ""}
+    </div></details>`;
+}
+
 /* Who can reach this instance, and what they hold once inside. Two tables rather than one:
    a login is server-scope, a user is database-scope, and the mapping between them is the thing
    that breaks. After one instance migration all 55 database users pointed
@@ -2013,7 +2068,7 @@ function accessBlock(a){
        listed — it is an account somebody can re-enable — but whether it can be used right now is
        the first thing an access review asks of each row, and it was only inferable from a
        lower-case "disabled" in the last column. */
-    const status = r.disabled
+    const status = r.disabled === null ? `<span class="detail">not read</span>` : r.disabled
       ? `<span class="sev warn">DISABLED</span>`
       : `<span class="sev ok">ENABLED</span>`;
     const flags = [r.checkPolicy === "off" ? "policy off" : ""].filter(Boolean).join(" · ");
@@ -2155,12 +2210,6 @@ function protectionBlock(p){
           <td class="metric">${esc(a.account)}</td>
           <td class="wrapcell">${esc(a.kind || "—")}</td>
           <td class="wrapcell">${esc(a.source || "—")}</td></tr>`).join("")}</tbody></table></div>`;
-    if ((adm.logons||[]).length) admHtml += `<div class="tbl-wrap"><table class="rpt">
-        <thead><tr><th>Account that may log on</th><th>Shell</th><th>Password</th></tr></thead>
-        <tbody>${adm.logons.map(a=>`<tr>
-          <td class="metric">${esc(a.account)}</td>
-          <td class="nowrap mono">${esc(a.shell || "—")}</td>
-          <td class="nowrap">${esc(a.password || "not read")}</td></tr>`).join("")}</tbody></table></div>`;
     if ((adm.settings||[]).length) admHtml += `<div class="tbl-wrap"><table class="rpt">
         <thead><tr><th>Setting</th><th>Value</th><th>Read from</th></tr></thead>
         <tbody>${adm.settings.map(x=>`<tr class="${x.marked?"warn":""}">
@@ -2387,17 +2436,29 @@ function bindPhysicalFiles(){
 
 /* What this server has, each list whole in a table of its own (reports/server_tables.py): its services, its open ports, who holds
    the highest rights, its settings. Which metric has one, its columns and its remarks are reports_config.json server_tables;
-   nothing here knows one by its name. No verdict: a remark is advice, and stands first. */
+   nothing here knows one by its name. A table stands under the section it states (under), or with the others where it states
+   none. No verdict: a remark is advice, and stands first. */
 let SERVER_TABLES = [];
 const tableCell = (cell, column) => cell === "" || cell == null ? `<span class="muted">—</span>`
   : typeof cell === "number" ? esc(cell.toLocaleString("en-US", {maximumFractionDigits: 2, useGrouping: column.label !== "Port"})) : esc(cell);
-function serverTableRows(t, rows){
-  return rows.map(r=>`<tr>${t.columns.map((c,i)=>`<td class="${c.number ? "nowrap mono" : "wrapcell"}">${tableCell(r.cells[c.field], c)}${
-      i === 0 && r.remark ? `<div class="detail st-remark">${esc(r.remark)}</div>` : ""}</td>`).join("")}</tr>`).join("");
+/* How narrow a column of words may get, in letters: a cell breaks anywhere, for a path has no blank in it, so a short word is given
+   its whole length here, and a column of sentences a line one can read. */
+function columnLetters(t, column){
+  const texts = t.rows.map(r => String(r.cells[column.field] ?? ""));
+  const word = Math.max(0, ...texts.flatMap(text => text.split(/[\s\\/]+/)).map(one => one.length));
+  return Math.max(Math.min(word, 13), Math.max(0, ...texts.map(text => text.length)) > 60 ? 18 : 0);
 }
-function serverTablesBlock(tables){
+function serverTableRows(t, rows){
+  // Rows beside each other with the same advice are told it once, under the last of them.
+  const told = i => rows[i].remark && (rows[i + 1] || {}).remark !== rows[i].remark;
+  const alike = i => { let n = 1; while (i - n >= 0 && rows[i - n].remark === rows[i].remark) n++; return n; };
+  return rows.map((r,at)=>`<tr${told(at) ? ' class="st-said"' : ""}>${t.columns.map(c=>`<td class="${c.number ? "nowrap mono" : "wrapcell"}">${tableCell(r.cells[c.field], c)}</td>`).join("")}</tr>${
+      told(at) ? `<tr><td class="st-remark" colspan="${t.columns.length}">${alike(at) > 1 ? `The ${alike(at)} rows above: ` : ""}${esc(r.remark)}</td></tr>` : ""}`).join("");
+}
+function serverTablesBlock(tables, stands){
   SERVER_TABLES = tables || [];
   return SERVER_TABLES.map((t,n)=>{
+    if (!stands(t)) return "";
     const said = [`${t.rows.length} row(s)`, t.remarked ? `${t.remarked} with a remark` : "",
                   t.changes.length ? `${t.changes.length} change(s)` : "", t.failed.length || t.notRead.length ? "not all read" : ""].filter(Boolean);
     const unread = [...t.failed.map(why=>`<li>The last read failed: ${esc(why)}</li>`),
@@ -2405,7 +2466,7 @@ function serverTablesBlock(tables){
     const table = !t.rows.length ? "" : `<div class="ffilters"><label class="ffilter">Find<input type="search" data-st-find="${n}"></label>
       <span class="ffilter"><span id="st-count-${n}">${t.rows.length}</span> of ${t.rows.length} shown</span></div>
     <div class="tbl-wrap"><table class="rpt">
-      <thead><tr>${t.columns.map((c,i)=>`<th class="pf-sort" data-st="${n}" data-st-sort="${i}" tabindex="0">${esc(c.label)}</th>`).join("")}</tr></thead>
+      <thead><tr>${t.columns.map((c,i)=>`<th class="pf-sort st-head" style="min-width:${c.number ? 0 : columnLetters(t, c) + (i ? 1 : 3)}ch" data-st="${n}" data-st-sort="${i}" tabindex="0">${esc(c.label)}</th>`).join("")}</tr></thead>
       <tbody id="st-rows-${n}">${serverTableRows(t, t.rows)}</tbody></table></div>`;
     const changes = !t.changes.length ? "" : `<h3 class="sub">Changed</h3><div class="tbl-wrap"><table class="rpt">
       <thead><tr><th>Seen</th><th>What</th><th></th></tr></thead>
@@ -2457,9 +2518,11 @@ function bindServerTables(){
 function capacityBlock(rows){
   if (!rows || !rows.length) return "";
   const soon = rows.filter(r=>r.daysToFull != null && r.status !== "ok" && r.status !== "OK");
-  const summary = soon.length
-    ? `${soon.length} volume(s) projected to fill — soonest ${soon[0].item} in ${soon[0].daysToFull} day(s)`
-    : `${rows.length} volume(s), none projected to fill`;
+  /* The nearest date is said whatever its grade: "none projected to fill" stood over a disk with 64 days left. The rows come soonest first. */
+  const next = rows[0].daysToFull == null ? "" : `soonest ${rows[0].item} in ${rows[0].daysToFull} day(s)`;
+  const summary = soon.length ? `${soon.length} volume(s) near full — ${next}`
+    : next ? `${rows.length} volume(s) — ${next}`
+    : rows.some(r=>r.enough) ? `${rows.length} volume(s), none is filling` : "no forecast";
   const body = rows.map(r=>{
     const c = cls(r.status);
     const when = r.daysToFull == null
@@ -2473,7 +2536,7 @@ function capacityBlock(rows){
       <td class="mono nowrap">${r.freeGb == null ? "—" : r.freeGb + " GB"}</td>
       <td class="mono nowrap">${rate}</td>
       <td class="mono nowrap">${when}</td>
-      <td class="mono nowrap muted">${r.enough ? r.points + " pts / " + r.spanHours + "h" : "—"}</td>
+      <td class="mono nowrap muted">${r.days} day(s)</td>
       <td>${esc(r.text)}</td>
     </tr>`;
   }).join("");
@@ -2481,9 +2544,9 @@ function capacityBlock(rows){
   return `<details class="fold"${needsAttention ? " open" : ""}>
     <summary>Capacity forecast — ${esc(summary)}</summary>
     <div class="in">
-    <p class="sec-note">Projected from stored free-space history using the median of pairwise
-      slopes, so a shrink/regrow spike cannot reverse the trend. A resize or shrink restarts the
-      measurement — the row says when that happened. Thresholds and any reserve come from
+    <p class="sec-note">By the free space of the last two weeks, one read a day and the median of every pair of days, whatever
+      fills the disk. This is the metric OS_DISK_DAYS_TO_FULL, and it alerts by the same number. A cleanup in between is
+      not counted as room that keeps coming; the row says when it was. How near is a finding, and any reserve, come from
       <code>data/capacity_policy.json</code>.</p>
     <div class="tbl-wrap"><table class="rpt">
       <thead><tr><th>Volume</th><th>Free now</th><th>Rate</th><th>Full in</th><th>History</th>
@@ -2529,32 +2592,42 @@ function problemList(problems){
    things that need doing, and these two are one summary line each until asked for. */
 function timeline(events){
   if (!events.length) return "";
-  const ongoing = events.filter(e=>e.end==null).length;
-  return `<details class="fold"><summary>Recent incidents — ${ongoing} ongoing · ${events.length-ongoing} cleared</summary>
+  const count = state => events.filter(e=>e.state===state).length;
+  const said = [["ongoing","ongoing"],["cleared","cleared"],["happened","happened"],["peak","peaked"]]
+    .filter(([state])=>count(state)).map(([state,word])=>`${count(state)} ${word}`).join(" · ");
+  return `<details class="fold"><summary>Recent incidents — ${said}</summary>
     <div class="in">
-    <p class="sec-note">When each problem started and whether it cleared — this is where
+    <p class="sec-note">What was wrong in the window, and whether it is over — this is where
       "better or worse" is visible.</p>
     ${timelineTable(events)}</div></details>`;
 }
 
+/* A state began and cleared. An event happened, so many times: no later reading takes it back. A peak is one
+   sample, or one interval, over a limit that did not last: nobody was alerted, and it is worth knowing. */
+const INCIDENT_SAYS = {
+  cleared: "it began and it is over",
+  happened: "it happened: a later OK says there was no new one, not that it is undone",
+  peak: "over its limit for a moment: it did not last, and nobody was alerted unless its metric alerts on one sample",
+};
 function timelineTable(events){
-  const ongoing = events.filter(e=>e.end==null).length;
   return `<div class="tbl-wrap"><table class="rpt">
-    <thead><tr><th>State</th><th>Metric</th><th>Item</th><th>Started</th><th>Cleared</th><th class="nowrap">Samples</th></tr></thead>
+    <thead><tr><th>State</th><th>Metric</th><th>Item</th><th class="nowrap">Times</th><th>Last began</th><th>Cleared</th><th class="nowrap">Worst</th></tr></thead>
     <tbody>${events.map(e=>{
       const c = cls(e.severity);
       return `<tr class="${c}">
-        <td class="nowrap">${e.end==null?'<span class="sev '+c+'">ongoing</span>':'<span class="cleared">cleared</span>'}</td>
+        <td class="nowrap">${e.state==="ongoing"?'<span class="sev '+c+'">ongoing</span>'
+          :`<span class="${e.state==="cleared"?"cleared":"sev "+c}" title="${esc(INCIDENT_SAYS[e.state])}">${esc(e.state)}</span>`}${
+          e.silencedTo?` <span class="sil-tag ${c}" title="a severity_map tells its alert at ${esc(e.silencedTo)}">silenced</span>`:""}</td>
         <td class="metric">${esc(e.label)}</td>
-        <td>${esc(e.item)}</td>
+        <td class="wrapcell">${esc(e.item)}${e.more?`<span class="code">and ${e.more} more of this metric</span>`:""}</td>
+        <td class="mono nowrap" title="seen by ${e.reads} collection(s), first ${esc(when(e.first))}">${e.times}</td>
         <td class="mono nowrap">${esc(when(e.start))}</td>
         <td class="mono nowrap muted">${e.end==null?"—":esc(when(e.end))}</td>
-        <td class="mono nowrap">${e.samples}</td>
+        <td class="mono nowrap" title="${esc(e.unit)}">${e.worst==null||e.unit==="event"?"—":esc(fmt(e.worst)+(e.unit&&e.unit.length<9?" "+e.unit:""))}</td>
       </tr>`;
     }).join("")}</tbody></table></div>
-    <div class="foot">${ongoing} ongoing · ${events.length-ongoing} cleared in the window.
-      Ongoing and cleared each keep their own share of this list, so a problem that came and went
-      is not pushed out by one that is simply still there.</div>`;
+    <div class="foot">One row an item. What still stands and what is over each keep their own share of this list, so a
+      problem that came and went is not pushed out by one that is simply still there.</div>`;
 }
 
 /* 127 chips of "word values that never changed" is a wall. Grouped by metric, one row each,
@@ -2617,23 +2690,21 @@ function renderPicker(active){
   document.querySelectorAll("#picker button").forEach(b=>b.addEventListener("click",()=>select(b.dataset.slug)));
 }
 
+/* Everything the page says stands in a block it declares: what is said while there is no data, or none can be read, too. */
+const inBlock = (code, html) => `<div data-block="${code}">${html}</div>`;
+/* The name this node gave a block, in its heading. A block without a heading has its name in the store alone. */
+const named = (code, html) => !NAMES[code] ? html : html.replace(/<(h2|summary)\b[^>]*>[\s\S]*?<\/\1>/, head=>
+  head.replace(esc(NAMES[code][0]), ()=>esc(NAMES[code][1])));
+
 async function select(slug){
   const server = SERVERS.find(s=>s.slug===slug) || SERVERS[0];
   if (!server) return;
   history.replaceState(null,"",withDate("?server="+encodeURIComponent(server.slug)));
   renderPicker(server.slug);
   document.getElementById("hostTitle").textContent = server.name;
-  /* Built by the report (lib.page_banner.restart_block, its text escaped there): the red block of this
+  /* Built by the report (lib.restart_block, its text escaped there): the red block of this
      server's restarts in the stated hours, and nothing for a server that did not restart. */
   document.getElementById("restartBlock").innerHTML = server.restart || "";
-  // Published by the same workflow as this page, under a name derived from the same slug.
-  const ix = document.getElementById("indexUsageLink");
-  if (server.index_usage_file){
-    ix.href = withDate(server.index_usage_file);
-    ix.style.display = "";
-  } else {
-    ix.style.display = "none";
-  }
   /* The snapshot stamp is part of this line's initial text and was being written over the
      moment a server was picked, so every per-server view lost the one thing that says how old
      the page is - while the inventory page beside it kept showing it. It is re-appended here
@@ -2642,7 +2713,7 @@ async function select(slug){
     [osLine(server), server.role && server.role !== server.name ? server.role : "",
      server.ip, server.platform, `last ${WINDOW_DAYS} days`,
      SNAPSHOT_DATE ? `snapshot ${SNAPSHOT_DATE}` : ""].filter(Boolean).join(" · ");
-  document.getElementById("body").innerHTML = '<div class="empty">Loading…</div>';
+  document.getElementById("body").innerHTML = inBlock("collection", '<div class="empty">Loading…</div>');
 
   let d;
   try {
@@ -2650,9 +2721,9 @@ async function select(slug){
     if (!r.ok) throw new Error("HTTP " + r.status);
     d = await r.json();
   } catch (err) {
-    document.getElementById("body").innerHTML =
+    document.getElementById("body").innerHTML = inBlock("collection",
       `<div class="empty">Could not load ${esc(server.file)} (${esc(err.message)}). This page loads each
-       server's data on demand, so it must be opened over the report web host, not from a copied file.</div>`;
+       server's data on demand, so it must be opened over the report web host, not from a copied file.</div>`);
     return;
   }
 
@@ -2671,85 +2742,95 @@ async function select(slug){
   const primary = tier("primary"), dbSize = tier("database_size"),
         diag = tier("diagnostics"), detail = tier("detail");
 
-  document.getElementById("body").innerHTML =
-      collectionNote(d.collection)
-    + verdict(d.health, server, d.clock)
-    + `<h2 class="sec">Current status</h2>
+  /* Each block the page declares, by its code; the order is the declaration's and not this list's. A code with nothing to
+     draw it stops the page, and so does the test that holds the two together. */
+  const drawn = {
+    collection: () => collectionNote(d.collection),
+    verdict: () => verdict(d.health, server, d.clock),
+    /* What the server is, right under how it is: every block below is read against its build, configuration and host. */
+    server: () => serverDetailBlock(d.serverDetail),
+    status: () => `<h2 class="sec">Current status</h2>
        <p class="sec-note">Each health area shows the worst thing in it, the rule that decided the status, and what it means.</p>`
-    + areaGrid(d.areas)
-    + `<h2 class="sec">Problems — what needs doing<span class="sec-tools">${
+      + areaGrid(d.areas),
+    problems: () => `<h2 class="sec">Problems — what needs doing<span class="sec-tools">${
          d.problems.length} finding(s) · ${d.problems.reduce((a,p)=>a+p.count,0)} item(s), worst first</span></h2>`
-    + problemList(d.problems)
-    + coverage(d.freshness)
-    /* Before the inventory sections: "how much is this instance doing" is the question a
-       performance complaint arrives as, and it is answered by counters, not by the list of
-       what is installed. */
-    + workloadBlock(d.workload)
-    /* Directly under the totals they break down: the WRITELOG row and the plan-cache table above
-       say how much, these two say which database and which statement. */
-    + logBlock(d.attribution && d.attribution.log, d.workload)
-    + topQueriesBlock(d.attribution && d.attribution.queries)
-    /* Immediately after it, and never inside it: the memory gauges answer "why did it cost that"
-       for the workload above, and they are a different kind of number — a reading of the moment,
-       summarised as a range, not a counter differenced into a rate. */
-    + memoryBlock(d.workload && d.workload.memory)
-    /* The server before what is on it: its build, configuration and host are the facts every
-       section below is read against. */
-    + serverDetailBlock(d.serverDetail)
-    /* First of the inventory sections after it: the "what is on this server" overview that every
-       section below details one aspect of. */
-    + databasesBlock(d.databases)
-    /* Directly under the database list: on Oracle the tablespace is the storage unit the
-       database list has no column for, and the first thing looked up after "what is here". */
-    + tablespaceBlock(d.tablespaces)
-    /* Redo before backup: "can this be restored to a point in time" is the question the backup
-       verdict below is read against, and on a NOARCHIVELOG instance the answer is no whatever
-       the backup ages say. */
-    + oracleRedoBlock(d.oracleRedo)
-    + backupBlock(d.backup)
-    /* The backup verdict says whether the policy is met; this says, file by file, what was
-       written, whether it can still be trusted, and which restores used it. */
-    + backupFilesBlock(d.backupFiles)
-    /* And the restores of or onto this server, each with the files it applied in order (0.39.0):
-       the files table says which restores used a file, this says what each restore did. */
-    + restoresBlock(d.restores)
-    /* What the storage is, then when it runs out: the forecast's "12 days" is unreadable
-       without the size and free space it was projected from. */
-    + volumesBlock(d.volumes)
-    /* What lies on those volumes: each file, its size, its step and how far it may grow. */
-    + filesBlock(d.files)
-    + capacityBlock(d.capacity)
-    + linkedServerBlock(d.linkedServers)
-    + queryStoreFindingsBlock(d.queryStoreFindings)
-    + queryStoreBlock(d.queryStore)
-    + latencyBlock(d.latency)
-    + diagnosticsBlock(d.diagnostics)
-    + jobsBlock(d.jobs)
-    /* Instance health, then what is broken inside it, then the statements doing the damage —
-       the order an Oracle problem is actually worked through. */
-    + oracleInstanceBlock(d.oracleInstance)
-    + oracleObjectsBlock(d.oracleObjects)
-    + oracleTopSqlBlock(d.oracleTopSql)
-    + accessBlock(d.access)
-    + protectionBlock((d.serverDetail || {}).protection)
-    /* What it has, each list whole: services, open ports, the highest rights, settings. */
-    + serverTablesBlock(d.tables)
-    + timeline(d.timeline)
-    + cardStrip(d.cards)
-    + `<h2 class="sec">Primary health indicators</h2>
-       <p class="sec-note">The metrics that decide whether the server is healthy.</p>`
-    + chartGrid(primary)
-    + `<details class="fold"><summary>Database size history (${dbSize.length})</summary><div class="in">
+      + problemList(d.problems),
+    coverage: () => coverage(d.freshness),
+    /* Before what the instance holds: "how much is this instance doing" is the question a performance complaint arrives as,
+       and it is answered by counters, not by the list of what is installed. */
+    workload: () => workloadBlock(d.workload),
+    /* Directly under the totals they break down: which database, and which statement. */
+    log: () => logBlock(d.attribution && d.attribution.log, d.workload),
+    queries: () => topQueriesBlock(d.attribution && d.attribution.queries),
+    /* After them and never inside: a gauge is a reading of the moment, summarised as a range, not a counter as a rate. */
+    memory: () => memoryBlock(d.workload && d.workload.memory, (d.tables||[]).filter(t=>t.under === "memory" && t.rows.length)),
+    databases: () => databasesBlock(d.databases),
+    /* On Oracle the tablespace is the storage unit the database list has no column for. */
+    tablespaces: () => tablespaceBlock(d.tablespaces),
+    /* Redo before backup: on a NOARCHIVELOG instance no point in time can be reached, whatever the backup ages say. */
+    redo: () => oracleRedoBlock(d.oracleRedo),
+    backup: () => backupBlock(d.backup),
+    /* The verdict says whether the policy is met; these, file by file, what was written and what each restore did with it. */
+    backup_files: () => backupFilesBlock(d.backupFiles),
+    restores: () => restoresBlock(d.restores),
+    /* What the storage is, what lies on it, then when it runs out: "12 days" is unreadable without the size it came from. */
+    volumes: () => volumesBlock(d.volumes),
+    files: () => filesBlock(d.files),
+    capacity: () => capacityBlock(d.capacity),
+    linked_servers: () => linkedServerBlock(d.linkedServers),
+    query_store_findings: () => queryStoreFindingsBlock(d.queryStoreFindings),
+    query_store: () => queryStoreBlock(d.queryStore),
+    latency: () => latencyBlock(d.latency),
+    diagnostics: () => diagnosticsBlock(d.diagnostics),
+    jobs: () => jobsBlock(d.jobs),
+    /* Instance health, what is broken inside it, the statements doing the damage: how an Oracle problem is worked through. */
+    oracle_instance: () => oracleInstanceBlock(d.oracleInstance),
+    oracle_objects: () => oracleObjectsBlock(d.oracleObjects),
+    oracle_top_sql: () => oracleTopSqlBlock(d.oracleTopSql),
+    access: () => accessBlock(d.access),
+    refused: () => refusedBlock(d.refused),
+    protection: () => protectionBlock((d.serverDetail || {}).protection),
+    /* What it has, each list whole, but for those that state the block they stand under. */
+    tables: () => serverTablesBlock(d.tables, t=>!t.under),
+    incidents: () => timeline(d.timeline),
+    checks: () => cardStrip(d.cards),
+    indicators: () => `<h2 class="sec">Primary health indicators</h2>
+       <p class="sec-note">The metrics that decide whether the server is healthy.</p>` + chartGrid(primary),
+    database_sizes: () => `<details class="fold"><summary>Database size history (${dbSize.length})</summary><div class="in">
          <p class="sec-note">Allocated file size per database: MDF/NDF data and LDF log are shown separately in GB.</p>
-         ${chartGrid(dbSize)}</div></details>`
-    + `<details class="fold"><summary>Performance diagnostics (${diag.length})</summary><div class="in">${chartGrid(diag)}</div></details>`
-    + `<details class="fold"><summary>Detailed / raw metrics (${detail.length})</summary><div class="in">${chartGrid(detail)}</div></details>`
-    + omittedFoot(d.omitted);
+         ${chartGrid(dbSize)}</div></details>`,
+    performance: () => `<details class="fold"><summary>Performance diagnostics (${diag.length})</summary><div class="in">${chartGrid(diag)}</div></details>`,
+    raw: () => `<details class="fold"><summary>Detailed / raw metrics (${detail.length})</summary><div class="in">${chartGrid(detail)}</div></details>`,
+    not_charted: () => omittedFoot(d.omitted),
+  };
+  document.getElementById("body").innerHTML = BLOCKS.map(code=>{
+    /* Said in the head of the block, here and once, so that no block writes how far back it looks. */
+    const own = named(code, drawn[code]());
+    const html = (PERIODS[code] ? own.replace(/<\/(summary|h2)>/, (end)=>` <span class="muted">· ${esc(PERIODS[code])}</span>${end}`) : own)
+      + serverTablesBlock(d.tables, t=>t.under === code);
+    return html && inBlock(code, html);
+  }).join("");
   bindFileFilters((d.backupFiles || {}).files);
   bindPhysicalFiles();
   bindServerTables();
   showBackupFilesLink(d.backupFiles);
+  if (ASKED_BLOCK){ openBlock(ASKED_BLOCK); ASKED_BLOCK = ""; }
 }
+
+/* A link to a block opens the fold it is in: scrolled to while shut, it showed its reader one closed line. The one the page
+   was opened with (#table-memory) waits until the server is drawn, and is for the first server alone. */
+let ASKED_BLOCK = decodeURIComponent(location.hash.slice(1));
+function openBlock(id){
+  const block = document.getElementById(id);
+  if (!block) return false;
+  for (let at = block; at; at = at.parentElement) if (at.tagName === "DETAILS") at.open = true;
+  block.scrollIntoView();
+  return true;
+}
+document.addEventListener("click", ev=>{
+  const link = ev.target.closest('a[href^="#"]');
+  if (link && !ev.defaultPrevented && openBlock(link.getAttribute("href").slice(1))) ev.preventDefault();
+});
 
 /* Restores (0.39.0): the restores that read this server's backups or restored onto it, newest first,
    each with the files it applied in the order they went in. The table is the fleet page's own
@@ -2789,10 +2870,6 @@ function showBackupFilesLink(b){
     section.scrollIntoView({behavior: "smooth", block: "start"});
   };
 }
-
-/* Every link off this page keeps the date, including the one back to the fleet. */
-const inventoryLink = document.getElementById("inventoryLink");
-if (DATE_PARAM) inventoryLink.href = withDate(inventoryLink.getAttribute("href"));
 
 const wanted = new URLSearchParams(location.search).get("server");
 select(wanted && SERVERS.some(s=>s.slug===wanted) ? wanted : (SERVERS[0]||{}).slug);

@@ -222,7 +222,7 @@ def target_count_message(total: int, active: int) -> str:
     if not off:
         return f"{total} target(s) you can address, all active."
     return (f"{total} target(s) you can address: {active} active, {off} switched off (active: false) - listed, and "
-            "nothing scheduled runs on those.")
+            "nothing scheduled runs on those, except a backup or restore entry that is active itself.")
 
 
 def format_target_list(data_dir: str | Path | None = None) -> str:

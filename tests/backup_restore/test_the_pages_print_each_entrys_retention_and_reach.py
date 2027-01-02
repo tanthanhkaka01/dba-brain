@@ -9,6 +9,9 @@ read the newest run's.
 
 from __future__ import annotations
 
+import json
+from datetime import datetime, timezone
+
 import tests.backup_restore.test_every_backup_run_records_its_files_and_their_checksums as receipts
 from dbabrain.backup_restore import backup as backup_module
 from dbabrain.db.backup_catalog import BackupCatalogStore
@@ -46,6 +49,50 @@ def test_each_run_records_its_retention_and_the_newest_is_what_is_shown(tmp_path
     assert row["pitr_reach_seconds"] == 7 * DAY
     (shown,) = backup_catalog_sections.build_retention([row])
     assert "LOG 604800s (7.0 days)" in shown["windows"] and shown["reach"] == "604800s (7.0 days)"
+
+
+NOTHING_STATED = {"backup_id": "PG_WAL", "server_id": "S", "engine": "postgresql", "retention_json": '{"by_type": [], "default_seconds": null, "uniform": false}',
+                  "pitr_reach_seconds": None, "started_at": "2026-12-30T08:00:00Z"}
+NOW = datetime(2026, 12, 30, 9, 2, 13, tzinfo=timezone.utc)
+
+
+def test_an_entry_that_states_no_retention_is_not_kept_without_a_limit():
+    """A store's WAL went from its repository after 14 days, and its page said *kept, no limit by age*."""
+    (shown,) = backup_catalog_sections.build_retention([{**NOTHING_STATED, "logs_gone": 0, "oldest_log_at": None}], now=NOW)
+    assert shown["reach"] == "not known: the entry states none" and shown["reachSeconds"] is None
+
+
+def test_the_repositorys_own_retention_is_the_reach_where_it_is_the_shorter():
+    gone = {"logs_gone": 27891, "oldest_log_at": "2026-12-16T09:02:13Z"}
+    (shown,) = backup_catalog_sections.build_retention([{**NOTHING_STATED, **gone}], now=NOW)
+    assert shown["reach"] == "1209600s (14.0 days), the oldest log that is left" and shown["reachSeconds"] == 14 * DAY
+    stated = {**NOTHING_STATED, "retention_json": json.dumps({"by_type": [["LOG", 30 * DAY]], "default_seconds": 30 * DAY, "uniform": False}), "pitr_reach_seconds": 30 * DAY}
+    assert backup_catalog_sections.build_retention([{**stated, **gone}], now=NOW)[0]["reachSeconds"] == 14 * DAY
+    assert backup_catalog_sections.build_retention([{**stated, "pitr_reach_seconds": 7 * DAY, **gone}], now=NOW)[0]["reach"] == "604800s (7.0 days)"
+
+
+def test_how_far_back_the_logs_go_is_read_from_the_catalog(tmp_path):
+    catalog = _catalog(tmp_path)
+    _run(catalog, _job_with(14 * DAY), 1)
+    (row,) = catalog.retention_by_entry()
+    assert (row["oldest_log_at"], row["logs_gone"]) == (None, 0), "a full is no log"
+
+
+def test_a_servers_list_holds_its_fulls_beside_its_logs_and_says_of_how_many():
+    """The newest 500 of all were logs alone on every server that takes one each quarter of an hour, under *every file*."""
+    room = backup_catalog_sections.catalog_rows()
+
+    class Catalog:
+        def server_backup_files(self, server_id, *, limit, logs):
+            return [{"file_id": n + (0 if logs else 10**6), "file_type": "LOG" if logs else "FULL", "file_name": f"{logs}{n}", "backup_ended_at": f"2026-12-{29 if logs else 20}T00:00:{n % 60:02d}Z"}
+                    for n in range(min(limit, 9000 if logs else 60))]
+
+        def files_counted(self, *, server_id):
+            return {"logs": 57662, "others": 60}
+
+    rows, counted = backup_catalog_sections.load_server_files(Catalog(), "S")
+    table = backup_catalog_sections.build_files(rows, [], server_id="S", counted=counted)
+    assert table["ofHowMany"] == {"others": [60, 60], "logs": [room - 60, 57662]} and "FULL" in table["types"] and len(rows) == room
 
 
 def test_a_kept_reach_reads_as_no_limit(tmp_path):

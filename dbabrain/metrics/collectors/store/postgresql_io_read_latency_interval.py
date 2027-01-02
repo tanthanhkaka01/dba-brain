@@ -166,7 +166,7 @@ def evaluate(handover: dict, env: dict | None = None) -> list[dict]:
         rows.append(store_reads.row(item, None if first["read_ms"] is None else read_ms, store_reads.MS_PER_READ_UNIT, status, (
             f"io={item}, read_ms={read_ms}, reads_in_interval={first['reads']:.0f}, write_ms={write_ms}, "
             f"writes_in_interval={first['writes']:.0f} (reported, not graded), "
-            f"interval_seconds={first['seconds']:.0f}, sustained {above} of {sustain}{graded}, "
+            f"interval_seconds={first['seconds']:.0f}, {store_reads.sustained_text(above, sustain, levels)}{graded}, "
             f"counters_since={reads[0]['since'] or 'unknown'}, {limits}, "
             f"{store_reads.cite(PG_STAT_IO, list(dict.fromkeys(ids)), moments)}")))
     return rows

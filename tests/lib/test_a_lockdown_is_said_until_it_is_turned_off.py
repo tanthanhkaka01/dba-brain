@@ -74,21 +74,20 @@ def test_the_watcher_reads_the_open_lockdown_and_only_that(tmp_path):
     assert ops_status.active_lockdown(store) is None
 
 
-# --------------------------------------------------------------------------- the step that engaged it
-def _step3(lockdown):
+# --------------------------------------------------------------------------- the step that found something
+def _step3(gone):
     item = SimpleNamespace(db_type="postgresql", server_id="STORE-PG", backup_dir="/b", label="STORE_WAL.wal",
                            backup_id="STORE_WAL", record_chain=False)
     return BM.backup_done(item, step_row("backup_done", 3, "Backup on STORE-PG done"), result=SimpleNamespace(status="done", error_text=""),
                           started_at="2026-12-03T17:29:07Z", finished_at="2026-12-03T17:29:29Z",
                           catalog_summary={"files": 200, "verified": 200},
-                          scrub={"mismatch": [], "missing": [{"file": "A"}, {"file": "B"}, {"file": "C"}]},
-                          anomalies=[], markers=[], server_metadata=None, lockdown=lockdown)
+                          scrub={"mismatch": [], "missing": gone}, anomalies=[], markers=[], server_metadata=None)
 
 
-def test_the_backup_step_that_engaged_it_says_lockdown():
-    lines = "\n".join(_step3({"lockdown_id": 3, "already_on": False})["flow_lines"])
-    assert "LOCKDOWN ON (lockdown 3, engaged by this run)" in lines
-    assert "LOCKDOWN" not in "\n".join(_step3(None)["flow_lines"])
+def test_the_backup_step_that_found_files_gone_says_how_to_turn_it_on():
+    lines = "\n".join(_step3([{"file": "A"}])["flow_lines"])
+    assert "gone: 1 - A" in lines and lockdown_store.BY_HAND in lines and "LOCKDOWN ON" not in lines
+    assert lockdown_store.BY_HAND not in "\n".join(_step3([])["flow_lines"])
 
 
 # --------------------------------------------------------------------------- the pages

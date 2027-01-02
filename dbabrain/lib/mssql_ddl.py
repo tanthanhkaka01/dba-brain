@@ -263,8 +263,16 @@ def render_create_index(schema: str, table: str, index: Mapping[str, Any]) -> st
 def render_check_constraint(schema: str, table: str, check: Mapping[str, Any]) -> str:
     """``ALTER TABLE ... ADD CONSTRAINT ... CHECK (...)``, trusted unless the source was not."""
     keyword = "WITH NOCHECK ADD" if check.get("is_not_trusted") else "WITH CHECK ADD"
-    return (f"ALTER TABLE {qualify(schema, table)} {keyword} CONSTRAINT "
-            f"{quote(check['name'])} CHECK {check['definition']};")
+    return _as_enabled(schema, table, check, f"ALTER TABLE {qualify(schema, table)} {keyword} CONSTRAINT "
+                                             f"{quote(check['name'])} CHECK {check['definition']};")
+
+
+def _as_enabled(schema: str, table: str, constraint: Mapping[str, Any], statement: str) -> str:
+    """``statement`` and, for a constraint that is disabled on the source, the one that disables it: ``ADD CONSTRAINT`` makes an enabled
+    one, which refuses rows the source takes. A guard before them holds both (:func:`guarded`)."""
+    if not constraint.get("is_disabled"):
+        return statement
+    return f"{statement}\nALTER TABLE {qualify(schema, table)} NOCHECK CONSTRAINT {quote(constraint['name'])};"
 
 
 def render_foreign_key(schema: str, foreign_key: Mapping[str, Any]) -> str:
@@ -282,7 +290,7 @@ def render_foreign_key(schema: str, foreign_key: Mapping[str, Any]) -> str:
         action = str(action or "NO_ACTION").upper()
         if action != "NO_ACTION":
             statement += f" {clause} {action.replace('_', ' ')}"
-    return statement + ";"
+    return _as_enabled(schema, foreign_key["table"], foreign_key, statement + ";")
 
 
 # ---------------------------------------------------------------------------------- partitions
@@ -350,7 +358,8 @@ def as_create_or_alter(definition: str) -> str:
     comments, ``SET`` options and the body are untouched.
     """
     text = str(definition)
-    lowered = text.lower()
+    # The code alone, each character where it was: a comment above the module may hold its older CREATE, and that one was rewritten.
+    lowered = (_code_alone(text) or text).lower()
     best: tuple[int, int, str] | None = None
     for keyword in _MODULE_KEYWORDS:
         index = 0
@@ -429,6 +438,40 @@ def with_the_callers_rights(definition: str) -> str:
     if found is None or (_READ_TWO_WAYS.search(text) and len(re.findall(r"EXEC(?:UTE)?\s+AS(?!\w)", text, re.IGNORECASE)) != 1):
         return ""
     return f"{text[:found.start()]}EXECUTE AS CALLER{text[found.end():]}"
+
+
+_NAME = r"(?:\[[^\]]*(?:\]\][^\]]*)*\]|\"[^\"]*(?:\"\"[^\"]*)*\"|[\w$#@]+)"
+_MODULE_HEADER = re.compile(rf"(?<![\w$#@])CREATE(?:\s+OR\s+ALTER)?\s+(?:PROCEDURE|PROC|FUNCTION|VIEW|TRIGGER)\s+({_NAME}(?:\s*\.\s*{_NAME})?)", re.IGNORECASE)
+
+
+def _bare(name: str) -> str:
+    name = name.strip()
+    if name[:1] in ('[', '"'):
+        close = "]" if name[0] == "[" else '"'
+        return name[1:-1].replace(close * 2, close)
+    return name
+
+
+def module_under(definition: str, schema: str, name: str) -> str:
+    """A module's definition with ``[schema].[name]`` where its header names it, or ``""`` when the text does not say for certain where.
+
+    ``sys.sql_modules`` keeps the text as it was typed: the schema it was made in - or none, which is the default one of whoever runs it -
+    and the name from before an ``sp_rename``. Run as it stands, a copy into another schema wrote the source's schema again, over the
+    module there when both are in one database.
+    """
+    text = str(definition)
+    found = _MODULE_HEADER.search(_code_alone(text))
+    if found is None or _READ_TWO_WAYS.search(text[:found.end()]):
+        return ""
+    return text[:found.start(1)] + qualify(schema, name) + text[found.end(1):]
+
+
+def times_schema_is_named(definition: str, schema: str) -> int:
+    """How often a module's code names an object of ``schema`` by it. Dynamic SQL is a string and is not read."""
+    text = str(definition)
+    code = _code_alone(text)
+    return sum(1 for found in re.finditer(rf"({_NAME})\s*\.(?!\s*\.)", code)
+               if _bare(text[found.start(1):found.end(1)]).lower() == schema.lower() and not re.search(r"\.\s*$", code[:found.start()]))
 
 
 #: ``[schema].[function](``: a user's scalar function is called by two names at the least, the server's own by one.

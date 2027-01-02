@@ -46,7 +46,8 @@ def _database_address(record: Mapping[str, Any]) -> str:
         at += f" through its host {_word(_block(record, 'cmd_access').get('host')) or _word(record.get('ip'))}"
     elif at and _word(route.get("bridge_url")):
         at += f" by the bridge {_word(route.get('bridge_url'))}"
-    return at + (", its certificate checked" if at and record.get("sqlserver_tls_verify") is True else "")
+    return at + (", its certificate checked" if at and record.get("sqlserver_tls_verify") is True
+                 else ", never unencrypted" if at and record.get("sqlserver_encrypt") == "require" else "")
 
 
 def _host_address(group: Mapping[str, Any], record: Mapping[str, Any]) -> str:

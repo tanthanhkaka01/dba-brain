@@ -115,6 +115,9 @@ def _fake_paramiko(monkeypatch, *, stdout=b"", stderr=b"", exit_code=0, connect_
             captured["flushed"] = True
 
     class _Client:
+        def load_host_keys(self, _path):
+            pass
+
         def set_missing_host_key_policy(self, policy):
             pass
 
@@ -189,7 +192,7 @@ def _fake_paramiko(monkeypatch, *, stdout=b"", stderr=b"", exit_code=0, connect_
 
     paramiko = types.ModuleType("paramiko")
     paramiko.SSHClient = _Client
-    paramiko.AutoAddPolicy = lambda: None
+    paramiko.MissingHostKeyPolicy = object
     paramiko.AuthenticationException = PermissionError
     paramiko.ssh_exception = ssh_exception
 

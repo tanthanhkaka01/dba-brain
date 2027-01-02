@@ -14,6 +14,8 @@
 -- * min_build_<major> - the build (the third part of ProductVersion) of the oldest service pack still
 --   supported: 2012 SP4 7001, 2014 SP3 6024, 2016 SP3 6300. From 2017 there are no service packs and
 --   no floor (0).
+-- * never updated (2.11): from 2017 there is no service pack to be below, and an instance as it came from the installation media was OK. It
+--   says RTM, and names no update (ProductUpdateReference): LOGGING, said with the build. No list of builds is needed for that.
 -- Grading: past the end of support, or below the floor, WARNING; within @warning_days_before_end of the
 -- end LOGGING. The known-bad builds sp_Blitz lists (checks 129 / 157) need a curated list and are not
 -- read here.
@@ -42,6 +44,9 @@ SET @build = CAST(PARSENAME(@version, 2) AS int);
 SET @level = CAST(SERVERPROPERTY('ProductLevel') AS varchar(32));
 SET @update_level = CAST(SERVERPROPERTY('ProductUpdateLevel') AS varchar(32));
 SET @edition = CAST(SERVERPROPERTY('Edition') AS varchar(128));
+
+DECLARE @never_updated bit = CASE WHEN @major >= 14 AND @level = 'RTM' AND SERVERPROPERTY('ProductUpdateReference') IS NULL
+                                       AND @update_level IS NULL THEN 1 ELSE 0 END;
 
 DECLARE @end int, @floor int;
 SET @end = CASE @major
@@ -76,6 +81,7 @@ SELECT
         WHEN @end > 0 AND @days_left < 0 THEN 'WARNING'
         WHEN @floor > 0 AND @build < @floor THEN 'WARNING'
         WHEN @end > 0 AND @days_left <= @warning_days_before_end THEN 'LOGGING'
+        WHEN @never_updated = 1 THEN 'LOGGING'
         ELSE 'OK'
     END AS varchar(16)) AS status,
     CAST('product_version=' + ISNULL(@version, 'unknown')
@@ -92,6 +98,7 @@ SELECT
             WHEN @floor > 0 AND @build < @floor THEN ', finding=below the oldest supported service pack'
             WHEN @end > 0 AND @days_left <= @warning_days_before_end THEN ', finding=extended support ends within '
                  + CAST(@warning_days_before_end AS varchar(10)) + ' days'
+            WHEN @never_updated = 1 THEN ', finding=never updated: the build of the installation media, without a cumulative update or a security update'
             ELSE '' END
         AS varchar(1000)) AS message
 UNION ALL

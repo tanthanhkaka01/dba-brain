@@ -132,6 +132,37 @@
       delegate_to: "{{ dg_primary_host }}"
       run_once: true
 
+    # A run over a database that is there creates none, and its passwords stay: with others in the configuration it ended well all the same.
+    - name: Sign in with the stated SYSTEM password where the database is already there
+      ansible.builtin.shell:
+        cmd: exec {{ oracle_db_home }}/bin/sqlplus -L -S /nolog
+        stdin: |
+          SET HEADING OFF FEEDBACK OFF
+          CONNECT system/"{{ oracle_system_password }}"
+          SELECT 'signed' || '-in' FROM dual;
+          EXIT;
+        executable: /bin/bash
+      become_user: oracle
+      environment:
+        ORACLE_HOME: "{{ oracle_db_home }}"
+        ORACLE_SID: "{{ hostvars[dg_primary_host].oracle_db_sid }}"
+      register: oracle_system_sign_in
+      no_log: true
+      changed_when: false
+      failed_when: false
+      delegate_to: "{{ dg_primary_host }}"
+      run_once: true
+      when: primary_db_marker.stat.exists
+
+    - name: Refuse a password this database does not have
+      ansible.builtin.assert:
+        that: "'signed-in' in (oracle_system_sign_in.stdout | default(''))"
+        fail_msg: >-
+          The database is already there and SYSTEM does not sign in with the stated oracle_system_password: this playbook changes no password of a
+          database it finds. State the one it has, or change it in the database first (ALTER USER).
+      run_once: true
+      when: primary_db_marker.stat.exists
+
     - name: Create primary oradata directory
       ansible.builtin.file:
         path: "{{ oracle_redo_log_dir }}/{{ oracle_primary_db_unique_name }}/oradata"

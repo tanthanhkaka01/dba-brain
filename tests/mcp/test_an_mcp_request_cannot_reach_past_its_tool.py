@@ -274,7 +274,11 @@ def _fill(command, request, data_dir):
     return request_fill.fill_request(command, request, data_dir=data_dir, secrets=SECRETS)
 
 
-@pytest.mark.parametrize("command", ["run-sql", "list-databases"])
+#: The commands whose request carries `secrets`: the signing secret of the bridge an Oracle 8i is reached by.
+TAKE_THE_BRIDGES_SECRET = ["run-sql", "list-databases", "db-status", "db-activity", "table-info", "object-source", "query-plan"]
+
+
+@pytest.mark.parametrize("command", TAKE_THE_BRIDGES_SECRET)
 @pytest.mark.parametrize("stated", [{**BRIDGE, "bridge_url": "http://198.51.100.1/"}, {"method": "subprocess", "launcher": ["p"]},
                                     {"method": "api", "bridge_url": "http://198.51.100.1/", "connect_ref": "OTHER_REF"}])
 def test_a_filled_login_is_not_sent_where_the_request_says(data_dir, command, stated):
@@ -289,10 +293,13 @@ def test_a_bridge_the_inventory_names_is_reached_with_its_own_secret_only(data_d
         assert filled["connection"]["sql_access"] == BRIDGE and filled["secrets"] == {"BRIDGE_REF": "sign-me"}
 
 
-def test_a_connection_the_caller_states_gets_no_secret_of_this_node(data_dir):
+@pytest.mark.parametrize("command", TAKE_THE_BRIDGES_SECRET)
+def test_a_connection_the_caller_states_gets_no_secret_of_this_node(data_dir, command):
     stated = {"db_type": "oracle", "host": "192.0.2.5", "username": "u", "password": "theirs"}
 
-    assert "secrets" not in _fill("run-sql", {"connection": stated, "sql_text": "select 1", "sql_access": BRIDGE}, data_dir)
+    assert "secrets" not in _fill(command, {"connection": stated, "sql_text": "select 1", "sql_access": BRIDGE}, data_dir)
+    # Nor where the bridge stands inside the connection and names the node's own ref.
+    assert "secrets" not in _fill(command, {"target": "LAB-8I", "connection": {**stated, "sql_access": {**BRIDGE, "bridge_url": "http://198.51.100.1/"}}}, data_dir)
 
 
 def test_a_metric_batch_is_completed_from_a_server_id(data_dir):
@@ -326,11 +333,14 @@ READ_ONLY_TOOLS = {
     "check-references": "data_dir format",
     "check-secret": "allow_name_host match refs server_ids timeout_seconds",
     "check-secret-literals": "paths root store",
-    "db-status": "connection database_name database_names depth server_id target",
+    # 2.11 (2.11.0.19): db-status and the four that read an object or the activity carry `secrets` as the three listings
+    # do: refused without it, no Oracle 8i answered. The two tests above hold them to it - the node's secret goes to the
+    # bridge its inventory names and nowhere a caller says, and one a caller states is his own.
+    "db-status": "connection database_name database_names depth secrets server_id target",
     # 2.0.0: db-activity's `errorlog` view (SQL Server) takes `log_number` (0-99, which error log) and `search` (a
     # text the line must hold) - both read the error log through sp_readerrorlog and reach nothing else. The four
     # tools share one request, so all four list them.
-    "db-activity": "connection credential_name database_name log_number max_rows object search server_id sql_access sql_text "
+    "db-activity": "connection credential_name database_name log_number max_rows object search secrets server_id sql_access sql_text "
                    "target timeout_seconds view",
     "describe-object": "field object",
     "due-check": "default_repeat last_run last_status local_now now retry_default row time_window timeout_default",
@@ -358,10 +368,10 @@ READ_ONLY_TOOLS = {
     "list-schemas": "connection credential_name database_name enabled_only include_system key key_base64 secrets "
                     "server_id sql_access target timeout_seconds",
     "list-targets": "format",
-    "object-source": "connection credential_name database_name log_number max_rows object search server_id sql_access sql_text "
+    "object-source": "connection credential_name database_name log_number max_rows object search secrets server_id sql_access sql_text "
                      "target timeout_seconds view",
     "probe-host": "host ports server_id target timeout_seconds",
-    "query-plan": "connection credential_name database_name log_number max_rows object search server_id sql_access sql_text "
+    "query-plan": "connection credential_name database_name log_number max_rows object search secrets server_id sql_access sql_text "
                   "target timeout_seconds view",
     "read-file": "host max_bytes path timeout_seconds",
     "self-status": "format last_runs store_error",
@@ -382,8 +392,8 @@ READ_ONLY_TOOLS = {
                                  "secret_prefix secrets server_id target",
     # 2.1 (G-06): each side's connection is filled per side from the inventory; `exact` is a
     # COUNT(*) per table - heavier, still a read; `tables` only narrows what is read.
-    "compare-databases": "destination exact source tables timeout_seconds",
-    "table-info": "connection credential_name database_name log_number max_rows object search server_id sql_access sql_text "
+    "compare-databases": "destination exact run_source_code source tables timeout_seconds",  # run_source_code: the CLI's alone (2.11)
+    "table-info": "connection credential_name database_name log_number max_rows object search secrets server_id sql_access sql_text "
                   "target timeout_seconds view",
     # 2.2 (1.640): server_id beside target on every request the node finishes from its inventory - MCP names a
     # server by it, and a strict model that took target alone refused the call (run-cmd on the worker, 2026-12-16).

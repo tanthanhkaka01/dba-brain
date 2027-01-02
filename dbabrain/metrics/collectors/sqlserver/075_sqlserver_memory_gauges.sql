@@ -79,6 +79,14 @@ DECLARE @wanted TABLE (
     counter_name  varchar(128) NOT NULL,
     metric_unit   varchar(32)  NOT NULL
 );
+-- The same three figures as SQL Server 2008 R2 has them: in Buffer Manager, in pages of 8 KB. Database Cache, Stolen Server
+-- and Free Memory (KB) are counters of 2012, and the page of an older server said nothing of how its pool is spent.
+DECLARE @before_2012 TABLE (metric_item varchar(64) NOT NULL PRIMARY KEY, counter_name varchar(128) NOT NULL);
+INSERT INTO @before_2012 (metric_item, counter_name) VALUES
+    ('database_cache_memory_kb', 'Database pages'),
+    ('stolen_server_memory_kb', 'Stolen pages'),
+    ('free_memory_kb', 'Free pages');
+
 INSERT INTO @wanted (metric_item, object_suffix, counter_name, metric_unit) VALUES
     -- What the pool has, and what it wants. The pair, not either alone.
     ('total_server_memory_kb',    'Memory Manager', 'Total Server Memory (KB)',   'kb'),
@@ -105,6 +113,16 @@ INNER JOIN sys.dm_os_performance_counters AS p
        AND RTRIM(p.instance_name) = ''
        AND p.cntr_type = 65792
 GROUP BY w.metric_item, w.metric_unit;
+
+INSERT INTO @rows (metric_item, metric_value, metric_unit, source)
+SELECT b.metric_item, CAST(MAX(p.cntr_value) * 8 AS varchar(32)), 'kb', 'dm_os_performance_counters'
+FROM @before_2012 AS b
+INNER JOIN sys.dm_os_performance_counters AS p
+        ON RTRIM(p.object_name) LIKE '%:Buffer Manager'
+       AND RTRIM(p.counter_name) = b.counter_name
+       AND p.cntr_type = 65792
+WHERE NOT EXISTS (SELECT 1 FROM @rows AS r WHERE r.metric_item = b.metric_item)
+GROUP BY b.metric_item;
 
 -- ------------------------------------------------------------------------------------------
 -- Per-NUMA-node page life expectancy: the worst node, and how many there are.

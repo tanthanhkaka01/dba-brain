@@ -36,7 +36,10 @@ SERVER = {
     "tables": [{"key": "services", "rows": [{"cells": {"item": "Bonus_Mailer", "display_name": "Bonus_Mailer"}}, {"cells": {"item": "RpcSs", "display_name": "Remote Procedure Call"}}],
                 "changes": []},
                {"key": "shares", "rows": [{"cells": {"share": "BONUS-Scans", "path": "D:\\Bonus_Scans", "through_the_share": "NIGHT-FS01\\bonus.copy write; Everyone read",
-                                                     "anyone_in_the_folder": "BUILTIN\\Users read"}}], "changes": []},
+                                                     "anyone_in_the_folder": "BUILTIN\\Users read"}},
+                                          {"cells": {"share": "Harker", "path": "D:\\Shares\\Harker & Co", "through_the_share": "NIGHT-FS\\Domain Users write; NIGHT-FS\\Payroll read",
+                                                     "anyone_in_the_folder": "Everyone write"}}],
+                "changes": [{"item": "share:Harker", "said": "share:Harker: named accounts only -> anyone writes", "kind": "changed"}]},
                {"key": "containers", "rows": [{"cells": {"name": "bonus_night_api", "image": "registry.example/bonus/night_shift:3", "when_it_stops": "always"}},
                                               {"cells": {"name": "db", "image": "postgres:18.7", "when_it_stops": "no"}}]},
                {"key": "logons", "rows": [{"cells": {"source": "192.0.2.9", "account": "CORP\\bonus_batch (12)", "names_no_account_has": 3}}]},
@@ -364,3 +367,26 @@ def test_a_number_of_this_projects_own_work_is_no_address(tmp_path, monkeypatch,
     page.write_text(f"<p>{text}</p>", "utf-8")
 
     assert (showcase.certify(page.parent) == []) is passes
+
+
+def test_a_shared_folder_of_one_plain_word_is_replaced_in_its_cells_and_let_be_elsewhere(build):
+    """2.10.0.44: 58 shares, and 30 of their folders were a team, a person, a customer: plain words, which are left everywhere, so the
+    pages of a release were certified clean with all of them. In these cells a word is always somebody's."""
+    page = build.out.parent / "pages" / "index.html"
+    page.write_text(PAGE.replace("shows who waits", "shows who waits for Harker of Payroll"), "utf-8")
+    _answer, pages = build()
+
+    table = next(one for one in json.loads(pages["server-metrics_a.json"])["tables"] if one["key"] == "shares")
+    row, change = table["rows"][1]["cells"], table["changes"][0]
+    said = json.dumps(table)
+    assert not [real for real in ("Harker", "Payroll", "NIGHT-FS", "BONUS") if real in said]
+    assert row["path"].startswith("D:\\") and row["path"].count("\\") == 2
+    assert re.fullmatch(r"\S+\\Domain Users write; \S+\\\S+ read", row["through_the_share"]) and row["anyone_in_the_folder"] == "Everyone write"
+    assert change["item"] == f"share:{row['share']}" and change["said"] == f"share:{row['share']}: named accounts only -> anyone writes"
+    assert "for Harker of Payroll" in pages["index.html"], "a plain word of the prose is the prose's"
+
+
+def test_a_shared_folder_the_scrub_missed_is_refused(build, monkeypatch):
+    monkeypatch.setattr(showcase_names, "cell_replacements", lambda *_: {})
+    with pytest.raises(showcase.ShowcaseError, match="Harker"):
+        build()

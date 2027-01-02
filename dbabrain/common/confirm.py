@@ -45,6 +45,7 @@ from typing import Any, Callable, Sequence, TextIO
 
 from dbabrain.common.evidence import FAIL, OK, GateReport
 from dbabrain.lib import confirmation_ladder
+from dbabrain.lib.hidden_input import stdin_is_a_console  # noqa: F401 - re-exported: the name kept its address
 from dbabrain.lib.timezone import format_display
 
 __all__ = [
@@ -184,31 +185,6 @@ def open_terminal_write() -> TextIO | None:
         except OSError:
             continue
     return None
-
-
-def stdin_is_a_console() -> bool:
-    """True only when stdin is a console a person types into - never the null device.
-
-    ``sys.stdin.isatty()`` answers true on Windows for a stdin on ``NUL`` (measured, see
-    :func:`read_answer`), so a caller that must refuse when nobody is there cannot ask it alone. On
-    2026-12-15 ``key-request`` run by an agent with a null stdin never met its refusal - it printed
-    the link to stderr and waited ten minutes for an approval nobody had been shown. On Windows the
-    console is the handle ``GetConsoleMode`` answers for; the null device is a character device it
-    refuses.
-    """
-    try:
-        if sys.stdin is None or not sys.stdin.isatty():
-            return False
-        if sys.platform != "win32":
-            return True
-        import ctypes
-        import msvcrt
-
-        handle = msvcrt.get_osfhandle(sys.stdin.fileno())
-        mode = ctypes.c_uint32()
-        return bool(ctypes.windll.kernel32.GetConsoleMode(handle, ctypes.byref(mode)))
-    except (AttributeError, ValueError, OSError):  # closed, replaced, or no file descriptor
-        return False
 
 
 def is_interactive() -> bool:

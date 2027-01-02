@@ -19,6 +19,8 @@
 #   WARNING at least, since boot in the message - where the kernel has that file: Ubuntu's 6.x
 #   kernels are built without it (CONFIG_NF_CONNTRACK_PROCFS), and the message says the drops were
 #   not read; the table's fill is the signal there. No row where the module is not loaded.
+# These are the host's own network: a container with a network of its own keeps its counters there, and the
+# rows say so on a host that has such networks (one connection was shown where the containers held 72).
 # Two samples OS_SAMPLE_SECONDS (2) apart. OS_PROC_ROOT / OS_PROC_ROOT_AFTER replace /proc for the
 # first and the second sample in the tests; nothing sets them on a host.
 # Every comparison inside an awk print is in parentheses: awk reads `print x > y` as "write x to a
@@ -56,6 +58,9 @@ row() {
     "$1" "$2" "$3" "$4" "$(json_escape "$5")"
 }
 
+# The host's end of a container's network is an interface called veth...
+apart=""; if grep -q '^ *veth' "$proc/net/dev" 2>/dev/null; then apart=", of=the host's own network: what its containers hold in networks of their own is not in it"; fi
+
 printf '['
 if [ ! -r "$proc/net/snmp" ]; then
   row tcp_retransmit UNKNOWN percent UNKNOWN "$proc/net/snmp cannot be read."
@@ -75,16 +80,16 @@ established=$(field "$proc_after/net/snmp" Tcp: CurrEstab)
 sent=$((out2 - out1)); resent=$((retrans2 - retrans1))
 percent=$(awk -v r="$resent" -v s="$sent" 'BEGIN { printf "%.2f", ((s > 0) ? r * 100 / s : 0) }')
 status=$(awk -v p="$percent" -v s="$sent" -v w="$retrans_warn" -v m="$min_segments" 'BEGIN { print ((s >= m && p >= w) ? "WARNING" : "OK") }')
-row tcp_retransmit "$percent" percent "$status" "tcp_retransmit=$percent% ($resent of $sent segments sent in ${sample_seconds}s), warn_at=$retrans_warn% from $min_segments segments"
+row tcp_retransmit "$percent" percent "$status" "tcp_retransmit=$percent% ($resent of $sent segments sent in ${sample_seconds}s), warn_at=$retrans_warn% from $min_segments segments$apart"
 if [ -n "$overflow2" ]; then
   new_overflows=$((overflow2 - ${overflow1:-$overflow2}))
   status=OK; [ "$new_overflows" -gt 0 ] && status=WARNING
   row tcp_listen_overflows "$new_overflows" connections "$status" "tcp_listen_overflows=$new_overflows in ${sample_seconds}s (a listening socket's accept queue full), since_boot=$overflow2"
 fi
-row tcp_established "${established:-0}" connections OK "tcp_established=${established:-0} (not graded)"
+row tcp_established "${established:-0}" connections OK "tcp_established=${established:-0} (not graded)$apart"
 if [ -r "$proc_after/net/sockstat" ]; then
   read -r inuse orphan tw < <(awk '$1 == "TCP:" { for (i = 2; i < NF; i += 2) v[$i] = $(i + 1); print v["inuse"] + 0, v["orphan"] + 0, v["tw"] + 0 }' "$proc_after/net/sockstat")
-  row tcp_sockets "$inuse" sockets OK "tcp_sockets in_use=$inuse, time_wait=$tw, orphaned=$orphan (not graded)"
+  row tcp_sockets "$inuse" sockets OK "tcp_sockets in_use=$inuse, time_wait=$tw, orphaned=$orphan (not graded)$apart"
 fi
 netfilter="$proc_after/sys/net/netfilter"
 if [ -r "$netfilter/nf_conntrack_count" ] && [ -r "$netfilter/nf_conntrack_max" ]; then

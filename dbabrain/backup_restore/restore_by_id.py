@@ -1785,7 +1785,7 @@ class Prepared:
 
 
 #: Everything a ``restore-by-id`` request may say: which entry, to which moment, and how far to go.
-REQUEST_KEYS = ("restore_id", "point_in_time", "dry_run", "copy_only", "skip_transfer", "config")
+REQUEST_KEYS = ("restore_id", "point_in_time", "dry_run", "copy_only", "skip_transfer", "confirm_target", "config")
 
 
 def names_a_secret(job: Any) -> bool:

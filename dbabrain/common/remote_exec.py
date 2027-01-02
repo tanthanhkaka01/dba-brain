@@ -49,7 +49,7 @@ with ``lib.data_sources.ssh_login`` / ``request_fill``.
 
 from __future__ import annotations
 
-from dbabrain.lib import errors, process_liveness
+from dbabrain.lib import errors, process_liveness, wmi_run
 import base64
 import contextlib
 import os
@@ -534,7 +534,7 @@ def shell_prelude(env: dict[str, str] | None, *, shell: str) -> str:
 #: The shell variables the env reader uses; unset again before the script's own first line.
 _ENV_LINE = "__dbabrain_env"
 _ENV_VALUE = "__dbabrain_v"
-_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_ENV_NAME = wmi_run.ENV_NAME
 
 #: Reads ``NAME=<base64>`` lines off stdin up to an empty one and exports each, decoded. ``read``,
 #: ``export`` and ``printf`` are builtins and ``base64 -d`` gets the value on a pipe, so a value is

@@ -146,3 +146,18 @@ def test_a_sentence_that_says_password_colon_keeps_its_words():
     assert mask_sensitive_text("username and password: the monitoring login") == \
         "username and password: the monitoring login"
     assert mask_sensitive_text("password: Hunter2x then") == "password=*** then"
+
+
+@pytest.mark.parametrize("text", [
+    "ALTER USER 'app'@'%' IDENTIFIED WITH caching_sha2_password BY 'Tr0ub4dor&3'", 'CREATE USER a IDENTIFIED WITH "mysql_native_password" BY "Tr0ub4dor&3"',
+    "CREATE USER a IDENTIFIED WITH mysql_native_password AS '*Tr0ub4dor&3'", "ALTER USER a IDENTIFIED VIA ed25519 USING PASSWORD('Tr0ub4dor&3')",
+    "ALTER USER a IDENTIFIED WITH caching_sha2_password BY 'it\\'s Tr0ub4dor&3 x' ACCOUNT UNLOCK"])
+def test_mysqls_words_between_identified_and_the_password_hide_nothing(text):
+    """2.10.0.14: ``IDENTIFIED BY`` was known, and MySQL writes its plugin between the two words."""
+    masked = mask_sensitive_text(text)
+    assert "Tr0ub4dor" not in masked and "IDENTIFIED" in masked and "***" in masked
+
+
+def test_a_plugin_named_with_no_password_stays_as_it_is():
+    text = "SHOW CREATE USER says IDENTIFIED WITH caching_sha2_password REQUIRE NONE by default"
+    assert mask_sensitive_text(text) == text

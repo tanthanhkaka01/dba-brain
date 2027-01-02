@@ -14,9 +14,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from dbabrain.lib import sealed_tree as _sealed
-from dbabrain.lib import data_sources, engine_sections, page_banner, page_kit, page_source, page_style
+from dbabrain.lib import engine_sections, page_banner, page_kit, page_source, page_style, report_pages
 from dbabrain.lib.json_io import atomic_write_text
-from dbabrain.db import lockdown_store
+from dbabrain.db import report_head
 from dbabrain.sla.models import SlaPolicy, SlaPolicyResult, SlaValidationSummary, state_key
 from dbabrain.sla.storage import SlaStore
 from dbabrain.lib.timezone import file_stamp, format_display
@@ -259,13 +259,12 @@ def render_html(summary: SlaValidationSummary, *, recent_runs: list[dict],
         else:
             calendar_month_html = ""
 
-    return page_kit.inline(page_source.page(_PAGE_TEMPLATE).format(
+    return page_kit.inline(report_head.body("sla", page_source.page(_PAGE_TEMPLATE).format(
         banner_css=page_banner.CSS,
         page_css=page_style.CSS,
-        page_banner=page_banner.render(alert=lockdown_store.page_notice(), console=data_sources.console_href(),
-            title="SLA / SLO compliance", snapshot_at=generated_at, here="sla.html",
-            links=None if report_dir is None else page_banner.siblings_present(
-                lambda name: name == "sla.html" or (report_dir / name).exists())),
+        page_banner=report_head.head(
+            "sla.html", snapshot_at=generated_at, state=_page_state(summary, _delta_note(summary, previous_state)),
+            held=None if report_dir is None else lambda name: (report_dir / name).exists()),
         generated_at=html.escape(generated_at),
         status=html.escape(summary.status),
         banner_class=_PAGE_CLASS.get(banner_class, "idle"),
@@ -295,7 +294,7 @@ def render_html(summary: SlaValidationSummary, *, recent_runs: list[dict],
         calendar_month_section=calendar_month_html,
         tiers_section=_tiers_section(tiers),
         history=history,
-    ))
+    )))
 
 
 def _hours_text(hours: float) -> str:
@@ -431,37 +430,30 @@ def publish_html(summary: SlaValidationSummary, *, recent_runs: list[dict], out_
     # The archive groups by day, so the stamp has to be on the same clock as every other
     # archived report - this one was UTC while all the rest were the host's.
     archive_daily([stable_path], stamp=file_stamp())
-    publish_index(summary, out_dir=directory, changed=_delta_note(summary, previous_state))
+    publish_index(out_dir=directory)
     return stable_path
 
 
-def publish_index(summary: SlaValidationSummary | None, *, out_dir: str | Path, changed: str = "") -> Path:
-    """Write/refresh ``index.html`` — the landing hub for /report_dba/ that links to every report. ``changed``: what the SLA
-    page says moved since the run before. Idempotent; safe to call on every publish."""
+def publish_index(*, out_dir: str | Path) -> Path:
+    """Write/refresh ``index.html`` — the landing hub for /report_dba/ that links to every report. Idempotent; safe to
+    call on every publish."""
     directory = Path(out_dir)
     directory.mkdir(parents=True, exist_ok=True)
     index_path = directory / "index.html"
-    atomic_write_text(index_path, render_index_html(summary, directory=directory, changed=changed), made_again=True)
+    atomic_write_text(index_path, render_index_html(directory=directory), made_again=True)
     return index_path
 
 
-#: The cards beside the SLA's and the inventory's: a page's file, its mark, its title and what it answers.
-_REPORT_CARDS = (
-    ("backup.html", "💾", "Backups", "what backs each database up, and whether that is within backup_policy.json"),
-    ("restore.html", "⏪", "Restores", "what each instance can be restored to, and the drills that prove it"),
-    ("server-metrics.html", "📈", "Server metrics", "one server at a time: its verdict, its problems, its charts"),
-    ("index-usage.html", "📇", "Index usage", "which indexes are used, disabled, fragmented or never read"),
-)
+def _published(directory: Path, page: report_pages.ReportPage) -> Path | None:
+    """The file ``page`` is published as, or the newest dated one that answers for it; ``None``: it is not there."""
+    path = directory / page.file
+    if path.exists():
+        return path
+    return max(directory.glob(page.dated), default=None) if page.dated else None
 
 
-def _state_note(directory: Path, name: str) -> str:
-    """What the published page ``name`` says of itself (``page_banner.page_state``), as its card prints it; the inventory's
-    newest dated file answers for its stable name, which the web host serves."""
-    path = directory / name
-    if not path.exists() and name == "database-inventory.html":
-        path = max(directory.glob("*_database-inventory-report.html"), default=path)
-    if not path.exists():
-        return ""
+def _state_note(path: Path) -> str:
+    """What a published page says of itself (``page_banner.page_state``), as its card prints it."""
     level, said, moment = page_banner.page_state(_sealed.read_text_opened(path))
     if not said:
         return ""
@@ -470,51 +462,33 @@ def _state_note(directory: Path, name: str) -> str:
     return f'{badge}{html.escape(said)}<span class="muted"> · {html.escape(moment)}</span><br>'
 
 
-def render_index_html(summary: SlaValidationSummary | None, *, directory: Path, changed: str = "") -> str:
+def render_index_html(*, directory: Path) -> str:
+    """The landing page: a card for every report, by one rule - what the page says of itself and what it answers, or that it
+    is not published yet and what publishes it. "Not yet" alone reads as *wait*, and on a node with nothing to monitor no
+    waiting helps."""
     generated_at = format_display()
-    if summary is not None:
-        emoji, css = STATUS_DISPLAY.get(summary.status, ("", "nodata"))
-        burn_part = f" / {summary.burning_count} burning" if getattr(summary, "burning_count", 0) else ""
-        sla_status = (
-            f'<span class="badge {css}">{emoji} {html.escape(summary.status)}</span> '
-            f"· {summary.passed_count} passed / {summary.at_risk_count} at risk{burn_part} / "
-            f"{summary.failed_count} failed / {summary.no_data_count} no-data"
-            # The status is red on most days; what moved is what a reader comes back for.
-            + (f"<br>{html.escape(changed)}" if changed else "")
-        )
-    else:
-        sla_status = '<span class="muted">not evaluated yet</span>'
-    inventory_available = bool(list(directory.glob("*_database-inventory-report.html"))) or (directory / "database-inventory.html").exists()
-    inventory_card = _index_card(
-        href="database-inventory.html",
-        emoji="🗄️",
-        title="Database inventory report",
-        # Naming the command and what it waits for, because "not generated yet" reads as "wait and
-        # it will appear" and on a fresh install it will not until something is monitored. The
-        # command ships active (it shipped inactive once, and this card was a standing promise on
-        # a node where the page had 404'd since install); with no instance registered it reports
-        # NOT_CONFIGURED and publishes nothing, which is correct and is exactly what this card has
-        # to say. The same run writes `server-metrics.html` and the `index-usage_*` pages, so all
-        # three are missing together and for this one reason.
-        note=(_state_note(directory, "database-inventory.html") + "servers, storage, health triage · supports ?date="
-              if inventory_available else
-              "not generated yet — produced hourly by "
-              "<code>reports inventory-workflow --beauty 1</code> once an instance is registered "
-              "in <code>data/db_instances.json</code>"),
-        disabled=not inventory_available,
-    )
-    sla_card = _index_card(href="sla.html", emoji="📊", title="SLA / SLO compliance", note=sla_status, disabled=False)
-    # Every report has its card and says its own state on it; until 2.7 there were two, and nothing here spoke of a backup.
-    report_cards = "\n  ".join(
-        _index_card(href=name, emoji=emoji, title=title, note=_state_note(directory, name) + html.escape(what), disabled=False)
-        for name, emoji, title, what in _REPORT_CARDS if (directory / name).exists())
-    return page_kit.inline(page_source.page(_INDEX_TEMPLATE).format(
-        banner_css=page_banner.CSS,
-        page_banner=page_banner.render(alert=lockdown_store.page_notice(), console=data_sources.console_href(),
-            title="Reports", snapshot_at=generated_at, here="index.html",
-            links=page_banner.siblings_present(lambda name: (directory / name).exists())),
-        generated_at=html.escape(generated_at),
-        sla_card=sla_card, inventory_card=inventory_card, report_cards=report_cards))
+    cards = []
+    for page in report_pages.reports():
+        path = _published(directory, page)
+        note = (_state_note(path) + html.escape(page.answers) if path else
+                f"not published yet — made by <code>{html.escape(page.made_by)}</code>")
+        cards.append(_index_card(href=page.file, emoji=page.mark, title=page.heading, note=note, disabled=path is None))
+    return page_kit.inline(report_head.body("overview", page_source.page(_INDEX_TEMPLATE).format(
+        banner_css=page_style.CSS + page_banner.CSS,
+        page_banner=report_head.head("index.html", snapshot_at=generated_at, held=lambda name: (directory / name).exists()),
+        generated_at=html.escape(generated_at), cards="\n  ".join(cards))))
+
+
+#: What the SLA page says of itself on its stamp, in the three words every report has for it.
+_STATE = {"FAILED": "CRITICAL", "BURNING": "CRITICAL", "AT_RISK": "WARNING", "PASSED": "OK"}
+
+
+def _page_state(summary: SlaValidationSummary, changed: str) -> tuple[str, str]:
+    burning = f" / {summary.burning_count} burning" if getattr(summary, "burning_count", 0) else ""
+    return _STATE.get(summary.status, ""), (
+        f"{summary.status} · {summary.passed_count} passed / {summary.at_risk_count} at risk{burning} / {summary.failed_count} "
+        # The status is red on most days; what moved is what a reader comes back for.
+        f"failed / {summary.no_data_count} no-data" + (f" · {changed}" if changed else ""))
 
 
 def _index_card(*, href: str, emoji: str, title: str, note: str, disabled: bool) -> str:
@@ -1369,6 +1343,7 @@ _PAGE_TEMPLATE = """<!doctype html>
 <header class="masthead">
   <div class="wrap">
   {page_banner}
+  <!--dbo:block:title-->
   <h1 class="title">SLA / SLO compliance</h1>
   <p class="subtitle">Window end {window_end} · computed from collected metric results, no database connections</p>
   <div class="verdict {banner_class}">{banner_emoji} Overall: {status} <span class="scope">{scope_line}</span></div>
@@ -1381,32 +1356,34 @@ _PAGE_TEMPLATE = """<!doctype html>
     <div class="kpi"><div class="num">{debt_objects}</div><div class="lbl">Objects in backlog</div></div>
     <div class="kpi good"><div class="num">{passed}</div><div class="lbl">Passed</div></div>
   </div>
+  <!--/dbo:block:title-->
   </div>
 </header>
 <div class="wrap">
-  <div class="notes"><p>{headline_note}</p><p>{delta_note}</p></div>
-  {filter_bar}
-
+  <!--dbo:blocks-->
+  <!--dbo:block:reading--><div class="notes"><p>{headline_note}</p><p>{delta_note}</p></div><!--/dbo:block:reading-->
+  <!--dbo:block:filter-->{filter_bar}<!--/dbo:block:filter-->
+  <!--dbo:block:by_system-->
   <section>
     <div class="sec-head"><h2>By system</h2>
       <span class="hint">One row per system, worst first - the <code>system</code> each instance's record in db_instances.json states. Click a system for its instances.</span></div>
     {system_table}
   </section>
+  <!--/dbo:block:by_system-->
+  <!--dbo:block:by_engine-->
   <section>
     <div class="sec-head"><h2>By engine</h2>
       <span class="hint">The same checks counted by database engine.</span></div>
     {engine_table}
   </section>
-  <div class="legend"><span><span class="badge b-ok">passed</span></span><span><span class="badge b-warn">at risk</span></span>
+  <!--/dbo:block:by_engine-->
+  <!--dbo:block:legend--><div class="legend"><span><span class="badge b-ok">passed</span></span><span><span class="badge b-warn">at risk</span></span>
     <span><span class="badge b-crit">failed</span></span><span><span class="badge b-idle">no data</span> cannot measure</span><span>— the area has no check for this instance</span>
-    <span>A matrix cell is the worst check in that area; hover it for the policy, the objective and the data quality.</span></div>
-
-{system_sections}
-
-{calendar_month_section}
-
-{tiers_section}
-
+    <span>A matrix cell is the worst check in that area; hover it for the policy, the objective and the data quality.</span></div><!--/dbo:block:legend-->
+  <!--dbo:block:systems-->{system_sections}<!--/dbo:block:systems-->
+  <!--dbo:block:calendar_month-->{calendar_month_section}<!--/dbo:block:calendar_month-->
+  <!--dbo:block:tiers-->{tiers_section}<!--/dbo:block:tiers-->
+  <!--dbo:block:recent_runs-->
   <section><details class="fold ref"><summary><h2>Recent runs</h2><span class="hint">{history_note}</span></summary>
     <div class="tbl-scroll">
     <table>
@@ -1417,6 +1394,8 @@ _PAGE_TEMPLATE = """<!doctype html>
     </table>
     </div>
   </details></section>
+  <!--/dbo:block:recent_runs-->
+  <!--/dbo:blocks-->
 </div>
 <script>
 /* The filter bar: which system, which engine, what to show, a name to find. Nothing is fetched; it
@@ -1485,7 +1464,6 @@ _INDEX_TEMPLATE = """<!doctype html>
   /* Tabler draws the cards and badges (lib.page_kit.ALIASES); this is the page's layout. */
   /* The whole window like every other report page, not a centred 760px column. */
   .wrap {{ max-width: none; margin: 0; padding: 20px 24px 64px; }}
-  .sub {{ color: var(--tblr-secondary); margin-bottom: 24px; }}
   /* The cards are Tabler card-links: its ".card-link + .card-link" (aliased "a.hub-card+a.hub-card")
      pushed every card after the first right; this reset must be at least as specific. */
   .hub-card {{ display: block; text-decoration: none; color: inherit; padding: 20px 22px; margin: 0 0 14px 0; }}
@@ -1497,12 +1475,17 @@ _INDEX_TEMPLATE = """<!doctype html>
 </style>
 </head>
 <body>
-<div class="wrap">
+<header class="masthead">
+  <div class="wrap">
   {page_banner}
-  <div class="sub">Web host landing page</div>
-  {inventory_card}
-  {sla_card}
-  {report_cards}
+  <!--dbo:block:title--><h1 class="title">Overview</h1>
+  <p class="subtitle">every report, with what it says of itself</p><!--/dbo:block:title-->
+  </div>
+</header>
+<div class="wrap">
+  <!--dbo:blocks-->
+  <!--dbo:block:reports-->{cards}<!--/dbo:block:reports-->
+  <!--/dbo:blocks-->
 </div>
 </body>
 </html>

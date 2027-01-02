@@ -19,13 +19,18 @@ pattern-matching the message.
 
 from __future__ import annotations
 
+import base64
 import contextlib
+import hashlib
 import os
 import socket
+import sys
 from pathlib import Path
 from typing import Any, Callable
 
+from dbabrain.lib import file_lock
 from dbabrain.lib.packaging import install_hint
+from dbabrain.lib.paths import TOOL_ROOT
 # The exception names are vocabulary an app may need without importing paramiko at all; they moved
 # to `lib` on 2026-08-15 and stay reachable under this name for a caller that opens a client.
 from dbabrain.lib.ssh_errors import (  # noqa: F401 - one definition, see that module
@@ -36,11 +41,39 @@ from dbabrain.lib.ssh_errors import (  # noqa: F401 - one definition, see that m
     SshTimeoutError,
 )
 
-#: The file SSH host keys are pinned in (0.35.0; security.md, *Not yet defended*). Unset, every
-#: key is accepted as before: a switch per hop, like `sqlserver_tls_verify`, so turning it on is
-#: the deployment's decision and not a surprise. Set, a host's key is written there the first time
-#: it is seen, and a different key refuses.
+#: Names another file for :func:`known_hosts_file`.
 KNOWN_HOSTS_ENV = "DBABRAIN_SSH_KNOWN_HOSTS"
+
+
+def known_hosts_file() -> Path:
+    """The file this node keeps the SSH host keys it has met in, in OpenSSH's own form: ``runtime/ssh_known_hosts`` under the tool
+    root, or the one ``DBABRAIN_SSH_KNOWN_HOSTS`` names. There is no way to run without one: until 2.11 no file was kept unless the
+    variable named one, so any machine that took a host's address was handed its password."""
+    named = os.environ.get(KNOWN_HOSTS_ENV, "").strip()
+    return Path(named) if named else TOOL_ROOT / "runtime" / "ssh_known_hosts"
+
+
+def _keep_first_key(paramiko: Any, pinned: Path) -> Any:
+    """What a client does with a host it has no key of: the key is said and kept, one line at the end of the file, and held from then on.
+
+    Not paramiko's own ``AutoAddPolicy``: that one writes the whole file again from what the process had read, so of two processes that
+    met two hosts at once one lost its host, and a third that read the half-written file took every host for a new one. The file is
+    read again under its lock: a key another process has just kept is compared, not taken over."""
+    class FirstKey(paramiko.MissingHostKeyPolicy):
+        def missing_host_key(self, _client: Any, hostname: str, key: Any) -> None:
+            with file_lock.FileLock(pinned):
+                known = paramiko.HostKeys(str(pinned)).lookup(hostname)
+                if known is not None:
+                    held = known.get(key.get_name())
+                    if held == key:
+                        return
+                    raise paramiko.BadHostKeyException(hostname, key, held or next(iter(known.values())))
+                with pinned.open("a", encoding="ascii", newline="\n") as handle:
+                    handle.write(paramiko.hostkeys.HostKeyEntry([hostname], key).to_line())
+            digest = base64.b64encode(hashlib.sha256(key.asbytes()).digest()).decode("ascii").rstrip("=")
+            print(f"SSH: {hostname} is met for the first time; its key ({key.get_name()} SHA256:{digest}) is kept in {pinned}, and another "
+                  "one is refused from now on.", file=sys.stderr, flush=True)
+    return FirstKey()
 
 
 def open_ssh_client(
@@ -82,15 +115,16 @@ def open_ssh_client(
             "paramiko is required for SSH. Install it with: " + install_hint("ssh")
         ) from exc
     client = paramiko.SSHClient()
-    known_hosts = os.environ.get(KNOWN_HOSTS_ENV, "").strip()
-    if known_hosts:
-        pinned = Path(known_hosts)
+    pinned = known_hosts_file()
+    try:
         pinned.parent.mkdir(parents=True, exist_ok=True)
         pinned.touch(exist_ok=True)
-        # Loading the file also makes it the one AutoAddPolicy saves a first-seen key into; a key
-        # that differs from a loaded one is BadHostKeyException at connect, before any auth.
+        # A key that differs from a loaded one is BadHostKeyException at connect, before any auth.
         client.load_host_keys(str(pinned))
-    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    except OSError as exc:
+        raise SshError(f"the file of known SSH hosts cannot be read and written ({exc}): nothing was sent. dbabrain keeps each host's key "
+                       f"there; name another file in ${KNOWN_HOSTS_ENV}, or give this account the right to {pinned}.") from exc
+    client.set_missing_host_key_policy(_keep_first_key(paramiko, pinned))
     if announce:
         print(f"Connecting to {user}@{host}:{port} ...", flush=True)
     connect_kwargs: dict = dict(hostname=host, port=int(port), username=user,
@@ -169,10 +203,11 @@ def _connect_error(
     where = f"{user}@{host}:{port}"
     bad_key = getattr(paramiko, "BadHostKeyException", None)
     if bad_key is not None and isinstance(exc, bad_key):
+        name = host if int(port) == 22 else f"[{host}]:{port}"
         return SshHostKeyChanged(
-            f"SSH host key for {where} is not the one pinned in ${KNOWN_HOSTS_ENV}: another machine "
-            f"answers at that address, or it was rebuilt. Nothing was sent. If the change is known, remove "
-            f"the host's line from that file and connect again. Detail: {exc}")
+            f"SSH host key for {where} is not the one kept in {known_hosts_file()}: another machine answers at that address, or it was "
+            f"rebuilt. Nothing was sent. If the change is known, take the host's line out - ssh-keygen -R \"{name}\" -f "
+            f"\"{known_hosts_file()}\" - and connect again. Detail: {exc}")
     auth_exception = getattr(paramiko, "AuthenticationException", None)
     if auth_exception is not None and isinstance(exc, auth_exception):
         if not offered_password and not offered_key:

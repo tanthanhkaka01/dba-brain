@@ -201,6 +201,7 @@ BackupFileAnswer = TypedDict('BackupFileAnswer', {
     'engine_verify_text': Required[str],
     'encrypted': Required[bool | None],
     'backup_started_at': Required[str | None],
+    'mtime_utc': str | None,
     'chain_first': str,
     'chain_last': str,
     'chain_checkpoint': str,
@@ -412,6 +413,7 @@ DbInspectRequest = TypedDict('DbInspectRequest', {
     'search': str | None,
     'timeout_seconds': int | None,
     'connection': dict[str, Any] | None,
+    'secrets': dict[str, Any] | None,
 }, total=False)
 
 
@@ -1122,6 +1124,7 @@ ReceiptBackupFileAnswer = TypedDict('ReceiptBackupFileAnswer', {
     'verify': Required[str],
     'encrypted': Required[bool | None],
     'start': Required[str],
+    'written': str,
     'note': str,
     'chain': dict[str, Any] | None,
     'wal_ranges': str,
@@ -1527,13 +1530,6 @@ ServerMetadataSummaryAnswer = TypedDict('ServerMetadataSummaryAnswer', {
 }, total=False)
 
 
-#: The lockdown a run turned on.
-LockdownEngagedAnswer = TypedDict('LockdownEngagedAnswer', {
-    'lockdown_id': Required[int | None],
-    'already_on': Required[bool | None],
-}, total=False)
-
-
 #: What the retry of a failed backup run leaves out, and what the next run is counted from.
 BackupLeftOutAnswer = TypedDict('BackupLeftOutAnswer', {
     'databases': Required[list[Any]],
@@ -1566,7 +1562,6 @@ BackupRunMetadataAnswer = TypedDict('BackupRunMetadataAnswer', {
     'size_anomalies': list[str],
     'scrub': dict[str, Any],
     'server_metadata': dict[str, Any],
-    'lockdown': dict[str, Any],
     'left_out': dict[str, Any],
     'counted_from': str,
 }, total=False)
@@ -4601,6 +4596,7 @@ McpRunRestoreEntryRequest = TypedDict('McpRunRestoreEntryRequest', {
     'restore_id': Required[str],
     'point_in_time': str | None,
     'dry_run': Required[bool],
+    'confirm_target': str | None,
 }, total=False)
 
 
@@ -4802,6 +4798,7 @@ CompareDatabasesAnswer = TypedDict('CompareDatabasesAnswer', {
     'exact': bool | None,
     'rows_from': str | None,
     'tables': list[Any] | None,
+    'not_counted': list[Any] | None,
     'only_in_source': list[Any] | None,
     'only_in_destination': list[Any] | None,
     'same_count': int | None,
@@ -5856,6 +5853,7 @@ DbStatusRequest = TypedDict('DbStatusRequest', {
     'database_name': str | None,
     'database_names': list[str] | None,
     'connection': dict[str, Any] | None,
+    'secrets': dict[str, Any] | None,
 }, total=False)
 
 
@@ -5969,6 +5967,7 @@ CompareDatabasesRequest = TypedDict('CompareDatabasesRequest', {
     'destination': dict[str, Any] | None,
     'tables': list[str] | None,
     'exact': bool | None,
+    'run_source_code': bool | None,
     'timeout_seconds': int | None,
 }, total=False)
 
@@ -6027,6 +6026,7 @@ InitAnswer = TypedDict('InitAnswer', {
     'guide_saved_copy': str | None,
     'next_steps': str | None,
     'config_upgrade': dict[str, Any] | None,
+    'others_may_change': list[Any] | None,
 }, total=False)
 
 
@@ -6309,7 +6309,6 @@ __all__ = [
     'RansomCheckAnswer',
     'BackupScrubCountedAnswer',
     'ServerMetadataSummaryAnswer',
-    'LockdownEngagedAnswer',
     'BackupLeftOutAnswer',
     'BackupTakenDatabaseAnswer',
     'BackupRunMetadataAnswer',

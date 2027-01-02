@@ -417,7 +417,8 @@ bites people, is [`examples/standing-up-a-node.md`](./examples/standing-up-a-nod
 Two things belong in every shell that runs these:
 
 ```bash
-export DBABRAIN_SECRET_KEY="<your passphrase>"   # or --key / --key-base64 per command
+read -rsp 'Passphrase: ' DBABRAIN_SECRET_KEY; echo; export DBABRAIN_SECRET_KEY   # typed, not shown, in no history
+# PowerShell: $env:DBABRAIN_SECRET_KEY = [Net.NetworkCredential]::new('', (Read-Host 'Passphrase' -AsSecureString)).Password
 export PYTHONIOENCODING=utf-8                  # a Windows console is cp1252 and dies on the emoji
 ```
 
@@ -440,13 +441,13 @@ MCP tools that change something, the metric alerts and the assistant run only on
 tasks, SLA checks and the console need no registration, so you can do this later:
 
 ```bash
-export DBABRAIN_SECRET_KEY='<passphrase>'          # yours to choose and keep; PowerShell: $env:DBABRAIN_SECRET_KEY = '...'
+# DBABRAIN_SECRET_KEY is set (above): the passphrase of this node's secrets, yours to choose and keep
 dbabrain key-request '{"server": "https://mcp.dbabrain.dev"}'   # dbabrain.dev's address, stated - no default;
                                                    # open the link it prints, sign in, approve
                                                    # now switch Telegram on, with a chat for the `critical` level (step 6):
                                                    # registering is said there, and is refused without one
 dbabrain mcp connect                               # links this node with that key, then ends
-dbabrain mcp register @admin.json                  # the node and its admin (the linked email): the certificate, 14 days
+dbabrain mcp register "@admin.json"                  # the node and its admin (the linked email): the certificate, 14 days
 dbabrain mcp connect                               # keep it running for the MCP connector (or schedule it)
 dbabrain ai-key                                    # optional: the assistant, on your own Anthropic key
 dbabrain telegram ai-ask "What do I set up next?"
@@ -536,15 +537,14 @@ The clock set in step 1 (`timezone --set`) decides what a `time_window`'s
 metrics (`DATABASE_CHECKDB`, `MAINTENANCE_INDEX_*`, `OS_REBOOT_PENDING`) in the middle of the
 working day.
 
-The reports and the console come up on `http://<host>:8080/report_dba/` and `/dbabrain/`.
+The reports and the console come up on `http://<host>:8080/report_dba/` and `/dbabrain/`. The first sign-in: `dbabrain webhost bootstrap-admin` on the
+node makes `admin` and prints its password, once.
 
 ### 6. Telegram — the bot, its groups, and who may command it
 
 ```bash
-# 1. the token, straight into the encrypted store - stdin only, never inline
-python -m dbabrain.common.cli secret-set - <<'JSON'
-{"ref": "TELEGRAM_BOT_TOKEN", "value": "<token from BotFather>"}
-JSON
+# 1. the token from BotFather, straight into the encrypted store - asked for on the terminal, not shown
+python -m dbabrain.common.cli secret-set TELEGRAM_BOT_TOKEN
 
 # 1b. point this node at that token - it reads the bot's id and name back from Telegram
 #     (init leaves the ref empty: without this step the token is stored and never used)
@@ -589,8 +589,8 @@ python -m dbabrain.backup_restore.cli --config config.json prune-backups    # ap
 One backup from a self-contained spec, without configuring anything:
 
 ```bash
-python -m dbabrain.common.cli backup-database @request.json
-python -m dbabrain.common.cli list-backup-files @request.json   # full / diff / log, per engine
+python -m dbabrain.common.cli backup-database "@request.json"
+python -m dbabrain.common.cli list-backup-files "@request.json"   # full / diff / log, per engine
 ```
 
 ### 8. Restore, and the drill that proves a backup is real

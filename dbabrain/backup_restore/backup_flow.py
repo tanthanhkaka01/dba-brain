@@ -340,7 +340,7 @@ def run_backup_done(run: BackupRun, row: dict[str, Any]) -> dict[str, Any]:
              BM.backup_done(item, row, result=result, started_at=run.started_at, finished_at=outcome.finished_at,
                             catalog_summary=outcome.catalog_summary, scrub=outcome.scrub, anomalies=outcome.anomalies,
                             markers=outcome.markers, server_metadata=outcome.metadata.get("server_metadata"),
-                            chain=run.chain, lockdown=outcome.metadata.get("lockdown"),
+                            chain=run.chain,
                             chain_broken=outcome.metadata.get("chain_broken"),
                             left_out=outcome.metadata.get("left_out")),
              metadata=outcome.metadata, level=run.level, message=outcome.message, duration_ms=result.duration_ms,

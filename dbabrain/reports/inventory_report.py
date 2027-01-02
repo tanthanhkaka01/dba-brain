@@ -22,15 +22,18 @@ from __future__ import annotations
 from dbabrain.lib.coerce import as_float
 from dbabrain.lib.data_sources import inventory_exclude_ip_prefixes
 from dbabrain.lib.inventory_render import backup_latest_by_type, on_the_report
-from dbabrain.reports.server_series import volume_key
+from dbabrain.reports.server_series import metric_label, volume_key
 from dbabrain.lib.inventory_render import DEFAULT_INVENTORY, DISK_CRIT_PCT, DISK_WARN_PCT, EXCLUDE_IP_PREFIXES, _primary_db  # noqa: F401 - one definition
 
 import datetime
 import json
+import sys
+from typing import Any
 import time
 
 from dbabrain.lib.html_json import json_for_html
 from dbabrain.lib.json_io import atomic_write_text
+from dbabrain.lib.text_format import some_of
 import re
 from pathlib import Path
 
@@ -38,13 +41,13 @@ from dbabrain.lib import backup_policy
 from dbabrain.lib import health_model as _health_model
 from dbabrain.lib import page_rules as page_rule_table
 from dbabrain.reports import inventory_health
-from dbabrain.reports import page_texts
+from dbabrain.reports import page_settings, page_texts, refused
 from dbabrain.reports.inventory_health import merged_drives, merged_sql_resources
 from dbabrain.lib.paths import TOOL_ROOT  # noqa: F401 - one definition, see that module
-from dbabrain.lib import data_sources, page_banner, page_kit, page_source
-from dbabrain.db import lockdown_store, restart_notice
+from dbabrain.lib import page_banner, page_kit, page_source, report_blocks, restart_block
+from dbabrain.db import report_head, restart_notice
 from dbabrain.lib import sealed_tree as _sealed
-from dbabrain.lib.timezone import file_stamp, format_display_text, label_from_file_stamp
+from dbabrain.lib.timezone import file_stamp, format_display, format_display_text, label_from_file_stamp
 
 TEMPLATE_HTML = Path(__file__).resolve().parent / "templates" / "inventory_report.html"
 
@@ -391,12 +394,6 @@ def _build_detail(server, db0) -> list:
         if fci.get("validation_status"):
             parts.append(f"validation {fci['validation_status']}")
         out.append(["FCI cluster", ", ".join(parts)])
-    if sr:
-        cpu, mem = sr.get("sql_cpu") or {}, sr.get("memory") or {}
-        host_cpu = (sr.get("host_cpu") or {}).get("logical_processor_count")
-        out.append(["Governance (extra)",
-                    f"host logical CPU {host_cpu}, SQL min {mem.get('min_server_memory_mb')} MB, "
-                    f"NUMA online schedulers {cpu.get('numa_online_scheduler_count_total')}"])
     # Database sizes are now a column of the per-database table, taken from live metrics.
     # The static list stays only when metrics carried no database at all, and says so —
     # showing both would put two different numbers for the same file on one page.
@@ -709,6 +706,7 @@ def build_models(data: dict, *, exclude_ip_prefixes=EXCLUDE_IP_PREFIXES):
             # Attention is rendered from this, so the two pages cannot describe the same server
             # differently — which they did, in both directions.
             "problems": s.get("metric_problems") or [],
+            "alerts_over": s.get("alerts_over") or [],
             "freshness_detail": s.get("metric_freshness") or {},
             "os_health": _build_os(oh),
             "dbType": dt or "",
@@ -1096,9 +1094,8 @@ def build_triage(models: list) -> list:
             tags=[_ip_tag(m) for m in hammered],
             count=len(hammered),
             servers="; ".join(
-                f"{m['role']} ({m['ip']}) - " + ", ".join(
-                    f"{p['login']}: {int(p.get('attempts') or 0):,} attempts/24h"
-                    for p in _hammered_logins(m)[:3])
+                f"{m['role']} ({m['ip']}) - " + some_of(
+                    (f"{p['login']}: {int(p.get('attempts') or 0):,} attempts/24h" for p in _hammered_logins(m)), 3)
                 for m in hammered),
         ))
 
@@ -1276,6 +1273,21 @@ _ROW_FIELDS = ("server_id", "server_order", "ip", "role", "platform", "ramGB", "
                "silenced", "silencedOnly", "status", "reportUrl")
 
 
+def _moment(epoch: int) -> str:
+    """A stored moment in the display zone, as the rest of the page says one."""
+    return format_display(datetime.datetime.fromtimestamp(epoch, tz=datetime.timezone.utc))
+
+
+def fleet_alerts_over(models: list) -> tuple[list[dict], int]:
+    """``(the alerts that came and went, across the estate, how many more there are)``: the worst first, the newest first among
+    equals, as many as ``page_rules.alert_history.rows.fleet``. Each names its server; the others are on their servers' pages."""
+    rows = [{"server_id": str(model.get("server_id") or ""), "ip": model.get("ip") or "", "reportUrl": model.get("reportUrl") or "", **row}
+            for model in models for row in model.get("alerts_over") or []]
+    rows.sort(key=lambda row: (-_health_model.SEVERITY_RANK[row["severity"]], -row["last"], row["server_id"], row["label"]))
+    most = page_texts.page_rules()["alert_history"]["rows"]["fleet"]
+    return [{**row, "firstText": _moment(row["first"]), "lastText": _moment(row["last"])} for row in rows[:most]], max(0, len(rows) - most)
+
+
 def fleet_row(model: dict) -> dict:
     """One server's part of the page's data. The whole record of 77 servers was 2.3 of the page's 2.8 MB."""
     row = {name: model[name] for name in _ROW_FIELDS if name in model}
@@ -1299,28 +1311,33 @@ def fleet_said(models: list) -> tuple[str, str]:
     return "CRITICAL" if critical else "WARNING" if warning else "OK", said
 
 
-def render_html(scope, models, triage, date_iso, report_dir=None) -> str:
+def render_html(scope, models, triage, date_iso, report_dir=None, refused_rows=None) -> str:
+    """``refused_rows``: the addresses that several servers refused (``reports.refused.for_fleet``)."""
     template = page_source.read(TEMPLATE_HTML)
     cards, left = fleet_cards(triage)
-    return page_kit.inline(template
-            .replace("__BANNER_CSS__", page_banner.CSS)
+    over, over_left = fleet_alerts_over(models)
+    return page_kit.inline(report_head.body("inventory", template
+            .replace("__BANNER_CSS__", page_banner.CSS + restart_block.CSS)
+            .replace("__RESTARTS__", restart_block.render(*restart_notice.page_restarts()))
             # The head offered three pages and never the index reports, which is how an estate
             # published fourteen of them nightly with nothing linking to any. `report_dir` is
             # optional so a caller that only wants markup still gets it - and without one the
             # filter cannot run, so the three stable siblings are offered as before.
-            .replace("__PAGE_BANNER__", page_banner.render(alert=lockdown_store.page_notice(), restarts=restart_notice.page_restarts(), console=data_sources.console_href(),
-                title="Fleet inventory", snapshot_at=date_iso, state=fleet_said(models),
-                here="database-inventory.html",
-                links=None if report_dir is None else page_banner.siblings_present(
-                    lambda name: name == "database-inventory.html"
-                    or (Path(report_dir) / name).exists())))
+            .replace("__PAGE_BANNER__", report_head.head(
+                "database-inventory.html", snapshot_at=date_iso, state=fleet_said(models),
+                held=None if report_dir is None else lambda name: (Path(report_dir) / name).exists()))
             .replace("__SNAPSHOT_DATE__", date_iso)
             # Without the spaces that lay it out for a reader of the source: a third of the page, and one is kept
             # for every build.
-            .replace("__SCOPE__", json_for_html({**scope, "cards_left": left}))
+            .replace("__SCOPE__", json_for_html({**scope, "cards_left": left, "over_left": over_left}))
             .replace("__SERVERS__", json_for_html([fleet_row(model) for model in models], separators=(",", ":")))
             .replace("__METERS__", json_for_html(page_texts.page_rules()["meters"]))
-            .replace("__TRIAGE__", json_for_html(cards, separators=(",", ":"))))
+            .replace("__ALERTS_OVER__", json_for_html(over, separators=(",", ":")))
+            .replace("__REFUSED__", json_for_html([{**row, "firstText": _moment(row["first"]), "lastText": _moment(row["last"])}
+                                                   for row in refused_rows or []], separators=(",", ":")))
+            .replace("__PERIODS__", json_for_html({block.code: said for block in report_blocks.of("inventory") if (
+                said := page_settings.block_settings().said("inventory", block.code, label=metric_label))}, separators=(",", ":")))
+            .replace("__TRIAGE__", json_for_html(cards, separators=(",", ":")))))
 
 
 # --------------------------------------------------------------------------- #
@@ -1584,6 +1601,20 @@ def _os_detail_rows(model: dict) -> list:
 # --------------------------------------------------------------------------- #
 # Entry point
 # --------------------------------------------------------------------------- #
+def _declare_the_pages(source: Any) -> None:
+    """What the pages just written are, as rows of the store (``db.report_declaration``). They are on disk by then: a store
+    that does not take the rows is said, and the next build writes them."""
+    from dbabrain.db.report_declaration import ReportPagesStore
+
+    try:
+        written = ReportPagesStore(source).sync()
+    except Exception as exc:  # noqa: BLE001 - see above
+        print(f"WARNING: the declaration of the pages was not written to the store: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return
+    if any(written.values()):
+        print("Declared in the store: " + ", ".join(f"{count} row(s) of {table}" for table, count in written.items()))
+
+
 def build_inventory_report(*, inventory: str | Path = DEFAULT_INVENTORY,
                            output_dir: str | Path = ".", date: str | None = None,
                            sqlite_path: str | Path | None = None, days: int = 7,
@@ -1613,8 +1644,10 @@ def build_inventory_report(*, inventory: str | Path = DEFAULT_INVENTORY,
     md_path = out_dir / f"{stamp}_database-inventory-report.md"
 
     server_pages: dict[str, str] = {}
+    refused_rows: list[dict] = []
     if sqlite_path:
         # Imported here so the fleet report still renders from the JSON alone (no SQLite).
+        from dbabrain.db.metric_store import MetricStore
         from dbabrain.reports.server_report import build_server_pages
         from dbabrain.reports import backup_restore_report
 
@@ -1622,31 +1655,23 @@ def build_inventory_report(*, inventory: str | Path = DEFAULT_INVENTORY,
         # server page, this report - finds it on disk and offers it in its banner (0.34.0).
         backup_restore_report.build_page(sqlite_path=sqlite_path, output_dir=out_dir, stamp=stamp,
                                          snapshot_date=date_iso, days=int(days))
-        # The charts page has a stable name (see server_report), so it links back to the stable
-        # inventory link the web host serves, not to this run's stamped file.
         server_pages = build_server_pages(
             sqlite_path=sqlite_path, models=models, output_dir=out_dir, stamp=stamp,
-            snapshot_date=date_iso, days=int(days), inventory_href="database-inventory.html",
+            snapshot_date=date_iso, days=int(days),
         )
         for model in models:
             model["reportUrl"] = server_pages.get(str(model.get("server_id") or ""), "")
-            # Same rule as the server page: only advertise the index report when its file exists,
-            # so a server whose index metric has not run yet shows no link instead of a 404.
-            from dbabrain.reports.server_report import index_usage_file_name
-            index_file = index_usage_file_name(str(model.get("server_id") or ""))
-            index_path = Path(output_dir) / index_file
-            # Nor when the file is older than the window this page reads: a server whose index
-            # metric stopped kept a link to its last page, which said nothing of having
-            # stopped. The file stays; the link goes.
-            fresh = index_path.exists() and (time.time() - index_path.stat().st_mtime) <= int(days) * 86400
-            model["indexUrl"] = index_file if fresh else ""
+        settings = page_settings.load(sqlite_path)
+        refused_rows = refused.for_fleet(refused.read(MetricStore(sqlite_path), settings, "inventory", now=time.time()), models, settings=settings)
 
-    atomic_write_text(html_path, render_html(scope, models, triage, date_iso, report_dir=output_dir), made_again=True)
+    atomic_write_text(html_path, render_html(scope, models, triage, date_iso, report_dir=output_dir, refused_rows=refused_rows), made_again=True)
     atomic_write_text(md_path, render_md(scope, models, triage, date_iso), made_again=True)
     print(f"Wrote {html_path}")
     print(f"Wrote {md_path}")
     if server_pages:
         print(f"Wrote the shared metric-history page + {len(server_pages)} server series file(s)")
+    if sqlite_path:
+        _declare_the_pages(sqlite_path)
     return {"html": str(html_path), "md": str(md_path),
             "servers": scope["servers"], "triage_items": len(triage),
             "server_pages": len(server_pages)}

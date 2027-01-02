@@ -18,7 +18,55 @@ window it covers, because averaging them into one number would invent a comparis
 not support.
 """
 
+import json
+import re
+from pathlib import Path
+
 from dbabrain.reports.server_report import build_jobs
+
+
+COLLECTORS = Path(__file__).resolve().parents[2] / "dbabrain" / "metrics" / "collectors"
+
+
+def test_every_field_the_collectors_write_of_a_job_is_a_name_the_page_knows():
+    """A value ends at the next name the page knows. ``last_outcome_from`` was added to one file and not to the page: for an afternoon every job of every
+    SQL Server ended as *SUCCEEDED, LAST_OUTCOME_FROM=SYSJOBSERVERS*, and one that had failed was neither red nor first."""
+    from dbabrain.reports.server_sections import _JOB_FIELDS
+
+    metric = next(one for one in json.loads((COLLECTORS.parent / "catalogue" / "metric_definitions.json").read_text(encoding="utf-8"))["metrics"]
+                  if one["metric_code"] == "SQL_AGENT_JOB_INVENTORY")
+    files = sorted({variant["file"] for variant in metric["variants"] if variant.get("file")})
+    assert len(files) == 3
+    for file in files:
+        text = re.sub(r"--[^\n]*", "", (COLLECTORS / file).read_text(encoding="utf-8"))
+        written = set(re.findall(r"', ?([a-z][a-z0-9_]*)='", text))        # each but the first follows a comma; "freq_type=" is part of a value
+        assert "last_outcome" in written and written <= set(_JOB_FIELDS), (file, written - set(_JOB_FIELDS))
+
+
+def test_the_table_says_when_it_was_read_and_is_read_every_hour():
+    """Read once a night and without a word of it: a job that failed at 10:00 was SUCCEEDED there until the next night."""
+    template = (COLLECTORS.parents[1] / "reports" / "templates" / "server_report.html").read_text(encoding="utf-8")
+    block = template[template.index("function jobsBlock("):template.index("function accessBlock(")]
+    assert "s.asOf ? ` · as of ${when(s.asOf)}`" in block
+    metric = next(one for one in json.loads((COLLECTORS.parent / "catalogue" / "metric_definitions.json").read_text(encoding="utf-8"))["metrics"]
+                  if one["metric_code"] == "SQL_AGENT_JOB_INVENTORY")
+    assert (metric["time_window"]["repeat_interval"], metric["time_window"]["from_hour"]) == (3600, None)
+
+
+def test_the_last_run_is_that_of_the_outcome_and_never_is_of_a_job_without_one():
+    """A job of each month was SUCCEEDED and *never* run: the seven days of history the counts are of had none."""
+    code = re.sub(r"\s+", " ", re.sub(r"--[^\n]*", "", (COLLECTORS / "sqlserver" / "053_sqlserver_agent_job_inventory.sql").read_text(encoding="utf-8")))
+    assert "', last_run=' + ISNULL(js.last_run, CASE WHEN @outcome_from = 'sysjobhistory' THEN 'none kept' ELSE 'never' END)" in code and "ISNULL(h.last_run_text" not in code
+    assert "CASE WHEN s.last_run_date > 0 THEN s.last_run_outcome END" in code, "outcome 5 with no date is no outcome: the page says never run"
+    never = build_jobs([_job("new", "enabled=1, last_outcome=none, last_outcome_from=sysjobservers, last_run=never, runs_7d=0, failed_7d=0, command=x"),
+                        _job("month", "enabled=1, last_outcome=SUCCEEDED, last_outcome_from=sysjobservers, last_run=20261201 01:00:00, runs_7d=0, failed_7d=0, command=x")])
+    assert never["summary"]["neverRun"] == 1
+
+
+def test_a_job_that_failed_is_failing_whatever_stands_behind_its_outcome():
+    jobs = build_jobs([_job("ok", "enabled=1, last_outcome=SUCCEEDED, last_outcome_from=sysjobservers, category=x, runs_7d=7, failed_7d=0, command=x"),
+                       _job("purge", "enabled=1, last_outcome=FAILED, last_outcome_from=sysjobhistory, category=x, runs_7d=0, failed_7d=0, command=x")])
+    assert [(job["name"], job["lastOutcome"]) for job in jobs["jobs"]] == [("purge", "FAILED"), ("ok", "SUCCEEDED")] and jobs["summary"]["failing"] == 1
 
 
 def _job(name, message, value="ENABLED"):

@@ -36,6 +36,9 @@
 -- sooner; keeping the qualifier is what stops that readability turning into a wrong DROP.
 -- Status stays OK throughout: this is an inventory for a review, not an alert.
 --
+-- A database that could not be read is a row, unit 'unreadable', with why, and the summary says how many of how many
+-- were read (2.11): it had simply no rows, which reads as a database without an index.
+--
 -- Volume: this is deliberately uncapped, so one large database contributes as many rows as it has
 -- indexes (~29k for SALESDB). That is the cost of a complete inventory and it was chosen knowingly.
 SET NOCOUNT ON;
@@ -81,13 +84,16 @@ CREATE TABLE #usage
     impact       decimal(18, 2) NULL
 );
 
-DECLARE @db sysname, @sql nvarchar(max);
-DECLARE db_cursor CURSOR LOCAL FAST_FORWARD FOR
-    SELECT d.name FROM sys.databases AS d
-    WHERE d.database_id > 4 AND d.state = 0 AND d.source_database_id IS NULL
-      AND d.is_read_only = 0 AND HAS_DBACCESS(d.name) = 1
-    ORDER BY d.name;
-OPEN db_cursor; FETCH NEXT FROM db_cursor INTO @db;
+IF OBJECT_ID('tempdb..#db') IS NOT NULL DROP TABLE #db;
+CREATE TABLE #db (db_id int, db_name sysname, why nvarchar(400) NULL);
+INSERT INTO #db (db_id, db_name, why)
+SELECT d.database_id, d.name, CASE WHEN HAS_DBACCESS(d.name) = 1 THEN NULL ELSE N'this login may not use it, or it takes no connection now' END
+FROM sys.databases AS d
+WHERE d.database_id > 4 AND d.state = 0 AND d.source_database_id IS NULL AND d.is_read_only = 0;
+
+DECLARE @id int, @db sysname, @sql nvarchar(max);
+DECLARE db_cursor CURSOR LOCAL STATIC FOR SELECT db_id, db_name FROM #db WHERE why IS NULL ORDER BY db_name;
+OPEN db_cursor; FETCH NEXT FROM db_cursor INTO @id, @db;
 WHILE @@FETCH_STATUS = 0
 BEGIN
     SET @sql = N'USE ' + QUOTENAME(@db) + N';
@@ -136,8 +142,13 @@ BEGIN
         JOIN sys.dm_db_missing_index_details AS id ON id.index_handle = ig.index_handle
         WHERE id.database_id = DB_ID()
         ORDER BY 7 DESC;';
-    BEGIN TRY EXEC sys.sp_executesql @sql; END TRY BEGIN CATCH END CATCH;
-    FETCH NEXT FROM db_cursor INTO @db;
+    BEGIN TRY
+        EXEC sys.sp_executesql @sql;
+    END TRY
+    BEGIN CATCH
+        UPDATE #db SET why = N'error ' + CAST(ERROR_NUMBER() AS nvarchar(12)) + N': ' + LEFT(ERROR_MESSAGE(), 300) WHERE db_id = @id;
+    END CATCH;
+    FETCH NEXT FROM db_cursor INTO @id, @db;
 END
 CLOSE db_cursor; DEALLOCATE db_cursor;
 
@@ -146,6 +157,8 @@ CLOSE db_cursor; DEALLOCATE db_cursor;
 -- detail is reported and every DROP line says how long the sample is (see @short_sample below).
 IF @uptime_hours < @detail_min_hours
     DELETE FROM #usage WHERE kind <> 'MISSING';
+
+DECLARE @databases int = (SELECT COUNT(*) FROM #db), @unread int = (SELECT COUNT(*) FROM #db WHERE why IS NOT NULL);
 
 SELECT metric_item, metric_value, metric_unit, status, message
 FROM (
@@ -229,6 +242,12 @@ FROM (
 
     UNION ALL
 
+    SELECT CAST('not_read:' + d.db_name AS varchar(400)), 'not read', 'unreadable', 'LOGGING',
+           CAST(N'db=' + d.db_name + N' | why=' + REPLACE(d.why, N'|', N' ') AS varchar(1000)), 5
+    FROM #db AS d WHERE d.why IS NOT NULL
+
+    UNION ALL
+
     -- Per-database counts, so the shape of each database is readable without adding up its rows.
     SELECT
         CAST(t.db_name + N' :: index_usage summary' AS varchar(400)) AS metric_item,
@@ -283,6 +302,7 @@ FROM (
                       AND ISNULL(is_uq_constr, 0) = 0
                       AND ISNULL(seeks, 0) + ISNULL(scans, 0) + ISNULL(lookups, 0) = 0) AS nvarchar(12))
              + N', missing_suggestions=' + CAST((SELECT COUNT(*) FROM #usage WHERE kind = 'MISSING') AS nvarchar(12))
+             + N', databases_read=' + CAST(@databases - @unread AS nvarchar(12)) + N' of ' + CAST(@databases AS nvarchar(12))
              + N', uptime_days=' + CAST(@uptime_days AS nvarchar(16))
              + N', counters_since=' + @restarted_at
              -- Three states, because the reader has to be able to tell "no data" from "data you

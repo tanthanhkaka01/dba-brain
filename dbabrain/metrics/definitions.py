@@ -62,11 +62,19 @@ SUPPORTED_EXTENSIONS = {
 #: Every key a ``store_reads`` declaration states - all of them, no code default, as for every field that
 #: decides what runs.
 STORE_READS_KEYS = ("source", "metric_code", "target", "items", "fields", "reads", "max_age_seconds", "statuses")
+#: The one key that is stated only where it is meant: a ``metric_results_by_day`` read's second metric.
+STORE_READS_OR = "or_metric_code"
 #: What a declaration reads. ``metric_results``: earlier results of a metric (2.1.0). ``backup_catalog``: the
 #: backups dbabrain itself took and still holds - its run ended DONE and its file is on the server or its copy
 #: verified on the repository (2.2.0: a collector reading the server's disk lost a FULL the offload had
 #: moved to the repository and deleted at its source, and the page read "no FULL backup on record").
-STORE_READS_SOURCES = ("metric_results", "backup_catalog")
+#: ``metric_results_by_day``: of a metric's results the newest read of each day, UTC, of the last ``reads`` days (2.11) - what a
+#: trend of weeks is made of, where the reads of a day are 288 - and with it the node's ``capacity_policy.json``. Where
+#: the target has no read of ``metric_code``, ``or_metric_code`` is read (a disk is read by its host, or where nobody may ask that, by
+#: the engine). Such a metric runs on its own interval: it follows no single read.
+STORE_READS_SOURCES = ("metric_results", "metric_results_by_day", "backup_catalog")
+#: The most days a ``metric_results_by_day`` read hands over: they are the values of one variable of a process.
+STORE_READS_MAX_DAYS = 31
 #: ``same``: this target_id. ``same_server``: any target of this server_id - one machine, several entries
 #: (an OS metric read under HOST, an instance metric under the instance). The catalog is kept by server_id:
 #: a ``backup_catalog`` read is ``same_server``.
@@ -179,7 +187,7 @@ def _parse_store_reads(raw: Any, metric_code: str, errors: list[str]) -> dict[st
     if not isinstance(raw, dict):
         errors.append(f"{where} must be an object stating {', '.join(STORE_READS_KEYS)}.")
         return None
-    unknown = sorted(str(key) for key in raw if str(key) not in STORE_READS_KEYS and not str(key).startswith("_"))
+    unknown = sorted(str(key) for key in raw if str(key) not in (*STORE_READS_KEYS, STORE_READS_OR) and not str(key).startswith("_"))
     missing = [key for key in STORE_READS_KEYS if key not in raw]
     if unknown:
         errors.append(f"{where}: unknown key(s) {', '.join(unknown)}; the keys are {', '.join(STORE_READS_KEYS)}.")
@@ -193,7 +201,9 @@ def _parse_store_reads(raw: Any, metric_code: str, errors: list[str]) -> dict[st
         errors.append(f"{where}.source must be one of {', '.join(STORE_READS_SOURCES)}, got {kind!r}.")
         return None
     catalog = kind == "backup_catalog"
-    source = str(raw["metric_code"] or "").strip()
+    source, other = str(raw["metric_code"] or "").strip(), str(raw.get(STORE_READS_OR) or "").strip()
+    if other and kind != "metric_results_by_day":
+        errors.append(f"{where}.{STORE_READS_OR} is for a metric_results_by_day read alone.")
     if catalog and raw["metric_code"] is not None:
         errors.append(f"{where}.metric_code is null for a backup_catalog read: the catalog is no metric's results.")
     elif not catalog and not source:
@@ -238,7 +248,13 @@ def _parse_store_reads(raw: Any, metric_code: str, errors: list[str]) -> dict[st
         "reads": int(raw["reads"]),
         "max_age_seconds": int(raw["max_age_seconds"]),
         "statuses": [str(status).strip().upper() for status in statuses],
+        **({STORE_READS_OR: other} if other else {}),
     }
+
+
+def store_reads_codes(reads: dict[str, Any]) -> list[str]:
+    """The metrics a declaration reads, the one that is asked first in front."""
+    return [reads["metric_code"], *([reads[STORE_READS_OR]] if reads.get(STORE_READS_OR) else [])]
 
 
 def load_max_parallel_servers(path: str | Path = DEFAULT_DEFINITIONS_PATH) -> int:
@@ -567,14 +583,20 @@ def _check_store_reads_across(definitions: list[MetricDefinition], *, collection
     for metric in declared:
         reads = metric.store_reads or {}
         where = f"{metric.metric_code}.store_reads"
-        if max_reads is not None and reads["reads"] > max_reads:
+        if reads["source"] == "metric_results_by_day":
+            if reads["reads"] > STORE_READS_MAX_DAYS:
+                errors.append(f"{where}.reads {reads['reads']}: a metric_results_by_day read is of {STORE_READS_MAX_DAYS} days at most.")
+        elif max_reads is not None and reads["reads"] > max_reads:
             errors.append(f"{where}.reads {reads['reads']} is above collection.store_reads_max_reads ({max_reads}).")
         if reads["source"] == "backup_catalog":
             continue
-        source = by_code.get(reads["metric_code"])
-        if source is None:
-            errors.append(f"{where}.metric_code {reads['metric_code']!r} is not a metric of this catalog.")
+        unknown = [code for code in store_reads_codes(reads) if code not in by_code]
+        if unknown:
+            errors.append(f"{where}.metric_code {unknown[0]!r} is not a metric of this catalog.")
             continue
+        if reads["source"] == "metric_results_by_day":
+            continue
+        source = by_code[reads["metric_code"]]
         if metric.collector_type == "store" and reads["target"] == "same" and source is not metric:
             if source.category != metric.category or position[source.metric_code] > position[metric.metric_code]:
                 errors.append(f"{metric.metric_code}: a store metric reading its own target comes after its source "

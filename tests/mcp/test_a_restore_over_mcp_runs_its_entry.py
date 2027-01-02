@@ -80,7 +80,8 @@ def test_run_restore_offers_one_entry_operation_that_takes_the_restore_id_and_a_
     tools = {tool["name"]: tool for tool in S.tool_list(node)}
     assert tools["run-restore"]["operations"] == ["entry"]
     schema = tools["run-restore"]["request_schema"]
-    assert set(schema["properties"]) == {"operation", "restore_id", "point_in_time", "dry_run"}
+    assert set(schema["properties"]) == {"operation", "restore_id", "point_in_time", "dry_run", "confirm_target"}
+    assert "confirm_target" not in schema["required"] and "ask the person" in schema["properties"]["confirm_target"]["description"]
     assert {"restore_id", "dry_run"} <= set(schema["required"])
     assert "oracle_home" not in json.dumps(schema) and "server_id" not in schema["properties"]
 
@@ -245,3 +246,17 @@ def test_a_moment_that_does_not_say_its_clock_starts_nothing(tmp_path, monkeypat
                                             "point_in_time": "2026-12-14 08:00:00"})
     assert answer["success"] is False and "which clock" in answer["error"] and "Nothing ran" in answer["error"]
     assert started["start"] == [] and started["wait"] == []
+
+
+def test_the_target_the_person_names_reaches_the_command_and_is_never_filled_in(tmp_path):
+    """2.10.0.35: the command asks for it the first time an entry may replace databases. Only the person can say it."""
+    asked = {"restore_id": "R1", "dry_run": False}
+
+    said = entry_restore.argv_for(M.RESTORE_ENTRY, {**asked, "confirm_target": "LAB-SQL-02"},
+                                  config_path=tmp_path / "config.json")
+    unsaid = entry_restore.argv_for(M.RESTORE_ENTRY, asked, config_path=tmp_path / "config.json")
+
+    assert said[-2:] == ["--confirm-target", "LAB-SQL-02"] and "--confirm-target" not in unsaid
+    with pytest.raises(McpToolError, match="not a server's name"):
+        entry_restore.argv_for(M.RESTORE_ENTRY, {**asked, "confirm_target": "--force"},
+                               config_path=tmp_path / "config.json")

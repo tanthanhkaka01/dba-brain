@@ -54,6 +54,7 @@
   .tcard.warn{border-left-color:var(--warn)}
   .tcard.info{border-left-color:var(--info)}
   .tcard .tnum{font-family:var(--mono); font-weight:700; color:var(--faint); padding-top:2px}
+  .tcard .tbody{min-width:0; overflow-wrap:anywhere}   /* a file's path is one word, and wider than a phone */
   .tcard .tbody h3{margin:0 0 3px}
   .tcard .tbody p{margin:0}
   .tcard .tbody .action{margin-top:6px; color:var(--muted)}
@@ -92,7 +93,6 @@
   .legend{display:flex; flex-wrap:wrap; gap:16px; color:var(--muted); margin-top:10px}
   .legend span{display:inline-flex; align-items:center}
 
-  footer{margin-top:40px; padding-top:16px; border-top:1px solid var(--line); color:var(--muted); display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px}
 
   /* ---------- Print ---------- */
   @media print{
@@ -109,7 +109,6 @@
     .tcard{grid-template-columns:auto 1fr}
     .sev{grid-column:2; justify-self:start; margin-top:4px}
   }
-  .toolbar{display:flex; gap:8px; justify-content:flex-end; margin-bottom:-8px}
 __BANNER_CSS__
 </style>
 </head>
@@ -118,19 +117,19 @@ __BANNER_CSS__
 <header class="masthead">
   <div class="wrap">
     __PAGE_BANNER__
+    <!--dbo:block:title-->
     <h1 class="title">Database Inventory &amp; Health Report</h1>
     <p class="subtitle">Snapshot <b>__SNAPSHOT_DATE__</b> · generated from <code>architecture/database-inventory.json</code> (full inventory + merged health). Lab/test VMs and credentials excluded.</p>
     <div class="kpi-strip" id="kpiStrip"></div>
+    <!--/dbo:block:title-->
   </div>
 </header>
 
 <div class="wrap">
+  <!--dbo:blocks-->
+  <!--dbo:block:restarts-->__RESTARTS__<!--/dbo:block:restarts-->
 
-  <div class="toolbar no-print">
-    <button class="btn" onclick="window.print()">⎙ Print / Save as PDF</button>
-  </div>
-
-  <!-- ============ PRIORITY ATTENTION ============ -->
+  <!--dbo:block:attention-->
   <section>
     <div class="sec-head">
       <h2>🔺 Priority Attention</h2>
@@ -140,12 +139,44 @@ __BANNER_CSS__
     <p class="legend" id="triageLeft"></p>
   </section>
 
-  <!-- ============ FLEET HEALTH MATRIX ============ -->
+  <!--/dbo:block:attention-->
+  <!--dbo:block:came_and_went-->
+  <section id="overSection">
+    <div class="sec-head">
+      <h2>⏱️ Came and went</h2>
+      <span class="hint">Alerted, or over a limit for a moment, and over now: none of it is in the findings above. A server opens its own page.</span>
+    </div>
+    <div class="tbl-scroll">
+      <table id="over">
+        <thead><tr><th>Server</th><th>What</th><th>Metric</th><th>Item</th><th class="num-cell">Times</th><th>First</th><th>Last</th><th class="num-cell">Worst</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <p class="legend" id="overLeft"></p>
+  </section>
+
+  <!--/dbo:block:came_and_went-->
+  <!--dbo:block:refused-->
+  <section id="refusedSection">
+    <div class="sec-head">
+      <h2>🚪 Refused by several servers</h2>
+      <span class="hint">One address that several servers did not let in: somebody looking for a way in, or a program with an old password. It tells nobody. A server opens its own page.</span>
+    </div>
+    <div class="tbl-scroll">
+      <table id="refused">
+        <thead><tr><th>Address</th><th class="num-cell">Servers</th><th>Which, and how</th><th class="num-cell">Times</th><th>First</th><th>Last</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!--/dbo:block:refused-->
+  <!--dbo:block:fleet-->
   <section>
     <div class="sec-head">
       <h2>🖥️ Fleet Health Matrix</h2>
       <span class="hint">One row per target. A server opens its own page: its findings, configuration, databases, linked servers, services and
-        open ports are there. Every database's last backups are on <a href="backup.html">Backups</a>.</span>
+        open ports are there.</span>
     </div>
     <div class="tbl-scroll">
       <table id="matrix">
@@ -165,11 +196,8 @@ __BANNER_CSS__
       <span>PLE = Page Life Expectancy (memory pressure indicator)</span>
     </div>
   </section>
-
-  <footer>
-    <span>DBA Brain · Database Inventory Report</span>
-    <span>Source: <code style="font-family:var(--mono)">architecture/database-inventory.json</code> · __SNAPSHOT_DATE__</span>
-  </footer>
+  <!--/dbo:block:fleet-->
+  <!--/dbo:blocks-->
 </div>
 
 <script>
@@ -222,6 +250,9 @@ document.getElementById("kpiStrip").innerHTML = `
 
 /* ---------- Priority Attention (curated triage) ---------- */
 const TRIAGE = __TRIAGE__;
+const ALERTS_OVER = __ALERTS_OVER__;
+const REFUSED = __REFUSED__;
+const PERIODS = __PERIODS__;   /* how far back a block looks: a setting of the block, in the store */
 document.getElementById("triage").innerHTML = TRIAGE.map((t,i)=>`
   <div class="tcard ${t.sev}">
     <div class="tnum">${String(i+1).padStart(2,"0")}</div>
@@ -236,6 +267,34 @@ document.getElementById("triage").innerHTML = TRIAGE.map((t,i)=>`
 /* What concerns a few servers is on their pages: said, so that a short list is not read as a clean estate. */
 document.getElementById("triageLeft").textContent = SCOPE.cards_left
   ? `${SCOPE.cards_left} more finding(s), each about a few servers or a note: on the pages of the servers they are about.` : "";
+
+/* What is over: a state that cleared, an event that happened (a later OK does not undo it), a peak that did not last. */
+/* "2026-12-28 14:36:03 +07" without its year, seconds and zone: the whole of it is the cell's title. */
+const shortMoment = t => String(t||"").slice(5,16);
+const OVER_SAYS = {cleared:"it was wrong and is no more", happened:"it happened, so many times",
+  peak:"over its limit for a moment; it did not last"};
+document.getElementById("overSection").hidden = !ALERTS_OVER.length;
+document.querySelector("#over tbody").innerHTML = ALERTS_OVER.map(a=>`<tr>
+    <td style="white-space:nowrap">${a.reportUrl?`<a href="${esc(a.reportUrl)}">${esc(a.server_id)}</a>`:esc(a.server_id)}</td>
+    <td><span class="badge ${a.severity==="CRITICAL"?"b-crit":"b-warn"}" title="${esc(OVER_SAYS[a.state])}">${esc(a.state)}</span></td>
+    <td>${esc(a.label)}</td>
+    <td>${esc(a.item)}${a.items>1?` <span style="color:var(--faint)">and ${a.items-1} more</span>`:""}</td>
+    <td class="num-cell" title="${a.state==="happened"?"events":"collections that saw it"}">${a.count}</td>
+    <td style="white-space:nowrap" title="${esc(a.firstText)}">${esc(shortMoment(a.firstText))}</td><td style="white-space:nowrap" title="${esc(a.lastText)}">${esc(shortMoment(a.lastText))}</td>
+    <td class="num-cell" style="white-space:nowrap" title="${esc(a.unit)}">${a.worst==null||a.unit==="event"?"—":esc(fmt(a.worst)+(a.unit&&a.unit.length<9?" "+a.unit:""))}</td></tr>`).join("");
+document.getElementById("refusedSection").hidden = !REFUSED.length;
+document.querySelector("#refused tbody").innerHTML = REFUSED.map(r=>`<tr>
+    <td style="white-space:nowrap">${esc(r.address)}${r.name?` <span style="color:var(--faint)">${esc(r.name)}</span>`:""}</td>
+    <td class="num-cell">${r.servers.length}</td>
+    <td>${r.servers.map(at=>`${at.reportUrl?`<a href="${esc(at.reportUrl)}">${esc(at.server_id)}</a>`:esc(at.server_id)}: ${
+      Object.entries(at.ways).map(([way,n])=>`${esc(way)} ${n.toLocaleString()}`).join("; ")}`).join("<br>")}</td>
+    <td class="num-cell">${r.times.toLocaleString()}</td>
+    <td style="white-space:nowrap" title="${esc(r.firstText)}">${esc(shortMoment(r.firstText))}</td><td style="white-space:nowrap" title="${esc(r.lastText)}">${esc(shortMoment(r.lastText))}</td></tr>`).join("");
+for (const [code, said] of Object.entries(PERIODS)){
+  const head = document.querySelector(`[data-block="${code}"] h2`);
+  if (head) head.insertAdjacentHTML("beforeend", ` <span class="hint">· ${esc(said)}</span>`);
+}
+document.getElementById("overLeft").textContent = SCOPE.over_left ? `${SCOPE.over_left} more, on the pages of their servers.` : "";
 
 const freshBadge = s => {
   const f = s.freshness||{};

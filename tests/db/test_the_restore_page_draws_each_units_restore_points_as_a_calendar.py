@@ -121,7 +121,15 @@ def test_a_chain_broken_inside_a_day_leaves_that_day_reached_in_part():
     rows = [_base("FULL", "2026-11-29T01:00:00Z"), *_hourly("LOG", "2026-11-29T02:00:00Z", "2026-11-30T10:00:00Z"),
             _log("LOG", "2026-11-30T11:00:00Z", ok=False), *_hourly("LOG", "2026-11-30T12:00:00Z", "2026-12-01T00:00:00Z")]
     day = _days(rows)[date(2026, 11, 30)]
-    assert day["level"] == 0 and "point in time: 00:00-10:00" in day["tip"], "no base of its own: not coloured, said"
+    assert day["level"] == restore_calendar.PART_LEVEL == 7 and "point in time: 00:00-10:00" in day["tip"]
+    assert day["tip"].startswith("Log chain only, not covering 24h on Mon 30 Nov 2026"), "it was drawn, and named, as a day with nothing"
+    assert '.rp-cal [data-k-level="7"]{background:var(--k-c6)}' in backup_restore_report.GROUPED_CSS
+
+
+def test_a_day_no_restore_reaches_a_moment_of_stays_without_a_colour():
+    rows = [_base("FULL", "2026-11-29T01:00:00Z"), *_hourly("LOG", "2026-11-29T02:00:00Z", "2026-11-30T00:00:00Z")]
+    days = _days(rows)
+    assert days.get(date(2026, 11, 30), {"level": 0})["level"] == 0, "its midnight, where the chain ends, is no part of it"
 
 
 def test_today_is_judged_up_to_now_less_the_units_rpo():
@@ -134,7 +142,7 @@ def test_today_is_judged_up_to_now_less_the_units_rpo():
     assert "today, judged to now less the RPO 3,600s, 02:00" in days[date(2026, 12, 3)]["tip"]
     late = restore_calendar.unit_days(rows[:-1], engine="sqlserver", cumulative=True, now=NOW, offset_minutes=0,
                                       since=SINCE, rpo_seconds=3600)
-    assert late[date(2026, 12, 3)]["level"] == 0, "the newest log is older than the RPO allows"
+    assert late[date(2026, 12, 3)]["level"] == restore_calendar.PART_LEVEL, "the newest log is older than the RPO allows"
 
 
 def test_a_backup_of_today_newer_than_now_less_the_rpo_is_todays_restore_point():
@@ -399,7 +407,9 @@ def test_a_level_1_never_builds_on_an_expdp_full_nor_do_archivelogs_chain_from_i
 
 def test_the_oracle_legend_adds_the_expdp_colour_and_the_others_do_not():
     legend = restore_calendar.legend(0, ["oracle", "sqlserver"])
-    oracle, sqlserver = legend.split('<div class="k-cal__keys">')[1:3]
-    assert 'data-k-level="5"></i>Expdp full only' in oracle and "No valid level 0, level 1 or expdp full" in oracle
-    assert 'data-k-level="5"' not in sqlserver
+    rows = {int(row.split('data-k-level="')[1][0]): re.findall(r"<td[^>]*>([^<]*)</td>", row) for row in legend.split("<tr>")[2:]}
+    assert re.findall(r'<th scope="col">([^<]*)</th>', legend) == ["Colour", "oracle", "sqlserver"], "an engine a column"
+    assert rows[5] == ["Expdp full only", "-"] and rows[0] == ["No valid level 0, level 1 or expdp full", "No valid full or diff"]
+    assert list(rows) == [4, 3, 6, 2, 1, 7, 5, 0], "a colour a row, the best first"
+    assert 5 not in {int(level) for level in re.findall(r'data-k-level="(\d)"', restore_calendar.legend(0, ["sqlserver"]))}
     assert '.rp-cal [data-k-level="5"]{background:var(--k-c1)}' in backup_restore_report.GROUPED_CSS

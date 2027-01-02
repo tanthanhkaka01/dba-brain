@@ -20,6 +20,7 @@ USAGE = (
     '   "destination": {"database_name": "SALES_restored"},   // no connection: the source\'s instance\n'
     '   "tables": ["dbo.Order*"],                              // globs on schema.table or table\n'
     '   "exact": false,                                         // true: COUNT(*) per table, both sides\n'
+    '   "run_source_code": false,                               // true: count also a table whose count runs its owner\'s code\n'
     '   "timeout_seconds": 300}\n\n'
     "Each side's connection is the login, complete - an app fills it from a server_id (target).\n"
     "Without exact the rows are the engine's catalog: SQL Server's sys.partitions (current), the\n"
@@ -48,5 +49,7 @@ def run(command: str, argv: list[str], *, read_request: Callable[[str, str], tup
     message = (f"{data['source']['target']}.{data['source']['database']} vs "
                f"{data['destination']['target']}.{data['destination']['database']}: {len(data['tables'])} table(s) on "
                f"both, {data['differing_count']} differing; {len(data['only_in_source'])} only in the source, "
-               f"{len(data['only_in_destination'])} only in the destination ({data['rows_from']}).")
+               f"{len(data['only_in_destination'])} only in the destination ({data['rows_from']})."
+               + (f" {len(data['not_counted'])} not counted, each would run code of its owner: "
+                  f"{', '.join(item['side'] + ' ' + item['table'] for item in data['not_counted'][:5])}." if data["not_counted"] else ""))
     return response.emit(response.ok(command, message=message, data=data))

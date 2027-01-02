@@ -152,7 +152,7 @@ def evaluate(handover: dict, env: dict | None = None) -> list[dict]:
         rows.append(_row(item, None if first["read_ms"] is None else f"{first['read_ms']:.2f}", status, (
             f"file={item}, read_ms={read_ms}, reads_in_interval={first['reads']:.0f}, write_ms={write_ms}, "
             f"writes_in_interval={first['writes']:.0f}, interval_seconds={first['seconds']:.0f}, "
-            f"interval_clock=collected_at, sustained {above} of {sustain}{graded}, "
+            f"interval_clock=collected_at, {store_reads.sustained_text(above, sustain, levels)}{graded}, "
             f"counters_since={newest['since'] or 'unknown'}, {limits}, "
             + store_reads.cite(SOURCE, [value["id"] for _at, value in oldest_first],
                                [at for at, _value in oldest_first]))))

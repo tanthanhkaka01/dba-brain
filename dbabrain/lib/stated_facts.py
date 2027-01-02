@@ -20,6 +20,7 @@ nothing; a record that is used is held to the rule whatever its switch says.
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -52,6 +53,20 @@ def sentence(gaps: list[dict[str, str]]) -> str:
 
 def _active(record: dict[str, Any]) -> bool:
     return record.get("active", True) is not False and record.get("enabled", True) is not False
+
+
+def servers_switched_off(servers: Iterable[Mapping[str, Any]]) -> frozenset[str]:
+    """The ``server_id`` of every server of the inventory (``data_sources.load_inventory``) that is switched off (``instance-active``):
+    all its records are. Nothing scheduled runs on one but a backup or restore entry, which has a switch of its own."""
+    on: set[str] = set()
+    known: set[str] = set()
+    for server in servers:
+        server_id = str(server.get("server_id") or "")
+        records = server.get("databases") or [server]
+        known.add(server_id)
+        if any(_active(record) for record in records):
+            on.add(server_id)
+    return frozenset(known - on - {""})
 
 
 def _load(root: Path, name: str) -> Any:

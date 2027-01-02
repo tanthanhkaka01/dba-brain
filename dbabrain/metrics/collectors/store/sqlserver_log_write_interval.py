@@ -143,7 +143,7 @@ def evaluate(handover: dict, env: dict | None = None) -> list[dict]:
         figure = "no log write in the interval" if ms is None else f"{ms:.1f} ms per log write"
         enough = "yes" if first["writes"] >= min_writes else "no"
         rows.append(store_reads.row(name, None if ms is None else f"{ms:.2f}", "ms", status, (
-            f"database={name}, {figure} over the interval, sustained {above} of {sustain}, "
+            f"database={name}, {figure} over the interval, {store_reads.sustained_text(above, sustain, levels)}, "
             f"log_write_ms={'n/a' if ms is None else f'{ms:.2f}'}, writes_in_interval={first['writes']:.0f}, "
             f"enough_writes={enough}, counters_since={reads[0]['since'] or 'unknown'}, {limits}, "
             f"{store_reads.cite(SOURCE, list(dict.fromkeys(ids)), moments)}")))

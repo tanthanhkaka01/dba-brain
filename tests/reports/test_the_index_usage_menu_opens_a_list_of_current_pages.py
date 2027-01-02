@@ -69,7 +69,7 @@ def node(tmp_path):
 
 
 def _menu(page: str) -> dict[str, str]:
-    return {re.sub(r"<[^>]+>", "", text): href for href, text in re.findall(r'<a class="k-side__link" href="([^"]+)"[^>]*>(.*?)</a>', page, re.S)}
+    return {re.sub(r"<[^>]+>", "", text): href for href, text in re.findall(r'<a class="k-side__link(?: is-active)?" href="([^"]+)"[^>]*>(.*?)</a>', page, re.S)}
 
 
 def _rows(table: str) -> list[list[str]]:

@@ -38,7 +38,7 @@ def test_the_summary_is_the_row_that_grades(sql):
     summary = sql[sql.index("-- The row that grades") :]
 
     assert "'statistics_age :: summary'" in summary
-    assert "THEN 'WARNING' ELSE 'OK' END" in summary
+    assert "THEN 'WARNING' WHEN @unread > 0 THEN 'LOGGING' ELSE 'OK' END" in summary
 
 
 def test_there_is_a_row_per_database_because_maintenance_is_scheduled_per_database(sql):

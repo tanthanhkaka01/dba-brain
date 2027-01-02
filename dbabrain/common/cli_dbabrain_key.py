@@ -74,6 +74,7 @@ def run(operation: str, argv: list[str], *, read_request: Any) -> int:
 
     from dbabrain.common import dbabrain_key_admin as admin
     from dbabrain.common.confirm import stdin_is_a_console
+    from dbabrain.lib import hidden_input, secret_text
     from dbabrain.lib.paths import resolve_data_dir, resolve_tool_root
 
     # Resolved now, not at import: DBABRAIN_HOME / DBABRAIN_DATA_DIR as this process states them.
@@ -111,6 +112,7 @@ def run(operation: str, argv: list[str], *, read_request: Any) -> int:
                 operation, "a person must open a link and approve: run it on a terminal, or say \"wait\": true "
                            "when someone reads this command's stderr (the link is printed there at once, then "
                            "it waits up to 10 minutes)"))
+        hidden_input.first_passphrase_again(data_dir, secret_text.resolve_key())
         data = admin.request_key(data_dir, server=str(request["server"]), node=str(request.get("node") or ""),
                                  plaintext_store=Path(tool_root) / "secrets" / "secret_text.json")
     except Exception as exc:  # noqa: BLE001 - reported as JSON, like every command here.

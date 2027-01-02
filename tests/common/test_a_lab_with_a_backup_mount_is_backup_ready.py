@@ -15,6 +15,10 @@ cross-machine restore - `--backup-mount` was refused for it. Each is now part of
 
 from __future__ import annotations
 
+import os
+import shutil
+import subprocess
+
 import pytest
 import yaml
 
@@ -49,11 +53,37 @@ def test_a_postgresql_lab_archives_its_wal_into_the_backup_folder(mode, replicas
 
     assert f'"{MOUNT}:{MOUNT}"' in str(node["volumes"]) or f"{MOUNT}:{MOUNT}" in node["volumes"]
     assert "archive_mode=on" in node["command"] and "summarize_wal=on" in node["command"]
-    assert f"archive_command=test ! -f {MOUNT}/LAB/wal/%f && cp %p {MOUNT}/LAB/wal/%f" in node["command"]
+    [command] = [one for one in node["command"] if one.startswith("archive_command=")]
+    # As PostgreSQL gets it: compose reads "$$" as "$".
+    assert command.replace("$$", "$") == (
+        f'archive_command=d={MOUNT}/LAB/wal; f="$d/%f"; if [ -f "$f" ]; then cmp -s "%p" "$f" && sync "$f" "$d" && exit 0 || exit 1; fi; '
+        'cp "%p" "$f.part" && sync "$f.part" && mv "$f.part" "$f" && sync "$d"')
+    assert "$" not in command.replace("$$", ""), "a single $ is a variable of compose's own"
     # Made by root in the image's own entrypoint, then handed to postgres; "$$@" is compose's "$@".
     assert node["entrypoint"][:2] == ["bash", "-c"]
     assert f'mkdir -p "{MOUNT}/LAB/wal" && chown -R postgres:postgres "{MOUNT}/LAB"' in node["entrypoint"][2]
     assert 'exec docker-entrypoint.sh "$$@"' in node["entrypoint"][2]
+
+
+@pytest.mark.skipif(shutil.which("sh") is None, reason="needs a shell")
+def test_a_segment_cut_off_half_way_is_archived_again_and_another_ones_place_is_never_taken(tmp_path):
+    """With "test ! -f" a copy the disk had no room for stood in its own way: the archiver tried the same segment for good."""
+    _, doc = _compose("postgres")
+    [command] = [one for one in doc["services"]["LAB"]["command"] if one.startswith("archive_command=")]
+    wal, segment = tmp_path / "wal", tmp_path / "segment"
+    wal.mkdir()
+    segment.write_bytes(b"x" * 1000)
+
+    def archive():
+        text = command.partition("=")[2].replace("$$", "$").replace(f"{MOUNT}/LAB/wal", wal.as_posix()).replace("%p", segment.as_posix()).replace("%f", "0001")
+        # Windows lets Git Bash's sync flush no file (Permission denied); on Linux it is part of the test.
+        return subprocess.run(["sh", "-c", ("sync() { :; }; " if os.name == "nt" else "") + text], capture_output=True, timeout=60).returncode
+
+    (wal / "0001.part").write_bytes(b"x" * 10)
+    assert archive() == 0 and (wal / "0001").read_bytes() == segment.read_bytes() and not (wal / "0001.part").exists()
+    assert archive() == 0, "the same again is done"
+    segment.write_bytes(b"y" * 1000)
+    assert archive() != 0 and (wal / "0001").read_bytes() == b"x" * 1000
 
 
 def test_only_the_postgresql_primary_archives():

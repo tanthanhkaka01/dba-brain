@@ -135,6 +135,9 @@ class TelegramConfig:
     # How long a level given to a username waits for its owner to write - see `telegram.pending_levels`.
     # None where the file states none: nothing is assumed, and no level is given to a name then.
     pending_level_seconds: int | None = None
+    # How long one process of `run-workflow` or `ai-assist` goes on from pass to pass where the scheduler started it
+    # (`db.another_pass.run_passes`). None: a process a pass, what every node ran until 2.11.
+    process_seconds: int | None = None
     update_offset: int | None = None
     groups_file: Path | None = None
     # level -> chat_id. **The** routing table: a level with a chat sends there, a level with
@@ -727,6 +730,7 @@ def parse_config(raw: dict[str, Any], *, base_dir: Path) -> DbaBrainConfig:
         send_threads=_whole_number_or(telegram_raw.get("send_threads"), 10),
         question_timeout_seconds=_whole_number_or(telegram_raw.get("question_timeout_seconds"), 3600),
         pending_level_seconds=_parse_optional_int(telegram_raw.get("pending_level_seconds")),
+        process_seconds=_parse_optional_int(telegram_raw.get("process_seconds")),
         update_offset=_parse_optional_int(telegram_raw.get("update_offset")),
         groups_file=groups_file,
         level_chat_map=level_chat_map,

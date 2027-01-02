@@ -12,9 +12,11 @@ config.json, so most commands only need ``--user`` (and a password prompt).
 from __future__ import annotations
 
 import argparse
+from typing import Any
 import sys
 from pathlib import Path
 
+from dbabrain.lib.secret_broker import BROKER_KEY
 from dbabrain.lib.secret_text import encrypt_secret_text_file, resolve_cli_key, resolve_key
 from dbabrain.lib.version import __version__
 from dbabrain.lib.stdout_lines import line_by_line
@@ -57,6 +59,14 @@ def _secret_key_from_env() -> str | None:
     operator who can run a deploy already has it set.
     """
     return resolve_key(None).strip() or None
+
+
+def _own_passphrase(args: Any) -> str:
+    """The passphrase for a command on another machine: ``--key`` / ``--key-base64``, else ``DBABRAIN_SECRET_KEY`` of this shell, else
+    empty. ``worker-run`` took the flags alone, so whoever had set the variable, as every guide says, was told that there was none.
+    A node's stand-in for its key opens nothing elsewhere and is never sent."""
+    own = resolve_cli_key(getattr(args, "key", None), getattr(args, "key_base64", None)) or _secret_key_from_env() or ""
+    return "" if own == BROKER_KEY else own
 
 
 class _FirstWorkers(str):
@@ -1432,7 +1442,7 @@ def _run(args) -> int:
         # A plan reads who schedules in the running container; a passphrase given is used for
         # that read, none is asked for.
         secret_key = (deploy_ops._daemon_secret_key(args.key_base64, args.key) if args.apply
-                      else (resolve_cli_key(args.key, args.key_base64) or ""))
+                      else _own_passphrase(args))
         if args.rolling:
             deploy_code_ops.deploy_code_rolling(
                 host=host, user=args.user, password=password, port=args.port, secret_key=secret_key,
@@ -1472,7 +1482,7 @@ def _run(args) -> int:
         return worker_exec_ops.run_worker_command(host=host, user=args.user, password=password, port=args.port,
                                                   container=args.container, command=args.cmd,
                                                   on_host=args.on_host, sudo=args.sudo,
-                                                  secret_key=resolve_cli_key(args.key, args.key_base64) or "")
+                                                  secret_key=_own_passphrase(args))
     elif args.command == "seal-worker":
         from dbabrain.control import seal_worker
         secret_key = deploy_ops._daemon_secret_key(args.key_base64, args.key) if args.apply else ""
@@ -1483,7 +1493,7 @@ def _run(args) -> int:
         from dbabrain.control import scheduler_handover
         from dbabrain.control._support import ssh_connect
         # Given, never asked for: with the daemon's broker listening the command in the container needs none.
-        secret_key = resolve_cli_key(args.key, args.key_base64) or ""
+        secret_key = _own_passphrase(args)
         client = ssh_connect(host, args.user, password, args.port)
         try:
             return scheduler_handover.run_handover(
@@ -1515,14 +1525,14 @@ def _run(args) -> int:
         return worker_data.compare_data_config(
             host=host, user=args.user, password=password, port=args.port,
             from_worker_path=args.from_worker_path, master_path=args.master_path, files=args.files,
-            secret_key=resolve_cli_key(args.key, args.key_base64) or None)
+            secret_key=_own_passphrase(args) or None)
     elif args.command == "worker-pull-data-config":
         from dbabrain.control import worker_data
         if args.root_config:
             return worker_data.pull_root_config(
                 host=host, user=args.user, password=password, port=args.port,
                 from_worker_path=args.from_worker_path, to_path=args.root_config,
-                secret_key=resolve_cli_key(args.key, args.key_base64) or None,
+                secret_key=_own_passphrase(args) or None,
                 overwrite=args.overwrite, dry_run=args.dry_run)
         files = args.files
         all_json = args.all_json
@@ -1535,9 +1545,9 @@ def _run(args) -> int:
         # Merging a store means reading it: without the passphrase the master cannot decrypt its
         # own file, so say that up front instead of failing halfway through the pull.
         include_secrets = args.include_secrets or args.merge_secrets
-        secret_key = resolve_cli_key(args.key, args.key_base64) if args.merge_secrets else None
+        secret_key = _own_passphrase(args) if args.merge_secrets else None
         if args.merge_secrets and not secret_key:
-            print("ERROR: --merge-secrets needs --key or --key-base64 to decrypt both stores.",
+            print("ERROR: --merge-secrets needs the passphrase, which opens both stores: DBABRAIN_SECRET_KEY, or --key-base64.",
                   file=sys.stderr)
             return 2
         try:

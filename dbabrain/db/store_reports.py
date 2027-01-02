@@ -460,6 +460,40 @@ class ReportsMixin:
                 )
             )
 
+    def fetch_metric_history_counts(self, *, server_id: str, metric_code: str, collected_at_gte: str, collected_at_lte: str) -> list[sqlite3.Row]:
+        """How many rows of one metric of one server the window holds, by target and status (``row_count``)."""
+        self.initialize()
+        with self.connect() as conn:
+            return list(conn.execute(
+                """
+                SELECT target_id, metric_code, status, COUNT(*) AS row_count
+                FROM metric_results
+                WHERE server_id = ? AND metric_code = ? AND collected_at >= ? AND collected_at <= ?
+                GROUP BY target_id, metric_code, status
+                ORDER BY target_id, status;
+                """,
+                [server_id, metric_code, collected_at_gte, collected_at_lte]))
+
+    def fetch_metric_history_newest(self, *, server_id: str, metric_code: str, target_ids: list[str], collected_at_gte: str,
+                                    collected_at_lte: str, limit: int) -> list[sqlite3.Row]:
+        """The newest ``limit`` rows of that window, the oldest of them first. The limit is the statement's: 60,000 rows were read
+        into 66 MB of the process to show 150."""
+        self.initialize()
+        if not target_ids:
+            return []
+        with self.connect() as conn:
+            rows = list(conn.execute(
+                f"""
+                SELECT result_id, collected_at, target_id, server_id, ip, db_type, metric_code, metric_item, metric_value, metric_unit, status, message
+                FROM metric_results
+                WHERE server_id = ? AND metric_code = ? AND collected_at >= ? AND collected_at <= ?
+                  AND target_id IN ({", ".join("?" for _ in target_ids)})
+                ORDER BY collected_at DESC, target_id DESC, result_id DESC
+                LIMIT ?;
+                """,
+                [server_id, metric_code, collected_at_gte, collected_at_lte, *target_ids, int(limit)]))
+        return rows[::-1]
+
     def mark_metric_daily_report_created_for_scope(
         self,
         *,

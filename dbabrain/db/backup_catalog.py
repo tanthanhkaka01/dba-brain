@@ -2567,12 +2567,55 @@ class BackupCatalogStore:
                 "WHERE server_id = ? AND file_type = 'FULL_BASE' AND state = 'present'", (server_id,)).fetchone()
         return str(row["at"]) if row is not None and row["at"] else None
 
-    def retention_by_entry(self, *, server_id: str = "") -> list[dict[str, Any]]:
-        """Each backup entry's retention as its newest run recorded it - what the pages show,
-        read from the store: the reports never read the backup app's configuration."""
+    def level_0_runs(self, *, server_id: str, database_name: str) -> list[dict[str, Any]]:
+        """Each RMAN level 0 taken of a database, oldest first: ``{started_at, checkpoint, incarnation}`` - the first change
+        a restore from it needs is its earliest datafile checkpoint, ``None`` where one of its pieces states none it can be read of.
+        Whatever became of its files: which one a recovery window starts from is a matter of when it was taken."""
         self.initialize()
         with self.connect() as conn:
-            return retention_rows(conn, server_id=server_id)
+            rows = conn.execute(
+                "SELECT backup_run_id, COALESCE(backup_started_at, backup_ended_at, created_at) AS at, chain_checkpoint, "
+                "chain_timeline FROM backup_files WHERE server_id = ? AND database_name = ? AND file_type = 'RMAN_L0' "
+                "AND verdict = 'ok' AND chain_checkpoint IS NOT NULL ORDER BY at, file_id", (server_id, database_name)).fetchall()
+        runs: dict[Any, dict[str, Any]] = {}
+        for row in rows:
+            # Compared as integers here, as every coordinate is (lib.chain_coordinates).
+            at = chain_coordinates.as_int(row["chain_checkpoint"])
+            run = runs.setdefault(row["backup_run_id"], {"started_at": str(row["at"]), "checkpoint": at, "incarnation": row["chain_timeline"]})
+            if at is not None and run["checkpoint"] is not None:
+                run["checkpoint"] = min(run["checkpoint"], at)
+        return list(runs.values())
+
+    def retention_by_entry(self, *, server_id: str = "") -> list[dict[str, Any]]:
+        """Each backup entry's retention as its newest run recorded it - what the pages show,
+        read from the store: the reports never read the backup app's configuration.
+
+        And how far back its logs really go (2.11): ``oldest_log_at``, the end of the oldest one that is still at its server or
+        verified on the repository, and ``logs_gone``, how many expired there or were pruned with no copy left. A repository has a
+        retention of its own, and an entry that states none was printed as kept without a limit while its logs went after 14 days."""
+        self.initialize()
+        of_server, params = ("AND server_id = ? ", (server_id,)) if server_id else ("", ())
+        logs = ", ".join(f"'{kind}'" for kind, level in sorted(I.LEVEL_OF_FILE_TYPE.items()) if level == "log")
+        with self.connect() as conn:
+            rows = retention_rows(conn, server_id=server_id)
+            held = {row["backup_id"]: row for row in conn.execute(
+                "SELECT backup_id, MIN(CASE WHEN offload_state = 'verified' OR (state = 'present' AND source_deleted_at IS NULL) "
+                "THEN backup_ended_at END) AS oldest_log_at, "
+                "SUM(CASE WHEN offload_state = 'expired' OR (state = 'pruned' AND offload_state IS NULL) THEN 1 ELSE 0 END) AS logs_gone "
+                f"FROM backup_files WHERE file_type IN ({logs}) {of_server}GROUP BY backup_id", params).fetchall()}
+        for row in rows:
+            one = held.get(row["backup_id"])
+            row.update(oldest_log_at=one["oldest_log_at"] if one else None, logs_gone=int(one["logs_gone"] or 0) if one else 0)
+        return rows
+
+    def files_counted(self, *, server_id: str) -> dict[str, int]:
+        """How many files of one server the catalog holds: ``logs`` (LOG, WAL, ARCHIVELOG) and ``others``."""
+        self.initialize()
+        counted = {"logs": 0, "others": 0}
+        with self.connect() as conn:
+            for row in conn.execute("SELECT file_type, COUNT(*) AS n FROM backup_files WHERE server_id = ? GROUP BY file_type", (server_id,)).fetchall():
+                counted["logs" if I.LEVEL_OF_FILE_TYPE.get(str(row["file_type"] or "").upper()) == "log" else "others"] += int(row["n"])
+        return counted
 
     def backup_run_files(self, backup_run_id: int) -> list[dict[str, Any]]:
         """The files one backup run wrote."""
@@ -3510,18 +3553,18 @@ class BackupCatalogStore:
         return result
 
     def files_to_check(self, *, server_id: str = "", backup_id: str = "", limit: int = 500,
-                       unhashed_of_run: int | None = None) -> list[dict[str, Any]]:
+                       unhashed_of_run: int | None = None, found_missing: bool = False) -> list[dict[str, Any]]:
         """Catalogued backup files not pruned, the ones checked longest ago (or never) first.
 
         A file already found ``missing`` is not offered again (*a file known lost is said once*): it
         was the CRITICAL of the run that found it, and re-checking it made every later run of its
         entry CRITICAL for the same loss. Nor is one found ``damaged``: its bytes could not be read,
-        and reading them again is the same loss said again.
+        and reading them again is the same loss said again. ``found_missing`` offers the first kind, and it alone: a person asked.
 
         ``unhashed_of_run``: only the files that backup run could not hash (``hash_failed``) - what a recover step
         finishes for it, its other files left to the scrub's own turn."""
         self.initialize()
-        where = ["state NOT IN ('pruned', 'missing', 'damaged')"]
+        where = ["state = 'missing'" if found_missing else "state NOT IN ('pruned', 'missing', 'damaged')"]
         params: list[Any] = []
         if server_id:
             where.append("server_id = ?")
@@ -3569,6 +3612,14 @@ class BackupCatalogStore:
             restore_run_id = _insert(conn, "restore_runs", values)
         self._hold_clock("restore_runs", restore_run_id, clock)
         return restore_run_id
+
+    def has_restored(self, restore_id: str, target_server_id: str) -> bool:
+        """Whether this entry has restored onto that target before, to the end."""
+        with self.connect() as conn:
+            return conn.execute(
+                "SELECT 1 AS found FROM restore_runs WHERE restore_id = ? AND target_server_id = ? "
+                "AND action = ? AND phase = ? LIMIT 1",
+                (str(restore_id), str(target_server_id), I.ACTION_RESTORE, "done")).fetchone() is not None
 
     def open_restore_runs(self) -> list[dict[str, Any]]:
         """Every restore / copy / offload run with no ``ended_at``, with what it claims."""

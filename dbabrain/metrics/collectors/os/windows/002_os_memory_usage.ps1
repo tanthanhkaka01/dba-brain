@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 # and gives it back when Windows signals low memory (Microsoft, "Monitor memory usage"), so 95 % used
 # is its normal state; OS_MEMORY_PRESSURE grades the signal itself (low_memory, available_mb, commit
 # charge). SQL Server is known from the target (DBABRAIN_DB_TYPE) or from a sqlservr process on the
-# host - read, never assumed. OS_MEMORY_FIXTURE (JSON: TotalVisibleMemorySize, FreePhysicalMemory, kB)
+# host - read, never assumed. OS_MEMORY_FIXTURE (JSON: TotalVisibleMemorySize, FreePhysicalMemory, kB; PageFiles)
 # and OS_SQLSERVR_RUNNING (0 / 1) stand for the host in the tests; nothing sets them on a host.
 function New-MetricRow($Item, $Value, $Unit, $Status, $Message) {
     [ordered]@{ metric_item = [string]$Item; metric_value = [string]$Value; metric_unit = [string]$Unit; status = [string]$Status; message = [string]$Message }
@@ -41,7 +41,12 @@ try {
 
     # Pagefile is the Windows equivalent of swap.
     try {
-        $page = if ($fixture) { @() } else { @(Get-CimInstance Win32_PageFileUsage) }
+        # The list is made here and not handed out of an `if`: that gives one object where there is one, and the Count of
+        # a CimInstance is empty in PowerShell 5.1 - so a host with one page file, 67 of 69, was said to have none, and a
+        # page file that was full was never told.
+        $page = @()
+        if (-not $fixture) { $page = @(Get-CimInstance Win32_PageFileUsage) }
+        elseif ($os.PageFiles) { $page = @($os.PageFiles) }
         if ($page.Count -gt 0) {
             $pageTotalGb = [math]::Round((($page | Measure-Object -Property AllocatedBaseSize -Sum).Sum) / 1KB, 2)
             $pageUsedGb = [math]::Round((($page | Measure-Object -Property CurrentUsage -Sum).Sum) / 1KB, 2)

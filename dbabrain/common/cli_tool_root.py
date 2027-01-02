@@ -22,7 +22,7 @@ from __future__ import annotations
 from dbabrain.lib.json_io import load_json_file
 from dbabrain.lib.secret_text import resolve_key as resolve_store_key
 
-from dbabrain.lib import errors
+from dbabrain.lib import errors, folder_rights
 import json
 import os
 import sys
@@ -216,13 +216,15 @@ def _init(request: dict[str, Any], _key: str) -> tuple[str, dict[str, Any], list
     if result.guide_saved_copy:
         lines.append(f"  saved    the edited AGENTS.md as {result.guide_saved_copy} - AGENTS.md is now "
                      "this version's guide")
+    others = folder_rights.findings(Path(result.root))
+    lines += ["", *(f"  WARNING  {said}" for said in others)] if others else []
     steps = scaffold.next_steps(result.root)
     lines += ["", steps]
     upgrade, upgrade_lines = _config_upgrade_hint(Path(result.root) / "data")
     lines += upgrade_lines
     data = {"root": str(result.root), "written": list(result.written), "kept": list(result.skipped),
             "guide_saved_copy": str(result.guide_saved_copy or ""), "next_steps": steps,
-            "config_upgrade": upgrade}
+            "config_upgrade": upgrade, "others_may_change": others}
     return (f"{len(result.written)} file(s) created, {len(result.skipped)} kept in {result.root}",
             data, lines)
 

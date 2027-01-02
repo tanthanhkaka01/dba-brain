@@ -10,7 +10,8 @@ cannot store state between runs, so both samples are taken inside one execution 
 - Read again, recording the oldest wait and top resource semaphore.
 
 Approved grading:
-- pending > 5 in the second sample = CRITICAL (severe workspace memory exhaustion).
+- pending > 5 in both samples = CRITICAL (severe workspace memory exhaustion); in the second alone it is OK and
+  said as `sample_level`, a peak of the pages (2.11: 12 of one instance's 33 alerts of a week were that).
 - pending > 0 in both samples = WARNING (sustained query queueing across the interval).
 - otherwise OK.
 
@@ -23,6 +24,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
+import sqlite3
 
 import pytest
 
@@ -99,14 +101,15 @@ def test_both_variants_take_two_samples_separated_by_waitfor_delay(relative):
 
 
 # --------------------------------------------------------------------------- #
-# Approved grading rule: CRITICAL before WARNING, second sample > 5, both > 0
+# Approved grading rule: CRITICAL before WARNING, both samples > 5, both > 0
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("relative", VARIANTS)
 def test_grading_order_and_threshold_logic(relative):
-    """CRITICAL must evaluate pending > 5 (second sample) before WARNING (both samples > 0)."""
+    """CRITICAL must evaluate pending > 5 at both samples before WARNING (both samples > 0)."""
     code = _code(_text(relative))
-    crit_match = re.search(r"WHEN\s+(@\w+)\s*>\s*@pending_grants_critical\s+THEN\s+'CRITICAL'", code)
+    crit_match = re.search(r"WHEN\s+(@\w+)\s*>\s*@pending_grants_critical\s+AND\s+(@\w+)\s*>\s*@pending_grants_critical\s+THEN\s+'CRITICAL'", code)
     assert crit_match, f"CRITICAL branch missing in {relative}"
+    assert set(crit_match.groups()) == {"@sample1_pending", "@sample2_pending"}, "one read alone is no alert"
 
     warn_match = re.search(r"WHEN\s+(@\w+)\s*>\s*@pending_grants_warning\s+AND\s+(@\w+)\s*>\s*@pending_grants_warning\s+THEN\s+'WARNING'", code)
     assert warn_match, f"WARNING branch missing in {relative}"
@@ -115,6 +118,23 @@ def test_grading_order_and_threshold_logic(relative):
     crit_pos = code.index("THEN 'CRITICAL'")
     warn_pos = code.index("THEN 'WARNING'")
     assert crit_pos < warn_pos, f"CRITICAL must precede WARNING in {relative}"
+
+
+@pytest.mark.parametrize("relative", VARIANTS)
+@pytest.mark.parametrize("first, second, status, peak", [
+    (0, 7, "OK", True), (0, 32, "OK", True), (4, 26, "WARNING", True), (127, 137, "CRITICAL", False),
+    (181, 40, "CRITICAL", False), (17, 2, "WARNING", False), (17, 0, "OK", False), (0, 3, "OK", False), (5, 5, "WARNING", False)])
+def test_the_lower_of_the_two_reads_is_graded_and_a_second_read_alone_is_said(relative, first, second, status, peak):
+    """The file's own two CASEs, worked out on pairs a busy instance stored: 0 then 32 waiting was CRITICAL, and no wait
+    of them had lasted the five seconds between the reads."""
+    code = _code(_text(relative))
+    grade = re.search(r"CASE WHEN @sample1_pending > @pending_grants_critical AND .*? END(?= AS status)", code).group(0)
+    said = re.search(r"CASE WHEN @sample2_pending > @pending_grants_critical AND .*? THEN ', sample_level=CRITICAL' ELSE '' END", code).group(0)
+    values = {"@sample1_pending": first, "@sample2_pending": second, "@pending_grants_critical": 5, "@pending_grants_warning": 0}
+    for name, value in values.items():
+        grade, said = grade.replace(name, str(value)), said.replace(name, str(value))
+    with sqlite3.connect(":memory:") as conn:
+        assert conn.execute(f"SELECT {grade}, {said}").fetchone() == (status, ", sample_level=CRITICAL" if peak else "")
 
 
 # --------------------------------------------------------------------------- #

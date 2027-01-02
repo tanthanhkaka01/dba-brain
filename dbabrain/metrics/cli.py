@@ -98,6 +98,13 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     switch.add_argument("request", nargs="?",
                         help="A JSON object, @path/to/file.json, or - to read stdin. Omit for the full help.")
 
+    own = subparsers.add_parser(
+        "own-files", help="The metric files of this node's assets/metrics, what each is to the package's of the same path, and the way to take one out.")
+    own.add_argument("--remove", action="append", default=[], metavar="PATH", help="Take this one out, so that the package's is read. Several times for several.")
+    own.add_argument("--apply", action="store_true", help="Do it. Without it --remove only says what it would do.")
+    own.add_argument("--also-different", action="store_true", help="With --remove: also one that says something else than the package's.")
+    own.add_argument("--hiding", action="store_true", help="One line, only when one stands in front of a file of the package that says something else.")
+
     alert = subparsers.add_parser("alert-summary", help="Generate Telegram-ready alert summary.")
     alert.add_argument("--run-id", type=int)
     alert.add_argument("--importance-min", type=int, default=4)
@@ -131,6 +138,32 @@ def _definition_active(args) -> int:
             + (f"; left: {', '.join(item['copy'] for item in outcome['left'])}" if outcome["left"] else ""))
     sys.stdout.write(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
     return response.exit_code(result)
+
+
+def _own_files(args: argparse.Namespace) -> int:
+    """``own-files`` - files alone: no store, no configuration."""
+    from dbabrain.lib import errors
+    from dbabrain.metrics import own_files
+
+    if args.hiding:
+        line = own_files.hiding(own_files.survey())
+        if line:
+            print(line)
+        return 0
+    if not args.remove:
+        found = own_files.survey()
+        for item in found:
+            print(f"{item['path']}: {own_files.said(item['state'])}")
+        print(f"{len(found)} file(s) under assets/metrics" + ("; --remove PATH --apply takes one out" if found else ""))
+        return 0
+    try:
+        done = own_files.remove(args.remove, apply=args.apply, also_different=args.also_different)
+    except errors.Refused as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    for item in done:
+        print(f"{item['path']}: {'taken out' if item['removed'] else 'would be taken out (--apply does it)'}; the package's is read from the next collection on")
+    return 0
 
 
 def _collect(args: argparse.Namespace, *, config: DbaBrainConfig, logger: object) -> int:
@@ -217,6 +250,8 @@ def main(argv: list[str]) -> int:
     set_key_env(args.key, args.key_base64)
     if args.command == "definition-active":
         return _definition_active(args)
+    if args.command == "own-files":
+        return _own_files(args)
     logger = None
     try:
         config = load_config(resolve_config_path("metrics", args.config))
@@ -353,6 +388,13 @@ def _print_collect_summary(summary: object) -> None:
         "duration_seconds",
     ):
         print(f"{key}: {getattr(summary, key)}")
+        if key == "error_count":
+            # Beside it: a metric that failed is graded as its definition says, a WARNING as often as not, and no error is counted.
+            print(f"not_collected_count: {len(summary.not_collected)}")
+    for name in summary.not_collected[:20]:
+        print(f"  not collected: {name}")
+    if len(summary.not_collected) > 20:
+        print(f"  ... and {len(summary.not_collected) - 20} more")
     # The run's own words, last, where the eye ends up. The summary has carried a `message` since
     # it was written and nothing printed it, so what the run had to say - what it archived, and
     # since 2026-09-16 why it collected from nothing - reached the store and never the operator

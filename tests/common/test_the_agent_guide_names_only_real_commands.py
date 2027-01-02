@@ -81,10 +81,10 @@ def test_the_guide_is_short_enough_to_be_read_whole():
 
 
 def test_the_guide_never_teaches_a_secret_on_the_command_line():
-    """secret-set reads stdin only; a guide showing it inline teaches the leak it exists to stop."""
+    """secret-set asks for the value, or reads it on stdin; a guide showing it inline teaches the leak it exists to stop."""
     for line in GUIDE.splitlines():
         if "secret-set" in line and "dbabrain common secret-set" in line:
-            assert line.rstrip().endswith("secret-set -"), line
+            assert re.search(r"dbabrain common secret-set (?:-|[A-Z0-9_]+)\s*(?:#.*)?$", line), line
 
 
 # --------------------------------------------------------------------------- #

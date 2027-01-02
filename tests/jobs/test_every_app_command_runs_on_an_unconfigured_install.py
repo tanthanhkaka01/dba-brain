@@ -21,9 +21,9 @@ These run the real commands in subprocesses against a real ``init``-ed root, bec
 is about the product as it is started, not about any one function inside it.
 
 **Since 1.0.0 an empty install has no dbabrain key** (plan K4: *without a key, metrics and instant
-alerts; no reports, no backup / restore*). A command that needs one exits 0 by hand, saying how to
-get a key - no key is a state, not a failure - and the scheduler does not start it at all: one pass
-over the schedule leaves no run for it, and the line that says why. Every other job is still `done`.
+alerts; no reports, no backup / restore*). The scheduler does not start a command that needs one:
+one pass over the schedule leaves no run for it, and the line that says why. A person who starts it is told how to get
+one, and it ends with 3 (2.10.0.28: with 0 until 2.11, and a script read that the backup had run). Every other job is still `done`.
 """
 
 from __future__ import annotations
@@ -96,10 +96,12 @@ def test_each_job_exits_cleanly_with_nothing_configured(bare_root, command):
                             cwd=bare_root, env=_env(bare_root), capture_output=True, text=True,
                             encoding="utf-8", errors="replace", timeout=120)
 
-    assert result.returncode == 0, (
+    gated = dbabrain_key.feature_of_command(command["command_text"]) is not None
+    assert result.returncode == (dbabrain_key.EXIT_NEEDS_KEY if gated else 0), (
         f"{command['app_command_id']} exited {result.returncode} on an unconfigured install:\n"
         f"{(result.stderr or result.stdout)[-2000:]}")
     assert "Traceback" not in result.stderr, result.stderr[-2000:]
+    assert not gated or "dbabrain mcp register" in result.stderr
 
 
 def _free_port() -> int:

@@ -26,28 +26,15 @@ import html
 import re
 from collections.abc import Iterable
 
+from dbabrain.lib import report_pages
+
 #: The product name every page leads with, so a page that has been mailed on, pasted into a ticket
 #: or printed still says what produced it.
 PRODUCT = "DBA Brain"
 
-#: The sibling pages every page offers, as (label, relative href). Stable file names only - a
-#: per-server page carries a slug, and naming one estate's server in shipped code is what
-#: `check-identifiers` refuses.
-SIBLING_PAGES: tuple[tuple[str, str], ...] = (
-    # The landing page (2.1): the frame's first menu entry, as every app of the family opens on one.
-    ("Overview", "index.html"),
-    ("Fleet inventory", "database-inventory.html"),
-    ("Server metrics", "server-metrics.html"),
-    ("SLA", "sla.html"),
-    # The fleet's backup files and restores (0.34.0) - offered, like every sibling, only once it is
-    # published: a report root whose catalog has never been opened has no such page. Two pages since
-    # 2.0.0 (backup-restore.html was one, and is now only a pointer to the first).
-    ("Backups", "backup.html"),
-    ("Restores", "restore.html"),
-    # The list of the per-server index reports. This entry once opened one of them - the first by name, which was
-    # once twelve days old: that server's index metric had stopped, and its page stayed.
-    ("Index usage", "index-usage.html"),
-)
+#: The pages every page offers, as (label, relative href) - ``lib.report_pages``, in its order. Stable file names only:
+#: a per-server page carries a slug, and naming one estate's server in shipped code is what `check-identifiers` refuses.
+SIBLING_PAGES: tuple[tuple[str, str], ...] = tuple((page.label, page.file) for page in report_pages.in_the_menu())
 
 #: The mark beside the product name - dbabrain.dev's own (its favicon), so a report and the
 #: product's site read as one thing. Inline: a page opened from disk or mailed on still shows it.
@@ -60,11 +47,15 @@ MARK_SVG = (
     '<g fill="none" stroke="#fff" stroke-width="4"><ellipse cx="32" cy="18" rx="14" ry="5"/>'
     '<path d="M18 18v28c0 2.8 6.3 5 14 5s14-2.2 14-5V18M18 32c0 2.8 6.3 5 14 5s14-2.2 14-5"/></g></svg>')
 
-#: The kit's Phosphor icon (``lib/vendor/site_kit/icons``) each page's menu entry shows, by label (2.1).
-ICONS: dict[str, str] = {
-    "Overview": "squares-four", "Fleet inventory": "hard-drives", "Server metrics": "chart-line-up",
-    "SLA": "gauge", "Backups": "database", "Restores": "clock-counter-clockwise", "Index usage": "list-checks",
-}
+#: The kit's Phosphor icon (``lib/vendor/site_kit/icons``) of each page's menu entry, by file, and the pages that are no report.
+ICONS: dict[str, str] = {page.file: page.icon for page in report_pages.PAGES}
+_LANDING = frozenset(page.file for page in report_pages.PAGES if page.kind == report_pages.LANDING)
+
+#: A page read as it was on a past day (``?date=``) leads to the others as they were that day: a report has no link to
+#: another of its own, so the menu keeps the day. The web host answers a page it has no copy of with today's.
+KEEP_THE_DAY = ('<script>(function(){var d=new URLSearchParams(location.search).get("date");if(d)document.querySelectorAll('
+                '"a.k-side__link,a.k-brand").forEach(function(a){a.href=a.getAttribute("href")+"?date="+encodeURIComponent(d)})'
+                "})();</script>")
 
 #: The frame's own few rules (2.1): the rest is the kit's app frame (``lib.page_frame``). The snapshot sits at the
 #: top bar's right, before the theme switch; the mark is dbabrain.dev's, at the kit's brand size.
@@ -74,10 +65,8 @@ CSS = """
 .k-brand .dbo-mark{display:inline-block;width:2rem;height:2rem;flex:none}
 .k-brand .dbo-mark svg{display:block;width:100%;height:100%}
 .dbo-alert{margin:0 0 12px;font-weight:600}
-.dbo-restarts ul{margin:6px 0 0;padding-left:20px;font-weight:400}
-.dbo-restarts li{margin:2px 0}
-.dbo-restarts summary{cursor:pointer;font-weight:400}
-.dbo-restarts-quiet{margin:0 0 12px;font-size:13px;color:var(--k-muted,var(--tblr-secondary))}
+.dbo-foot{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 16px;margin-top:32px;padding-top:12px;
+border-top:1px solid var(--k-line,var(--tblr-border-color));font-size:12px;color:var(--k-muted,var(--tblr-secondary))}
 @media (max-width:575.98px){.k-topbar .dbo-stamp{font-size:11px;white-space:normal;text-align:right}}
 @media print{.k-side,.k-topbar button{display:none!important}.k-app__main{margin:0!important}}
 @page{size:A4 landscape;margin:10mm}
@@ -121,33 +110,12 @@ def version_line() -> str:
     return f"dbabrain {__version__} · kit {site_kit_version()}"
 
 
-def restart_block(hours: float, loud: Iterable[tuple[str, Iterable[str]]], quiet: Iterable[tuple[str, Iterable[str]]] = ()) -> str:
-    """The restarts of the last ``hours``, each server one line with its earlier ones folded under it; "" when none. The
-    inventory page leads with every server's, the server page shows the one server picked.
-
-    ``loud`` is the red block. ``quiet`` - clean, asked for, of a quiet environment (``db.restart_notice``) - is one folded
-    line under it: they happened, and nobody has to act on them."""
-    def listed(entries: list[tuple[str, tuple[str, ...]]]) -> str:
-        return "<ul>" + "".join(
-            f"<li>{_escape(line)}" + (
-                f"<details><summary>{len(earlier)} earlier</summary><ul>" + "".join(f"<li>{_escape(one)}</li>" for one in earlier)
-                + "</ul></details>" if earlier else "") + "</li>" for line, earlier in entries) + "</ul>"
-
-    def counted(entries: list) -> str:
-        return f"{len(entries)} server{'' if len(entries) == 1 else 's'}"
-
-    loud, quiet = ([(str(line), tuple(earlier)) for line, earlier in entries] for entries in (loud, quiet))
-    span = f'{_escape(f"{float(hours):g}")} h'
-    return ((f'<div class="dbo-alert dbo-restarts" role="alert"><b>Restarted in the last {span} - {counted(loud)}</b>'
-             f"{listed(loud)}</div>" if loud else "")
-            + (f'<details class="dbo-restarts dbo-restarts-quiet"><summary>{counted(quiet)} restarted cleanly, '
-               f"as asked, in the last {span}</summary>{listed(quiet)}</details>" if quiet else ""))
-
-
 def render(*, title: str, snapshot_at: str = "", scope: str = "",
            here: str = "", links: Iterable[tuple[str, str]] | None = None, alert: str = "",
-           console: str = "", restarts: tuple = (0,), state: tuple[str, str] = ("", "")) -> str:
-    """The page's frame parts - side menu, top bar, alert - each between ``<!--dbo:NAME-->`` markers.
+           console: str = "", state: tuple[str, str] = ("", "")) -> str:
+    """The page's frame parts - side menu, top bar, alert, footer - each between ``<!--dbo:NAME-->`` markers.
+
+    The pages call ``db.report_head.head``, which reads what every page must say and passes it here (2.11).
 
     ``lib.page_frame.wrap`` (through ``lib.page_kit.inline``, which every page passes) moves them out of wherever
     the page placed them and builds the kit's app frame around the page (2.1): a page that is not inlined keeps
@@ -169,9 +137,8 @@ def render(*, title: str, snapshot_at: str = "", scope: str = "",
     ``state`` is ``(level, sentence)`` - what the page says as a whole, ``CRITICAL`` / ``WARNING`` / ``OK`` or no level: the
     landing page prints it on this page's card (:func:`page_state`), so it is on the stamp and not drawn here.
 
-    ``restarts`` is ``(hours, loud, quiet)`` - the hosts and instances that restarted in the last ``hours``, one
-    line per server (``db.restart_notice.page_restarts``): :func:`restart_block` under the alert, so a page read
-    the day after a host's two Windows Update restarts still says so. No server prints nothing.
+    Nothing here is one page's own: menu, top bar, banner and footer are the same for every report, and what a page alone
+    has to say - the restarts of the last day, on two of them - is a block of that page (``lib.restart_block``).
     """
     entries = SIBLING_PAGES if links is None else tuple(links)
     overview = next((href for label, href in entries if label == "Overview"), "")
@@ -180,10 +147,15 @@ def render(*, title: str, snapshot_at: str = "", scope: str = "",
     brand = (f'<a class="k-brand" href="{_escape(overview)}">{mark}</a>' if overview
              else f'<span class="k-brand">{mark}</span>')
     items = []
-    for label, href in entries:
-        name = ICONS.get(label, "squares-four")
-        current = ' aria-current="page"' if here and href == here else ""
-        items.append(f'<a class="k-side__link" href="{_escape(href)}"{current}>{_icon(name)}'
+    for label, href in sorted(entries, key=lambda entry: entry[1] not in _LANDING):
+        # The way in stands by itself; the reports have their heading. It stood among them as if it were a seventh.
+        if href not in _LANDING and '<div class="k-side__label">' not in "".join(items):
+            items.append('<div class="k-side__label">Reports</div>')
+        name = ICONS.get(href, "squares-four")
+        # is-active beside aria-current: kit.js holds the page's address to the link's, ours are relative, and it takes the
+        # mark off every one of them - no page said in the menu which it is.
+        active, current = (" is-active", ' aria-current="page"') if here and href == here else ("", "")
+        items.append(f'<a class="k-side__link{active}" href="{_escape(href)}"{current}>{_icon(name)}'
                      f'<span class="k-side__text">{_escape(label)}</span></a>')
     from dbabrain.lib.page_kit import site_kit_version
     from dbabrain.lib.version import __version__
@@ -198,7 +170,7 @@ def render(*, title: str, snapshot_at: str = "", scope: str = "",
             + (f'<a class="dbo-console" href="{_escape(console)}">{_icon("terminal-window")}<span>Console</span></a>'
                if console else "")
             + f'<span>dbabrain {_escape(__version__)}</span>'
-            f'<span data-k-kit-version>kit {_escape(site_kit_version())}</span></div></aside>')
+            f'<span data-k-kit-version>kit {_escape(site_kit_version())}</span></div></aside>' + KEEP_THE_DAY)
     said = f' data-level="{_escape(state[0])}" data-state="{_escape(state[1])}"' if state[1] else ""
     stamp = f'<span class="dbo-stamp"{said}>snapshot {_escape(snapshot_at)}</span>' if snapshot_at else ""
     top = ('<header class="k-topbar">'
@@ -214,11 +186,13 @@ def render(*, title: str, snapshot_at: str = "", scope: str = "",
            + '<button class="k-icon-btn k-theme" type="button" data-theme-toggle aria-label="Switch theme">'
            f'{_icon("moon", "k-icon--moon")}{_icon("sun", "k-icon--sun")}</button></header>')
     warn = (f'<div class="dbo-alert" role="alert">{_escape(alert)}</div>' if str(alert or "").strip() else "")
-    if len(restarts) > 1:
-        warn += restart_block(*restarts)
+    foot = (f'<footer class="dbo-foot"><span>{_escape(PRODUCT)} · {_escape(title)}'
+            + (f" · {_escape(scope)}" if scope else "") + "</span><span>From this node's own store"
+            + (f", as of {_escape(snapshot_at)}" if snapshot_at else "") + "</span></footer>")
     return ("<!--dbo:alert-->" + warn + "<!--/dbo:alert-->"
             "<!--dbo:side-->" + side + "<!--/dbo:side-->"
-            "<!--dbo:top-->" + top + "<!--/dbo:top-->")
+            "<!--dbo:top-->" + top + "<!--/dbo:top-->"
+            "<!--dbo:foot-->" + foot + "<!--/dbo:foot-->")
 
 
 #: What :func:`render` writes for the moment, read back. A pattern rather than an HTML parser

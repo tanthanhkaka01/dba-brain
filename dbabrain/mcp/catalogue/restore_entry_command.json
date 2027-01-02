@@ -4,6 +4,7 @@
                      "--restore-id", "{restore_id}"],
     "conditional_args": [
         {"parameter": "point_in_time", "argv": ["--point-in-time", "{point_in_time}"]},
-        {"parameter": "dry_run", "argv": ["--dry-run"]}
+        {"parameter": "dry_run", "argv": ["--dry-run"]},
+        {"parameter": "confirm_target", "argv": ["--confirm-target", "{confirm_target}"]}
     ]
 }

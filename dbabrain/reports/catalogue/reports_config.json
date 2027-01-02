@@ -137,12 +137,12 @@
     ],
     "held": { "share": 0.5, "min_samples": 2 },
     "engine_cpu_percent": { "warning": 80, "critical": 90 },
-    "read_back_seconds": { "workload": 172800, "latency": 172800, "probe": 86400, "diagnostics": 86400, "query_store_findings": 86400 },
     "stale_after_seconds": { "server": 10800, "fleet": 86400, "volume": 7200 },
     "late_after": { "missed_runs": 3, "at_least_seconds": 1800 },
     "charts": { "max_items": 24, "max_database_items": 512, "max_points": 240, "min_points": 3 },
     "table_rows": { "catalog_files": 500, "catalog_logs": 1000, "restores": 60, "statements": 20, "databases": 25, "waits": 12,
       "latency_intervals": 12, "diagnostic_lines": 20 },
+    "alert_history": { "rows": { "server": 60, "fleet": 100 }, "items_per_metric": 5 },
     "restore_calendar": { "weeks": 53, "least_days": 30 },
     "cost_threshold_for_parallelism": { "finding_at": 5, "advised_from": 30, "advised_to": 50 },
     "score": { "critical": 20, "critical_most": 60, "warning": 5, "warning_most": 30, "stale_most": 40 },
@@ -249,6 +249,8 @@
        {"code": "SECURITY_CERTIFICATE_EXPIRY", "not_engines": ["host"]},
        {"code": "DATABASE_USER_PERMISSIONS", "not_engines": ["host"]},
        {"code": "OS_PATCH_AGE", "engines": ["host"]},
+       {"code": "SECURITY_HOST_SESSIONS", "engines": ["host"], "only_not_ok": true, "show_message": true},
+       {"code": "SECURITY_HOST_CREDENTIALS", "engines": ["host"], "only_not_ok": true, "show_message": true},
        {"code": "SECURITY_HOST_LOGONS", "engines": ["host"], "only_not_ok": true, "show_message": true},
        {"code": "SECURITY_HOST_ADMINS_CHANGE", "engines": ["host"], "only_not_ok": true, "show_message": true},
        {"code": "SECURITY_HOST_LISTENERS_CHANGE", "engines": ["host"], "only_not_ok": true, "show_message": true},
@@ -306,6 +308,24 @@
   ],
   "server_tables": [
     {
+      "key": "memory",
+      "under": "memory",
+      "title": "Instance: where the memory is",
+      "metrics": ["PERFORMANCE_MEMORY_PARTS"],
+      "note": "What the engine says its memory is spent on, largest first, read every three hours. A cache is large by design: it fills in its first hours, then stands or gives way. MB a day is the average since the restart. Look at a part whose last 24 hours are about that average, week after week: it takes the same again every day and gives nothing back, as a leak does.",
+      "columns": [
+        {"field": "rank", "label": "#", "number": true},
+        {"field": "item", "label": "Part"},
+        {"field": "holds", "label": "What it holds"},
+        {"field": "value", "label": "Now, MB", "number": true},
+        {"field": "share_pct", "label": "Share %", "number": true},
+        {"field": "a_day_mb", "label": "MB a day", "number": true},
+        {"field": "last_day_mb", "label": "Last 24 h, MB", "number": true},
+        {"field": "detail", "label": "Largest in it"}
+      ],
+      "why": "One object of a SQL Server held 38 GB of 64 until the restart, and the page said how large the pool was and not who had it."
+    },
+    {
       "key": "services",
       "title": "Host: services running",
       "metrics": ["OS_SERVICE_INVENTORY"],
@@ -323,7 +343,8 @@
         {"when": {"item": ["UltraViewService", "tvnserver", "vncserver", "uvnc_service", "winvnc4", "TeamViewer", "AnyDesk", "RustDesk", "Radmin", "RServer3"]}, "text": "Remote control of the desktop: whoever has its password holds the server. Keep it only where somebody uses it."},
         {"when": {"item": ["RemoteRegistry"]}, "text": "Lets the registry be read and written over the network. Needed only by a tool that says so."},
         {"when": {"item": ["TlntSvr", "telnet.socket", "FTPSVC", "MSFTPSVC", "vsftpd", "vsftpd.service", "SNMP", "simptcp", "rsh.socket", "tftpd-hpa.service"]}, "text": "An old protocol that sends passwords or data in the clear."},
-        {"when": {"item": ["SSDPSRV", "upnphost", "XblAuthManager", "XblGameSave", "XboxNetApiSvc", "Fax", "bthserv", "bluetooth.service", "avahi-daemon.service"]}, "text": "A desktop's service: a server has no use for it."}
+        {"when": {"item": ["SSDPSRV", "upnphost", "XblAuthManager", "XblGameSave", "XboxNetApiSvc", "Fax", "bthserv", "bluetooth.service", "avahi-daemon.service"]}, "text": "A desktop's service: a server has no use for it."},
+        {"when": {"item": ["A1Agent", "AteraAgent", "NinjaRMMAgent", "Mesh Agent", "MeshAgent", "SplashtopRemoteService", "LogMeIn", "ScreenConnect"]}, "text": "Remote management from a service on the internet: whoever holds its account there can run any program on this host. Know whose account it is and who may use it."}
       ],
       "why": "A database server ran the print spooler and a remote control program, each set to start with the host, and the page drew 24 of its 114 services."
     },
@@ -340,14 +361,47 @@
         {"field": "started", "label": "Started, UTC"},
         {"field": "restarts", "label": "Started again by the engine", "number": true},
         {"field": "when_it_stops", "label": "When it stops"},
+        {"field": "runs_as", "label": "Runs as"},
+        {"field": "shares", "label": "Shares with the host"},
+        {"field": "capabilities", "label": "Capabilities added"},
+        {"field": "on_the_host", "label": "On the host"},
+        {"field": "through", "label": "Through"},
         {"field": "memory_limit_mb", "label": "Memory limit, MB", "number": true},
         {"field": "ports", "label": "Ports, host->container"}
       ],
       "remarks": [
+        {"when": {"on_the_host": ["root"]}, "text": "Whoever gets into this container is root on the host, and with it on every other container. Take away what the column Through names, unless its work needs it."},
         {"when": {"value": ["restarting", "dead"]}, "text": "It does not stay up: its own log says why (docker logs --tail 100)."},
         {"when": {"health": ["unhealthy"]}, "text": "It runs, and the check its image states fails."}
       ],
       "why": "Ten containers ran on a host whose page named none of them, the node that builds the page and its store among them."
+    },
+    {
+      "key": "autostart",
+      "title": "Host: what starts by itself",
+      "metrics": ["SECURITY_HOST_AUTOSTART"],
+      "changes": ["SECURITY_HOST_AUTOSTART_CHANGE"],
+      "note": "What starts without anybody starting it, read every six hours: services, scheduled tasks, Run keys, Startup folders and Winlogon on Windows; systemd services and timers, crontabs, rc.local and ld.so.preload on Linux. An entry in the Windows folder, or where only root's packages write, is counted in one row a section; every other is a row. Of a command only its program is kept, and the files it names where the program only carries another.",
+      "columns": [
+        {"field": "kind", "label": "Kind"},
+        {"field": "what", "label": "Entry"},
+        {"field": "program", "label": "Program"},
+        {"field": "through", "label": "Carried by"},
+        {"field": "named_by", "label": "Named by"},
+        {"field": "account", "label": "Runs as"},
+        {"field": "starts", "label": "Starts"},
+        {"field": "for", "label": "For"},
+        {"field": "is_there", "label": "Program is there"},
+        {"field": "holder", "label": "Can be replaced by"},
+        {"field": "may_add_beside", "label": "May add a file beside it"},
+        {"field": "owner", "label": "In the profile of"},
+        {"field": "detail", "label": "Detail"}
+      ],
+      "remarks": [
+        {"when": {"status": ["WARNING"]}, "text": "It starts for the whole machine, and somebody who is no administrator can put another program in its place, or it lies in an account's own folder. Look at the program without running it, then give it and its folder to administrators alone or take the entry out."},
+        {"when": {"is_there": ["no"]}, "text": "Its program is not there: an entry left behind, or one whose program was removed. Whoever can write that place decides what starts."}
+      ],
+      "why": "A trojan received over Telegram (2026-12-29) stays on a host as a service that cmd.exe starts from an account's own folder: no list of dbabrain held what starts by itself, so nothing would have shown it."
     },
     {
       "key": "ports",
@@ -356,11 +410,12 @@
       "changes": ["SECURITY_HOST_LISTENERS_CHANGE"],
       "sections": ["listen", "dynamic", "published"],
       "one_row_by": {"fields": ["protocol", "port"], "section": "published"},
-      "note": "Every port this host listens on, read each hour from the host itself. Listening is not reachable: a firewall may still refuse the caller. A port the system gave out by itself has another number after a restart, so it is one row a program.",
+      "note": "Every port this host listens on, read each hour from the host itself, and who the host's own firewall lets in to it. A rule that is not understood whole is said to be unsure, never open; a firewall on the way is not read. A port the system gave out by itself has another number after a restart, so it is one row a program and reach.",
       "columns": [
         {"field": "protocol", "label": "Protocol"},
         {"field": "port", "label": "Port", "number": true},
         {"field": "scope", "label": "Listens on"},
+        {"field": "let_in", "label": "Firewall lets in"},
         {"field": "program", "label": "Program"},
         {"field": "services", "label": "Services in it"},
         {"field": "container_port", "label": "Port in the container"},
@@ -375,6 +430,95 @@
       "why": "OS_TCP_PORT_STATUS asks whether the ports somebody named answer; nothing said which ports are open."
     },
     {
+      "key": "connections",
+      "title": "Host: where it calls out to",
+      "metrics": ["SECURITY_HOST_CONNECTIONS"],
+      "sections": ["public", "private"],
+      "note": "The connections this host opened itself, read each hour, by program: one row an address that is no private one, one row a port for private addresses. Those it took are its listeners' and are counted, with those to itself. It is the moment of the read: a call that began and ended between two reads is not here.",
+      "columns": [
+        {"field": "kind", "label": "To"},
+        {"field": "program", "label": "Program"},
+        {"field": "services", "label": "Services in it"},
+        {"field": "to", "label": "Addresses"},
+        {"field": "port", "label": "Port", "number": true},
+        {"field": "connections", "label": "Connections", "number": true},
+        {"field": "hosts", "label": "Hosts", "number": true},
+        {"field": "watched", "label": "Watched"},
+        {"field": "detail", "label": "Detail"}
+      ],
+      "remarks": [
+        {"when": {"status": ["WARNING"]}, "text": "An address this estate watches (HOST_WATCHED_ADDRESSES). Find the program and what started it before anything else is done here, then take the host off the network."}
+      ],
+      "why": "The open ports say where a host can be reached. The address a trojan called (2026-12-29) had to be looked for by hand on 84 hosts, and only for the moment of the look."
+    },
+    {
+      "key": "sessions",
+      "title": "Host: who is signed in",
+      "metrics": ["SECURITY_HOST_SESSIONS"],
+      "note": "Every session open on this host, read each hour: a desktop on Windows, a terminal on Linux. A closed Remote Desktop window is no sign-out: the session stays, and with it what signs in elsewhere as its account. What an account may do is read from its groups, not from its name.",
+      "columns": [
+        {"field": "account", "label": "Account"},
+        {"field": "power", "label": "May do"},
+        {"field": "state", "label": "State"},
+        {"field": "left_for", "label": "Untouched for"},
+        {"field": "signed_in", "label": "Signed in"},
+        {"field": "last_touched", "label": "Last touched"},
+        {"field": "from", "label": "From"},
+        {"field": "programs", "label": "Programs in it"},
+        {"field": "detail", "label": "Detail"}
+      ],
+      "remarks": [
+        {"when": {"power": ["domain admin"]}, "text": "An administrator of every machine of the domain is signed in here: whoever is an administrator of this host can go on as this account. Look at the programs in it, sign it out, and give this host an administrator of its own."}
+      ],
+      "why": "Six servers were known to hold a forgotten session of the domain's Administrator; asked by what an account may do, it was a domain administrator's session on 49 of 69 (2026-12-29)."
+    },
+    {
+      "key": "credentials",
+      "title": "Host: credentials kept here, and what guards them",
+      "metrics": ["SECURITY_HOST_CREDENTIALS"],
+      "note": "Where this host keeps the password of an account, or what stands for it, read every six hours: services, scheduled tasks, IIS, the automatic sign-in, private keys, password files. An administrator of this host can take each of them. Names and settings only, no password or hash is read.",
+      "columns": [
+        {"field": "kind", "label": "Kind"},
+        {"field": "what", "label": "What"},
+        {"field": "account", "label": "Account"},
+        {"field": "power", "label": "May do"},
+        {"field": "kept", "label": "Kept"},
+        {"field": "state", "label": "State"},
+        {"field": "detail", "label": "Detail"}
+      ],
+      "remarks": [
+        {"when": {"power": ["domain admin"]}, "text": "The password of an administrator of the whole domain lies on this host. Give the service an account that reaches no further than it needs, then change this one's password."},
+        {"when": {"kind": ["automatic sign-in"]}, "text": "Every account of this host can read this password. Switch the automatic sign-in off, delete DefaultPassword, change the password."},
+        {"when": {"item": ["guard:passwords in clear in memory"], "state": ["yes"]}, "text": "Set UseLogonCredential to 0 under WDigest, then sign everybody out."},
+        {"when": {"item": ["guard:local accounts over the network"], "state": ["full rights"]}, "text": "Where several hosts share a local administrator's password, one stolen hash opens them all. Give each host its own, or set LocalAccountTokenFilterPolicy back to 0."},
+        {"when": {"state": ["no passphrase"]}, "text": "Whoever can read this file signs in wherever the key is known. Give it a passphrase."}
+      ],
+      "why": "A session that is signed out is gone; the password of a service's account stays on the disk."
+    },
+    {
+      "key": "accounts",
+      "title": "Host: its own accounts",
+      "metrics": ["SECURITY_HOST_ADMINS"],
+      "sections": ["account"],
+      "note": "Every account this host has of its own on Windows, and on Linux every one with a shell to sign in to, read each hour. The accounts of the domain are not here: who of them is an administrator is said above, with the groups. No password is read, only its age.",
+      "columns": [
+        {"field": "account", "label": "Account"},
+        {"field": "switched_on", "label": "Switched on"},
+        {"field": "administrator", "label": "Administrator"},
+        {"field": "shell", "label": "Shell"},
+        {"field": "password", "label": "Password"},
+        {"field": "password_days", "label": "Password, days old", "number": true},
+        {"field": "password_ends", "label": "Password ends"},
+        {"field": "last_sign_in", "label": "Last sign-in"}
+      ],
+      "remarks": [
+        {"when": {"switched_on": ["no"], "administrator": ["yes"], "built_in_administrator": ["no"]}, "text": "Switched off and still an administrator: whoever switches it on has one. Take it out of Administrators."},
+        {"when": {"switched_on": ["yes"], "last_sign_in": ["never"]}, "text": "Switched on, and nobody ever signed in with it at the console, by Remote Desktop or over the network. If nothing here uses it, switch it off."},
+        {"when": {"password": ["none"]}, "text": "It has no password at all. Give it one, or lock it."}
+      ],
+      "why": "Two servers had an account that was switched on and named nowhere, and one that was switched off and shown as an administrator like the others (2026-12-30)."
+    },
+    {
       "key": "defences",
       "title": "Host: firewall, antivirus and ways in",
       "metrics": ["SECURITY_HOST_DEFENCES"],
@@ -385,14 +529,45 @@
         {"field": "what", "label": "What"},
         {"field": "state", "label": "State"},
         {"field": "in_use_now", "label": "In use now"},
+        {"field": "let_in", "label": "Firewall lets in"},
         {"field": "detail", "label": "Detail"}
       ],
       "remarks": [
         {"when": {"kind": ["firewall"], "state": ["off"], "in_use_now": ["yes"]}, "text": "Off on the network this host is on: every open port of the table above can be reached by whoever is in it."},
+        {"when": {"kind": ["firewall"], "in_force": ["none"]}, "text": "No firewall is in force on this host: every open port of the table above can be reached by whoever is on its network. Where nobody decided that, load rules (ufw, firewalld or nftables), and let in the port of SSH first."},
+        {"when": {"item": ["antivirus:WinDefend tamper protection"], "state": ["off"]}, "text": "Switch it on in Windows Security, or by the policy that manages this host: until then a program that runs as an administrator switches Defender off first."},
         {"when": {"kind": ["antivirus"], "state": ["none found"]}, "text": "No antivirus known here. If the product is another one, name its service in HOST_AV_SERVICES."},
         {"when": {"item": ["way_in:smb 1"], "state": ["on"]}, "text": "Switch it off unless a Windows 2003 or an old scanner still copies files here: WannaCry came in this way."},
-        {"when": {"item": ["way_in:remote desktop sign-in"], "state": ["not asked first"]}, "text": "Let Remote Desktop ask who one is first (Network Level Authentication)."}
+        {"when": {"item": ["way_in:remote desktop sign-in"], "state": ["not asked first"]}, "text": "Let Remote Desktop ask who one is first (Network Level Authentication)."},
+        {"when": {"item": ["way_in:account lockout"], "state": ["never locked"]}, "text": "Nothing stops somebody who tries one password after another on an account of this host. Set a limit: Account Lockout Policy (secpol.msc, or a group policy for all hosts); on Linux pam_faillock."},
+        {"when": {"item": ["way_in:password length"], "state": ["none at all is taken"]}, "text": "An account of this host may have no password. Set a shortest length in the Password Policy (secpol.msc, or a group policy for all hosts)."}
       ]
+    },
+    {
+      "key": "threats",
+      "title": "Host: what the antivirus found",
+      "metrics": ["SECURITY_HOST_THREATS"],
+      "sections": ["threat", "scanner"],
+      "note": "Every finding of the host's own antivirus in the last 30 days, read each hour: Microsoft Defender's history on Windows, ClamAV's logs on Linux. One that still stands is an error; one that was dealt with is a warning for a day. What another product found is not read here, and the table says so.",
+      "columns": [
+        {"field": "what", "label": "Threat"},
+        {"field": "became", "label": "What became of it"},
+        {"field": "found", "label": "Found"},
+        {"field": "where", "label": "Where"},
+        {"field": "still_there", "label": "Still there"},
+        {"field": "by", "label": "Program"},
+        {"field": "account", "label": "Account"},
+        {"field": "ran", "label": "Ran"},
+        {"field": "severity", "label": "Severity"},
+        {"field": "read_from", "label": "Read from"},
+        {"field": "detail", "label": "Detail"}
+      ],
+      "remarks": [
+        {"when": {"item": ["scanner:none"]}, "text": "Nobody would hear of malware on this host. Put a scanner on it: what Microsoft Defender finds on Windows, and ClamAV on Linux, is read here."},
+        {"when": {"stands": ["yes"]}, "text": "It is still on this host. Look at the file where it lies and do not open it; if it ran, take the host off the network and change the passwords typed or kept here."},
+        {"when": {"status": ["WARNING"]}, "text": "It was dealt with. How it came to this host, and whether the same file reached others, is still to be asked."}
+      ],
+      "why": "Whether the antivirus is on was read (the table of firewall, antivirus and ways in); what it found was read nowhere, so a trojan stopped on a server was known to that server alone."
     },
     {
       "key": "shares",
@@ -421,6 +596,7 @@
       "columns": [
         {"field": "kind", "label": "Kind"},
         {"field": "source", "label": "From"},
+        {"field": "machine", "label": "It calls itself"},
         {"field": "value", "label": "How often", "number": true},
         {"field": "account", "label": "Accounts"},
         {"field": "names_no_account_has", "label": "Unknown names", "number": true},
@@ -431,8 +607,27 @@
         {"field": "last", "label": "Last"}
       ],
       "remarks": [
-        {"when": {"kind": ["log cleared"]}, "text": "A log is emptied by hand, or by somebody who does not want it read: ask who did it."}
+        {"when": {"kind": ["log cleared"]}, "text": "A log is emptied by hand, or by somebody who does not want it read: ask who did it."},
+        {"when": {"kind": ["audit policy"]}, "text": "Nobody would see a password being guessed on this host. Switch on Audit Logon, Failure (Advanced Audit Policy, Logon/Logoff) - by a group policy, once for all hosts."}
       ]
+    },
+    {
+      "key": "analysis_services",
+      "title": "Host: who administers Analysis Services",
+      "metrics": ["SECURITY_ANALYSIS_SERVICES"],
+      "units": ["administrator", "setting"],
+      "note": "Who may read every cube and model of the Analysis Services on this host and give rights on them, asked of the service every six hours. Its rights are its own: the logins of SQL Server say nothing of it.",
+      "columns": [
+        {"field": "instance", "label": "Instance"},
+        {"field": "kind", "label": "Kind"},
+        {"field": "what", "label": "What"},
+        {"field": "state", "label": "State"},
+        {"field": "detail", "label": "Detail"}
+      ],
+      "remarks": [
+        {"when": {"what": ["who does not say who he is"], "state": ["let in"]}, "text": "Whoever reaches its port is let in without signing in. Set Security\\RequireClientAuthentication to true in its server properties."}
+      ],
+      "why": "It ran on two servers, on one with its port open to the network, and no list named who administers it (2026-12-30)."
     },
     {
       "key": "instance_defences",
@@ -444,16 +639,37 @@
         {"field": "kind", "label": "Kind"},
         {"field": "what", "label": "What"},
         {"field": "state", "label": "State"},
+        {"field": "encryption", "label": "Encryption"},
         {"field": "detail", "label": "Detail"}
       ],
       "remarks": [
+        {"when": {"encryption": ["not asked for"]}, "text": "A client that asks for no encryption is let in, and its queries and their rows cross the network readable; the line above counts how many are encrypted now. Encrypt the clients first, then make the rule hostssl: one that cannot is shut out from then on."},
+        {"when": {"item": ["setting:ssl"], "state": ["off"]}, "text": "The server offers no encryption at all: every query and row crosses the network readable. Give it a certificate and set ssl = on; it takes a reload and shuts nobody out."},
         {"when": {"item": ["access:login auditing"], "state": ["none", "successful only"]}, "text": "A failed login is written nowhere. Set Login auditing to failed logins (Server Properties, Security); it takes a restart of the service."},
         {"when": {"kind": ["door out"], "state": ["everybody as sa", "everybody as sys", "everybody as system"]}, "text": "Whoever may use this door is an administrator on the other side."},
         {"when": {"kind": ["who may log on"], "state": ["trust", "password"]}, "text": "trust asks for no password, and password sends it in the clear: scram-sha-256 does neither."},
         {"when": {"kind": ["service"], "state": ["LocalSystem", "NT AUTHORITY\\SYSTEM"]}, "text": "Whoever takes the instance takes the host: give the service an account of its own."},
         {"when": {"item": ["parameter:remote_os_authent", "parameter:O7_DICTIONARY_ACCESSIBILITY"], "state": ["TRUE"]}, "text": "TRUE: the database believes the client's own word, or opens its dictionary to who may read any table."},
-        {"when": {"item": ["audit:none", "parameter:audit_trail"], "state": ["none on", "NONE", "FALSE"]}, "text": "Who failed to log on is written nowhere."}
+        {"when": {"item": ["audit:none", "parameter:audit_trail"], "state": ["none on", "NONE", "FALSE"]}, "text": "Who failed to log on is written nowhere."},
+        {"when": {"kind": ["door out"], "state": ["everybody"]}, "text": "Every login of this instance reaches the other server as that one account. Map the logins that need the door, and leave the others none."},
+        {"when": {"item": ["network:forced encryption"], "state": ["off"]}, "text": "A client that asks for no encryption sends its queries and their rows readable to whoever is on the way; the line above counts how many are encrypted now. Encrypt the clients first and force it last: one that cannot is shut out from then on."}
       ]
+    },
+    {
+      "key": "instance_logons",
+      "title": "Instance: failed logins, and from where",
+      "metrics": ["SECURITY_FAILED_LOGINS"],
+      "sections": ["from"],
+      "note": "Failed logins of the engine in the 24 hours before the read, a row a login and address, as its own log names them; read once a night. The last time is by the server's clock. A name that no login has is counted and not shown: it may be a password typed in the wrong field.",
+      "columns": [
+        {"field": "login", "label": "Login"},
+        {"field": "address", "label": "From"},
+        {"field": "times", "label": "How often", "number": true},
+        {"field": "unknown_names", "label": "Unknown names", "number": true},
+        {"field": "last", "label": "Last"},
+        {"field": "reason", "label": "Why"}
+      ],
+      "why": "The page said sa had failed 295 times in a day and left the reader to open the log for the four addresses it came from (2026-12-30)."
     },
     {
       "key": "highest_rights",
@@ -469,7 +685,23 @@
         {"field": "kind", "label": "Given as"},
         {"field": "created", "label": "Holder created"},
         {"field": "note", "label": "Note"}
+      ],
+      "remarks": [
+        {"when": {"right": ["the first login (sa)"], "value": ["enabled"]}, "text": "Every guess begins with sa, and it may do anything. Give each program a login of its own, then disable it."}
       ]
+    },
+    {
+      "key": "database_grants",
+      "title": "Instance: rights given on a database",
+      "metrics": ["DATABASE_USER_PERMISSIONS"],
+      "units": ["grant"],
+      "note": "What somebody was given on a database as a whole, read once a night: a right, and nobody's account. PUBLIC is everybody who may sign in.",
+      "columns": [
+        {"field": "database", "label": "Database"},
+        {"field": "grantee", "label": "Given to"},
+        {"field": "priv", "label": "Rights"}
+      ],
+      "why": "PostgreSQL's grants stood among the users of a database, each in red as one whose login is gone (2026-12-30)."
     },
     {
       "key": "instance_settings",

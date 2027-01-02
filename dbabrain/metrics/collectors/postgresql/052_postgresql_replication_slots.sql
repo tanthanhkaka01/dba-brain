@@ -17,7 +17,9 @@
 --
 -- The retained WAL of a slot without restart_lsn is NULL - unknown, never 0. Columns newer than the
 -- server (wal_status / safe_wal_size 13, conflicting 16, inactive_since / invalidation_reason 17)
--- are read through to_jsonb, so 10 - 16 parse and simply lack them. The xid ages the slot holds
+-- are read through to_jsonb, so 10 - 16 parse and simply lack them. A logical slot whose output plugin the server does not
+-- allow - output_plugin_libraries, of the minors of 2026-08-13 on, 'pgoutput, test_decoding' as shipped - read as inactive and no
+-- more: its consumer is refused at every try and only the server's log says why. plugin_refused= says it here. The xid ages the slot holds
 -- (xmin, catalog_xmin) are in the message; POSTGRES_VACUUM_HORIZON grades them.
 WITH params AS (
     SELECT
@@ -27,7 +29,12 @@ WITH params AS (
         1073741824 AS safe_wal_warning_bytes
 ),
 slots AS (
-    SELECT s.slot_name, s.slot_type, s.database, s.active,
+    SELECT s.slot_name, s.slot_type, s.database, s.active, s.plugin,
+           -- NULL where the server has no such setting: then every plugin is allowed.
+           s.slot_type = 'logical' AND NOT EXISTS (
+               SELECT 1 FROM regexp_split_to_table(current_setting('output_plugin_libraries', true), '\s*,\s*') AS allowed(name)
+               WHERE regexp_replace(trim(both ' "' FROM allowed.name), '^(.*)/', '') = regexp_replace(s.plugin::text, '^(.*)/', ''))
+           AND current_setting('output_plugin_libraries', true) IS NOT NULL AS plugin_refused,
            CASE WHEN s.restart_lsn IS NOT NULL
                 THEN pg_wal_lsn_diff(pg_current_wal_lsn(), s.restart_lsn)::bigint END AS retained_bytes,
            r.j ->> 'wal_status' AS wal_status,
@@ -63,6 +70,9 @@ SELECT g.slot_name AS metric_item,
        'bytes' AS metric_unit,
        g.status,
        'slot_type=' || g.slot_type || ', active=' || g.active || ', database=' || COALESCE(g.database, '') ||
+       COALESCE(', plugin=' || g.plugin, '') ||
+       CASE WHEN g.plugin_refused THEN ', plugin_refused=yes: it is not in output_plugin_libraries ('
+            || replace(current_setting('output_plugin_libraries', true), ',', ' ') || '); no consumer can read this slot until it is' ELSE '' END ||
        ', retained_wal_bytes=' || COALESCE(g.retained_bytes::text, 'unknown (no restart_lsn)') ||
        ', wal_status=' || COALESCE(g.wal_status, 'not read before 13') ||
        ', safe_wal_size=' || COALESCE(g.safe_wal_size::text, 'unlimited or not read') ||

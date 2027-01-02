@@ -8,10 +8,13 @@
 -- taken inside one execution separated by a 5-second WAITFOR DELAY. This prevents a transient 100 ms
 -- grant wait from alerting while ensuring sustained starvation is detected immediately.
 --
--- Approved grading rule:
--- - pending > 5 in the second sample: CRITICAL (severe workspace memory exhaustion).
+-- Approved grading rule (the operator's, 2026-12-28): the lower of the two samples is graded.
+-- - pending > 5 in both samples: CRITICAL (severe workspace memory exhaustion).
 -- - pending > 0 in both samples: WARNING (sustained query queueing across the 5-second interval).
 -- - otherwise: OK (transient blip or no waiters).
+-- Until then more than 5 in the second sample alone was CRITICAL. In a week of the one instance that queues,
+-- 12 of its 33 alerts were that: nobody waiting at the first read, and no wait as long as the 5 seconds.
+-- More than 5 in the second sample alone is still said, as sample_level: the pages tell it as a peak.
 --
 -- Active RESOURCE_SEMAPHORE waits in sys.dm_os_waiting_tasks are recorded in the message.
 -- sys.dm_os_wait_stats is cumulative since boot and is deliberately not graded.
@@ -101,7 +104,7 @@ SELECT
     CAST(@sample2_pending AS varchar(32)) AS metric_value,
     CAST('grants' AS varchar(32)) AS metric_unit,
     CASE
-        WHEN @sample2_pending > @pending_grants_critical THEN 'CRITICAL'
+        WHEN @sample1_pending > @pending_grants_critical AND @sample2_pending > @pending_grants_critical THEN 'CRITICAL'
         WHEN @sample1_pending > @pending_grants_warning AND @sample2_pending > @pending_grants_warning THEN 'WARNING'
         ELSE 'OK'
     END AS status,
@@ -113,4 +116,6 @@ SELECT
     + ', oldest_wait_ms=' + CAST(@oldest_wait_ms AS varchar(32))
     + ', top_resource_semaphore=' + CAST(@top_resource_semaphore AS varchar(16))
     + ', resource_semaphore_tasks=' + CAST(@resource_semaphore_tasks AS varchar(16))
-    + ', resource_semaphore_max_wait_ms=' + CAST(@resource_semaphore_max_wait_ms AS varchar(32)) AS message;
+    + ', resource_semaphore_max_wait_ms=' + CAST(@resource_semaphore_max_wait_ms AS varchar(32))
+    + CASE WHEN @sample2_pending > @pending_grants_critical AND @sample1_pending <= @pending_grants_critical
+             THEN ', sample_level=CRITICAL' ELSE '' END AS message;

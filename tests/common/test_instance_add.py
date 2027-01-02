@@ -510,4 +510,4 @@ def test_the_help_reads_in_whole_groups():
     assert "as in the\n" not in usage and "Three fields fail" not in usage
     assert usage.index("database_name  REQUIRED") < usage.index("The login") < usage.index("Changing what is there") \
         < usage.index('db_type "host"')
-    assert "never asks for a password" in usage
+    assert "its password is asked for, not shown" in usage

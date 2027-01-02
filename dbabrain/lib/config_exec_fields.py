@@ -41,7 +41,7 @@ EXEC_FIELDS: dict[str, frozenset[str]] = {
     # node's own, which decides what an MCP user below admin may do there.
     "db_instances.json": frozenset({"cmd_access", "sql_access", "server_id", "ip", "port", "db_type", "server_name",
                                     "instance_name", "service_name", "sid", "container_name",
-                                    "default_credential_name", "sqlserver_driver", "sqlserver_tls_verify",
+                                    "default_credential_name", "sqlserver_driver", "sqlserver_tls_verify", "sqlserver_encrypt",
                                     "store_server_id", "host_server_id",
                                     # Where a program is started from on the host, and which shell reads its script.
                                     "oracle_home", "pg_bin_dir", "pg_data_dir", "platform",

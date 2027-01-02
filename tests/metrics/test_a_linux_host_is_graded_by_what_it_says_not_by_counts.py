@@ -44,6 +44,12 @@ def _fake(tmp_path: Path, name: str, body: str) -> None:
     fake.chmod(0o755)
 
 
+def test_an_event_is_counted_under_its_program_not_under_the_first_word_it_said():
+    """short-iso: the time, the host, the program with its number, what it said. "unit=Interface" stood for networkctl, "unit=error:" for sshd."""
+    script = (LINUX / "012_os_eventlog_critical.sh").read_text(encoding="utf-8")
+    assert """top=$(printf '%s\\n' "$lines" | awk '{print $3}' | sed""" in script and "awk '{print $4}'" not in script
+
+
 def _run(tmp_path: Path, script: Path, **env: str) -> dict[str, dict]:
     work = tmp_path / "cwd"
     work.mkdir(exist_ok=True)

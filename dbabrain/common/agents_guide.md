@@ -52,14 +52,14 @@ dbabrain common upgrade-config '{"dry_run": false}'     # apply; copies each fil
 
 ## 2. The secret key
 
-Every secret is encrypted in `data/encrypted_secret_text.json` by a passphrase **you choose and keep** - unrecoverable.
+Every secret is encrypted in `data/encrypted_secret_text.json` by a passphrase **you choose and keep** - unrecoverable:
 
 ```bash
-export DBABRAIN_SECRET_KEY='<passphrase>'     # PowerShell: $env:DBABRAIN_SECRET_KEY = '<passphrase>'
+read -rsp 'Passphrase: ' DBABRAIN_SECRET_KEY; echo; export DBABRAIN_SECRET_KEY
+# PowerShell: $env:DBABRAIN_SECRET_KEY = [Net.NetworkCredential]::new('', (Read-Host 'Passphrase' -AsSecureString)).Password
 ```
 
-Commands also take `--key` or `--key-base64` (base64 is safer where `$`, `#` or `^` mean something). Without the key,
-anything that needs a password fails - each app says so in its run, and a store on PostgreSQL cannot be opened at all.
+Commands also take `--key-base64`. Without the key, anything that needs a password fails - each app says so in its run, and a store on PostgreSQL cannot be opened at all.
 
 ### Register the node with dbabrain.dev
 
@@ -71,7 +71,7 @@ Metrics, SLA and SQL tasks need neither. `register` is refused until Telegram ha
 dbabrain key-request '{"server": "https://mcp.dbabrain.dev"}'   # prints a link a person approves; later key-renew
 dbabrain key-status                                 # the key's days left
 dbabrain mcp connect                                # links the node with the key, then ends
-dbabrain mcp register @admin.json                   # the node and its admin: the certificate
+dbabrain mcp register "@admin.json"                   # the node and its admin: the certificate
 dbabrain mcp connect                                # keep running: an AI app signed in with that email reaches this
                                                     # node at https://mcp.dbabrain.dev/mcp
 dbabrain ai-key                                     # the assistant, on your own Anthropic key
@@ -96,12 +96,12 @@ One call writes the inventory record, the login and the encrypted password:
 
 ```json
 {"server_id": "ACME-SQL01", "db_type": "sqlserver", "ip": "192.0.2.50", "port": 1433,
- "major_version": 16, "service_name": "ACME-SQL01", "site": "ACME", "environment": "prod",
- "username": "monitor_user", "password": "<the password>"}
+ "major_version": 16, "service_name": "ACME-SQL01", "instance_name": "MSSQLSERVER", "site": "ACME", "environment": "prod",
+ "os": "Windows Server 2022", "platform": "windows", "server_name": "acme-sql01", "owner": "DBA", "username": "monitor_user"}
 ```
 
 ```bash
-dbabrain common instance-add @instance.json     # then delete instance.json: it holds a password
+dbabrain common instance-add "@instance.json"   # asks for the password, not shown; "password" in the file only where no terminal is
 dbabrain common instance-add --help             # every field, per engine
 ```
 
@@ -218,14 +218,14 @@ Explain a verdict instead of waiting for it - `due.json` holds the `time_window`
 such as `"2026-09-27T01:30:00+07:00"` (required, or only the interval is checked):
 
 ```bash
-dbabrain common due-check @due.json
+dbabrain common due-check "@due.json"
 ```
 
 ## 7. Run it on a schedule
 
 ```bash
 export DBABRAIN_NODE_ROLE=worker          # see below
-export DBABRAIN_SECRET_KEY='<passphrase>'
+read -rsp 'Passphrase: ' DBABRAIN_SECRET_KEY; echo; export DBABRAIN_SECRET_KEY
 dbabrain daemon --config config.json --once     # one pass of every due command, then exit
 dbabrain daemon --config config.json            # stay up
 ```
@@ -236,8 +236,8 @@ runs everything whatever its role. Once commands are split between nodes, a node
 none of them runs nothing and still looks like a healthy idle process - `self-status` lists what
 this node schedules.
 
-Nothing restarts the daemon if it stops: run it under a service manager (systemd, Task Scheduler,
-`restart: unless-stopped`); stopping it, stop its children (web host, app runs) too - they outlive it.
+Nothing restarts the daemon if it stops: `dbabrain daemon --print-service` prints the systemd unit or the scheduled task that does, and
+how to put it in place. A task made by hand ends the daemon after 72 hours, and its restart looks at no exit code.
 
 Change an app's schedule with a command, not an editor:
 
@@ -285,8 +285,8 @@ a host that may also carry the store. Size it before switching one on.
 ## 10. Scheduled SQL
 
 ```bash
-dbabrain common sql-command-add @command.json   # WHAT: script(s) + engine; --help for the shape
-dbabrain common sql-target-add  @target.json    # WHERE/WHEN: one server, database, schedule, output
+dbabrain common sql-command-add "@command.json"   # WHAT: script(s) + engine; --help for the shape
+dbabrain common sql-target-add  "@target.json"    # WHERE/WHEN: one server, database, schedule, output
 dbabrain sql-tasks list-tasks --sql-id <id> --all
 ```
 
@@ -311,7 +311,7 @@ One task on three servers is one command and three targets - `{target_server_id}
 ## 11. Backups and restore drills
 
 ```bash
-dbabrain backup-restore backup-add @backup.json
+dbabrain backup-restore backup-add "@backup.json"
 dbabrain backup-restore list-backups
 dbabrain backup-restore backup --backup-id <id> --job <job> --force    # one run now
 ```
@@ -336,7 +336,7 @@ dbabrain backup-restore backup --backup-id <id> --job <job> --force    # one run
 ## 12. Alerts and commands on Telegram (optional)
 
 ```bash
-echo '{"ref": "TELEGRAM_BOT_TOKEN", "value": "<token from @BotFather>"}' | dbabrain common secret-set -
+dbabrain common secret-set TELEGRAM_BOT_TOKEN      # asks for the token from @BotFather, not shown
 dbabrain telegram use-bot --ref TELEGRAM_BOT_TOKEN
 dbabrain telegram bot-info
 ```
@@ -357,7 +357,7 @@ ai_assist`, then `"telegram_chat": "ai_assist"`), to each person `users[]` lists
 ## 13. Web console and reports
 
 ```bash
-dbabrain webhost --config config.json user-add --username admin --level 100 --password-stdin
+dbabrain webhost --config config.json bootstrap-admin          # the first account, admin: its password, printed once, changed at the first sign-in
 dbabrain reports --config config.json use-base-url --this-node   # the daemon serves both (APP-WEBHOST); self-status prints the URLs
 ```
 

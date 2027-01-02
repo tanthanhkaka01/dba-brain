@@ -168,6 +168,29 @@ def force_hourly_report(
             )
 
 
+def inventory_workflow(*, sqlite_path: Any, config: DbaBrainConfig | None = None, days: int = 2, date: str | None = None,
+                       output_dir: str | None = None, inventory: str | None = None, dry_run: bool = False, beauty: int = 0,
+                       logger: Any | None = None) -> dict[str, Any]:
+    """The inventory pages built by hand or from the bot, one build at a time on a node.
+
+    It holds the claim the scheduled build takes (:func:`metrics_reports._claim_report`): the bot's command started a build for
+    every message that asked, minutes long each and all of them writing the same files.
+    """
+    from dbabrain.reports import metrics_reports
+    from dbabrain.reports.inventory_summary import build_inventory_workflow
+
+    claim = metrics_reports._claim_report(metrics_reports._report_claims_dir(config), metrics_reports.INVENTORY_CODE)  # noqa: SLF001
+    if claim is False:
+        raise ReportWorkflowError("the inventory pages are being built on this node now, by the schedule or by another request: no second "
+                                  "build was started. The pages are new when that one ends.")
+    try:
+        return build_inventory_workflow(sqlite_path=sqlite_path, config=config, days=days, date=date, output_dir=output_dir,
+                                        inventory=inventory, dry_run=dry_run, beauty=beauty, logger=logger)
+    finally:
+        if claim is not None:
+            claim.__exit__(None, None, None)
+
+
 def metric_history_report(
     *,
     config: DbaBrainConfig,
@@ -544,6 +567,7 @@ def _collect_summary_dict(summary: Any) -> dict[str, Any]:
 __all__ = [
     "ReportWorkflowError",
     "force_hourly_report",
+    "inventory_workflow",
     "metric_history_report",
     "safe_error_summary",
     "validate_target_ip",

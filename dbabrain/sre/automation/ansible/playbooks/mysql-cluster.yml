@@ -154,6 +154,27 @@
       no_log: true
       when: not mysql_cluster_bootstrap_marker.stat.exists
 
+    # A run over a cluster that is there makes no account: with another password in the configuration it left the old one in the
+    # database and ended well, and whoever ran it believed the password had changed.
+    - name: Sign in with the stated cluster admin password where the cluster is already there
+      ansible.builtin.shell:
+        cmd: IFS= read -r MYSQL_PWD; export MYSQL_PWD; exec mysql --protocol=TCP -h 127.0.0.1 -P 3306 -u '{{ mysql_cluster_admin_user }}' -NBe "SELECT 1"
+        stdin: "{{ mysql_cluster_admin_password }}"
+        executable: /bin/bash
+      register: mysql_admin_sign_in
+      no_log: true
+      changed_when: false
+      failed_when: false
+      when: mysql_cluster_bootstrap_marker.stat.exists
+
+    - name: Refuse a password this cluster does not have
+      ansible.builtin.assert:
+        that: mysql_admin_sign_in.rc == 0
+        fail_msg: >-
+          The cluster is already there and its admin does not sign in with the stated mysql_cluster_admin_password: this playbook changes no
+          password of a cluster it finds. State the one it has, or change it in the database first (ALTER USER on the primary).
+      when: mysql_cluster_bootstrap_marker.stat.exists
+
     - name: Verify MySQL version
       ansible.builtin.shell:
         cmd: IFS= read -r MYSQL_PWD; export MYSQL_PWD; exec {{ mysql_root_cli }} -NBe "SELECT VERSION();"

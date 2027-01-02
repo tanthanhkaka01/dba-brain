@@ -8,10 +8,13 @@ from __future__ import annotations
 from dbabrain.lib.coerce import as_float
 import re
 from dbabrain.lib import data_sources
-from dbabrain.lib import backup_policy, capacity_forecast
-from dbabrain.lib import health_model, page_rules as rule_table
+from dbabrain.lib import backup_policy, capacity_forecast, principals
+from dbabrain.lib import health_model, page_rules as rule_table, report_settings
 from dbabrain.lib.inventory_render import named_by_folder
+from dbabrain.lib.text_format import some_of
+from dbabrain.lib.store_reads import UNREADABLE_UNIT
 from dbabrain.reports import inventory_health
+from dbabrain.reports.page_settings import block_settings
 from dbabrain.reports.page_texts import page_rules
 from dbabrain.reports.server_series import DISK_SIGNAL_CODE, DISK_SIGNAL_ITEM, OS_DISK_NOT_A_VOLUME_ITEMS, QUERY_STORE_CODE, SEVERITY_RANK, _int_or_none, _int_or_zero, _message_kv, failing_disk, severity_of, volume_key as _volume_key
 
@@ -136,6 +139,8 @@ CAPACITY_CODE = "STORAGE_DISK_FREE_SPACE"
 #: Ubuntu worker, the four Service Fabric nodes), and ``STORAGE_DISK_FREE_SPACE`` is the only one
 #: on an instance whose ``disabled_collector_types`` turns ``cmd`` off (192.0.2.253).
 OS_VOLUME_CODE = "OS_DISK_USAGE"
+#: In how many days a volume is full, by the last two weeks of its free space (2.11).
+FORECAST_CODE = "OS_DISK_DAYS_TO_FULL"
 VOLUME_SECTION_CODES = [OS_VOLUME_CODE, CAPACITY_CODE, DISK_SIGNAL_CODE]
 
 #: ``OS_DISK_USAGE`` items that are not a volume - and ``disk_usage``, the script's own failure
@@ -319,69 +324,31 @@ def build_volumes(rows: list[dict]) -> dict:
     }
 
 
-def build_capacity(rows: list[dict], *, server_id: str = "") -> list[dict]:
-    """Per volume: how fast it is draining and when it runs out.
+def build_capacity(rows: list[dict]) -> list[dict]:
+    """Per volume: how fast it fills and in how many days it is full, as the newest ``OS_DISK_DAYS_TO_FULL`` says it.
 
-    Reads the raw store rows rather than the charted series for the same reason ``backup`` and
-    ``linkedServers`` do — the chart pipeline drops and caps series for display, and a forecast
-    wants every sample it can get.
-
-    The analysis itself lives in :mod:`dbabrain.lib.capacity_forecast`, so the fleet page and this
-    page cannot disagree about which volume is about to fill.
-    """
-    by_item: dict[str, list[tuple[str, str]]] = {}
-    names: dict[str, str] = {}
-    named_at: dict[str, str] = {}
-    newest_at = ""
-    newest_keys: set[str] = set()
-    for row in rows:
-        if str(row.get("metric_code") or "") != CAPACITY_CODE:
-            continue
-        if str(row.get("metric_unit") or "").strip().upper() != "GB":
-            continue
-        item = str(row.get("metric_item") or "").strip()
-        if not item:
-            continue
-        # One volume under each spelling the engine used for it (`E:` on 2008 R2, `E:\` after), so
-        # an upgrade does not leave two forecasts for one drive.
-        key = _volume_key(item) or item
-        at = str(row.get("collected_at") or "")
-        if at > newest_at:
-            newest_at, newest_keys = at, set()
-        if at == newest_at:
-            newest_keys.add(key)
-        if at >= named_at.get(key, ""):
-            names[key], named_at[key] = item, at
-        by_item.setdefault(key, []).append((row.get("collected_at"), row.get("metric_value")))
-    # Only volumes the newest collection still reports: a volume removed keeps no forecast from
-    # its old samples, with a days-old "free now".
-    by_item = {key: samples for key, samples in by_item.items() if key in newest_keys}
-
-    # The read is data_sources' (the one reader of data/); the forecasting is lib's.
-    policy = data_sources.load_capacity_policy()
+    The metric makes the forecast and alerts by it; the page made one of its own until 2.11, from other samples and by another rule, and
+    the two said 31 days and 7,776 of one disk."""
     out: list[dict] = []
-    for key, samples in by_item.items():
-        item = names.get(key, key)
-        reserve = capacity_forecast.reserve_gb(policy, server_id=server_id, item=item)
-        result = capacity_forecast.forecast(samples, floor=reserve)
-        days = result.get("days_to_threshold")
+    for row in rows:
+        fields = _message_kv(row.get("message"))
+        if str(row.get("metric_code") or "") != FORECAST_CODE or not fields.get("days_to_full"):
+            continue
         out.append({
-            "item": item,
-            "status": capacity_forecast.severity_for(days, policy, server_id=server_id, item=item),
-            "freeGb": result.get("latest"),
-            "perDay": result.get("per_day"),
-            "daysToFull": days,
-            "reserveGb": reserve,
-            "points": result.get("points", 0),
-            "spanHours": result.get("span_hours", 0),
-            "resets": result.get("resets", 0),
-            "enough": result.get("status") == "ok",
-            "text": capacity_forecast.describe(result),
+            "item": str(row.get("metric_item") or ""),
+            # The collector's grade before any severity_map: a remap silences an alert, not the page.
+            "status": _volume_status(row),
+            "freeGb": as_float(fields.get("free_gb")),
+            "perDay": as_float(fields.get("gb_per_day")),
+            "daysToFull": as_float(fields.get("days_to_full")),
+            "reserveGb": as_float(fields.get("reserve_gb")) or 0,
+            "days": _int_or_none(fields.get("days_read")) or 0,
+            "enough": fields["days_to_full"] != "unknown",
+            "text": str(row.get("message") or "").split(", days_to_full=")[0],
         })
     # Soonest to run out first; volumes with no date (flat, growing, or unknown) after them.
-    out.sort(key=lambda r: (r["daysToFull"] is None, r["daysToFull"] if r["daysToFull"] is not None else 0))
+    out.sort(key=lambda r: (r["daysToFull"] is None, r["daysToFull"] or 0, r["item"]))
     return out
-
 
 
 #: The metric whose findings the Query Store findings table lists - one row per query and plan.
@@ -418,7 +385,7 @@ def _query_store_finding(row: dict) -> dict:
 
 
 def build_query_store_findings(rows: list[dict]) -> dict:
-    """``QUERY_STORE_QUERY_ISSUES`` over ``page_rules.read_back_seconds.query_store_findings``, one row per
+    """``QUERY_STORE_QUERY_ISSUES`` over the period of the block ``query_store_findings``, one row per
     query plan: when it was first and last reported, how often, its worst severity and its peak
     numbers, and whether the newest collection still reports it.
 
@@ -431,8 +398,10 @@ def build_query_store_findings(rows: list[dict]) -> dict:
     overnight - the newest collection alone loses track of a regression the moment it clears.
 
     ``rows`` is every row of the metric in the window. An itemless row is the collector saying it
-    found nothing; it still dates the newest collection, which is what *now* is measured against.
+    found nothing; it still dates the newest collection, which is what *now* is measured against. A row whose
+    unit is ``unreadable`` names a database that was not read: no finding, and said beside them (``notRead``).
     """
+    not_read: dict[str, tuple[str, str]] = {}
     newest = ""
     collected = False
     groups: dict[tuple, dict] = {}
@@ -443,6 +412,10 @@ def build_query_store_findings(rows: list[dict]) -> dict:
         stamp = str(row.get("collected_at") or "")
         newest = max(newest, stamp)
         if not str(row.get("metric_item") or "").strip():
+            continue
+        if str(row.get("metric_unit") or "") == UNREADABLE_UNIT:
+            said = _message_kv(row.get("message"))
+            not_read[said.get("db_name", "")] = (stamp, said.get("not_read", ""))
             continue
         finding = _query_store_finding(row)
         key = (finding["database"], finding["queryId"], finding["planId"], finding["kind"])
@@ -473,9 +446,10 @@ def build_query_store_findings(rows: list[dict]) -> dict:
     current = [f for f in findings if f["now"]]
     return {
         "findings": findings,
+        "notRead": [{"database": name, "why": why} for name, (stamp, why) in sorted(not_read.items()) if stamp == newest],
         "summary": {
             "collected": collected,
-            "window": rule_table.span_text(page_rules()["read_back_seconds"]["query_store_findings"]),
+            "window": report_settings.period_text(block_settings().period("server_metrics", "query_store_findings")),
             "count": len(findings),
             "now": len(current),
             "cleared": len(findings) - len(current),
@@ -674,13 +648,12 @@ def _security_rows(security: dict) -> list:
     rows = [["Failed logins (24 h)", sec.get("failed24hUnread") or _num(sec.get("failed24h"))]]
     principals = sec.get("principals") or []
     if principals:
-        rows.append(["Failed logins by login", ", ".join(
-            f"{p.get('login')}: {_num(p.get('attempts'))}" for p in principals[:10])])
+        rows.append(["Failed logins by login", some_of((f"{p.get('login')}: {_num(p.get('attempts'))}" for p in principals), 10)])
     passwords = sec.get("passwordsOld") or []
     if passwords:
         rows.append([f"Passwords older than {sec.get('passwordThresholdDays') or 180} days",
-                     f"{len(passwords)} login(s), oldest {_num(sec.get('oldestPasswordDays'))} days: " + ", ".join(
-                         f"{p.get('login')} {_num(p.get('age_days'))}d" for p in passwords[:10])])
+                     f"{len(passwords)} login(s), oldest {_num(sec.get('oldestPasswordDays'))} days: " + some_of(
+                         (f"{p.get('login')} {_num(p.get('age_days'))}d" for p in passwords), 10)])
     for label, count in (("Certificates expired", sec.get("certsExpired")),
                          ("Certificates expiring in 30 days", sec.get("certsExpiring30d"))):
         if count is not None:                       # a host with no database has none to count
@@ -735,8 +708,8 @@ def build_server_detail(model: dict | None) -> dict:
     backup_bits = [str(backup.get("cov") or ""), str(backup.get("note") or "")]
     worst = backup.get("worstDatabases") or []
     if worst:
-        backup_bits.append("worst: " + ", ".join(
-            str(w.get("database") or w.get("name") or w) if isinstance(w, dict) else str(w) for w in worst[:5]))
+        backup_bits.append("worst: " + some_of(
+            (str(w.get("database") or w.get("name") or w) if isinstance(w, dict) else str(w) for w in worst), 5))
     online, total = m.get("online"), m.get("total")
     summary_rows = [
         ["Company", str(m.get("company") or "")],
@@ -836,9 +809,11 @@ JOB_INVENTORY_CODE = "SQL_AGENT_JOB_INVENTORY"
 
 #: The keys every engine's job inventory writes, in the order they appear. Used as delimiters:
 #: a value ends where the next key of this set begins, which is what lets ``command`` hold the
-#: commas and equals signs that a job step is made of.
+#: commas and equals signs that a job step is made of. A name that is not here becomes part of the value before it: for an
+#: afternoon every job's outcome was *SUCCEEDED, LAST_OUTCOME_FROM=...*, no failed one was red, and a test holds this list
+#: to what the collectors write now.
 _JOB_FIELDS = (
-    "enabled", "last_outcome", "category", "owner", "schema", "job_class", "steps",
+    "enabled", "last_outcome", "last_outcome_from", "category", "owner", "schema", "job_class", "steps",
     "schedule", "next_run", "last_run", "max_duration_seconds_7d", "last_duration",
     "runs_7d", "succeeded_7d", "failed_7d", "runs_total", "failed_total",
     "consecutive_failures", "total_runtime_seconds", "broken", "restartable", "command",
@@ -1014,7 +989,9 @@ def build_access(rows: list[dict]) -> dict:
     after a restore, so it resolves to nothing until the login is recreated with that SID: one
     migration landed 13 databases whose 55 users all pointed at logins that did not exist, and the
     page had no way to show it. ``login`` on a user row is exactly that mapping —
-    ``<orphaned/none>`` from the metric means the user cannot be reached by anyone.
+    ``<orphaned/none>`` from the metric means the user cannot be reached by anyone. The accounts of the other
+    engines are the instance's own, and their rows say so (``lib/principals.py``); a right on a database is nobody's
+    account and is in neither table.
 
     Built from the **raw store rows** like the linked-server and backup sections: both metrics are
     inventories collected once a night, so the chart pipeline drops them for having too few
@@ -1029,8 +1006,10 @@ def build_access(rows: list[dict]) -> dict:
             continue                       # a failed collection is stored itemless; not a principal
         message = str(entry.get("message") or "")
         fields = _pipe_fields(message)
+        what = str(entry.get("metric_unit") or "").strip().lower()
 
-        if code == SERVER_PRINCIPALS_CODE:
+        if code == SERVER_PRINCIPALS_CODE or what == principals.LOGIN:
+            name = fields.get("name") or name
             roles = _bracket_list(message, "server_roles")
             perms = _bracket_list(message, "server_perms")
             high = ("HIGH_PRIVILEGE" in message
@@ -1038,7 +1017,8 @@ def build_access(rows: list[dict]) -> dict:
             logins.append({
                 "name": name,
                 "type": str(entry.get("metric_value") or entry.get("lastText") or "").strip(),
-                "disabled": str(fields.get("disabled", "")).strip().lower() == "yes",
+                # Said by the row, or not known: an engine whose list does not hold it is not said to have none.
+                "disabled": str(fields["disabled"]).strip().lower() == "yes" if "disabled" in fields else None,
                 "defaultDatabase": fields.get("default_db", "") or "",
                 "roles": roles,
                 "permissions": perms,
@@ -1049,13 +1029,14 @@ def build_access(rows: list[dict]) -> dict:
             })
             continue
 
-        if code == DATABASE_USERS_CODE:
+        if code == DATABASE_USERS_CODE and what not in principals.NO_DATABASE_USER:
             # metric_item is "<database>\<user>"; a database name may itself contain a backslash,
             # so the split is from the right.
             database, _, user = name.rpartition("\\")
             roles = _bracket_list(message, "roles")
             login = str(fields.get("login", "") or "").strip()
-            orphaned = login.lower() in ("<orphaned/none>", "", "-")
+            # Said by the row: one that names no login field has nothing to be orphaned of.
+            orphaned = "login" in fields and login.lower() in ("<orphaned/none>", "", "-")
             high = ("HIGH_PRIVILEGE" in message
                     or any(role.lower() in _HIGH_DATABASE_ROLES for role in roles))
             users.append({

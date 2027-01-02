@@ -308,9 +308,9 @@ def test_template_renders_diagnostics_block_after_latency_and_escapes_message():
     assert "function diagnosticsBlock(d)" in template_content
 
     # Execution order in select(slug): latency -> diagnostics -> jobs
-    idx_latency = template_content.index("+ latencyBlock(d.latency)")
-    idx_diag = template_content.index("+ diagnosticsBlock(d.diagnostics)")
-    idx_jobs = template_content.index("+ jobsBlock(d.jobs)")
+    idx_latency = template_content.index("latency: () => latencyBlock(d.latency)")
+    idx_diag = template_content.index("diagnostics: () => diagnosticsBlock(d.diagnostics)")
+    idx_jobs = template_content.index("jobs: () => jobsBlock(d.jobs)")
 
     assert idx_latency < idx_diag < idx_jobs
 

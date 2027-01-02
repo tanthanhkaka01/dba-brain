@@ -223,7 +223,8 @@ else
   note=", truncated=no"
 fi
 latest=$(printf '%s\n' "$lines" | tail -n 1 | awk '{print $1}')
-top=$(printf '%s\n' "$lines" | awk '{print $4}' | sed 's/\[[0-9]*\]:*$//' | sort | uniq -c | sort -nr | head -n 3 |
+# short-iso: the time, the host, the program with its number, and then what it said - whose first word stood here as the program.
+top=$(printf '%s\n' "$lines" | awk '{print $3}' | sed 's/\[[0-9]*\]:*$//' | sort | uniq -c | sort -nr | head -n 3 |
   awk '{printf "unit=%s count=%s; ", $2, $1}')
 row journal "$count" LOGGING "window_hours=$hours, latest=$latest, top=$top$note, graded=no (the signal rows grade)"
 printf ']\n'

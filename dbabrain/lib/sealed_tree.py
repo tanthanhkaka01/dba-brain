@@ -337,6 +337,23 @@ def reseal(path, environ: Mapping[str, str] | None = None) -> str | None:
     return relative
 
 
+def forget(path, environ: Mapping[str, str] | None = None) -> str | None:
+    """The other half of taking a file out on purpose: its sealed twin goes too, or the next start would open it again. ``path`` is the
+    clear file, already gone. Returns the name forgotten, or ``None`` where there is no tree or the tree does not hold it."""
+    from pathlib import Path
+
+    tree = tree_from_env(environ)
+    if tree is None:
+        return None
+    if Path(path).exists():
+        raise SealedTreeError(f"{path} is still there: its sealed copy is not taken away under it")
+    relative = relative_of(tree.parent, path)
+    if relative is None or not (tree.parent / sealed_relative(relative)).is_file():
+        return None
+    (tree.parent / sealed_relative(relative)).unlink()
+    return relative
+
+
 def reseal_folder(folder, environ: Mapping[str, str] | None = None) -> list[str]:
     """Every file under ``folder`` written through, for a writer that lays down many files at once (an
     instance export). Nothing on a node with no tree."""

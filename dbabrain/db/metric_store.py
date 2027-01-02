@@ -9,7 +9,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-from dbabrain.lib import event_policy, health_model, login_refusal, metric_status
+from dbabrain.lib import alert_history, event_policy, health_model, login_refusal, metric_status
+from dbabrain.lib.coerce import as_text
 from dbabrain.lib.config import StoreConfig
 from dbabrain.db import backend as backend_mod
 from dbabrain.db import history_move, store_keys
@@ -325,6 +326,26 @@ class MetricStore:
                 )
             )
 
+    def fetch_first_reads(self, *, codes: list[str], saying: str, seconds: float, as_of: str | None = None) -> dict[str, dict[str, dict]]:
+        """``{server_id: {metric_code: row}}``: of each metric the oldest collection's own row (``metric_unit`` ``summary``) that says
+        ``saying`` and is not older than ``seconds`` - since when a list made of many collections is whole."""
+        if not codes:
+            return {}
+        ceiling, marks = as_of_text(as_of), _marks(codes)
+        said = f"metric_code IN ({marks}) AND metric_unit = 'summary' AND message LIKE ? AND collected_at >= ?" + (
+            " AND collected_at <= ?" if ceiling else "")
+        bounds = (*codes, f"%{saying}%", cutoff_text(seconds / 86400, as_of=as_of), *((ceiling,) if ceiling else ()))
+        with self.connect() as conn:
+            rows = dict_rows(conn.execute(
+                "SELECT r.server_id, r.metric_code, r.collected_at, r.message FROM metric_results r JOIN "
+                f"(SELECT server_id, metric_code, MIN(collected_at) AS first_at FROM metric_results WHERE {said} GROUP BY server_id, metric_code) f "
+                "ON r.server_id = f.server_id AND r.metric_code = f.metric_code AND r.collected_at = f.first_at "
+                "WHERE r.metric_unit = 'summary' AND r.message LIKE ?", (*bounds, f"%{saying}%")))
+        found: dict[str, dict[str, dict]] = {}
+        for row in rows:
+            found.setdefault(str(row["server_id"]), {})[str(row["metric_code"])] = row
+        return found
+
     def fetch_current_problems(self, *, days: int, judged_codes: list[str], as_of: str | None = None) -> dict[str, list[dict]]:
         """Every not-OK row of each metric's newest collection, per server - and never of an older one: the collection
         that cleared a finding may name no item at all (*SQL returned no rows*), so the newest row per item kept a lock
@@ -422,8 +443,8 @@ class MetricStore:
         each row, oldest first; ``last_at``, the moment of its newest row; and, where that is the metric's newest
         collection, its ``metric_unit``, ``message`` and ``error_type`` - what a page prints is what is said now. The rows of
         ``message_codes``, whose message carries the figures, are ``[epoch, value, status, message]``. Of
-        ``summary_only_codes`` only the rows with ``metric_unit = 'summary'`` are read: one metric's 29,000 rows
-        an index list has no line to draw.
+        ``summary_only_codes`` only the rows with ``metric_unit = 'summary'`` are read, and those that say something is wrong:
+        an index list's 29,000 rows have no line to draw, and a warning among them is a finding like any other.
 
         Read server by server, 78 statements visited the same blocks again and again - every server's rows lie
         mixed in the same seven days of the table - and every row crossed on its own, message and all: about nine
@@ -443,24 +464,112 @@ class MetricStore:
         window = "r.collected_at >= ?" + (" AND r.collected_at <= ?" if ceiling else "")
         bounds = (cutoff_text(days, as_of=as_of), *((ceiling,) if ceiling else ()))
         summary_only, with_message = sorted(set(summary_only_codes)), sorted(set(message_codes))
+        wrong = sorted(health_model.CRITICAL_STATUSES | health_model.WARNING_STATUSES)
         summary = (f" AND (r.metric_code NOT IN ({_marks(summary_only)}) "
-                   "OR lower(COALESCE(r.metric_unit, '')) = 'summary')" if summary_only else "")
+                   f"OR lower(COALESCE(r.metric_unit, '')) = 'summary' OR r.status IN ({_marks(wrong)}))" if summary_only else "")
+        summary_values = (*summary_only, *wrong) if summary_only else ()
         fleet: dict[str, list[dict]] = {}
         with self.connect() as conn:
             for series in self._grouped_series(
                     conn, f"{window}{summary}" + (f" AND r.metric_code NOT IN ({_marks(with_message)})"
                                                   if with_message else ""),
-                    (*bounds, *summary_only, *with_message), message=False):
+                    (*bounds, *summary_values, *with_message), message=False):
                 fleet.setdefault(series.pop("server_id"), []).append(series)
             if with_message:
                 for series in self._grouped_series(
                         conn, f"{window}{summary} AND r.metric_code IN ({_marks(with_message)})",
-                        (*bounds, *summary_only, *with_message), message=True):
+                        (*bounds, *summary_values, *with_message), message=True):
                     fleet.setdefault(series.pop("server_id"), []).append(series)
-            self._say_the_newest(conn, fleet, summary, tuple(summary_only))
+            if summary_only:
+                self._end_what_was_read_since(conn, fleet, set(summary_only), window, bounds)
+            self._say_the_newest(conn, fleet, summary, summary_values)
         return fleet
 
-    def _grouped_series(self, conn: Any, where: str, parameters: tuple, *, message: bool) -> Iterable[dict]:
+    @staticmethod
+    def _end_what_was_read_since(conn: Any, fleet: dict[str, list[dict]], lists: set[str], window: str, bounds: tuple) -> None:
+        """Give a list's alert its end: the metric's newest collection, as an OK row without an item, where that is later than every
+        row read of it.
+
+        Of a list only the aggregate and the alerts are read, and some lists have no aggregate: a sign-in that failed once was
+        then the newest thing known of the metric, and 66 pages told it as standing a day after the metric answered again. A list
+        whose newest read row is its aggregate is described by that one."""
+        wrong = health_model.CRITICAL_STATUSES | health_model.WARNING_STATUSES
+        newest = {(row["server_id"], row["metric_code"]): str(row["collected_at"]) for row in conn.execute(
+            f"WITH RECURSIVE {_PAIRS_CTE}, {_newest_cte(window.replace('r.', 'm.'))} "
+            "SELECT server_id, metric_code, collected_at FROM newest WHERE collected_at IS NOT NULL", bounds).fetchall()}
+        for server_id, held in fleet.items():
+            last: dict[str, str] = {}
+            for series in held:
+                if series["metric_code"] in lists:
+                    last[series["metric_code"]] = max(last.get(series["metric_code"], ""), str(series["last_at"]))
+            for code, seen in last.items():
+                at = newest.get((server_id, code), "")
+                if at <= seen or not all(json.loads(series["samples"])[-1][2] in wrong for series in held
+                                         if series["metric_code"] == code and str(series["last_at"]) == seen):
+                    continue
+                epoch = int(datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp())
+                own = next((one for one in held if one["metric_code"] == code and one["metric_item"] == health_model.COLLECTOR_ITEM), None)
+                if own is None:
+                    own = {"metric_code": code, "metric_item": health_model.COLLECTOR_ITEM, "samples": "[]"}
+                    held.append(own)
+                own.update(last_at=at, samples=json.dumps([*json.loads(own["samples"]), [epoch, None, "OK"]], ensure_ascii=False))
+
+    def fetch_alert_samples(self, *, seconds: float, judged_codes: Iterable[str], as_of: str | None = None) -> dict[str, list[dict]]:
+        """Every server's not-OK rows of the last ``seconds``: ``{server_id: [series]}``, a series as :meth:`fetch_fleet_series`
+        gives one, with its ``metric_unit``. What the fleet page says came and went: its other queries read each metric's
+        newest collection, which holds an alert that is over no more. ``judged_codes`` are the metrics a page grades by
+        value (``page_rules``): their rows are read whatever their status says.
+
+        Two statements, each by an index of its own. Asked in one, and with the status turned to upper case first, three days
+        of the estate were 22 s; the statuses named as they are stored, and the judged metrics apart, are 4.
+        """
+        judged = sorted(set(judged_codes))
+        cutoff, ceiling = cutoff_text(seconds / 86400, as_of=as_of), as_of_text(as_of)
+        window = "r.collected_at >= ?" + (" AND r.collected_at <= ?" if ceiling else "")
+        bounds = (cutoff, *((ceiling,) if ceiling else ()))
+        found = sorted(health_model.CRITICAL_STATUSES | health_model.WARNING_STATUSES)
+        asked = [(f"{window} AND r.status IN ({_marks(found)})" + (f" AND r.metric_code NOT IN ({_marks(judged)})" if judged else ""),
+                  (*bounds, *found, *judged))]
+        if judged:
+            asked.append((f"{window} AND r.metric_code IN ({_marks(judged)})", (*bounds, *judged)))
+        fleet: dict[str, list[dict]] = {}
+        with self.connect() as conn:
+            for where, parameters in asked:
+                for series in self._grouped_series(conn, where, parameters, message=False, unit=True):
+                    fleet.setdefault(series.pop("server_id"), []).append(series)
+        return fleet
+
+    def fetch_peaks(self, *, seconds: float, codes: Iterable[str], as_of: str | None = None) -> dict[str, list[dict]]:
+        """The rows ``codes`` stored OK whose own sample was not: ``{server_id: [{metric_code, metric_item, metric_value,
+        metric_unit, collected_at, level}]}``, oldest first.
+
+        ``codes`` are the metrics that alert only on what lasts (``server_series.metric_alerts``): their message says the
+        newest sample's own grade (``sample_level``). The messages are looked through in the store -
+        a week of them is a few hundred thousand rows, and those that say a level are a few hundred.
+        """
+        wanted = sorted(set(codes))
+        if not wanted:
+            return {}
+        cutoff, ceiling = cutoff_text(seconds / 86400, as_of=as_of), as_of_text(as_of)
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT r.server_id, r.metric_code, r.metric_item, r.metric_value, r.metric_unit, r.collected_at, r.message "
+                f"FROM metric_results r WHERE r.metric_code IN ({_marks(wanted)}) AND r.collected_at >= ?"
+                + (" AND r.collected_at <= ?" if ceiling else "") +
+                " AND r.server_id <> '' AND r.metric_item IS NOT NULL AND r.status = 'OK' AND (r.message LIKE ? OR r.message LIKE ?) "
+                "ORDER BY r.server_id, r.metric_code, r.metric_item, r.collected_at",
+                (*wanted, cutoff, *((ceiling,) if ceiling else ()), f"%{alert_history.SAMPLE_LEVEL}=WARNING%",
+                 f"%{alert_history.SAMPLE_LEVEL}=CRITICAL%")).fetchall()
+        found: dict[str, list[dict]] = {}
+        for row in rows:
+            level = alert_history.sample_level(row["message"])
+            if level:
+                found.setdefault(str(row["server_id"]), []).append({
+                    **{name: row[name] for name in ("metric_code", "metric_item", "metric_value", "metric_unit", "collected_at")},
+                    "level": level})
+        return found
+
+    def _grouped_series(self, conn: Any, where: str, parameters: tuple, *, message: bool, unit: bool = False) -> Iterable[dict]:
         """The rows ``where`` keeps, one dict per (server, metric, item), its samples oldest first."""
         epoch = ("CAST(strftime('%s', r.collected_at) AS INTEGER)" if self.target.is_sqlite
                  else "CAST(floor(extract(epoch FROM r.collected_at)) AS BIGINT)")
@@ -470,27 +579,32 @@ class MetricStore:
         source = f" FROM metric_results r WHERE r.server_id <> '' AND {where} "
         if not self.target.is_sqlite:
             for row in conn.execute(
-                    f"{select} max(r.collected_at) AS last_at, CAST(json_agg(json_build_array({', '.join(fields)}) "
+                    f"{select} max(r.collected_at) AS last_at, {'max(r.metric_unit) AS metric_unit, ' if unit else ''}CAST(json_agg(json_build_array({', '.join(fields)}) "
                     f"ORDER BY r.collected_at, r.result_id) AS text) AS samples{source}"
                     "GROUP BY 1, 2, 3 ORDER BY 1, 2, 3", parameters).fetchall():
-                yield {name: row[name] for name in ("server_id", "metric_code", "metric_item", "last_at", "samples")}
+                yield {name: row[name] for name in ("server_id", "metric_code", "metric_item", "last_at", "samples",
+                                                    *(("metric_unit",) if unit else ()))}
             return
         # An aggregate's own ORDER BY is SQLite 3.44's; the rows come ordered and are grouped here.
-        rows = conn.execute(f"{select} r.collected_at, " + ", ".join(f"{sql} AS f{at}" for at, sql in enumerate(fields))
+        rows = conn.execute(f"{select} r.collected_at, r.metric_unit, " + ", ".join(f"{sql} AS f{at}" for at, sql in enumerate(fields))
                             + f"{source}ORDER BY 1, 2, 3, r.collected_at, r.result_id", parameters).fetchall()
         for (server_id, code, item), group in itertools.groupby(
                 rows, key=lambda row: (row["server_id"], row["metric_code"], row["metric_item"])):
             held = list(group)
             yield {"server_id": server_id, "metric_code": code, "metric_item": item,
-                   "last_at": held[-1]["collected_at"],
+                   "last_at": held[-1]["collected_at"], **({"metric_unit": held[-1]["metric_unit"]} if unit else {}),
                    "samples": json.dumps([[row[f"f{at}"] for at in range(len(fields))] for row in held],
                                          ensure_ascii=False)}
 
     @staticmethod
-    def _say_the_newest(conn: Any, fleet: dict[str, list[dict]], summary: str, summary_only: tuple) -> None:
-        """Put the unit, the message and the error type of each metric's newest collection on its series, by index probes."""
+    def _say_the_newest(conn: Any, fleet: dict[str, list[dict]], summary: str, summary_values: tuple) -> None:
+        """Put the unit, the message and the error type of each metric's newest collection on its series, by index probes.
+
+        An item that is in the newest collection no more has nothing to say now, but its figures are still listed where it was a
+        finding (*Recent incidents*): those get the unit of their own last row, and a restart that is over is so many seconds."""
         newest: dict[tuple[str, str], str] = {}
         said: dict[tuple[str, str, str], dict] = {}
+        gone: dict[tuple[str, str, str], dict] = {}
         for server_id, held in fleet.items():
             for series in held:
                 series.update(metric_unit=None, message=None, error_type=None)
@@ -500,6 +614,18 @@ class MetricStore:
             for series in held:
                 if str(series["last_at"]) == newest[server_id, series["metric_code"]]:
                     said[server_id, series["metric_code"], series["metric_item"]] = series
+                elif any(f'"{status}"' in series["samples"] for status in health_model.CRITICAL_STATUSES | health_model.WARNING_STATUSES):
+                    gone[server_id, series["metric_code"], series["metric_item"]] = series
+        moments = sorted({(server_id, code, str(series["last_at"])) for (server_id, code, _item), series in gone.items()})
+        for start in range(0, len(moments), _MOMENTS_A_STATEMENT):
+            part = moments[start:start + _MOMENTS_A_STATEMENT]
+            same = " OR ".join("(r.server_id = ? AND r.metric_code = ? AND r.collected_at = ?)" for _ in part)
+            for row in conn.execute(
+                    f"SELECT r.server_id, r.metric_code, COALESCE(r.metric_item, '{health_model.COLLECTOR_ITEM}') AS metric_item, "
+                    f"r.metric_unit FROM metric_results r WHERE {same}", tuple(value for moment in part for value in moment)).fetchall():
+                series = gone.get((row["server_id"], row["metric_code"], row["metric_item"]))
+                if series is not None:
+                    series["metric_unit"] = row["metric_unit"]
         moments = [(server_id, code, at) for (server_id, code), at in newest.items()]
         for start in range(0, len(moments), _MOMENTS_A_STATEMENT):
             part = moments[start:start + _MOMENTS_A_STATEMENT]
@@ -507,7 +633,7 @@ class MetricStore:
             for row in conn.execute(
                     f"SELECT r.server_id, r.metric_code, COALESCE(r.metric_item, '{health_model.COLLECTOR_ITEM}') "
                     f"AS metric_item, r.metric_unit, r.message, r.error_type FROM metric_results r WHERE ({same}){summary} "
-                    "ORDER BY r.result_id", (*(value for moment in part for value in moment), *summary_only)).fetchall():
+                    "ORDER BY r.result_id", (*(value for moment in part for value in moment), *summary_values)).fetchall():
                 series = said.get((row["server_id"], row["metric_code"], row["metric_item"]))
                 if series is not None:
                     series.update(metric_unit=row["metric_unit"], message=row["message"], error_type=row["error_type"])
@@ -818,16 +944,18 @@ class MetricStore:
         reads: int,
         newer_than: str,
         before: str | None = None,
+        by_day: bool = False,
     ) -> list[dict[str, Any]]:
         """The rows of the newest ``reads`` reads of one metric - what a ``store_reads`` declaration hands a
-        collector (2.1.0).
+        collector (2.1.0). With ``by_day`` a day (UTC) gives its newest read alone, and ``reads`` counts days (2.11).
 
         One generic read, no metric named in it: by ``target_id`` (``same``) or by ``server_id``
         (``same_server``), so ``ix_metric_results_target_metric_time`` or
         ``ix_metric_results_server_metric_time`` answers it. A read is one ``collected_at``; only rows of
         ``statuses`` and of ``items`` (``None``: every item) count, collected at ``newer_than`` or later and
-        before ``before`` when given. A failed read - its one row has no item and is not OK - is never a
-        read, whatever ``statuses`` say. The live table only: what a collector compares is recent, and
+        before ``before`` when given. A failed read is never a read, whatever ``statuses`` say: its one row names no
+        item, and it carries the ``error_type`` of its failure or, stored before 2.11 at LOGGING, names no value
+        either. The live table only: what a collector compares is recent, and
         ``metric_results_archive`` holds what is older than any declaration may ask for.
 
         Rows newest read first, each read's rows in the order they were stored:
@@ -846,7 +974,8 @@ class MetricStore:
             params.append(before)
         conditions.append(f"upper(COALESCE(status, '')) IN ({', '.join('?' for _ in wanted)})")
         params.extend(wanted)
-        conditions.append("(metric_item IS NOT NULL OR upper(COALESCE(status, '')) IN ('OK', 'LOGGING'))")
+        conditions.append("(metric_item IS NOT NULL OR (COALESCE(error_type, '') = '' AND (upper(COALESCE(status, '')) = 'OK' "
+                          "OR (upper(COALESCE(status, '')) = 'LOGGING' AND metric_value IS NOT NULL))))")
         if items is not None:
             names = sorted({str(item) for item in items})
             if not names:
@@ -863,10 +992,15 @@ class MetricStore:
                 WHERE {where}
                 GROUP BY collected_at
                 ORDER BY collected_at DESC
-                LIMIT ?;
+                {"" if by_day else "LIMIT ?"};
                 """,
-                (*params, int(reads)),
+                (*params, *(() if by_day else (int(reads),))),
             ).fetchall()]
+            if by_day:
+                newest: dict[str, Any] = {}
+                for moment in moments:
+                    newest.setdefault(as_text(moment)[:10], moment)
+                moments = list(newest.values())[:int(reads)]
             if not moments:
                 return []
             rows = conn.execute(

@@ -22,6 +22,7 @@ from dbabrain.lib import data_sources
 from dbabrain.lib.shell import SHELL_BASH, SHELL_POWERSHELL, powershell_executable
 from dbabrain.lib.wmi_run import SCRIPT_VBSCRIPT as SHELL_VBSCRIPT
 from dbabrain.lib.event_policy import (
+    COLLECTOR_FAILURE_ERROR_TYPES,
     PHASE_CONNECT,
     PHASE_EXECUTE,
     normalize_error_signature,
@@ -35,6 +36,7 @@ from dbabrain.lib.timezone import display_declaration, to_display
 from dbabrain.lib.config import DbaBrainConfig
 from dbabrain.lib.file_lock import FileLock, LockHeld
 from dbabrain.metrics.definitions import (
+    store_reads_codes,
     DEFAULT_DEFINITIONS_PATH,
     STORE_READS_COLUMNS,
     load_batch_workers,
@@ -116,6 +118,9 @@ class _Tally:
     no_data_count: int = 0
     skipped_unreachable_count: int = 0
     messages: list[str] = field(default_factory=list)
+    #: "<server> <metric>: <cause>" of each metric that gave no answer: refused, failed, not reached. Its row may be a WARNING, as
+    #: its definition says, and stands among the findings: 950 collections were called free of errors by error_count, three of them failed.
+    not_collected: list[str] = field(default_factory=list)
     #: server_id -> the connect failure its SQL metrics met in this pass: the rest are not asked.
     unreachable: dict[str, str] = field(default_factory=dict)
 
@@ -135,6 +140,7 @@ class _Tally:
         self.critical_count += other.critical_count
         self.no_data_count += other.no_data_count
         self.messages.extend(other.messages)
+        self.not_collected.extend(other.not_collected)
 
 
 def _collect_target(
@@ -265,7 +271,7 @@ def _follows_source(metric: MetricDefinition) -> str:
     (always a moment after the source's) would never meet the source's in one pass.
     """
     reads = metric.store_reads or {}
-    if metric.collector_type == "store" and reads.get("target") == "same" \
+    if metric.collector_type == "store" and reads.get("target") == "same" and reads.get("source") != "metric_results_by_day" \
             and reads.get("metric_code") != metric.metric_code:
         return str(reads.get("metric_code") or "")
     return ""
@@ -273,9 +279,16 @@ def _follows_source(metric: MetricDefinition) -> str:
 
 def _source_reason(metric: MetricDefinition, target: MetricTarget, catalog: dict[str, MetricDefinition]) -> str:
     """Why a ``store`` metric does not apply to this target: its source does not run here - or ``''``."""
+    reads = metric.store_reads or {}
+    if metric.collector_type == "store" and reads.get("source") == "metric_results_by_day":
+        # Any one of its sources is enough.
+        reasons = [_not_run_reason(code, target, catalog) for code in store_reads_codes(reads)]
+        return "; ".join(reasons) if all(reasons) else ""
     source_code = _follows_source(metric)
-    if not source_code:
-        return ""
+    return _not_run_reason(source_code, target, catalog) if source_code else ""
+
+
+def _not_run_reason(source_code: str, target: MetricTarget, catalog: dict[str, MetricDefinition]) -> str:
     source = catalog.get(source_code)
     if source is None:
         return f"its source {source_code} is not an active metric"
@@ -499,6 +512,8 @@ def _flush(
         tally.result_count += inserted
         tally.ok_count += sum(1 for item in results if item.status.upper() in {"OK", "LOGGING"})
         tally.error_count += sum(1 for item in results if item.status.upper() == "ERROR")
+        tally.not_collected += sorted({f"{target.server_id or target.target_id} {metric.metric_code}: {item.error_type}" for item in results
+                                       if item.error_type in COLLECTOR_FAILURE_ERROR_TYPES})
         tally.warning_count += sum(1 for item in results if item.status.upper() in {"WARNING", "WARN", "UNKNOWN"})
         tally.critical_count += sum(1 for item in results if item.status.upper() == "CRITICAL")
         tally.no_data_count += sum(1 for item in results if item.status.upper() == "NO_DATA")
@@ -648,6 +663,7 @@ def collect_metrics(
             result_count=tally.result_count,
             ok_count=tally.ok_count,
             error_count=tally.error_count,
+            not_collected=tuple(tally.not_collected),
             warning_count=tally.warning_count,
             critical_count=tally.critical_count,
             no_data_count=tally.no_data_count,
@@ -1065,13 +1081,20 @@ def _store_handover(metric: MetricDefinition, target: MetricTarget) -> tuple[str
     {result_id, metric_code, <field>...}}}``, newest first; only the declared fields travel, a message
     field parsed by the parser the pages use (``lib.interval_rates.message_fields``), ``null`` when the row
     does not carry it. A read whose rows have no item (an empty read that was OK) is a read with no items.
+
+    ``metric_results_by_day`` (2.11): the same, a read a day, of ``metric_code`` or, where that has none, of ``or_metric_code`` - the
+    body's ``metric_code`` says which -, with ``server_id`` and the node's ``capacity_policy``.
     """
     declared = metric.store_reads or {}
     now = datetime.now(timezone.utc)
     if declared.get("source") == "backup_catalog":
         return _catalog_handover(declared, target, now)
+    by_day = declared.get("source") == "metric_results_by_day"
     body: dict[str, Any] = {"state": "none", "metric_code": declared["metric_code"], "target": declared["target"],
                             "as_of": _format_utc(now), "reads": []}
+    if by_day:
+        # What the node says of its volumes goes with their history: a collector's process opens no file of data/.
+        body.update(server_id=str(target.server_id or "").strip(), capacity_policy=data_sources.load_capacity_policy())
     reader = _STORE_READER[0]
     if reader is None:
         body.update(state="store_error", error="no store is open in this pass")
@@ -1080,10 +1103,15 @@ def _store_handover(metric: MetricDefinition, target: MetricTarget) -> tuple[str
     scope = ({"server_id": server} if declared["target"] == "same_server" and server
              else {"target_id": target.target_id})
     try:
-        rows = reader.fetch_reads(metric_code=declared["metric_code"], items=declared["items"],
-                                  statuses=declared["statuses"], reads=declared["reads"],
-                                  newer_than=_format_utc(now - timedelta(seconds=declared["max_age_seconds"])),
-                                  **scope)
+        rows = []
+        for code in store_reads_codes(declared):
+            rows = reader.fetch_reads(metric_code=code, items=declared["items"],
+                                      statuses=declared["statuses"], reads=declared["reads"],
+                                      newer_than=_format_utc(now - timedelta(seconds=declared["max_age_seconds"])),
+                                      by_day=by_day, **scope)
+            if rows:
+                body["metric_code"] = code
+                break
     except Exception as exc:  # noqa: BLE001 - the collector says the store could not answer, in its row
         body.update(state="store_error", error=" ".join(f"{type(exc).__name__}: {exc}".split())[:500])
         return json.dumps(body, ensure_ascii=False), set()
@@ -1742,14 +1770,15 @@ def _metric_result(
     if not metric_status.is_stored(status):
         message = _append_policy_note(message, f"status {status or '<empty>'} is not a metric status, stored as ERROR")
         status = "ERROR"
-    is_finding = status in {"ERROR", "WARNING", "NO_DATA", "CRITICAL"}
-    if not is_finding:
-        error_type = None
-    elif collector_failed:
+    if collector_failed:
+        # Whatever the metric grades it. A failure graded LOGGING had no kind until 2.11, so nothing told it from a
+        # reading: the comparison of two inventories took it for one, and said that everything was removed and came back.
         error_type = normalize_error_type(message)
-    else:
+    elif status in {"ERROR", "WARNING", "NO_DATA", "CRITICAL"}:
         # The collector connected, ran, and did not like the answer: a finding about the target.
         error_type = "CHECK_FAILED"
+    else:
+        error_type = None
     signature = normalize_error_signature(message) if error_type else None
     return MetricResult(
         target_id=target.target_id,

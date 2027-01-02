@@ -347,10 +347,24 @@ def cli_action_values(
                     str(parameter.get("validation_error") or f"Invalid value for {name}."),
                     exit_code=2,
                 )
+        too_large = over_maximum(parameter, value)
+        if too_large:
+            raise TelegramCommandError(too_large, exit_code=2)
         values[name] = value
         if str(parameter.get("resolve") or "") == "target" and str(value).strip():
             _inject_resolved_target(values, spec=str(value))
     return values
+
+
+def over_maximum(parameter: dict[str, Any], value: Any) -> str | None:
+    """Why a number is refused by its parameter's ``maximum``, or ``None``. A parameter that states none has no largest number."""
+    if parameter.get("maximum") is None or not str(value).strip():
+        return None
+    try:
+        within = int(str(value).strip()) <= int(parameter["maximum"])
+    except ValueError:
+        within = False
+    return None if within else f"{parameter.get('name') or 'the value'} must be a whole number of {int(parameter['maximum'])} at most."
 
 
 def _inject_resolved_target(values: dict[str, Any], *, spec: str) -> None:

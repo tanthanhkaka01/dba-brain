@@ -140,6 +140,9 @@ def test_the_keys_of_every_account_are_listed_and_never_the_key(host):
 def test_the_read_says_as_whom_it_was_and_what_it_is_made_of(host):
     rows = host()
     assert rows["read_as"]["metric_value"] == "root" and "signed_in_as=dev, root_access=yes" in rows["read_as"]["message"]
+    said = rows["account:dev"]["message"]
+    assert "shell=/bin/bash, password=set, password_days=" in said and "y9T" not in json.dumps(rows), "how old it is, never the hash"
+    assert "password=locked" in rows["account:root"]["message"]
     assert rows["sections"]["metric_value"] == "account|password|uid0|sudo|socket|sshd|key" and rows["sections"]["metric_unit"] == "summary"
     assert {row["status"] for row in rows.values()} == {"OK"}
 

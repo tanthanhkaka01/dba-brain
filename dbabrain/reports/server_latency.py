@@ -21,8 +21,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from dbabrain.lib import page_rules as rule_table
+from dbabrain.lib import report_settings
 from dbabrain.lib.interval_rates import message_fields
+from dbabrain.lib.store_reads import UNREADABLE_UNIT
 from dbabrain.lib.latency_percentiles import (
     histogram_interval,
     is_not_installed,
@@ -30,6 +31,7 @@ from dbabrain.lib.latency_percentiles import (
     statement_interval,
     weighted_percentiles,
 )
+from dbabrain.reports.page_settings import block_settings
 from dbabrain.reports.page_texts import page_rules
 
 QUERY_LATENCY_PERCENTILES_CODE = "QUERY_LATENCY_PERCENTILES"
@@ -64,8 +66,17 @@ PROBE_GOOD = frozenset({"OK", "LOGGING"})
 
 
 def _build_sqlserver_latency(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """Extract newest Query Store completed intervals per database."""
-    if not rows:
+    """Extract newest Query Store completed intervals per database; ``notRead`` names those the newest collection could not read."""
+    newest = max((str(row.get("collected_at") or "") for row in rows), default="")
+    unread = [row for row in rows if str(row.get("metric_unit") or "") == UNREADABLE_UNIT]
+    rows = [row for row in rows if str(row.get("metric_unit") or "") != UNREADABLE_UNIT]
+    said = [message_fields(row.get("message")) for row in unread if str(row.get("collected_at") or "") == newest]
+    not_read = [{"database": one.get("database", ""), "why": one.get("not_read", "")} for one in sorted(said, key=lambda one: one.get("database", ""))]
+    return {**_sqlserver_intervals(rows, collected=bool(rows or unread)), "notRead": not_read}
+
+
+def _sqlserver_intervals(rows: list[dict[str, Any]], *, collected: bool) -> dict[str, Any]:
+    if not collected:
         return {
             "collected": False,
             "available": False,
@@ -317,7 +328,7 @@ def build_probe_latency(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "collected": bool(targets),
         "available": available,
         "nature": PROBE_NATURE,
-        "window": rule_table.span_text(page_rules()["read_back_seconds"]["probe"]),
+        "window": report_settings.period_text(block_settings().period("server_metrics", "latency", PROBE_CODE)),
         "targets": targets,
         # Rows collected before 0.30.0 hold no time: a page built over them says so.
         "reason": "" if available else "No timed probe yet - INSTANCE_STATUS rows hold a time from 0.30.0 on.",

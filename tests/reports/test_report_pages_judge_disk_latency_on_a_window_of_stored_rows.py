@@ -122,6 +122,46 @@ def test_the_chart_draws_each_interval_not_the_running_average():
     assert [value for _epoch, value in points] == [2.0, 2.0, 2.0, 2.0]
 
 
+def _entry_of(rows):
+    """The chart's entry as the page makes it from the stored rows of one file."""
+    entry = {"code": "PERFORMANCE_IO_LATENCY", "label": "Disk latency", "item": rows[0]["metric_item"],
+             "unit": "ms", "status": "OK", "numeric": True, "static": False,
+             "last": float(rows[-1]["metric_value"]), "lastText": rows[-1]["metric_value"],
+             "message": rows[-1]["message"], "lastAt": 0, "points": [], "tier": "primary"}
+    _apply_report_window(entry, {entry["item"]: SimpleNamespace(rows=lambda: rows)})
+    return entry
+
+
+def _busy_then_quiet(busy_intervals):
+    """A log written 100 times a quarter at 3 ms, then five times a quarter at no wait at all: no quarter of the last hour has the 20 I/Os
+    a point needs, the hour together has. ``APP_log.ldf`` of a live server, 2026-12-31."""
+    rows, writes, stall = [], 1000, 1000
+    for quarter in range(busy_intervals + 5):
+        rows.append(_io_row(quarter * 15, reads=100, writes=writes, stall_read=100, stall_write=stall, hour=6))
+        busy = quarter < busy_intervals
+        writes += 100 if busy else 5
+        stall += 300 if busy else 0
+    return rows
+
+
+def test_the_newest_figure_lies_within_the_range_said_beside_it():
+    """The figure is the hour's, the points are the quarters': a quiet file has the first and none of the second, and the page said 0.05
+    beside *observed min 0.18*."""
+    entry = _entry_of(_busy_then_quiet(4))
+
+    assert [value for _epoch, value, _status in entry["points"]] == [3.0, 3.0, 3.0, 3.0, None, None, None, None]
+    assert entry["last"] == 0.0
+    assert (entry["observedMin"], entry["observedMax"], entry["avg"]) == (0.0, 3.0, 3.0)
+    assert entry["min"] <= entry["last"] <= entry["max"]
+
+
+def test_a_file_whose_only_figure_is_the_hours_says_that_one_as_its_range():
+    entry = _entry_of(_busy_then_quiet(0))
+
+    assert {value for _epoch, value, _status in entry["points"]} == {None}
+    assert (entry["last"], entry["observedMin"], entry["observedMax"], entry["avg"]) == (0.0, 0.0, 0.0, None)
+
+
 def test_page_life_expectancy_is_graded_on_the_hours_average_not_one_reading():
     """One scan drops the gauge to near zero for a reading; an hour of readings is the profile."""
     readings = [3000, 2900, 3100, 3050, 120]

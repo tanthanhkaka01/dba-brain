@@ -22,7 +22,8 @@ Three things about this data are easy to get wrong, and each has a test below:
   they are listed — and the host-level ratio is withheld rather than computed from a partial sum.
 """
 
-from dbabrain.reports.server_report import build_volumes
+from dbabrain.metrics.collectors.store import os_disk_days_to_full
+from dbabrain.reports.server_report import build_capacity, build_volumes
 
 
 def _os(item, value, message, status="OK"):
@@ -175,16 +176,29 @@ def test_a_remapped_volume_shows_the_collectors_own_verdict():
     assert build_volumes([row])["volumes"][0]["status"] == "WARNING"
 
 
+def _forecast_of(*reads):
+    """``build_capacity`` over what OS_DISK_DAYS_TO_FULL makes of these reads: ``{volume: free GB}`` a day, the newest last."""
+    handed = [{"collected_at": f"2026-08-{day:02d}T04:05:11Z", "items": {
+        name: {"result_id": day, "free_gb": str(free), "total_gb": "588.29"} for name, free in volumes.items()}}
+        for day, volumes in enumerate(reads, 1)]
+    rows = os_disk_days_to_full.evaluate({"state": "ok", "reads": handed[::-1]})
+    return build_capacity([{**row, "metric_code": "OS_DISK_DAYS_TO_FULL"} for row in rows])
+
+
 def test_the_capacity_forecast_lists_each_volume_once_and_only_those_reported_now():
-    """B7: an upgrade that renamed `E:` to `E:\\` left two forecasts for one drive, and a removed
-    volume kept a forecast from its old samples for the whole window."""
-    from dbabrain.reports.server_sections import build_capacity
+    """B7: a removed volume kept a forecast from its old samples for the whole window."""
+    both, one = {"E:": 500, "F:": 90}, {"E:": 480}
+    assert [entry["item"] for entry in _forecast_of(*[both] * 10, *[one] * 3)] == ["E:"]
 
-    def sample(item, at, free):
-        return {"metric_code": "STORAGE_DISK_FREE_SPACE", "metric_item": item, "metric_unit": "GB",
-                "metric_value": str(free), "collected_at": at, "status": "OK", "message": ""}
 
-    rows = [sample("E:", "2026-11-01T00:00:00Z", 500), sample("F:", "2026-11-01T00:00:00Z", 90),
-            sample("E:\\", "2026-11-05T00:00:00Z", 480)]
-    forecast = build_capacity(rows)
-    assert [entry["item"] for entry in forecast] == ["E:\\"]
+def test_a_host_without_sql_server_has_a_forecast_from_its_own_readings():
+    """A host's root filled by 5 GB a day, and the block that says when a disk is full had no word of it: it asked SQL Server alone."""
+    [one] = _forecast_of(*[{"/": 260 - 5 * day} for day in range(1, 15)])
+    assert (one["item"], one["perDay"], one["daysToFull"]) == ("/", -5.0, 38.0)
+
+
+def test_a_volume_the_engine_reports_has_one_forecast():
+    """The engine's own readings of its disks make none beside it: two forecasts of one disk said 31 days and 7,776."""
+    engine = [{**_engine("C:\\", str(260 - 5 * day), ""), "collected_at": f"2026-08-{day:02d}T04:05:17Z"} for day in range(1, 15)]
+    grown = {"metric_code": "STORAGE_DAYS_TO_FULL", "metric_item": "C:\\", "metric_value": "7776", "message": "drive=C:\\, days_to_full=7776"}
+    assert build_capacity([*engine, grown]) == []

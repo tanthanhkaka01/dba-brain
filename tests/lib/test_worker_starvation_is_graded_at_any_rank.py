@@ -14,8 +14,9 @@ Both variants (modern and SQL Server 2008 R2) now separate worker starvation fro
 2. A dedicated metric_item 'threadpool' row is ALWAYS emitted:
    - CRITICAL when sustained: waiters at both reads, work queue > 0 at both reads, or THREADPOOL
      wait time in the sample >= @threadpool_sustained_pct (default 100.0) % of the measured sample.
-   - WARNING when any THREADPOOL wait occurred in the sample (delta wait_ms > 0 or delta tasks > 0),
-     or waiters/queue > 0 at either read.
+   - WARNING when a THREADPOOL wait was counted in the sample (delta wait_ms > 0 or delta tasks > 0).
+     Waiters or a queue at one read alone are in the message and OK (2.11): an instant alerts when both
+     reads saw it, or the engine's own counter grew between them.
    - OK when clear.
 3. The top-wait row no longer forces CRITICAL for THREADPOOL; when THREADPOOL is top wait, it
    follows ordinary wait gates and notes graded_on=threadpool so one condition produces one alert.
@@ -132,20 +133,17 @@ def test_the_threadpool_row_grades_sustained_starvation_as_critical(relative):
 
 
 @pytest.mark.parametrize("relative", VARIANTS)
-def test_the_threadpool_row_grades_transient_waits_or_any_queue_as_warning(relative):
-    """Any THREADPOOL wait in the sample or positive waiters/queue at either read is WARNING."""
+def test_the_threadpool_row_warns_of_a_counted_wait_and_not_of_one_read_alone(relative):
+    """114 of 118 warnings of one instance's week were a waiter at one read, no wait counted, 75 of 960 workers in use."""
     code = _code(_text(relative))
     threadpool_select = code.split("CAST('threadpool'")[1]
     warning_matches = re.findall(r"WHEN\s+(.*?)\s+THEN\s+''?WARNING''?", threadpool_select, re.IGNORECASE)
     assert warning_matches, f"expected WARNING branch in threadpool row of {relative}"
 
-    branch = warning_matches[0]
+    branch = re.split(r"THEN\s+'+CRITICAL'+", warning_matches[0])[-1]      # the match begins at the CASE's first WHEN
     assert "@tp_wait_ms > 0" in branch
     assert "@tp_tasks > 0" in branch
-    assert "@waiting_first > 0" in branch
-    assert "@waiting_second > 0" in branch
-    assert "@work_queue_first > 0" in branch
-    assert "@work_queue_second > 0" in branch
+    assert not re.search(r"@(waiting|work_queue)_(first|second)", branch), "one read alone is no alert"
 
 
 @pytest.mark.parametrize("relative", VARIANTS)

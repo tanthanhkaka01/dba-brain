@@ -32,12 +32,18 @@ from dbabrain.lib.data_sources import request_fill
 DRIVERS = ["ODBC Driver 18 for SQL Server", "ODBC Driver 17 for SQL Server"]
 
 
-def _pyodbc(fail_with: str = ""):
+@pytest.fixture(autouse=True)
+def _no_server_is_known_yet(monkeypatch):
+    monkeypatch.setattr(sql_execution, "_CANNOT_ENCRYPT", set())
+
+
+def _pyodbc(fail_with: str = "", only: str = ""):
+    """``fail_with`` what a connect is refused with - every one, or those whose string holds ``only``."""
     tried: list[str] = []
 
     def connect(conn_str, timeout):  # noqa: ARG001
         tried.append(conn_str)
-        if fail_with:
+        if fail_with and only in conn_str:
             raise RuntimeError(fail_with)
         return types.SimpleNamespace()
 
@@ -64,13 +70,96 @@ def test_a_certificate_failure_is_the_answer_not_a_step_down_to_plaintext():
     assert tried and all("Encrypt=yes;TrustServerCertificate=no;" in conn for conn in tried)
 
 
-def test_the_default_walk_is_unchanged():
+NO_TLS = "SSL Provider: [error:0A000102:SSL routines::unsupported protocol]"
+
+
+def _open(pyodbc, **given):
+    return sql_execution.open_sqlserver_odbc(pyodbc, server="h,1433", database="master", username="u", password="p", timeout=5, **given)
+
+
+def _modes(tried):
+    return [conn.split("Encrypt=")[1].split(";")[0] if "Encrypt=" in conn else "" for conn in tried]
+
+
+def test_a_connection_is_encrypted_whole_where_nothing_is_stated():
+    """It began with *optional*, which was believed to encrypt whatever the server can: it encrypts the login, and
+    every statement and row of 21 instances went readable over the network."""
     pyodbc, tried = _pyodbc()
 
-    sql_execution.open_sqlserver_odbc(pyodbc, server="h,1433", database="master",
-                                      username="u", password="p", timeout=5)
+    assert _open(pyodbc).encryption == "yes"
+    assert len(tried) == 1 and "Encrypt=yes;TrustServerCertificate=yes;" in tried[0]
 
-    assert "Encrypt=optional;TrustServerCertificate=yes;" in tried[0]
+
+def test_a_server_that_cannot_encrypt_is_reached_as_before_and_asked_once():
+    pyodbc, tried = _pyodbc(NO_TLS, only="Encrypt=yes")
+
+    assert [_open(pyodbc).encryption, _open(pyodbc).encryption] == ["optional", "optional"]
+    assert _modes(tried) == ["yes", "optional", "optional"], "the second connect does not pay for the first one's answer"
+
+
+def test_an_instance_that_requires_encryption_is_never_talked_down():
+    """Whoever sits on the way can make a handshake fail."""
+    pyodbc, tried = _pyodbc(NO_TLS, only="Encrypt=yes")
+
+    with pytest.raises(RuntimeError, match="unsupported protocol"):
+        _open(pyodbc, encrypt="require")
+    assert set(_modes(tried)) == {"yes"}
+    with pytest.raises(RuntimeError, match="sqlserver_encrypt is require"):
+        _open(types.SimpleNamespace(drivers=lambda: ["SQL Server"], connect=None), encrypt="require")
+
+
+def test_a_login_the_server_refuses_is_offered_once():
+    """A second connect in another mode would be a second failed logon, and three lock an account."""
+    pyodbc, tried = _pyodbc("[28000] Login failed for user 'u'. (18456)")
+
+    with pytest.raises(RuntimeError, match="Login failed"):
+        _open(pyodbc)
+    assert len(tried) == 1
+
+
+@pytest.mark.parametrize("encrypt, said, modes, ends", [
+    ("prefer", "", ["require"], "yes"),
+    ("prefer", "(20002, b'Adaptive Server connection failed')", ["require", None], ""),
+    ("prefer", "(18456, b\"Login failed for user 'u'. (20002)\")", ["require"], None),
+    ("prefer", "(20009, b'Unable to connect: server is unavailable')", ["require"], None),
+    ("prefer", "not encrypted", ["require"], ""),
+    ("require", "", [], None)])
+def test_the_last_resort_encrypts_first_too(encrypt, said, modes, ends, monkeypatch):
+    """pymssql 2.3.13 takes the word *require* and connects in plaintext: what is said of a session is the server's word."""
+    asked: list = []
+    said_by_the_server = "FALSE" if said == "not encrypted" else "TRUE"
+    said = "" if said == "not encrypted" else said
+    rows = [(said_by_the_server,)]
+    session = types.SimpleNamespace(cursor=lambda: types.SimpleNamespace(
+        execute=lambda *_given: None, description=[("",)], rowcount=1, nextset=lambda: None,
+        fetchmany=lambda size: [rows.pop(0) for _ in range(min(size, len(rows)))]))
+
+    def connect(**given):
+        asked.append(given.get("encryption"))
+        if said and given.get("encryption"):
+            raise RuntimeError(said)
+        return session
+
+    monkeypatch.setitem(__import__("sys").modules, "pymssql", types.SimpleNamespace(connect=connect))
+    given = {"host": "h", "username": "u", "password": "p", "driver": "pymssql", "encrypt": encrypt}
+    if ends is None:
+        with pytest.raises(RuntimeError):
+            sql_execution.connect_sqlserver_with_fallback(**given)
+    else:
+        assert sql_execution.connect_sqlserver_with_fallback(**given).encryption == ends
+    assert asked == modes
+
+
+def test_what_an_instance_requires_reaches_the_connect(monkeypatch):
+    seen: list = []
+    monkeypatch.setattr(sql_execution, "connect_sqlserver_with_fallback", lambda **kw: seen.append(kw["encrypt"]) or object())
+    for stated, expected in (("require", "require"), (None, "prefer")):
+        instance = {"db_type": "sqlserver", "ip": "192.0.2.30", "port": 1433, **({"sqlserver_encrypt": stated} if stated else {})}
+        block = request_fill.connection_from(instance, {"username": "u"}, "p", server_id="lab-01")
+        sql_run.connect_target(ConnectionSpec.from_json(block).to_resolved(password="p"))
+        metric_batch._connect(block, "master", timeout=5)
+        assert seen == [expected, expected]
+        seen.clear()
 
 
 def test_pymssql_is_refused_when_verification_is_asked_for():

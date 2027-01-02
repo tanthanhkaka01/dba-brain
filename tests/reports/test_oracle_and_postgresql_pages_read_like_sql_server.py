@@ -62,7 +62,7 @@ def test_a_postgresql_backup_result_reaches_the_backup_area(tmp_path):
     out_dir = tmp_path / "reports"
     server_report.build_server_pages(
         sqlite_path=sqlite_path, output_dir=out_dir, stamp="20261002_150000",
-        snapshot_date="2026-10-02", days=7, inventory_href="database-inventory.html",
+        snapshot_date="2026-10-02", days=7,
         models=[{"ip": "192.0.2.10", "server_id": "PG-1", "role": "PG-1", "dbType": "postgresql",
                  "platform": "PostgreSQL 18", "status": "ok"}])
 

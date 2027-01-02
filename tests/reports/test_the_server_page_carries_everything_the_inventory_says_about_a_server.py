@@ -15,7 +15,11 @@ has no place for fails here, so the rule holds for fields added later too.
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
+import pytest
+
+from dbabrain.reports import inventory_health
 from dbabrain.reports.inventory_health import build_instance_health
 from dbabrain.reports.inventory_report import TEMPLATE_HTML as INVENTORY_TEMPLATE, _build_detail
 from dbabrain.reports.server_report import TEMPLATE_HTML, build_payload
@@ -204,7 +208,7 @@ ELSEWHERE_ON_THE_PAGE = {
     "protection": "the Protection section - the same block, whole (build_server_detail carries it)",
     "role": "the page title", "ip": "the header line",
     "server_id": "the picker and the page title", "server_order": "the picker's order",
-    "reportUrl": "the page itself", "indexUrl": "the header's index usage link",
+    "reportUrl": "the page itself",
     "dbType": "the engine's own sections", "oracle": "the Oracle sections", "osOnly": "the host-only picker group",
     "damaged": "the verdict's findings and the Backup tile (server_health.build_findings / _backup_area_state)",
     "unwatched": "the verdict's findings and each tile that reads the OS (server_health.os_unwatched)",
@@ -215,7 +219,7 @@ ELSEWHERE_ON_THE_PAGE = {
 
 #: What the fleet page drew of each server under its matrix until 2.9.0.20, which left it to this page alone: a field of these
 #: with no place here is a fact no page shows any more.
-LEFT_BY_THE_FLEET_PAGE = {"backup", "cfg", "company", "databases", "dbs", "detail", "disks", "endpoint", "findings", "freshness", "ha", "indexUrl", "inv", "os",
+LEFT_BY_THE_FLEET_PAGE = {"backup", "cfg", "company", "databases", "dbs", "detail", "disks", "endpoint", "findings", "freshness", "ha", "inv", "os",
                           "os_health", "platform", "ple", "protection", "ramGB", "security", "sessions", "workload"}
 
 
@@ -235,3 +239,19 @@ def test_every_field_said_to_be_in_the_server_detail_is_read_by_it():
     source = inspect.getsource(server_sections.build_server_detail)
     missing = sorted(f for f in ON_THE_SERVER_DETAIL if f'"{f}"' not in source)
     assert not missing, f"build_server_detail never reads {missing}"
+
+
+@pytest.mark.parametrize("value, status, message, name, state", [
+    ("1", "WARNING", "1 automatic service(s) not running: Alias Manager (VGAuthService) Stopped. Start it or set it to Manual if it is not needed; ignored=0",
+     "Automatic services not running", "Alias Manager (VGAuthService) Stopped"),
+    ("5", "LOGGING", "5 automatic service(s) not running, but the host started 60 s ago (grace 900 s): A (a) Stopped; B (b) Stopped; C (c) Stopped; D (d) Stopped; E (e) Stopped. delayed_start_left_out=1",
+     "Automatic services not running", "A (a) Stopped; B (b) Stopped; C (c) Stopped and 2 more"),
+    ("2", "WARNING", "2 automatic service(s) not running: A Stopped; B Stopped. uptime_seconds=99999, grace_seconds=900", "Automatic services not running", "A Stopped; B Stopped"),
+    ("0", "OK", "Every automatic service is running. ignored=0", "Automatic services", "all running"), ("n/a", "LOGGING", "not read: refused", "Automatic services not running", "n/a")])
+def test_the_automatic_services_that_do_not_run_are_named_and_coloured_by_their_grade(value, status, message, name, state):
+    """*auto_services 1*, in red, was read as a service of that name that had failed."""
+    said = inventory_health._service_said("auto_services", {"metric_value": value, "status": status, "message": message})
+    assert said == {"name": name, "state": state, "status": status}
+    assert inventory_health._service_said("Windows Time", {"metric_value": "Running", "status": "OK", "message": ""})["name"] == "Windows Time"
+    template = (Path(inventory_health.__file__).resolve().parent / "templates" / "server_report.html").read_text(encoding="utf-8")
+    assert '{CRITICAL: " crit", ERROR: " crit", WARNING: " warn"}' in template

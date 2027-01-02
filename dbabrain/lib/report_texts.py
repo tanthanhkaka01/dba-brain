@@ -29,7 +29,7 @@ from __future__ import annotations
 
 from typing import Any
 
-__all__ = ["ACTION_KEYS", "LABEL_KEY", "PAGE_TEXTS", "SUMMARY_KEY", "pick", "state_metric_texts", "state_page_texts"]
+__all__ = ["ACTION_KEYS", "ALERT_KEY", "LABEL_KEY", "PAGE_TEXTS", "SUMMARY_KEY", "pick", "state_metric_texts", "state_page_texts"]
 
 #: The keys of a metric's ``report_policy`` that hold its *What to do* sentences - stated together:
 #: a metric that states any of them is the node's own wording, and gets none of the shipped ones.
@@ -39,6 +39,8 @@ LABEL_KEY = "label"
 #: The key of a metric's ``report_policy`` that names its rows which only sum up the others: what a page needs
 #: to count a finding once. No text, but stated the same way: a node's file that says nothing of it gets the shipped names.
 SUMMARY_KEY = "summary_items"
+#: The key of a metric's ``report_policy`` that says what its alert is (``lib.alert_history``): stated the same way.
+ALERT_KEY = "alert_kind"
 #: The key of ``reports_config.json`` that holds the pages' own texts.
 PAGE_TEXTS = "page_texts"
 #: Entries no page reads any more, taken out of a node's file. ``log_rpo_violated``: raised on a late log and
@@ -67,7 +69,7 @@ def _metrics(document: Any) -> list[dict[str, Any]]:
 
 
 def state_metric_texts(document: dict[str, Any], shipped: dict[str, Any]) -> list[dict[str, str]]:
-    """Write the shipped sentences, label and summary items into every metric of ``document`` that states none.
+    """Write the shipped sentences, label, summary items and alert kind into every metric of ``document`` that states none.
 
     The sentences go together (a metric stating any of :data:`ACTION_KEYS` keeps its own and gets
     none); the label and the summary items each on its own - an empty list of them is an answer, and stays. One change per metric and kind written. A metric the shipped
@@ -95,6 +97,10 @@ def state_metric_texts(document: dict[str, Any], shipped: dict[str, Any]) -> lis
             metric.setdefault("report_policy", {})[SUMMARY_KEY] = list(theirs[SUMMARY_KEY])
             changes.append({"where": f"metrics[{code}]", "field": "report_policy.summary_items",
                             "value": "the shipped rows that sum up the others: " + ", ".join(theirs[SUMMARY_KEY])})
+        if ALERT_KEY in theirs and ALERT_KEY not in (metric.get("report_policy") or {}):
+            metric.setdefault("report_policy", {})[ALERT_KEY] = theirs[ALERT_KEY]
+            changes.append({"where": f"metrics[{code}]", "field": "report_policy.alert_kind",
+                            "value": f"what its alert is, as shipped: {theirs[ALERT_KEY]}"})
     return changes
 
 

@@ -186,6 +186,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     verify_files.add_argument("--server-id", help="Only this server's files.")
     verify_files.add_argument("--limit", type=int, default=500,
                               help="At most this many files, the ones checked longest ago first (500).")
+    verify_files.add_argument("--found-missing", action="store_true",
+                              help="The files an earlier check found gone, and no others: one that is back is held to its "
+                                   "checksum, one its retention took is marked pruned.")
 
     # 0.34.0: the repository copy on its own - what the workflow runs after its restores.
     offload = subparsers.add_parser(
@@ -341,6 +344,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "--copy-only", action="store_true",
         help="Copy from the entry's server_id to its target and prove every file by checksum, then "
              "stop: nothing is restored. An entry whose action is copy_only always runs this way.")
+    restore_workflow.add_argument(
+        "--confirm-target", default="", metavar="SERVER_ID",
+        help="The target's server_id, said by you: asked the first time an entry with overwrite_existing: true "
+             "restores onto its target. The schedule is never asked.")
     # `restore-full`, `restore-diff` and `restore-log` were hidden commands here until 0.24.0 - one
     # step of a configured restore, the job `common.cli restore-full/-diff/-log` does (rules R43).
     # The diff and log ones were handed no file and only ever skipped.
@@ -348,7 +355,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     by_id = subparsers.add_parser(
         "restore-by-id", parents=[config_parent],
         help="Restore one configured entry through the dbabrain.common primitives (JSON request).")
-    by_id.add_argument("request", help="JSON object: {\"restore_id\": ..., \"point_in_time\": ..., \"dry_run\": ...}")
+    by_id.add_argument("request", help="JSON object: {\"restore_id\": ..., \"point_in_time\": ..., \"dry_run\": ..., "
+                                      "\"confirm_target\": ...} - the last is the target's server_id, asked the first "
+                                      "time an entry with overwrite_existing: true restores there.")
 
     bundle = subparsers.add_parser(
         "export-instance-bundle", parents=[config_parent],
@@ -629,6 +638,26 @@ def _request_is_dry_run(request_text: str) -> bool:
     except (TypeError, ValueError):
         return False
     return isinstance(request, dict) and bool(request.get("dry_run"))
+
+
+def _first_overwrite_refusal(app_config: Any, job: Any, *, typed: Any, copy_only: bool, dry_run: bool) -> str:
+    """Why a restore by hand of this entry does not start, or "": the first one that may replace what its
+    target holds states that target's server_id. A catalog that does not open has shown no earlier run - the question
+    is asked, and the restore itself refuses without its catalog."""
+    from dbabrain.lib.integrity import ACTION_COPY_ONLY
+    from dbabrain.lib.restore import first_overwrite
+
+    target = str(getattr(job, "target_server_id", "") or getattr(job, "server_id", ""))
+    may_replace = bool(getattr(job, "overwrite_existing", False))
+    copies = copy_only or getattr(job, "action", "") == ACTION_COPY_ONLY
+    before = False
+    if may_replace and not copies and not dry_run:
+        catalog = _open_catalog(app_config, None)
+        before = catalog is not None and catalog.has_restored(str(job.restore_id), target)
+    return first_overwrite.refusal(
+        restore_id=str(job.restore_id), target_server_id=target, typed=str(typed or ""),
+        asked=first_overwrite.is_asked(overwrite_existing=may_replace, copy_only=copies, dry_run=dry_run,
+                                       restored_before=before))
 
 
 def _emit(result: dict) -> int:
@@ -998,6 +1027,12 @@ def main(argv: list[str]) -> int:
 
             _rbid_job = next((j for j in _load_scripts(resolved_config_path) if j.restore_id == _rbid_id), None)
             _rbid_say = None
+            if _rbid_job is not None:   # by hand, so the first overwrite names its target - nothing claimed or said yet
+                _rbid_refused = _first_overwrite_refusal(
+                    _rbid_app_config, _rbid_job, typed=_rbid_request.get("confirm_target"),
+                    copy_only=bool(_rbid_request.get("copy_only")), dry_run=_rbid_dry)
+                if _rbid_refused:
+                    return _emit(_response.fail("restore-by-id", _rbid_refused))
             # The run claim first (1.4.0): an entry already running refuses before anything is said or
             # touched; a dry run claims nothing, it only reads.
             _rbid_store, _rbid_log_id = None, None
@@ -1197,7 +1232,7 @@ def main(argv: list[str]) -> int:
             summary = verify_backup_files(
                 app_config=app_config, config_path=resolved_config_path,
                 backup_id=getattr(args, "backup_id", None), server_id=getattr(args, "server_id", None),
-                limit=int(getattr(args, "limit", 500) or 500),
+                limit=int(getattr(args, "limit", 500) or 500), found_missing=bool(args.found_missing),
                 key=getattr(args, "key", None), key_base64=getattr(args, "key_base64", None))
             sys.stdout.write(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
             # A changed, vanished or damaged backup is the answer this exists to give - a non-zero exit. A server that
@@ -1292,6 +1327,12 @@ def main(argv: list[str]) -> int:
             # An inactive entry the loader could not read: its own reason, not "no entry".
             raise ValueError(why_not)
         if restore_id_filter in {job.restore_id for job in script_jobs}:
+            refused = _first_overwrite_refusal(
+                app_config, next(job for job in script_jobs if job.restore_id == restore_id_filter),
+                typed=getattr(args, "confirm_target", ""), copy_only=bool(getattr(args, "copy_only", False)),
+                dry_run=bool(getattr(args, "dry_run", False)))
+            if refused:
+                raise ValueError(refused)
             # /spbot_restore runs exactly this; the runner writes the restore-workflow rows its probe reads.
             return _run_script_restore_on_demand(args, app_config, resolved_config_path,
                                                  restore_id_filter, log_scope)

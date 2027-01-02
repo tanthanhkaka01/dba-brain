@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import shlex
 
+from dbabrain.lib import report_pages
+
 #: Matches ``dbabrain.webhost.cli serve`` - keep in step with the argparse defaults there, which are
 #: what a command_text that omits the flag actually gets.
 DEFAULT_PORT = 8080
@@ -21,24 +23,11 @@ DEFAULT_CONSOLE_MOUNT = "dbabrain"
 
 #: The pages the web host publishes under stable names (``--latest`` in dbabrain.webhost.cli), as
 #: opposed to a run's stamped file. A per-server page is not here: its file name carries a slug,
-#: and naming one estate's server in shipped code is how an identifier leaks into a release.
-STABLE_PAGES = {
-    "inventory": "database-inventory.html",
-    "server_metrics": "server-metrics.html",
-    "sla": "sla.html",
-    # The fleet's backups and restores: one page, backup-restore.html, until 2.0.0 split it in two (that name
-    # is still written, as a pointer to backup.html).
-    "backup": "backup.html",
-    "restore": "restore.html",
-    # The list of the per-server index reports; each of them is in PER_SERVER_PAGES.
-    "index_usage_list": "index-usage.html",
-}
+#: and naming one estate's server in shipped code is how an identifier leaks into a release. ``lib.report_pages`` names them.
+STABLE_PAGES = {page.code: page.file for page in report_pages.reports()}
 
-#: Pages that exist once per server. The slug is the caller's to fill in - a real server_id in
-#: shipped code is how an identifier leaks into a release, and `check-identifiers` refuses it.
-PER_SERVER_PAGES = {
-    "index_usage": "index-usage_{server_id}.html",
-}
+#: Pages that exist once per server, the slug the caller's to fill in.
+PER_SERVER_PAGES = {page.code: page.file for page in report_pages.PAGES if page.kind == report_pages.DETAIL}
 
 
 def parse_serve_options(command_text: str) -> dict[str, object]:

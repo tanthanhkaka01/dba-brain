@@ -25,11 +25,12 @@ is the worker's own file — run these inside the worker container so both datab
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import sys
 from pathlib import Path
 
-from dbabrain.lib import json_io, response, secret_text
+from dbabrain.lib import json_io, report_settings, response, secret_text
 from dbabrain.lib.timezone import display_now
 # One request parser for the whole tool. The JSON-object contract is `common`'s to define; this
 # module is a caller of it, not a second implementation — two would drift on `@file` and stdin.
@@ -327,6 +328,54 @@ def build_parser() -> argparse.ArgumentParser:
                       help="Source store (default: the path the config resolves to).")
     snap.add_argument("--output", required=True, help="Snapshot file to create.")
     snap.set_defaults(handler=_handle_snapshot)
+
+    declared = subparsers.add_parser(
+        "report-pages",
+        help="The report pages, the first-level blocks of each, in order, and the settings of each block, as the store has them. "
+             "Reads only; a build of the pages writes them. Answers JSON.")
+    _add_secret_args(declared)
+    declared.set_defaults(handler=_handle_report_pages)
+
+    block = subparsers.add_parser(
+        "report-block",
+        help="Set where a first-level block of a report page stands, or what it is called (report-pages lists them). Yours stands "
+             "beside the shipped one: a build and an upgrade leave it. The next build of the pages is drawn by it. Answers JSON.")
+    _add_secret_args(block)
+    block.add_argument("--page", required=True, help="The page's code: inventory, server_metrics ...")
+    block.add_argument("--block", required=True, help="The block's code: refused, incidents ...")
+    block.add_argument("--number", type=float, help="Where it stands, the lowest first: 2.5 is between 2 and 3.")
+    block.add_argument("--title", help="Its name. The page prints it in the block's heading; of a block without one it is in the store alone.")
+    block.add_argument("--shipped", action="store_true", help="Take your number and name back: the shipped ones are in force again.")
+    block.set_defaults(handler=_handle_report_block)
+
+    setting = subparsers.add_parser(
+        "report-setting",
+        help="Set how far back a block of a report page looks, or another of its settings (report-pages lists them). Your value "
+             "stands beside the shipped one: a build and an upgrade leave it. The next build of the pages reads it. Answers JSON.")
+    _add_secret_args(setting)
+    setting.add_argument("--page", required=True, help="The page's code: inventory, server_metrics ...")
+    setting.add_argument("--block", required=True, help="The block's code: refused, incidents ...")
+    setting.add_argument("--setting", default=report_settings.PERIOD_SECONDS, choices=sorted(report_settings.NAMES),
+                         help="; ".join(f"{name}: {meaning}" for name, (meaning, _least) in report_settings.NAMES.items())
+                              + f" (default: {report_settings.PERIOD_SECONDS}).")
+    setting.add_argument("--for", dest="subject", default="",
+                         help="A metric of the block, or what an alert is (state, event, instant), that gets a value of its own; "
+                              "without it, the block as a whole.")
+    chosen = setting.add_mutually_exclusive_group(required=True)
+    chosen.add_argument("--value", type=float, help="The value.")
+    chosen.add_argument("--shipped", action="store_true", help="Take your value back: the shipped one is in force again.")
+    setting.set_defaults(handler=_handle_report_setting)
+
+    copy = subparsers.add_parser(
+        "backup-store",
+        help="Copy the ACTIVE store into a folder before an upgrade, and prove the copy: SQLite by VACUUM INTO and "
+             "its own check, PostgreSQL by pg_dump, read back by pg_restore. Answers JSON.")
+    _add_secret_args(copy)
+    copy.add_argument("--folder", required=True,
+                      help="Where the copy goes: a folder that exists, on another disk than the store's.")
+    copy.add_argument("--pg-dump", dest="pg_dump", default="",
+                      help="PostgreSQL store: the pg_dump to run, when it is not on the PATH. Not older than the server.")
+    copy.set_defaults(handler=_handle_backup_store)
 
     fill = subparsers.add_parser(
         "backfill-from-sqlite",
@@ -958,8 +1007,8 @@ def _code_schema_versions() -> dict[str, int]:
     """``{owner: version}`` this code writes to ``schema_meta`` - every ``record_schema_version`` owner
     (held to the source by tests/db/test_db_check_says_a_schema_marker_ahead_of_the_code.py)."""
     from dbabrain.db import (ai_assist_store, backup_catalog, backup_restore_history, certificate_vault,
-                             config_store, flow_steps, lockdown_store, metric_store, repository_encryption_store,
-                             run_requests, sla_store, store, web_auth_store)
+                             config_store, flow_steps, lockdown_store, metric_store, report_declaration,
+                             repository_encryption_store, run_requests, sla_store, store, web_auth_store)
 
     return {
         "AiAssistStore": ai_assist_store.AI_SCHEMA_VERSION,
@@ -968,6 +1017,7 @@ def _code_schema_versions() -> dict[str, int]:
         "CertificateVault": certificate_vault.CERTIFICATE_VAULT_SCHEMA_VERSION,
         "ConfigStore": config_store.CONFIG_SCHEMA_VERSION,
         "LockdownStore": lockdown_store.LOCKDOWN_SCHEMA_VERSION,
+        "ReportPagesStore": report_declaration.REPORT_PAGES_SCHEMA_VERSION,
         "MetricStore": metric_store.METRIC_SCHEMA_VERSION,
         "RepositoryEncryptionStore": repository_encryption_store.REPOSITORY_ENCRYPTION_SCHEMA_VERSION,
         "RunRequestStore": run_requests.RUN_REQUEST_SCHEMA_VERSION,
@@ -986,9 +1036,10 @@ def _every_store_class():
     from dbabrain.db.ai_assist_store import AiAssistStore
     from dbabrain.db.certificate_vault import CertificateVault
     from dbabrain.db.lockdown_store import LockdownStore
+    from dbabrain.db.report_declaration import ReportPagesStore
     from dbabrain.db.repository_encryption_store import RepositoryEncryptionStore
 
-    return _store_classes() + (AiAssistStore, CertificateVault, LockdownStore, RepositoryEncryptionStore)
+    return _store_classes() + (AiAssistStore, CertificateVault, LockdownStore, ReportPagesStore, RepositoryEncryptionStore)
 
 
 def _active_target(args):
@@ -1009,6 +1060,11 @@ def _handle_init(args) -> int:
     config, target = _active_target(args)
     print(f"backend: {target.store.backend}")
     print(f"target : {target.store.connection_string}")
+    from dbabrain.db import store_backup
+
+    said = store_backup.before_a_move(target, _code_schema_versions())
+    if said:
+        print(said)
     for store_class in _store_classes():
         # force: 'init' is an explicit build/repair request, so the schema-version guard
         # that makes routine initialize() calls cheap must not skip it.
@@ -1259,6 +1315,59 @@ def _handle_snapshot(args) -> int:
     size_mb = target.stat().st_size / 1048576
     print(f"snapshot written: {target} ({size_mb:.1f} MB) from {source}")
     return 0
+
+
+def _handle_report_pages(args: argparse.Namespace) -> int:
+    from dbabrain.db.report_declaration import ReportPagesStore
+
+    _config, target = _active_target(args)
+    pages = ReportPagesStore(target).declared()
+    said = f"{len(pages)} page(s), {sum(len(page['blocks']) for page in pages)} block(s)" if pages else (
+        "none yet: the next build of the pages writes them (reports inventory-workflow --beauty 1)")
+    return response.emit(response.ok("report-pages", message=said, data={"pages": pages}))
+
+
+def _handle_report_block(args: argparse.Namespace) -> int:
+    from dbabrain.db.report_declaration import ReportPagesStore
+
+    if args.shipped == (args.number is not None or args.title is not None):
+        return response.emit(response.fail("report-block", "give --number, --title or both, or --shipped alone"))
+    _config, target = _active_target(args)
+    try:
+        done = ReportPagesStore(target).set_block(page=args.page, block=args.block, number=args.number, title=args.title, by=getpass.getuser())
+    except ValueError as exc:
+        return response.emit(response.fail("report-block", str(exc)))
+    before, now = ('{number:.10g} "{title}"'.format(**done[at]) for at in ("before", "now"))
+    return response.emit(response.ok("report-block", message=f"{done['page']} {done['block']}: {before} -> {now}; the next build of the pages is drawn by it",
+                                     data=done))
+
+
+def _handle_report_setting(args: argparse.Namespace) -> int:
+    from dbabrain.db.report_declaration import ReportPagesStore
+
+    _config, target = _active_target(args)
+    metrics = [str(record.get("metric_code") or "") for record in data_sources.load_metric_definition_records()]
+    try:
+        done = ReportPagesStore(target).set_value(page=args.page, block=args.block, name=args.setting, subject=args.subject,
+                                                  value=None if args.shipped else args.value, by=getpass.getuser(), metrics=metrics)
+    except ValueError as exc:
+        return response.emit(response.fail("report-setting", str(exc)))
+    said = f"{done['page']} {done['block']} {done['setting']} for {done['for']}: {int(done['before'])} -> {int(done['value'])}"
+    return response.emit(response.ok("report-setting", message=f"{said}; the next build of the pages reads it", data=done))
+
+
+def _handle_backup_store(args: argparse.Namespace) -> int:
+    from dbabrain.db import store_backup
+
+    _config, target = _active_target(args)
+    try:
+        made = store_backup.backup(target, folder=args.folder, pg_dump=args.pg_dump)
+    except (store_backup.StoreBackupError, migration.MigrationError, postgres_store.PostgresStoreError, OSError) as exc:
+        return response.emit(response.fail("backup-store", str(exc)))
+    said = f"{made['file']} ({made['bytes'] / 1048576:.1f} MB, {made['tables']} tables), proven."
+    if made["not_recorded"]:
+        said += f" Its run could not be recorded ({made['not_recorded']}): init will say that there is no copy."
+    return response.emit(response.ok("backup-store", message=said, data=made))
 
 
 def _handle_backfill(args: argparse.Namespace) -> int:

@@ -142,7 +142,7 @@ ITEMS: dict[str, str] = {
     "MAINTENANCE_STATISTICS_AGE": "index_item", "MAINTENANCE_INDEX_USAGE": "index_item", "INDEX_INVENTORY": "qualified",
     "TOP_SEGMENT_SIZE": "qualified", "TABLESPACE_FREE_SPACE": "tablespace", "SQL_AGENT_JOB_INVENTORY": "job",
     "SQL_AGENT_JOB_RUNTIME": "job", "BACKUP_JOB_STATUS": "job", "JOB_FAILED": "job", "SECURITY_CERTIFICATE_EXPIRY": "certificate_item",
-    "POSTGRES_XID_OLDEST_TABLES": "table_item",
+    "POSTGRES_XID_OLDEST_TABLES": "table_item", "MAINTENANCE_HEAP_FRAGMENTATION": "heap_item",
 }
 
 #: ``key=value`` in a message a collector wrote.
@@ -209,12 +209,56 @@ class Names:
 
     kinds: dict[str, str] = field(default_factory=dict)
     cut: dict[str, str] = field(default_factory=dict)
+    #: ``(the key, the whole text of its cell)`` -> how the cell is read. A shared folder is called ``HR`` or by a person's name as often
+    #: as not: one plain word, which is let be wherever else it stands, and in this cell is somebody's.
+    whole: dict[tuple[str, str], str] = field(default_factory=dict)
 
     def by_kind(self) -> dict[str, int]:
         found = collections.Counter(self.kinds.values())
         if self.cut:
             found["cut short"] = len(self.cut)
+        if self.whole:
+            found["cell of a shared folder"] = len(self.whole)
         return dict(sorted(found.items()))
+
+
+#: The accounts and groups every Windows has: of no company.
+_EVERY_WINDOWS = frozenset({
+    "administrator", "administrators", "users", "guest", "guests", "everyone", "system", "interactive", "network", "domain users", "domain admins",
+    "domain guests", "domain computers", "enterprise admins", "authenticated users", "creator owner", "network service", "local service", "power users",
+    "backup operators", "iis_iusrs", "trustedinstaller"})
+#: ``CORP\\Payroll write``: one right of a list, parted by semicolons.
+_RIGHT_RE = re.compile(r"(?:([^;|\\]+)\\)?([^;|\\]+?)( (?:read|write|nothing))(?=\s*;|\s*$)")
+
+
+def as_written(value: str) -> set[str]:
+    """A text as it stands between the quotes of a page's JSON, in each way a writer may put it down."""
+    written = {json.dumps(value)[1:-1], json.dumps(value, ensure_ascii=False)[1:-1]}
+    return written | {one.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e") for one in written}
+
+
+def cell_replacements(key: str, value: str, written: str) -> dict[tuple[str, str], str]:
+    """``(the key, the cell as it may stand)`` -> what is written in its place."""
+    [made] = {json.dumps(written, ensure_ascii=False)[1:-1]}
+    return {(key, one): made for one in as_written(value)}
+
+
+def cell_made_up(how: str, value: str, *, name: Any, domain: Any, account: Any) -> str:
+    """The cell with every name in it replaced: ``name`` makes a folder's, ``domain`` a machine's or a domain's, ``account`` a login's."""
+    if how == "share":
+        return name(value)
+    if how == "path":
+        head, *folders = re.split(r"([\\/]+)", value)
+        return head + "".join(part if not part or part[0] in "\\/" else name(part) for part in folders)
+    if how == "rights":
+        def one(found: re.Match[str]) -> str:
+            owner, who, right = found.group(1), found.group(2).strip(), found.group(3)
+            lead = found.group(0)[:len(found.group(0)) - len(found.group(0).lstrip())]
+            shown = who if who.casefold() in _EVERY_WINDOWS else account(who)
+            built_in = owner is None or owner.strip().upper() in ("BUILTIN", "NT AUTHORITY", "NT SERVICE")
+            return lead + (f"{owner.strip() if built_in else domain(owner.strip())}\\" if owner else "") + shown + right
+        return _RIGHT_RE.sub(one, value)
+    return re.sub(r"(?<=share:)[^:]+(?=:|$)", lambda found: name(found.group(0)), value)  # a change: share:<name>, share:<name>: what of it
 
 
 def is_compound(name: str) -> bool:
@@ -332,6 +376,11 @@ class _Reader:
             self.add(database, "database")
             parts = re.sub(r"#p\d+$", "", rest).split(".")
             self._named([".".join(parts[:1]), ".".join(parts[1:2]), ".".join(parts[2:])] if len(parts) > 2 else parts, "index")
+
+    def _heap_item(self, value: str, _width: int) -> None:
+        database, _, rest = value.removeprefix("not_read:").partition("\\")
+        if rest and "::" not in value:
+            self._named([database, *rest.split(".", 1)], "table")
 
     def _constraint_item(self, value: str, _width: int) -> None:
         database, _, rest = value.partition("\\")
@@ -619,6 +668,13 @@ def learn(sources: Iterable[tuple[bool, str]], *, own: frozenset[str]) -> Names:
                         reader.accounts(" ; ".join(str(value.get(name) or "") for name in ("through_the_share", "anyone_in_the_folder", "account")))
                         reader.read("file_name", str(value.get("path") or ""))
                         reader.read("label", str(value.get("share") or ""))
+                        for cell, how in (("share", "share"), ("path", "path"), ("through_the_share", "rights"), ("anyone_in_the_folder", "rights")):
+                            if value.get("share") and str(value.get(cell) or "").strip():
+                                reader.found.whole[cell, str(value[cell])] = how
+                    elif above == "changes" and str(value.get("item") or "").startswith("share:"):
+                        for cell in ("item", "said"):
+                            if "share:" in str(value.get(cell) or ""):
+                                reader.found.whole[cell, str(value[cell])] = "change"
                     elif above == "changes":  # server_role:sysadmin:<login>: who was given a right, and may hold it no more
                         reader.holder(str(value.get("item") or ""))
                     continue
@@ -677,11 +733,16 @@ def left_in(folder: str | Path, names: Names, *, capture: set[str], own: frozens
     phrases = {name.casefold(): name for name, kind in names.kinds.items()
                if not _NAME_RE.fullmatch(name) or kind in ("database", "host") and is_compound(name)}
     phrase = re.compile(r"(?:(?<![A-Za-z0-9])|(?='))(?:" + trie_regex.alternation(phrases) + r")(?![A-Za-z0-9])", re.IGNORECASE) if phrases else None
+    # A cell nothing in it was a name of - `BUILTIN\\Users read` - stands as it was.
+    cells_of_shares = {value: [f'"{key}":{space}"{one}"' for one in as_written(value) for space in ("", " ")] for (key, value), how in names.whole.items()
+                       if cell_made_up(how, value, name=lambda _: "", domain=lambda _: "", account=lambda _: "") != value}
     found: set[str] = set()
     for path in sorted(Path(folder).rglob("*")):
         if not path.is_file():
             continue
-        text = _said(path.name + "\n" + path.read_text(encoding="utf-8", errors="replace"))
+        raw = path.read_text(encoding="utf-8", errors="replace")
+        found.update(value for value, fragments in cells_of_shares.items() if any(one in raw for one in fragments))
+        text = _said(path.name + "\n" + raw)
         for word in set(_NAME_RE.findall(text)):
             folded = word.casefold()
             if folded in single:

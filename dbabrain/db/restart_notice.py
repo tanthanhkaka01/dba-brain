@@ -3,7 +3,7 @@
 A Windows database host restarted twice for Windows Update in working hours and no page said so; the pages must
 show it in a red block at the top, for a period (24 hours or so) stated in ``data/reports_config.json``
 ``restart_notice_hours``. The rows are the stored ``HOST_RESTART`` / ``INSTANCE_RESTART`` events
-(``lib.restart_events``); the block is drawn by ``lib.page_banner``.
+(``lib.restart_events``); the block is drawn by ``lib.restart_block``, in each of the two pages' own content.
 
 Read once per process from the store :func:`dbabrain.db.lockdown_store.watch_for_pages` named - a report
 run writes many pages in a minute. A store that cannot be read, or no window stated, shows no block: the
@@ -17,7 +17,7 @@ from typing import Any, NamedTuple
 
 from dbabrain.db import lockdown_store
 from dbabrain.db.metric_store import MetricStore
-from dbabrain.lib import data_sources, page_banner, restart_events, severity_map
+from dbabrain.lib import data_sources, restart_block, restart_events, severity_map
 from dbabrain.lib.text_format import format_utc
 
 #: One server's restarts for a page: its line and the earlier ones under it (``restart_events.page_line``).
@@ -74,7 +74,7 @@ def _restarts(now: datetime | None = None) -> tuple[float, dict[str, tuple[Entry
 
 
 def page_restarts(now: datetime | None = None) -> Restarts:
-    """The inventory page's block, :func:`dbabrain.lib.page_banner.render`'s ``restarts``."""
+    """The restarts the inventory page tells, every server's: the arguments of :func:`dbabrain.lib.restart_block.render`."""
     hours, by_server = _restarts(now)
     return Restarts(hours, *(tuple(entry for entry, quiet in by_server.values() if quiet is wanted) for wanted in (False, True)))
 
@@ -83,7 +83,7 @@ def server_restart_blocks(now: datetime | None = None) -> dict[str, str]:
     """``{server_id: block HTML}`` for the server page: the block it shows when that server is picked,
     and no other server's."""
     hours, by_server = _restarts(now)
-    return {server: page_banner.restart_block(hours, *(([], [entry]) if quiet else ([entry], [])))
+    return {server: restart_block.render(hours, *(([], [entry]) if quiet else ([entry], [])))
             for server, (entry, quiet) in by_server.items()}
 
 

@@ -29,3 +29,10 @@ def test_a_page_carries_the_rules_of_its_own_words_whatever_page_came_before():
 def test_a_page_with_names_of_its_own_gets_them_and_the_next_page_does_not():
     named = page_kit.stylesheet('<p class="mine">', {"card": (".mine",)})
     assert ".mine" in named and ".mine" not in page_kit.stylesheet('<p class="mine">')
+
+
+def test_a_rule_for_any_of_several_names_is_carried_by_a_page_that_has_one_of_them():
+    """The kit hides what a folded menu has no room for by one rule that names five classes; no report has all five."""
+    rule = "k-side__foot span)"
+    assert rule in page_kit.stylesheet('<html data-k-side="folded"><nav class="k-side"><b class="k-brand__name">')
+    assert rule not in page_kit.stylesheet('<html data-k-side="folded"><nav class="k-side">')

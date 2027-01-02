@@ -43,6 +43,19 @@ def log_rows() -> int:
     return page_rules()["table_rows"]["catalog_logs"]
 
 
+def load_server_files(catalog: Any, server_id: str) -> tuple[list[dict], dict[str, int]]:
+    """The backup files of one server's page, newest first, and how many the catalog holds of each kind.
+
+    The fulls and differentials first, and logs in what room they leave, a fifth of it at least: the newest 500 of all were
+    the logs of some hours on every server that takes one each 15 minutes, and no full stood in the list that said *every file*."""
+    room = catalog_rows()
+    others = catalog.server_backup_files(server_id, limit=room, logs=False)
+    logs = catalog.server_backup_files(server_id, limit=max(room // 5, room - len(others)), logs=True)
+    rows = others[:room - len(logs)] + logs
+    rows.sort(key=lambda row: str(row.get("backup_ended_at") or row.get("created_at") or ""), reverse=True)
+    return rows, catalog.files_counted(server_id=server_id)
+
+
 KINDS = ("backup", "restored_here", "restore_out")
 
 
@@ -685,8 +698,8 @@ def _by_coordinates(row: dict, level: str, full: dict, group: dict[str, list[dic
 
 def build_files(backup_rows: list[dict], restore_rows: list[dict], *, server_id: str,
                 repository: dict[int, dict] | None = None, chains: dict[int, dict] | None = None,
-                limit: int | None = None, signatures: dict[str, Any] | None = None) -> dict:
-    """``backup_rows``: ``BackupCatalogStore.server_backup_files``; ``restore_rows``:
+                limit: int | None = None, signatures: dict[str, Any] | None = None, counted: dict[str, int] | None = None) -> dict:
+    """``backup_rows``: ``BackupCatalogStore.server_backup_files`` (or :func:`load_server_files`, with ``counted``); ``restore_rows``:
     ``server_restore_files`` - both newest first already; ``repository``: :func:`load_repository`;
     ``chains``: :func:`load_chains`; ``signatures``: :func:`load_signatures`."""
     limit = limit or catalog_rows()
@@ -809,7 +822,11 @@ def build_files(backup_rows: list[dict], restore_rows: list[dict], *, server_id:
         })
 
     files.sort(key=lambda f: str(f.get("at") or ""), reverse=True)
+    listed = {"logs": sum(1 for row in backup_rows[:limit] if is_log(row))}
+    listed["others"] = min(len(backup_rows), limit) - listed["logs"]
     return {**summarize(files, total=len(backup_rows) + len(restore_rows)),
+            # Of how many the catalog holds: ``{"logs": [listed, held], "others": [listed, held]}``; null where nobody counted.
+            "ofHowMany": {kind: [listed[kind], counted[kind]] for kind in ("others", "logs")} if counted else None,
             "signaturesUnread": (signatures or {}).get("unread")}
 
 
@@ -843,13 +860,26 @@ def summarize(files: list[dict], *, total: int) -> dict:
     }
 
 
-def build_retention(rows: list[dict]) -> list[dict]:
+def build_retention(rows: list[dict], *, now: Any = None) -> list[dict]:
     """Each backup entry's retention and point-in-time reach, as its newest run recorded them:
     ``BackupCatalogStore.retention_by_entry``. The reach is the number an operator means by
-    "retention" - the shorter of the base and the log window - printed rather than inferred."""
+    "retention" - the shorter of the base and the log window - printed rather than inferred.
+
+    Where logs of the entry have gone and the oldest one left is nearer than what the entry states - the repository's own
+    retention is the shorter - that is the reach. An entry that states nothing and has no log is *not known*, never *no limit*:
+    only one that says ``keep`` is kept without a limit."""
     import json
+    from datetime import datetime, timezone
 
     from dbabrain.lib import cleanup_retention
+
+    def seconds_back(moment: Any) -> int | None:
+        try:
+            at = moment if isinstance(moment, datetime) else datetime.fromisoformat(str(moment).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        at = at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+        return max(0, int(((now or datetime.now(timezone.utc)) - at).total_seconds()))
 
     out = []
     for row in rows:
@@ -858,9 +888,14 @@ def build_retention(rows: list[dict]) -> list[dict]:
         except ValueError:
             stated = row.get("retention_json")
         reach = row.get("pitr_reach_seconds")
+        states_none = isinstance(stated, dict) and not stated.get("by_type") and stated.get("default_seconds") is None
+        said = ("not known: the entry states none" if states_none else "kept, no limit by age") if reach is None else cleanup_retention.describe(int(reach))
+        held = seconds_back(row["oldest_log_at"]) if row.get("logs_gone") and row.get("oldest_log_at") else None
+        if held is not None and (reach is None or held < int(reach) - 86400):
+            reach, said = held, f"{cleanup_retention.describe(held)}, the oldest log that is left"
         out.append({"backupId": row.get("backup_id"), "server": row.get("server_id"), "engine": row.get("engine"),
                     "windows": cleanup_retention.describe_record(stated),
-                    "reach": "kept, no limit by age" if reach is None else cleanup_retention.describe(int(reach)),
+                    "reach": said,
                     "reachSeconds": reach, "since": row.get("started_at")})
     return out
 

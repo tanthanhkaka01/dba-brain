@@ -195,3 +195,13 @@
         host: "{{ ansible_host }}"
         port: "{{ monitoring_grafana_listen_port }}"
         timeout: 120
+
+    # grafana.ini gives the admin its password when Grafana makes its database, once: on a later run the line changed and the password did
+    # not, and the run ended well.
+    - name: Give the Grafana admin the stated password
+      ansible.builtin.shell:
+        cmd: exec grafana-cli --homepath /usr/share/grafana --config /etc/grafana/grafana.ini admin reset-admin-password --password-from-stdin
+        stdin: "{{ monitoring_grafana_admin_password }}"
+        executable: /bin/bash
+      no_log: true
+      changed_when: true

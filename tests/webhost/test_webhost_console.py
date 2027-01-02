@@ -164,9 +164,12 @@ def cookie_from(response) -> str:
     raise AssertionError("no Set-Cookie header on the response")
 
 
+def _try(console: WebApp, username: str, password: str):
+    return console.handle(post_form("/dbabrain/login", {"username": username, "password": password}))
+
+
 def sign_in(console: WebApp, username: str = "thanh", password: str = PASSWORD):
-    response = console.handle(post_form("/dbabrain/login",
-                                        {"username": username, "password": password}))
+    response = _try(console, username, password)
     assert response.status == 303, "a good login must redirect, not re-render the form"
     return cookie_from(response)
 
@@ -317,23 +320,24 @@ def _fresh_console(tmp_path: Path, data_copy: Path) -> WebApp:
     return WebApp(auth_store=WebAuthStore(store_path), config_store=config, data_dir=data_copy, settings=console_settings())
 
 
-def test_an_empty_store_gets_admin_admin_and_says_so(tmp_path: Path, data_copy: Path) -> None:
-    """First run (owner decision 2026-10-01): admin / admin, level 100, to be changed at once."""
+def test_a_visit_makes_no_account_and_the_page_says_how_the_first_is_made(tmp_path: Path, data_copy: Path) -> None:
+    """2.10.0.11: the first visit made ``admin`` / ``admin`` and the page printed it, on every address of the network."""
     app = _fresh_console(tmp_path, data_copy)
     body = app.handle(get("/dbabrain/login")).body
 
-    assert b"First sign-in" in body and b"admin" in body
-    admin = app.auth.get_user("admin")
-    assert int(admin["user_level"]) == 100 and int(admin["must_change_password"]) == 1
-    assert admin["password_hash"].startswith("pbkdf2_sha256$"), "stored as a hash, in the store"
-    assert app.auth.ensure_bootstrap_admin() is False, "never a second time"
+    assert b"dbabrain webhost bootstrap-admin" in body and b"admin</code> / <code>admin" not in body
+    assert app.auth.get_user("admin") is None
+    assert _try(app, "admin", "admin").status == 401
+    assert app.auth.get_user("admin") is None, "nor does a try at it"
 
 
 def test_the_first_sign_in_must_change_the_password_before_anything_else(tmp_path: Path,
                                                                         data_copy: Path) -> None:
     app = _fresh_console(tmp_path, data_copy)
-    app.handle(get("/dbabrain/login"))
-    cookie = sign_in(app, "admin", "admin")
+    first = app.auth.first_sign_in(actor="test")
+    assert app.auth.get_user("admin")["password_hash"].startswith("pbkdf2_sha256$"), "stored as a hash, in the store"
+    assert b"Nobody has signed in here yet" in app.handle(get("/dbabrain/login")).body
+    cookie = sign_in(app, "admin", first)
 
     assert dict(app.handle(get("/dbabrain/", cookie=cookie)).headers)["Location"] == "/dbabrain/password"
     assert app.handle(get("/dbabrain/api/apps", cookie=cookie)).status == 403
@@ -341,19 +345,33 @@ def test_the_first_sign_in_must_change_the_password_before_anything_else(tmp_pat
 
     token = csrf_of(app, cookie)
     weak = app.handle(post_form("/dbabrain/password", {
-        "csrf": token, "current_password": "admin", "new_password": "short",
+        "csrf": token, "current_password": first, "new_password": "short",
         "new_password_again": "short"}, cookie=cookie))
     assert weak.status == 400
 
     changed = app.handle(post_form("/dbabrain/password", {
-        "csrf": token, "current_password": "admin", "new_password": "N3w-strong-pw",
+        "csrf": token, "current_password": first, "new_password": "N3w-strong-pw",
         "new_password_again": "N3w-strong-pw"}, cookie=cookie))
     assert changed.status == 303
     fresh = cookie_from(changed)
     assert app.handle(get("/dbabrain/", cookie=fresh)).status == 200
     assert app.handle(get("/dbabrain/", cookie=cookie)).status == 303, "the old session ended"
     assert int(app.auth.get_user("admin")["must_change_password"]) == 0
-    assert app.auth.authenticate(username="admin", password="admin")[0] is None
+    assert app.auth.authenticate(username="admin", password=first)[0] is None
+    assert b"Nobody has signed in here yet" not in app.handle(get("/dbabrain/login")).body
+
+
+def test_the_password_shipped_before_opens_nothing_on_a_node_nobody_signed_in_to(tmp_path: Path, data_copy: Path, monkeypatch) -> None:
+    """A visit before 2.11 left ``admin`` / ``admin`` in the store. The upgrade leaves the row, and the password is known to everybody."""
+    from dbabrain.lib import web_auth
+
+    app = _fresh_console(tmp_path, data_copy)
+    monkeypatch.setattr(web_auth, "check_password_quality", lambda text: text)
+    app.auth.create_user(username="admin", password="admin", level=100, actor="bootstrap", must_change_password=True)
+
+    answer = _try(app, "admin", "admin")
+    assert answer.status == 403 and b"bootstrap-admin" in answer.body
+    assert sign_in(app, "admin", app.auth.first_sign_in(actor="test")), "the command gives it another"
 
 
 def test_reports_send_a_first_run_session_to_change_its_password(tmp_path: Path, data_copy: Path) -> None:
@@ -620,6 +638,42 @@ def test_editing_a_record_bumps_its_revision_and_records_the_author(console: Web
     assert row["revision"] == 2
     assert row["updated_by"] == "thanh"
     assert json.loads(row["item_json"])["user_type"] == 42
+
+
+def test_a_save_whose_browser_closed_is_saved_whole_and_shown_on_the_next_load(console: WebApp, tmp_path: Path) -> None:
+    """UC-314-TC05: the request is sent and the browser gone before a byte of the answer."""
+    import socket
+    import threading
+    from http.server import ThreadingHTTPServer
+    from urllib.parse import urlencode
+
+    from dbabrain.webhost import server
+
+    cookie = sign_in(console)
+    record = {**users_on_disk(console)[0], "user_type": 43}
+    form = urlencode({"confirm_password": PASSWORD, "csrf": csrf_of(console, cookie), "payload": json.dumps(record)}).encode()
+    path = f"/dbabrain/config/telegram_users.json/telegram_users/{record['user_id']}"
+    reports = tmp_path / "report_dba"
+    reports.mkdir()
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(directory=str(tmp_path), mount="report_dba", latest="l.html", latest_glob="*_n.html",
+                                                                      root=reports, console=console))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        port = httpd.server_address[1]
+        with socket.create_connection(("127.0.0.1", port), timeout=10) as browser:
+            browser.sendall((f"POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nCookie: {cookie}\r\n"
+                             f"Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {len(form)}\r\n\r\n").encode() + form)
+            # Gone at once: nothing waits for the answer, and what the server writes finds nobody.
+        until = time.time() + 20
+        while time.time() < until and users_on_disk(console)[0].get("user_type") != 43:
+            time.sleep(0.05)
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+    assert users_on_disk(console)[0]["user_type"] == 43 and len(users_on_disk(console)) > 1
+    row = console.config.get_item(source_file="telegram_users.json", collection="telegram_users", item_key=record["user_id"])
+    assert json.loads(row["item_json"])["user_type"] == 43
+    assert b"43" in console.handle(get(path, cookie=cookie)).body
 
 
 def test_retiring_a_record_from_the_console_keeps_its_row(console: WebApp) -> None:

@@ -77,11 +77,49 @@ def test_a_message_is_given_for_the_newest_collection_and_whole_where_the_figure
     assert [sample[3] for sample in read[A, "COUNTER", "x"]] == ["COUNTER at 1", "COUNTER at 2", "COUNTER at 3"]
 
 
+def test_the_alerts_of_a_time_are_read_with_their_unit_and_a_metric_the_page_grades_whatever_its_status(store):
+    held = store(_row(A, "LOCKS", "s1", "70", "2026-08-01T01:00:00Z", status="CRITICAL"), _row(A, "LOCKS", "s1", "0", "2026-08-01T02:00:00Z"),
+                 _row(A, "LOCKS", "s1", "9", "2026-07-20T01:00:00Z", status="WARNING"), _row(A, "PLE", "ple", "12", "2026-08-01T01:00:00Z", status="LOGGING"),
+                 _row(B, "CALM", "x", "1", "2026-08-01T01:00:00Z"))
+
+    read = held.fetch_alert_samples(seconds=86400, judged_codes=["PLE"], as_of="2026-08-01T03:00:00Z")
+
+    assert set(read) == {A}, "a server with nothing wrong is not in it"
+    assert {(one["metric_code"], one["metric_unit"]): [sample[1:3] for sample in json.loads(one["samples"])] for one in read[A]} == {
+        ("LOCKS", "count"): [["70", "CRITICAL"]], ("PLE", "count"): [["12", "LOGGING"]]}
+
+
+def test_an_interval_over_its_limit_that_was_stored_ok_is_found_by_what_its_message_says(store):
+    said = "busy 100% over 900s, sustained 1 of 2, sample_level=CRITICAL, busy_pct=100.0"
+    held = store(_row(A, "BUSY", "cpu", "100", "2026-08-01T01:00:00Z", message=said),
+                 _row(A, "BUSY", "cpu", "20", "2026-08-01T01:15:00Z", message="busy 20% over 900s, sustained 1 of 2, busy_pct=20.0"),
+                 _row(A, "BUSY", "cpu", "21", "2026-08-01T01:30:00Z", message="sample_level=OK, sustained 0 of 2"),
+                 _row(A, "OTHER", "cpu", "100", "2026-08-01T01:00:00Z", message=said))
+
+    read = held.fetch_peaks(seconds=86400, codes=["BUSY"], as_of="2026-08-01T03:00:00Z")
+
+    assert [(row["metric_code"], row["metric_value"], row["level"], row["collected_at"]) for row in read[A]] == [
+        ("BUSY", "100", "CRITICAL", "2026-08-01T01:00:00Z")]
+    assert held.fetch_peaks(seconds=86400, codes=[]) == {}
+
+
 def test_an_item_gone_from_the_newest_collection_says_nothing_now(store):
     held = store(_row(A, "M", "gone", "1", "2026-08-01T01:00:00Z", message="was slow"),
                  _row(A, "M", "here", "2", "2026-08-01T02:00:00Z", message="is slow"))
 
     assert _said(held) == {(A, "M", "gone"): (None, None), (A, "M", "here"): ("count", "is slow")}
+
+
+def test_a_finding_that_is_gone_keeps_the_unit_of_its_figures(store, monkeypatch):
+    """2.11.0.3: a restart that is over was listed as *95*, of nothing. One that was never a finding is not asked for."""
+    monkeypatch.setattr("dbabrain.db.metric_store._MOMENTS_A_STATEMENT", 1)
+    held = store(_row(A, "RESTART", "restart:1", "95", "2026-08-01T01:00:00Z", unit="seconds", status="CRITICAL", message="it was down"),
+                 _row(A, "RESTART", "restart:2", "70", "2026-08-01T02:00:00Z", unit="seconds", status="CRITICAL"),
+                 _row(A, "RESTART", "quiet", "1", "2026-08-01T01:00:00Z", unit="seconds"),
+                 _row(A, "RESTART", "boot", "1", "2026-08-01T03:00:00Z", unit="summary"))
+    said = _said(held)
+    assert said[A, "RESTART", "restart:1"] == ("seconds", None) and said[A, "RESTART", "restart:2"] == ("seconds", None)
+    assert said[A, "RESTART", "quiet"] == (None, None)
 
 
 def test_every_metric_gets_its_message_when_there_are_more_than_one_statement_asks_for(store, monkeypatch):
@@ -106,6 +144,31 @@ def test_only_the_aggregate_of_a_huge_inventory_is_read_and_small_ones_keep_thei
 
     assert set(read) == {(A, "MAINTENANCE_INDEX_USAGE", "db :: total"),
                          (A, "MAINTENANCE_INDEX_FRAGMENTATION", "db.t.ix")}
+
+
+def test_an_alert_among_the_rows_of_a_list_is_read_with_what_it_says(store):
+    """The page of a server said nothing of 17 programs anybody could replace on it: its problem list was made of the aggregate."""
+    at = "2026-08-01T03:00:00Z"
+    held = store(_row(A, "LIST", "sections", "a|b", at, unit="summary"), _row(A, "LIST", "calm", "x", at, unit="entry", status="LOGGING"),
+                 _row(A, "LIST", "open", "y", at, unit="entry", status="WARNING", message="anybody can replace it"))
+
+    assert set(_read(held, summary_only_codes=("LIST",))) == {(A, "LIST", "sections"), (A, "LIST", "open")}
+    assert _said(held, summary_only_codes=("LIST",))[A, "LIST", "open"] == ("entry", "anybody can replace it")
+
+
+def test_an_alert_of_a_list_without_an_aggregate_ends_with_the_next_collection(store):
+    """A host that refused one sign-in was told as unread on 66 pages a day after it had answered again: of its counters, a list
+    that has no aggregate, the refusal was the only row read."""
+    held = store(_row(A, "COUNTERS", None, None, "2026-08-01T01:00:00Z", unit=None, status="WARNING", message="refused"),
+                 _row(A, "COUNTERS", "cpu", "7", "2026-08-01T02:00:00Z", status="LOGGING"),
+                 _row(A, "LIST", "open", "y", "2026-08-01T01:00:00Z", status="WARNING"), _row(A, "LIST", "calm", "x", "2026-08-01T02:00:00Z", status="LOGGING"),
+                 _row(B, "COUNTERS", "cpu", "7", "2026-08-01T01:00:00Z", status="LOGGING"),
+                 _row(B, "COUNTERS", None, None, "2026-08-01T02:00:00Z", unit=None, status="WARNING", message="refused"))
+    fleet = held.fetch_fleet_series(days=7, as_of=AS_OF, summary_only_codes=("COUNTERS", "LIST"), message_codes=())
+
+    assert server_series.load_server_series(fleet[A], days=7)[0] == [], "both are over"
+    [standing] = server_series.load_server_series(fleet[B], days=7)[0]
+    assert (standing["code"], standing["item"], standing["message"]) == ("COUNTERS", health_model.COLLECTOR_ITEM, "refused"), "this one is not"
 
 
 def test_the_newest_collection_of_a_huge_inventory_is_the_newest_one_with_an_aggregate(store):
@@ -201,7 +264,6 @@ def test_the_pages_ask_the_store_for_the_history_once_however_many_servers(monke
     MetricStore(tmp_path / "store.sqlite").initialize()
     server_report.build_server_pages(
         sqlite_path=tmp_path / "store.sqlite", models=[{"server_id": name, "ip": "192.0.2.1"} for name in (A, B)],
-        output_dir=tmp_path, stamp="20260801_080000", snapshot_date="2026-08-01", days=7,
-        inventory_href="database-inventory.html")
+        output_dir=tmp_path, stamp="20260801_080000", snapshot_date="2026-08-01", days=7)
 
     assert len(asked) == 1

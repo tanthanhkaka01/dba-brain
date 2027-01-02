@@ -38,8 +38,8 @@ publishes them; it never renders.
 Other apps also drop pages into the same `runtime/reports` root and are served the same way.
 The **SLA/SLO app** (`validate --publish-web`, see [09_sla_slo_compliance_app.md](09_sla_slo_compliance_app.md))
 writes `sla.html` and a landing `index.html` hub, served at `http://<worker>:8080/report_dba/sla.html`
-and `/report_dba/`. The hub has a card for each published report, with what that page says of itself and when: the page's own
-sentence, carried on its stamp (`page_banner.render(state=)`, read back by `page_state`), so the two cannot
+and `/report_dba/`. The hub has a card for each report, by one rule: what that page says of itself and when, or that it is not published yet
+and which command makes it. What it says is the page's own sentence, carried on its stamp (`page_banner.render(state=)`, read back by `page_state`), so the two cannot
 disagree. The SLA run writes it, so a card is as new as the page was then. Because `index.html` exists, hitting `/report_dba/` returns the hub instead of a
 directory listing; dated snapshots remain reachable by direct URL.
 
@@ -73,17 +73,16 @@ function** (`dbabrain/webhost/app.py::WebApp.handle`) with the socket handling l
 
 ### Accounts and levels
 
-**First run.** On a store with no account at all, the first visit to the login page creates
-`admin` / `admin` at level 100, and its first sign-in goes straight to *Change password*: nothing
-else in the console - and no report page - opens until it is changed (at least 8 characters,
-different from the old one). Every other session of the account ends with the change. The same
+**First run.** No account is there until somebody makes one on the machine itself: `dbabrain webhost bootstrap-admin` makes `admin` at
+level 100 and prints its password, once; the sign-in page of a console nobody has signed in to says so. Its first sign-in goes straight to
+*Change password*: nothing else in the console - and no report page - opens until it is changed (at least 8 characters,
+different from the old one). Until 2.11 the first visit made `admin` / `admin` and the page printed it, on every address of the network. Such
+an account that nobody has signed in to is still there after an upgrade, and that password opens nothing any more: run the command. Every other session of the account ends with the change. The same
 accounts sign in to the console and to the report pages. Passwords are kept only as a PBKDF2 hash
 in the running store (`web_users`); a change made from the console clears any recoverable copy
-the CLI had written to the secret store. A store that already has accounts gets no `admin` by
-itself - `python -m dbabrain.webhost.cli bootstrap-admin` adds the same `admin` / `admin`, changed
-at its first sign-in, to such a store (a store that outlived its first node, whose only
-account belongs to someone who is not there; the 0.26 soak node). It never resets
-an active `admin`: that password is somebody's - `user-password` does that, deliberately.
+the CLI had written to the secret store. The command gives another password to an `admin` that has not signed in yet, and makes one beside the
+accounts a store already has (a store that outlived its first node, whose only account belongs to someone who is not there). It never resets
+an `admin` that has signed in: that password is somebody's - `user-password` does that, deliberately.
 
 Accounts live in the runtime store (`web_users`), not in a file. A password is stored only as a
 PBKDF2-HMAC-SHA256 encoding at the same 200 000 iterations the encrypted secret store uses
@@ -445,7 +444,7 @@ python -m dbabrain.db.cli run-app '{"list": true}'
 
 ```powershell
 # the first account (the console says so when there are none)
-python -m dbabrain.webhost.cli user-add --username alice --level 100 --password-stdin
+python -m dbabrain.webhost.cli user-add --username alice --level 100    # asks for the password twice, not shown; a script: --password-stdin
 
 python -m dbabrain.webhost.cli user-list
 python -m dbabrain.webhost.cli user-level    --username alice --level 50

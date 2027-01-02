@@ -59,8 +59,17 @@ emit "sections" "account|password|uid0|sudo|socket|sshd|key${HOST_ADMIN_GROUPS:+
 people=$(printf '%s\n' "$passwd" | awk -F: -v shells="$(sed 's/#.*//' "$etc/shells" 2>/dev/null | tr '\n' ' ')" '
   BEGIN { n = split(shells, each, " "); for (i = 1; i <= n; i++) if (each[i] !~ /\/(nologin|false)$/) lets[each[i]] = 1; lets["/bin/sh"] = 1 }
   NF >= 7 { shell = ($7 == "" ? "/bin/sh" : $7); if (shell in lets) print $1 ":" $3 ":" shell ":" $6 }')
+shadow=""; [ "$can_root" = yes ] && shadow=$(as_root getent shadow)
+# set, locked or none, and how old: the third field of shadow is the day it was given, counted from 1970. Never the hash.
+password_of() {
+  [ -n "$shadow" ] || { echo "not read|"; return; }
+  printf '%s\n' "$shadow" | awk -F: -v a="$1" -v today="$(( $(date +%s) / 86400 ))" '
+    $1 == a { print ($2 == "" ? "none" : $2 ~ /^[!*]/ ? "locked" : "set") "|" ($3 > 0 ? today - $3 : ""); found = 1; exit } END { if (!found) print "none stated|" }'
+}
 while IFS=: read -r name uid shell home; do
-  [ -n "$name" ] && emit "account:$name" "$shell" "account" "account=$name, uid=$uid, home=$home"
+  [ -n "$name" ] || continue
+  said=$(password_of "$name")
+  emit "account:$name" "$shell" "account" "account=$name, uid=$uid, home=$home, shell=$shell, password=${said%|*}, password_days=${said#*|}"
 done <<EOT
 $people
 EOT
@@ -69,11 +78,11 @@ while IFS=: read -r name _ uid _; do
 done <<EOT
 $passwd
 EOT
-if [ "$can_root" = yes ] && shadow=$(as_root getent shadow) && [ -n "$shadow" ]; then
+if [ -n "$shadow" ]; then
   while IFS=: read -r name _; do
     [ -n "$name" ] || continue
-    said=$(printf '%s\n' "$shadow" | awk -F: -v a="$name" '$1 == a { print ($2 == "" ? "none" : $2 ~ /^[!*]/ ? "locked" : "set"); exit }')
-    emit "password:$name" "${said:-none stated}" "account" "account=$name, a password that is locked opens nothing; a key still does"
+    said=$(password_of "$name")
+    emit "password:$name" "${said%|*}" "account" "account=$name, a password that is locked opens nothing; a key still does"
   done <<EOT
 $people
 EOT

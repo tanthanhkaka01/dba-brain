@@ -11,7 +11,7 @@ menu and the top bar under it). The page scrolls with the window, not inside the
 anchors rely on it) - not the kit's ``body.k-app-fill``.
 
 :func:`wrap` moves the frame parts :func:`dbabrain.lib.page_banner.render` writes - between ``<!--dbo:side-->``,
-``<!--dbo:top-->`` and ``<!--dbo:alert-->`` markers, wherever the page placed them - out of the page and wraps the
+``<!--dbo:top-->``, ``<!--dbo:alert-->`` and ``<!--dbo:foot-->`` markers, wherever the page placed them - out of the page and wraps the
 body's content in the frame; :func:`finish` inlines ``kit.js`` (the theme before paint, the fold and the drawer)
 in ``<head>`` and the icons the page names as ``<symbol>``s, so a page fetches nothing. ``lib.page_kit.inline``
 calls both, around the stylesheet: the stylesheet is filtered to the words of the page *without* kit.js, whose
@@ -33,7 +33,7 @@ from dbabrain.lib import page_source
 SITE_KIT_DIR = Path(__file__).resolve().parent / "vendor" / "site_kit"
 
 #: The markers :func:`dbabrain.lib.page_banner.render` writes around each frame part.
-PARTS = ("side", "top", "alert")
+PARTS = ("side", "top", "alert", "foot")
 
 #: What opens the framed body: the family header's place. dbabrain.dev's build replaces it; a node leaves it.
 KIT_HEADER = "<!-- kit:header -->"
@@ -90,7 +90,7 @@ def wrap(page: str) -> str:
     content = page[opened.end():closed]
     body = (KIT_HEADER + '<div class="k-app">' + parts["side"]
             + '<div class="k-app__main">' + parts["top"]
-            + '<main id="main" class="k-app__body">' + parts["alert"] + content + "</main></div></div>")
+            + '<main id="main" class="k-app__body">' + parts["alert"] + content + parts["foot"] + "</main></div></div>")
     page = page[:opened.end()] + body + page[closed:]
     head_end = page.lower().find("</head>")
     return page if head_end < 0 else page[:head_end] + THEME_SYNC + page[head_end:]

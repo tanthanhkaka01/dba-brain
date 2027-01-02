@@ -325,8 +325,8 @@ def test_one_wal_segment_or_archivelog_with_no_range_stops_the_chain_there_by_na
           _wal("000000010000000000000007", "2026-12-01T01:20:00Z")]
     day = _day(pg, "2026-12-01", engine="postgresql")
     assert "point in time: 01:00-01:05" in day["tip"], day["tip"]
-    assert ("full 01:00 + 1 WAL file(s), WAL chain stops after 01 Dec 01:05 - 000000010000000000000006 has no WAL "
-            "position in the catalog") in day["tip"]
+    assert ("full 01:00 + 1 WAL file(s), WAL chain stops after 01 Dec 01:05 at the latest - 000000010000000000000006 has no WAL "
+            "position in the catalog") in day["tip"], "01:05 is when a run listed it"
     ora = [_row("RMAN_L0", "2026-12-01T01:00:00Z", checkpoint=1000, timeline=1),
            _row("ARCHIVELOG", "2026-12-01T02:00:00Z", first=900, last=2000, timeline=1),
            _row("ARCHIVELOG", "2026-12-01T03:00:00Z", name="ORCL_ARC_20261201_030000.bkp"),
@@ -335,6 +335,25 @@ def test_one_wal_segment_or_archivelog_with_no_range_stops_the_chain_there_by_na
     assert "point in time: 01:00-02:00" in day["tip"], day["tip"]
     assert ("level 0 01:00 + 1 archivelog backup(s), archivelog chain stops after 01 Dec 02:00 - "
             "ORCL_ARC_20261201_030000.bkp has no SCN in the catalog") in day["tip"]
+
+
+def test_a_wal_chain_ends_when_its_last_segment_was_written_not_when_a_run_listed_it():
+    """2026-12-26: a host hung at 13:36, was up at 13:59, and the run of 14:02 listed what had been archived until then. The page
+    offered 13:50, which no restore reaches."""
+    from conftest import sequenced
+
+    listed = "2026-12-01T14:02:00Z"
+    pg = [_base("FULL_BASE", "2026-12-01T01:00:00Z", "0/5000028", "0/5000100"),
+          {**_wal("000000010000000000000005", listed), "mtime_utc": "2026-12-01T13:31:00Z"},
+          {**_wal("000000010000000000000006", listed), "mtime_utc": "2026-12-01T13:34:00Z"},
+          {**_wal("000000010000000000000007", listed), "mtime_utc": "2026-12-01T13:35:00Z", "verdict": "verify_failed"},
+          {**_wal("000000010000000000000008", listed), "mtime_utc": "2026-12-01T14:01:00Z"}]
+    day = _day(pg, "2026-12-01", engine="postgresql")
+
+    assert "point in time: 01:00-13:34" in day["tip"] and "at the latest" not in day["tip"], day["tip"]
+    assert "WAL chain broken - the WAL of 01 Dec 13:35 verdict verify_failed" in day["tip"]
+    point = restore_calendar.recovery_point(sequenced(pg), engine="postgresql", cumulative=False)
+    assert f"{point['at']:%H:%M}" == "13:34", "and the RPO is counted from there"
 
 
 def test_the_restore_page_holds_no_reading_by_order():

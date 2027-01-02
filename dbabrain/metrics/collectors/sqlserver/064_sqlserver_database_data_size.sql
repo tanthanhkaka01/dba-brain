@@ -12,6 +12,9 @@
 -- VIEW ANY DEFINITION, so an offline or restoring database still reports its allocated size —
 -- which is exactly when someone is looking.
 --
+-- Except tempdb: master_files keeps the size it starts with, and one that had grown to 38 GB was told as 0.06. Its own
+-- database_files has the size of now, and every login may read it.
+--
 -- This is **allocated** size (what the files occupy on disk), not used pages. How full those
 -- files are is STORAGE_DATA_FILE_SPACE; the two answer different questions and a reader
 -- comparing them learns where free space is trapped inside a file.
@@ -29,8 +32,10 @@ SELECT
          + N', allocated_gb=' + CAST(CAST(SUM(mf.size) * 8.0 / 1048576.0 AS decimal(18, 2)) AS nvarchar(32))
          + N', state=' + LOWER(d.state_desc)
          + N', recovery=' + LOWER(d.recovery_model_desc) AS varchar(1000)) AS message
-FROM sys.master_files AS mf
+FROM (SELECT database_id, type, size FROM sys.master_files WHERE database_id <> 2
+      UNION ALL
+      SELECT 2, type, size FROM tempdb.sys.database_files) AS mf
 JOIN sys.databases AS d ON d.database_id = mf.database_id
-WHERE mf.type_desc = 'ROWS'
+WHERE mf.type = 0
 GROUP BY d.name, d.state_desc, d.recovery_model_desc
 ORDER BY d.name;

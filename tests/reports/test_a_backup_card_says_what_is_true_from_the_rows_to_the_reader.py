@@ -199,7 +199,6 @@ class Estate:
         out = self.tmp / "pages"
         server_report.build_server_pages(
             sqlite_path=self.path, output_dir=out, stamp="20261222_120000", snapshot_date="2026-12-22", days=7,
-            inventory_href="database-inventory.html",
             models=[{"ip": IP, "server_id": SERVER, "role": SERVER, "dbType": self.engine, "platform": self.platform_text,
                      "status": "ok"}])
         return json.loads((out / server_report.series_file_name(SERVER)).read_text(encoding="utf-8"))

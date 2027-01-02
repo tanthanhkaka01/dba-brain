@@ -65,7 +65,7 @@ cat > mssql_10m.json <<'EOF'
  "sql_text": "WAITFOR DELAY '00:10:00';\nINSERT INTO dbo.sqltask_drill(task) VALUES ('MSSQL_10M');\nSELECT task, COUNT(*) AS runs, MAX(at) AS last_at FROM dbo.sqltask_drill WHERE task = 'MSSQL_10M' GROUP BY task;\n",
  "note": "Lab drill: a 10-minute task beside a 5- and a 1-minute one, to watch overlap and long runs."}
 EOF
-dbabrain common sql-command-add @mssql_10m.json
+dbabrain common sql-command-add "@mssql_10m.json"
 ```
 
 The answer names what it wrote:
@@ -112,7 +112,7 @@ cat > t1.json <<'EOF'
  "active": true, "logging_on_run": true, "alert_on_error": true,
  "note": "10-minute run, due again 10 s after it starts."}
 EOF
-dbabrain common sql-target-add @t1.json
+dbabrain common sql-target-add "@t1.json"
 ```
 
 - **`credential_name` is required**: the login in `data/users.json` the task runs with. `instance-add` names it
@@ -219,7 +219,7 @@ record, so send the whole request of section 3, not only the switch:
 
 ```bash
 # t1.json from section 3, with "target_no": 1, "active": false, "replace": true added
-dbabrain common sql-target-add @t1.json
+dbabrain common sql-target-add "@t1.json"
 ```
 
 Then put `max_parallel` back where the node's real work needs it.

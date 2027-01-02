@@ -85,7 +85,7 @@ def test_the_limit_on_store_reads_is_the_one_the_same_read_states(node):
     """`collection.store_reads_max_reads` came from a read of its own: a declaration above it is refused as before."""
     catalog = json_io.load_json_file(node.catalog, raw=True)
     asked = max(metric["store_reads"]["reads"] for metric in catalog["metrics"]
-                if metric.get("store_reads") and "reads" in metric["store_reads"])
+                if "reads" in (metric.get("store_reads") or {}) and metric["store_reads"]["source"] != "metric_results_by_day")
     catalog["collection"]["store_reads_max_reads"] = asked - 1
     node.estate.write("metric_definitions.json", catalog)
 

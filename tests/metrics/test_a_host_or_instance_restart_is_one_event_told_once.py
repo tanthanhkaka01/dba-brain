@@ -112,6 +112,18 @@ def test_two_windows_update_restarts_are_two_critical_events_each_naming_who_ask
     assert summary["metric_item"] == "boot" and summary["status"] == "OK" and "restarts=2" in summary["message"]
 
 
+def test_a_windows_clock_that_was_set_after_a_start_makes_no_restart(tmp_path):
+    """LastBootUpTime is the wall clock less the up time: five minutes from the log's own start of the same boot, it was a third restart."""
+    rows = _windows(tmp_path, TWO_UPDATE_RESTARTS, boot="2026-12-11T01:51:02Z")
+    assert [r["metric_item"] for r in rows if r["metric_unit"] == "event"] == ["restart:2026-12-11T01:42:17Z", "restart:2026-12-11T01:46:02Z"]
+
+
+def test_a_windows_start_the_log_does_not_hold_is_still_told(tmp_path):
+    stopped = [*TWO_UPDATE_RESTARTS, _event("2026-12-11T01:58:00Z", 13, "Microsoft-Windows-Kernel-General")]
+    rows = _windows(tmp_path, stopped, boot="2026-12-11T02:00:00Z")
+    assert "restart:2026-12-11T02:00:00Z" in [r["metric_item"] for r in rows]
+
+
 def test_a_start_after_an_unexpected_stop_says_so_and_never_invents_who_asked(tmp_path):
     events = [_event("2026-12-11T00:10:00Z", 12, "Microsoft-Windows-Kernel-General"),
               _event("2026-12-11T00:11:00Z", 6008, "EventLog", "08:02:11", "12/11/2026"),
@@ -141,6 +153,7 @@ def test_the_current_boot_is_an_event_even_when_the_log_holds_nothing(tmp_path):
 FAKE_JOURNAL = """#!/bin/bash
 case "$*" in
   *--list-boots*) cat "$FAKE_BOOTS" ;;
+  *"-b 0 -o json"*) printf '%s' "${FAKE_FIRST:-}" ;;
   *"-b old"*) cat "$FAKE_OLD" ;;
   *"-b mid"*) cat "$FAKE_MID" ;;
 esac
@@ -175,7 +188,7 @@ def _linux(tmp_path: Path, boots: str | None, *, now: str = "2026-12-11T02:05:00
     for name, text in (("boots", boots or ""), ("old", CLEAN_BY_SUDO), ("mid", CUT_OFF)):
         (tmp_path / name).write_bytes(text.encode("utf-8"))
     environment = {**os.environ, "OS_NOW_EPOCH": str(_epoch(now)), "OS_PROC_STAT": (tmp_path / "stat").as_posix(),
-                   "OS_JOURNALCTL": journal.as_posix(), "FAKE_BOOTS": (tmp_path / "boots").as_posix(),
+                   "OS_JOURNALCTL": journal.as_posix(), "OS_BOOT_ID": "now", "FAKE_BOOTS": (tmp_path / "boots").as_posix(),
                    "FAKE_OLD": (tmp_path / "old").as_posix(), "FAKE_MID": (tmp_path / "mid").as_posix(),
                    **{k: str(v) for k, v in env.items()}}
     done = subprocess.run([BASH, LINUX.as_posix()], capture_output=True, text=True, timeout=60, env=environment)
@@ -196,9 +209,33 @@ def test_each_boot_the_journal_lists_is_an_event_with_how_the_one_before_ended(t
 
 def test_a_journal_this_login_cannot_read_still_gives_the_current_boot_and_says_what_is_missing(tmp_path):
     rows = _linux(tmp_path, None)
-    assert [r["metric_item"] for r in rows if r["metric_unit"] == "event"] == ["restart:2026-12-11T01:46:02Z"]
-    assert "down=unknown" in rows[1]["message"] and "not readable" in rows[1]["message"]
+    assert [r["metric_item"] for r in rows if r["metric_unit"] == "event"] == ["restart:now"], "by its id: btime moves when the clock is set"
+    assert "up=2026-12-11T01:46:02Z" in rows[1]["message"] and "down=unknown" in rows[1]["message"] and "not readable" in rows[1]["message"]
     assert _linux(tmp_path, None, btime="2026-08-10T02:22:30Z")[1:] == []
+
+
+def test_a_clock_that_was_set_back_makes_no_restart_and_moves_no_boot(tmp_path):
+    """192.0.2.115 is set back a minute a day: its page told four restarts for two, and a last boot five minutes early."""
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    first = _linux(tmp_path / "a", BOOTS_NEW_FORMAT)
+    later = _linux(tmp_path / "b", BOOTS_NEW_FORMAT, btime="2026-12-11T01:44:46Z")
+    assert [r["metric_item"] for r in later] == [r["metric_item"] for r in first] and "last_boot=2026-12-11T01:46:02Z" in later[0]["message"]
+
+
+def test_a_start_the_clock_puts_before_the_stop_has_no_length(tmp_path):
+    rows = _linux(tmp_path, BOOTS_NEW_FORMAT.replace("01:42:17", "01:39:06"))
+    facts = restart_events.pairs(rows[1]["message"])
+    assert rows[1]["metric_value"] == "" and "down_seconds" not in facts and facts["clock"].startswith("set between the two")
+
+
+def test_the_last_boot_is_the_first_entrys_time_less_the_up_time_then(tmp_path):
+    """Right for whichever entry a login sees first: one of its own, an hour after the boot, too."""
+    at = _epoch("2026-12-11T02:46:02Z")
+    entry = json.dumps({"__REALTIME_TIMESTAMP": f"{at}123456", "__MONOTONIC_TIMESTAMP": "3600000000", "MESSAGE": "x"})
+    [boot, event] = _linux(tmp_path, None, now="2026-12-11T03:00:00Z", btime="2026-12-11T01:40:00Z", FAKE_FIRST=entry)
+    assert "last_boot=2026-12-11T01:46:02Z" in boot["message"] and boot["metric_value"] == str(_epoch("2026-12-11T03:00:00Z") - _epoch("2026-12-11T01:46:02Z"))
+    assert event["metric_item"] == "restart:now"
 
 
 # ---------------------------------------------------------------------------------------- the engines
@@ -220,10 +257,17 @@ def test_sql_server_reads_its_error_logs_only_while_the_newest_start_is_fresh_an
     assert "DECLARE @errorlog_read_minutes int = 30;" in text
     assert _definition("INSTANCE_RESTART")["variants"][0]["sql_settings"]["errorlog_read_minutes"] == 30
     code = re.sub(r"'[^']*'", "''", re.sub(r"--[^\n]*", "", text))
-    assert set(re.findall(r"\bEXEC\s+([\w.]+)", code, re.I)) == {"master.dbo.xp_enumerrorlogs", "master.dbo.xp_readerrorlog"}
+    assert set(re.findall(r"\bEXEC\s+([\w.]+)", code, re.I)) == {
+        "master.dbo.xp_enumerrorlogs", "master.dbo.xp_readerrorlog", "master.sys.sp_enumerrorlogs", "master.sys.sp_readerrorlog"}
     # Only its own table variables are written.
-    assert set(re.findall(r"\b(?:INSERT\s+INTO|UPDATE)\s+(\S+)", code, re.I)) <= {"@logs", "@lines", "@events"}
+    assert set(re.findall(r"\b(?:INSERT\s+INTO|UPDATE)\s+(\S+)", code, re.I)) <= {"@logs", "@lines", "@events", "@searches"}
     assert not re.search(r"\b(DELETE|DROP|ALTER|CREATE|MERGE|TRUNCATE|BACKUP|RESTORE)\b", code, re.I)
+
+
+def test_two_starts_within_five_minutes_are_two_restarts():
+    """192.0.2.248, 2026-12-11: up at 01:42:48Z and again at 01:46:29Z. Both took the current start's name, and an event is stored once."""
+    text = SQL_FILES["sqlserver"].read_text(encoding="utf-8")
+    assert "<= 300 AND s.at_ = (SELECT MAX(l.at_) FROM @lines AS l WHERE l.kind = 'start')" in text
 
 
 def test_sql_server_takes_only_a_shutdown_line_for_the_down_time_never_the_log_s_last_write():

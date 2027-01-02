@@ -536,6 +536,7 @@ _NAMED_AS_IT_RUNS = {
     "db/archive_keys.py",           # the extra copies of a row held twice in the history tables it lists
     "db/history_move.py",           # old rows, copied into their history first; refuses a table not in ARCHIVED_TABLES
     "db/migrate_types.py",          # migrate-types --into: the new schema it just made, before the copy
+    "db/report_declaration.py",     # SQLite: report_blocks made again with its rows, the old copy dropped in the same transaction
     "db/sqlite_to_postgres.py",     # a SQLite store copied into a PostgreSQL one: the copy's own tables, before the load
 }
 

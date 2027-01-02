@@ -77,8 +77,8 @@ if [ -r /proc/diskstats ]; then
   printf '{"metric_item":"disk_iops","metric_value":"%s","metric_unit":"iops","status":"OK","message":"%s"}' \
     "$iops" "$(json_escape "Disk IO is $iops operations/s (all physical disks). read_iops=$reads, write_iops=$writes")"
   printf ',{"metric_item":"disk_read_kbps","metric_value":"%s","metric_unit":"KB/s","status":"OK","message":"%s"}' \
-    "$read_kbps" "$(json_escape "Disk read throughput is $read_kbps KB/s (all physical disks).")"
+    "$read_kbps" "$(json_escape "Disk read throughput is $read_kbps KB/s (all physical disks), over one second: OS_DISK_LATENCY_INTERVAL has the time between two reads.")"
   printf ',{"metric_item":"disk_write_kbps","metric_value":"%s","metric_unit":"KB/s","status":"OK","message":"%s"}' \
-    "$write_kbps" "$(json_escape "Disk write throughput is $write_kbps KB/s (all physical disks).")"
+    "$write_kbps" "$(json_escape "Disk write throughput is $write_kbps KB/s (all physical disks), over one second.")"
 fi
 printf ']\n'

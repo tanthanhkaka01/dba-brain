@@ -22,43 +22,60 @@
 -- this estate turns a nightly pass into an hours-long scan - one SAMPLED call against a single
 -- 13M-row partitioned table measured over two minutes. They are left out rather than bought at
 -- that price; STATS_DATE is free and answers the neighbouring question, so it is here.
+--
+-- A database that could not be read is a row, unit 'unreadable', with why; the summary says how many of how many were
+-- read and is OK only where all were (2.11). The statement of each is compiled in the database this runs in (master) and
+-- names the other one in three parts: inside a database at compatibility level 80 a function as an argument is a syntax
+-- error, and two databases of one server were left out for as long as they were watched, the page saying nothing of it.
+-- STATS_DATE answers for the current database alone, so it is asked there, in a statement every level takes.
 SET NOCOUNT ON;
 
 IF OBJECT_ID('tempdb..#frag') IS NOT NULL DROP TABLE #frag;
-CREATE TABLE #frag (db_name sysname, schema_name sysname NULL, table_name nvarchar(260) NULL,
+IF OBJECT_ID('tempdb..#db') IS NOT NULL DROP TABLE #db;
+CREATE TABLE #db (db_id int, db_name sysname, why nvarchar(400) NULL);
+CREATE TABLE #frag (db_id int, object_id int, index_id int, db_name sysname, schema_name sysname NULL, table_name nvarchar(260) NULL,
                     index_name nvarchar(260) NULL, index_type nvarchar(60) NULL,
                     partition_number int NULL, partition_count int NULL,
                     frag float, page_count bigint, stats_updated datetime NULL);
 
-DECLARE @db sysname, @sql nvarchar(max);
-DECLARE db_cursor CURSOR LOCAL FAST_FORWARD FOR
-    SELECT d.name FROM sys.databases AS d
-    WHERE d.database_id > 4 AND d.state = 0 AND d.source_database_id IS NULL
-      AND d.is_read_only = 0 AND HAS_DBACCESS(d.name) = 1
-    ORDER BY d.name;
-OPEN db_cursor; FETCH NEXT FROM db_cursor INTO @db;
+INSERT INTO #db (db_id, db_name, why)
+SELECT d.database_id, d.name, CASE WHEN HAS_DBACCESS(d.name) = 1 THEN NULL ELSE N'this login may not use it, or it takes no connection now' END
+FROM sys.databases AS d
+WHERE d.database_id > 4 AND d.state = 0 AND d.source_database_id IS NULL AND d.is_read_only = 0;
+
+DECLARE @id int, @db sysname, @sql nvarchar(max);
+DECLARE db_cursor CURSOR LOCAL STATIC FOR SELECT db_id, db_name FROM #db WHERE why IS NULL ORDER BY db_name;
+OPEN db_cursor; FETCH NEXT FROM db_cursor INTO @id, @db;
 WHILE @@FETCH_STATUS = 0
 BEGIN
-    SET @sql = N'USE ' + QUOTENAME(@db) + N';
-        INSERT INTO #frag (db_name, schema_name, table_name, index_name, index_type,
-                           partition_number, partition_count, frag, page_count, stats_updated)
-        SELECT DB_NAME(), SCHEMA_NAME(o.schema_id), OBJECT_NAME(ips.object_id), i.name,
-               ips.index_type_desc, ips.partition_number, pc.n,
-               ips.avg_fragmentation_in_percent, ips.page_count,
-               STATS_DATE(i.object_id, i.index_id)
-        FROM sys.dm_db_index_physical_stats(DB_ID(), NULL, NULL, NULL, ''LIMITED'') AS ips
-        JOIN sys.indexes AS i ON i.object_id = ips.object_id AND i.index_id = ips.index_id
-        JOIN sys.objects AS o ON o.object_id = ips.object_id
-        CROSS APPLY (SELECT COUNT(*) AS n FROM sys.partitions AS p
-                     WHERE p.object_id = i.object_id AND p.index_id = i.index_id) AS pc
-        WHERE ips.index_id > 0
-          AND ips.page_count > 1000
-          AND ips.avg_fragmentation_in_percent >= 30
-          AND OBJECTPROPERTY(ips.object_id, ''IsUserTable'') = 1;';
-    BEGIN TRY EXEC sys.sp_executesql @sql; END TRY BEGIN CATCH END CATCH;
-    FETCH NEXT FROM db_cursor INTO @db;
+    BEGIN TRY
+        SET @sql = N'INSERT INTO #frag (db_id, object_id, index_id, db_name, schema_name, table_name, index_name, index_type,
+                               partition_number, partition_count, frag, page_count)
+            SELECT @id, i.object_id, i.index_id, @db, s.name, o.name, i.name,
+                   ips.index_type_desc, ips.partition_number, pc.n,
+                   ips.avg_fragmentation_in_percent, ips.page_count
+            FROM sys.dm_db_index_physical_stats(@id, NULL, NULL, NULL, ''LIMITED'') AS ips
+            JOIN ' + QUOTENAME(@db) + N'.sys.indexes AS i ON i.object_id = ips.object_id AND i.index_id = ips.index_id
+            JOIN ' + QUOTENAME(@db) + N'.sys.objects AS o ON o.object_id = ips.object_id
+            JOIN ' + QUOTENAME(@db) + N'.sys.schemas AS s ON s.schema_id = o.schema_id
+            CROSS APPLY (SELECT COUNT(*) AS n FROM ' + QUOTENAME(@db) + N'.sys.partitions AS p
+                         WHERE p.object_id = i.object_id AND p.index_id = i.index_id) AS pc
+            WHERE ips.index_id > 0
+              AND ips.page_count > 1000
+              AND ips.avg_fragmentation_in_percent >= 30
+              AND o.type = ''U'';';
+        EXEC sys.sp_executesql @sql, N'@id int, @db sysname', @id = @id, @db = @db;
+        SET @sql = N'USE ' + QUOTENAME(@db) + N'; UPDATE #frag SET stats_updated = STATS_DATE(object_id, index_id) WHERE db_id = @id;';
+        EXEC sys.sp_executesql @sql, N'@id int', @id = @id;
+    END TRY
+    BEGIN CATCH
+        UPDATE #db SET why = N'error ' + CAST(ERROR_NUMBER() AS nvarchar(12)) + N': ' + LEFT(ERROR_MESSAGE(), 300) WHERE db_id = @id;
+    END CATCH;
+    FETCH NEXT FROM db_cursor INTO @id, @db;
 END
 CLOSE db_cursor; DEALLOCATE db_cursor;
+
+DECLARE @databases int = (SELECT COUNT(*) FROM #db), @unread int = (SELECT COUNT(*) FROM #db WHERE why IS NOT NULL);
 
 SELECT metric_item, metric_value, metric_unit, status, message
 FROM (
@@ -97,11 +114,17 @@ FROM (
 
     UNION ALL
 
+    SELECT CAST('not_read:' + d.db_name AS varchar(400)), 'not read', 'unreadable', 'LOGGING',
+           CAST(N'db=' + d.db_name + N' | why=' + REPLACE(d.why, N'|', N' ') AS varchar(1000)), 3
+    FROM #db AS d WHERE d.why IS NOT NULL
+
+    UNION ALL
+
     SELECT
         CAST('index_fragmentation :: summary' AS varchar(400)) AS metric_item,
         CAST(CAST((SELECT COUNT(*) FROM #frag) AS varchar(12)) AS varchar(64)) AS metric_value,
         CAST('count' AS varchar(32)) AS metric_unit,
-        CAST(CASE WHEN EXISTS (SELECT 1 FROM #frag WHERE frag >= 60) THEN 'LOGGING' ELSE 'OK' END AS varchar(16)) AS status,
+        CAST(CASE WHEN @unread > 0 OR EXISTS (SELECT 1 FROM #frag WHERE frag >= 60) THEN 'LOGGING' ELSE 'OK' END AS varchar(16)) AS status,
         -- The partitioned count is here because "227 fragmented indexes" and "227 fragmented
         -- partitions of 40 indexes" are different findings and the first one is the wrong one.
         CAST(N'fragmented_indexes(>=30%,>1000pg)=' + CAST((SELECT COUNT(*) FROM #frag) AS nvarchar(12))
@@ -110,9 +133,11 @@ FROM (
                    + ISNULL(schema_name, N'?') + N'.' + ISNULL(table_name, N'?') + N'.'
                    + ISNULL(index_name, N'?')) FROM #frag) AS nvarchar(12))
              + N' total_mb=' + CAST(CAST((SELECT ISNULL(SUM(page_count), 0) * 8.0 / 1024 FROM #frag) AS decimal(12, 1)) AS nvarchar(24))
+             + N' databases_read=' + CAST(@databases - @unread AS nvarchar(12)) + N' of ' + CAST(@databases AS nvarchar(12))
              AS varchar(1000)) AS message,
         0 AS sort_rank
 ) AS q
 ORDER BY q.sort_rank, q.metric_item;
 
 IF OBJECT_ID('tempdb..#frag') IS NOT NULL DROP TABLE #frag;
+IF OBJECT_ID('tempdb..#db') IS NOT NULL DROP TABLE #db;

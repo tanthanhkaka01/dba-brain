@@ -531,7 +531,7 @@ class WebApp:
         token = request.cookie(self._login_cookie)
         if not _LOGIN_TOKEN.fullmatch(token):
             token = web_auth.new_csrf_token()
-        page = pages.login_page(prefix=self.prefix, has_users=self.auth.has_any_user(), csrf=token, **shown)
+        page = pages.login_page(prefix=self.prefix, first_run=not self.auth.has_any_user() or self.auth.bootstrap_pending(), csrf=token, **shown)
         return Response.html(page, status=status).with_cookie(
             self._login_cookie, token, secure=self.settings.cookie_secure,
             samesite=self.settings.cookie_samesite, path=f"{self.prefix}/login")
@@ -539,9 +539,7 @@ class WebApp:
     def _get_login(self, request: Request) -> Response:
         if self.current_session(request) is not None:
             return Response.redirect(f"{self.prefix}/")
-        self.auth.ensure_bootstrap_admin()
-        return self._login_page(request, next_url=request.first.get("next", ""),
-                                first_run=self.auth.bootstrap_pending())
+        return self._login_page(request, next_url=request.first.get("next", ""))
 
     def _route_password(self, request: Request, session: dict[str, Any]) -> Response:
         """Change one's own password - forced at the first sign-in of the bootstrap admin.
@@ -588,8 +586,9 @@ class WebApp:
             secure=self.settings.cookie_secure, samesite=self.settings.cookie_samesite)
 
     def _post_login(self, request: Request) -> Response:
+        from dbabrain.db.web_auth_store import REASON_IP_THROTTLED, REASON_LOCKED, SHIPPED_PASSWORD
+
         form = request.form
-        self.auth.ensure_bootstrap_admin()
         held = request.cookie(self._login_cookie)
         if not _LOGIN_TOKEN.fullmatch(held) or not web_auth.tokens_match(form.get("csrf", ""), held):
             # Before the password is looked at: a form this console did not give tries nobody's, and is counted
@@ -605,9 +604,12 @@ class WebApp:
             lockout_minutes=self.settings.lockout_minutes,
             max_failed_per_ip=self.settings.max_failed_logins_per_ip,
         )
+        if user is not None and int(user["must_change_password"] or 0) and form.get("password", "") == SHIPPED_PASSWORD:
+            # admin / admin, made by a visit before 2.11 and never signed in to: anybody on the network knows it.
+            return self._login_page(request, status=403, next_url=form.get("next", ""), username=form.get("username", ""),
+                                    error="This account still has the password it was shipped with, which opens nothing any more. "
+                                          "`dbabrain webhost bootstrap-admin`, on the machine that runs dbabrain, gives it another.")
         if user is None:
-            from dbabrain.db.web_auth_store import REASON_IP_THROTTLED, REASON_LOCKED
-
             # One message for every failure except the lockout. A lockout has to be
             # distinguishable or the user retries forever against a door that will not open for
             # fifteen minutes; the rest stay identical so the form cannot be used to find out who

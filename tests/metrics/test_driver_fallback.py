@@ -193,7 +193,7 @@ def test_the_candidate_walk_records_what_it_tried_and_what_answered():
     assert opened.encryption == "no"
     # Every attempt, in order, with the losers' errors kept: two Driver 18 encryption modes first.
     assert [(a.driver.split()[2], a.encryption, a.ok) for a in opened.attempts] == [
-        ("18", "optional", False), ("18", "no", False), ("17", "no", True),
+        ("18", "yes", False), ("18", "optional", False), ("18", "no", False), ("17", "no", True),
     ]
     assert "certificate chain" in opened.attempts[0].error
 

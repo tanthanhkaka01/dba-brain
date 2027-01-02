@@ -43,6 +43,28 @@ def _alert_window_minutes(sql: str) -> int:
     return int(match.group(1))
 
 
+def test_a_database_the_login_may_not_enter_is_passed_over_and_named(sql):
+    """2.11.0.1: one such database, and the metric failed at each of 213 passes, for the two others of its server too."""
+    code = " ".join(line.split("--", 1)[0] for line in sql.splitlines())
+    code = re.sub(r"\s+", " ", code)
+    assert "WHEN ISNULL(HAS_DBACCESS(d.name), 0) = 0 THEN 'NO_ACCESS'" in code
+    assert "not_read = N'the login may not enter this database' WHERE skip_reason = 'NO_ACCESS'" in code
+    assert "CAST('not_read:' + c.database_name AS varchar(256)), CAST(NULL AS varchar(32)), CAST('unreadable' AS varchar(32)), CAST('LOGGING' AS varchar(32))" in code
+
+
+def test_a_finding_made_of_a_secondary_replicas_runs_says_so(sql):
+    """2.10.0.23: the primary keeps the runs of its readable secondaries too, and a plan slow over there read as slow here."""
+    code = re.sub(r"\s+", " ", sql)
+    assert "c.name = 'replica_group_id') THEN N'rs.replica_group_id' ELSE N'NULL' END" in code, "2016 to 2019 have no such column"
+    assert "CASE WHEN MAX(g.replica_group_id) > 1 THEN ', replica_groups='" in code
+
+
+def test_an_error_of_one_database_costs_that_one_alone(sql):
+    code = re.sub(r"\s+", " ", sql)
+    assert "BEGIN TRY INSERT INTO #qs_raw EXEC sp_executesql" in code
+    assert "END TRY BEGIN CATCH UPDATE #qs_cov SET not_read = LEFT(REPLACE(ERROR_MESSAGE()" in code
+
+
 def test_the_scan_still_reads_six_hours(sql):
     """The baseline's window, not the alert's. Shorten this and every regression stops being one:
     with only the current plan in view, best_logical_reads is the bad plan's own number."""

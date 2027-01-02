@@ -64,6 +64,13 @@ def test_a_lost_slot_is_critical_and_its_retained_wal_is_unknown_not_zero():
     assert "'unknown (no restart_lsn)'" in code
 
 
+def test_a_slot_whose_plugin_the_server_refuses_says_so():
+    """2.10.0.24: from the minors of 2026-08-13 a plugin that is not in ``output_plugin_libraries`` is refused, and the slot read as inactive."""
+    code = _code("052_postgresql_replication_slots.sql")
+    assert "s.slot_type = 'logical' AND NOT EXISTS" in code and "current_setting('output_plugin_libraries', true) IS NOT NULL AS plugin_refused" in code
+    assert "CASE WHEN g.plugin_refused THEN ', plugin_refused=yes: it is not in output_plugin_libraries ('" in code
+
+
 def test_an_unreserved_slot_or_little_safe_wal_left_is_a_warning():
     code = _code("052_postgresql_replication_slots.sql")
     assert "WHEN sl.wal_status = 'unreserved' THEN 'WARNING'" in code

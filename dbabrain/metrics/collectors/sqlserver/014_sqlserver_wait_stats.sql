@@ -45,8 +45,10 @@ DECLARE @busy_share_pct decimal(10,2) = 50.0;   -- a wait type has to dominate b
 DECLARE @signal_pct_warn decimal(10,2) = 25.0;  -- runnable-queue pressure: waiting for a CPU, not for a resource
 
 -- Worker starvation (THREADPOOL) has its own row, graded at any rank: a task queued for a worker is
--- a session that cannot run, and the next symptom is logins refused. Any THREADPOOL wait in the
--- sample, or a task in a scheduler's work queue at either read, is WARNING; it is CRITICAL when it
+-- a session that cannot run, and the next symptom is logins refused. A THREADPOOL wait
+-- counted in the sample is WARNING. Waiters or a work queue at one read alone, with nothing counted
+-- between the two, are in the message and are OK: a task on its way to a worker is seen so, and 114 of
+-- one instance's 118 warnings of a week were that, with 75 of 960 workers in use. It is CRITICAL when it
 -- lasts - waiters or a work queue at both reads, or THREADPOOL time adding up to this share of the
 -- sample (100 = on average one task waited for a worker the whole time).
 DECLARE @threadpool_sustained_pct decimal(10,2) = 100.0;
@@ -322,12 +324,10 @@ SELECT
                  OR (@work_queue_first > 0 AND @work_queue_second > 0)
                  OR (@tp_wait_ms * 100.0 / NULLIF(@elapsed_ms, 0) >= @threadpool_sustained_pct)
             THEN 'CRITICAL'
+            -- One read alone that saw a waiter or a queue, with no wait counted between the reads, is in the
+            -- message and is no alert: a task on its way to a worker, not a shortage of workers.
             WHEN @tp_wait_ms > 0
                  OR @tp_tasks > 0
-                 OR @waiting_first > 0
-                 OR @waiting_second > 0
-                 OR @work_queue_first > 0
-                 OR @work_queue_second > 0
             THEN 'WARNING'
             ELSE 'OK'
         END AS varchar(16)) AS status,

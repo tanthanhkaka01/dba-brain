@@ -106,7 +106,7 @@ def evaluate(handover: dict, env: dict | None = None) -> list[dict]:
     used = list(reversed(reads[:len(intervals) + 1]))
     return [store_reads.row(ITEM, f"{first['pct']:.1f}", "%", status, (
         f"{first['requested']:.0f} of {first['total']:.0f} checkpoints requested over {first['seconds']:.0f}s "
-        f"({first['pct']:.1f}%), sustained {above} of {sustain}, requested_pct={first['pct']:.1f}, "
+        f"({first['pct']:.1f}%), {store_reads.sustained_text(above, sustain, levels)}, requested_pct={first['pct']:.1f}, "
         f"checkpoints_in_interval={first['total']:.0f}, counters_since={reads[0]['since'] or 'unknown'}, {limits}, "
         f"{store_reads.cite(SOURCE, [read['id'] for read in used], [read['at'] for read in used])}"))]
 

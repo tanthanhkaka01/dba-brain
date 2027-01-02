@@ -37,7 +37,7 @@ Usage::
     python -m dbabrain.common.cli add-sql '{"db_type": "sqlserver", "server_id": "...", "display_name": "...", "sql_file": "..."}'
     python -m dbabrain.common.cli metric-toggle '{"server_id": "...", "state": "off", "scope": "collector:cmd"}'
     python -m dbabrain.common.cli list-targets
-    python -m dbabrain.common.cli run-sql @request.json    # {"connection": {...}, "sql_text": "SELECT 1 AS x"}
+    python -m dbabrain.common.cli run-sql "@request.json"  # {"connection": {...}, "sql_text": "SELECT 1 AS x"}
 """
 
 from __future__ import annotations
@@ -50,7 +50,9 @@ from pathlib import Path
 from typing import Any
 from dbabrain.common import config_admin
 from dbabrain.common.cli_catalog import STATED_CONNECTION
+from dbabrain.lib import errors, hidden_input
 from dbabrain.lib.json_io import looks_like_json_request
+from dbabrain.lib.paths import DEFAULT_DATA_DIR
 from dbabrain.common.cli_usage import (  # noqa: F401 - re-exported: every name kept its address
     ASK_USAGE,
     CREDENTIAL_REMOVE_USAGE,
@@ -96,6 +98,7 @@ from dbabrain.common.cli_usage import (  # noqa: F401 - re-exported: every name 
 )
 from dbabrain.common.cli_request import COMMAND
 from dbabrain.common.cli_request import (  # noqa: F401 - re-exported: every name kept its address
+    _checked,
     _optional_json_request,
     _read_json_request,
     _read_key_flags,
@@ -117,6 +120,10 @@ from dbabrain.common.cli_gate import (  # noqa: F401 - re-exported: every name k
 )
 
 
+#: A secret's name typed as one word, where its value is asked for on the terminal.
+_SECRET_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+
+
 def _secret_set_command(argv: list[str]) -> int:
     """``secret-set`` — one secret into the encrypted store, with no plaintext file on the way.
 
@@ -135,12 +142,14 @@ def _secret_set_command(argv: list[str]) -> int:
     if argv and argv[0] in {"-h", "--help"}:
         print(SECRET_SET_USAGE)
         return 0
-    if not argv or argv[0] != "-":
+    typed = len(argv) == 1 and _SECRET_REF.fullmatch(argv[0]) is not None and hidden_input.stdin_is_a_console()
+    if not typed and (not argv or argv[0] != "-"):
         print(SECRET_SET_USAGE, file=sys.stderr)
         return response.emit(response.fail(
-            "secret-set", "the request must arrive on stdin (-): a secret given inline is visible "
-                          "on the command line, and one in a file is the plaintext this avoids"))
-    request, code = _read_json_request("-", SECRET_SET_USAGE)
+            "secret-set", "name the secret on a terminal (secret-set <REF>) and its value is asked for, or send the request on stdin (-): a "
+                          "secret given inline is visible on the command line, and one in a file is the plaintext this avoids"))
+    request, code = (_checked({"ref": argv[0], "value": hidden_input.hidden(f"Value of {argv[0]}")}) if typed
+                     else _read_json_request("-", SECRET_SET_USAGE))
     if request is None:
         return code
     ref = str(request.get("ref") or "").strip()
@@ -156,6 +165,7 @@ def _secret_set_command(argv: list[str]) -> int:
     source = Path(TOOL_ROOT) / "secrets" / "secret_text.json"
     key = resolve_store_key() or None
     try:
+        hidden_input.first_passphrase_again(DEFAULT_DATA_DIR, key)
         if request.get("also_plaintext"):
             written = _secret_text.set_secret_everywhere(
                 DEFAULT_DATA_DIR, ref, value, key=key, plaintext_store=source,
@@ -164,7 +174,7 @@ def _secret_set_command(argv: list[str]) -> int:
             written = _secret_text.set_secret_text(
                 DEFAULT_DATA_DIR, ref, value, key=key, overwrite=bool(request.get("overwrite")))
     except Exception as exc:  # noqa: BLE001 - reported as a response like every other command.
-        return response.emit(response.fail("secret-set", str(exc).replace(value, "<value>")))
+        return response.emit(response.fail("secret-set", hidden_input.said_without(value, exc)))
 
     plaintext: dict = {"path": str(source), "exists": source.exists()}
     if source.exists():
@@ -233,7 +243,7 @@ def _secret_remove_command(argv: list[str]) -> int:
                                                key=resolve_store_key() or None,
                                                plaintext_store=source)
     except Exception as exc:  # noqa: BLE001 - reported as a response like every other command.
-        return response.emit(response.fail("secret-remove", str(exc).replace(value, "<value>")))
+        return response.emit(response.fail("secret-remove", hidden_input.said_without(value, exc)))
     places = [name for name, flag in (("the encrypted store", done["removed"]),
                                       (f"the plaintext source {source}", done["plaintext_removed"])) if flag]
     return response.emit(response.ok(
@@ -351,9 +361,6 @@ def _ai_key_command(argv: list[str]) -> int:
     is the plaintext this avoids. The key is stored first, then the settings point at it, so an
     assistant switched on never names a key the store does not hold.
     """
-    import getpass
-    import os
-
     from dbabrain.lib import ai_assist as ai_rules
     from dbabrain.lib import response
     from dbabrain.lib import secret_text as _secret_text
@@ -364,11 +371,11 @@ def _ai_key_command(argv: list[str]) -> int:
         print(AI_KEY_USAGE)
         return 0
     if not argv:
-        if not sys.stdin.isatty():
+        if not hidden_input.stdin_is_a_console():
             print(AI_KEY_USAGE, file=sys.stderr)
             return response.emit(response.fail(
                 "ai-key", "no terminal to ask the key on: pipe the request on stdin with '-'"))
-        request: dict[str, Any] = {"value": getpass.getpass("Anthropic API key (it is not shown): ")}
+        request: dict[str, Any] = {"value": hidden_input.hidden("Anthropic API key")}
     elif argv[0] != "-":
         print(AI_KEY_USAGE, file=sys.stderr)
         return response.emit(response.fail(
@@ -403,9 +410,10 @@ def _ai_key_command(argv: list[str]) -> int:
     except Exception:  # noqa: BLE001 - an empty node has no store yet; set_secret_text says what is wrong
         held = None
     try:
+        hidden_input.first_passphrase_again(data_dir, key)
         written = _secret_text.set_secret_text(data_dir, ref, value, key=key, overwrite=overwrite)
     except Exception as exc:  # noqa: BLE001 - reported as a response like every other command
-        return response.emit(response.fail("ai-key", str(exc).replace(value, "<value>")))
+        return response.emit(response.fail("ai-key", hidden_input.said_without(value, exc)))
 
     warnings: list[str] = []
     if not value.startswith("sk-ant-"):
@@ -468,10 +476,14 @@ def _instance_add_command(argv: list[str]) -> int:
     request, code = _read_json_request(argv[0], instance_admin.USAGE)
     if request is None:
         return code
+    key = resolve_store_key() or None
     try:
-        outcome = instance_admin.add_instance(
-            request, key=resolve_store_key() or None)
-    except instance_admin.InstanceAdminError as exc:
+        if (request.get("username") and request.get("password") is None and not request.get("password_ref") and hidden_input.stdin_is_a_console()):
+            request = {**request, "password": hidden_input.hidden(f"Password of {request['username']} on {request.get('server_id')}")}
+        if request.get("password") is not None:
+            hidden_input.first_passphrase_again(DEFAULT_DATA_DIR, key)
+        outcome = instance_admin.add_instance(request, key=key)
+    except (instance_admin.InstanceAdminError, errors.Refused) as exc:
         return response.emit(response.fail("instance-add", str(exc)))
     if isinstance(request, dict) and request.get("keep_default"):
         # Nothing was registered: a login was filed beside the default, and `replaced` is that login.
@@ -588,10 +600,12 @@ def _remote_credential_add_command(argv: list[str]) -> int:
     request, code = _read_json_request(argv[0], usage)
     if request is None:
         return code
+    key = resolve_store_key() or None
     try:
-        outcome = remote_credential_admin.add_remote_credential(
-            request, key=resolve_store_key() or None)
-    except remote_credential_admin.InstanceAdminError as exc:
+        if request.get("password") is not None:
+            hidden_input.first_passphrase_again(DEFAULT_DATA_DIR, key)
+        outcome = remote_credential_admin.add_remote_credential(request, key=key)
+    except (remote_credential_admin.InstanceAdminError, errors.Refused) as exc:
         return response.emit(response.fail("remote-credential-add", str(exc)))
     verb = "replaced" if outcome["replaced"] else "registered"
     tail = (f"and wired cmd_access ({outcome['method']}) on {outcome['server_id']}"

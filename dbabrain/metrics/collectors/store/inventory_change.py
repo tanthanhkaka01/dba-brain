@@ -28,6 +28,13 @@ could not read (``metric_unit`` ``unreadable``, its item the section) on **eithe
 rows of unit ``summary`` (what the read was made with) are not inventory. Items are ``<section>:<name>``. A read
 may say what it is made of, in a summary row ``sections`` (``account|sudo|key``): a section only one of the two reads is made of is
 **a baseline, not news** - a collector that reads more after an upgrade raised an ERROR for every account it had not looked at before.
+So is a section the two reads **listed in different ways**: its name carries the number of the way, ``dynamic@2``, 1 where none is
+said. A collector that gives something a row of its own, or drops, names or values one otherwise, raises the number of that section -
+595 changes on 70 hosts were one collector's new way of listing. The other sections are compared as ever.
+
+And so is an item the metric's setting ``CHANGE_LEAVE_OUT`` names (patterns, with a blank between them): a thing that comes and
+goes by its nature. The DHCP client opens its port for seconds at every renewal, and was 84 changes of one host's ports - every
+one of them. The item stays in the list while it is there.
 
 Every outcome is a row. Each change is ``change:<kind>:<item>``, unit ``change``, its value the item's
 value after (before, when removed), naming the two reads and the stored rows it was made from
@@ -38,9 +45,10 @@ value after (before, when removed), naming the two reads and the stored rows it 
 from __future__ import annotations
 
 import os
+from fnmatch import fnmatchcase
 
 from dbabrain.lib import store_reads
-from dbabrain.lib.store_reads import CHANGE_UNIT, SUMMARY_UNIT, UNREADABLE_UNIT
+from dbabrain.lib.store_reads import CHANGE_UNIT, SECTIONS_ITEM, SUMMARY_UNIT, UNREADABLE_UNIT
 
 #: Units whose rows are not inventory items.
 NOT_COMPARED_UNITS = frozenset({UNREADABLE_UNIT, SUMMARY_UNIT, CHANGE_UNIT})
@@ -80,35 +88,40 @@ def _in_section(item: str, sections: set[str]) -> bool:
     return any(item == section or item.startswith(section + ":") for section in sections)
 
 
-#: The summary row that names the sections a read is made of, ``|`` between them.
-SECTIONS_ITEM = "sections"
+#: The way a section was listed where its name in the row ``sections`` says no number (``dynamic@2``).
+FIRST_WAY = "1"
 
 
-def _made_of(read: dict) -> tuple[set[str], bool]:
-    """The sections a read is made of, and whether it says so itself; one that does not is made of those it has a row of."""
+def _made_of(read: dict) -> tuple[dict[str, str], bool]:
+    """``section -> the way it was listed`` of a read, and whether it says so itself; one that does not is made of the
+    sections it has a row of, listed the first way."""
     items = read.get("items") or {}
     stated = items.get(SECTIONS_ITEM) or {}
     if str(stated.get("metric_unit") or "").lower() == SUMMARY_UNIT and stated.get("metric_value"):
-        return {name for name in str(stated["metric_value"]).split("|") if name}, True
-    return {item.partition(":")[0] for item in items}, False
+        named = [name.partition("@") for name in str(stated["metric_value"]).split("|") if name]
+        return {section: way or FIRST_WAY for section, _, way in named}, True
+    return {item.partition(":")[0]: FIRST_WAY for item in items}, False
 
 
-def only_in_one(previous: dict, current: dict) -> set[str]:
-    """The sections one of the two reads is made of and the other is not. Known only where a read says it: without that a
-    section with no row may be one whose last item went, which is news."""
+def not_comparable(previous: dict, current: dict) -> tuple[set[str], set[str]]:
+    """The sections one of the two reads is made of and the other is not, and those the two listed in different ways. Known
+    only where a read says it: without that a section with no row may be one whose last item went, which is news."""
     before, said_before = _made_of(previous)
     after, said_after = _made_of(current)
-    return before ^ after if said_before or said_after else set()
+    if not (said_before or said_after):
+        return set(), set()
+    return set(before) ^ set(after), {name for name in set(before) & set(after) if before[name] != after[name]}
 
 
-def changes(previous: dict, current: dict) -> list[dict]:
-    """What differs between two reads: ``[{kind, item, before, after, before_id, after_id}]``, by item."""
+def changes(previous: dict, current: dict, leave_out: tuple[str, ...] = ()) -> list[dict]:
+    """What differs between two reads: ``[{kind, item, before, after, before_id, after_id}]``, by item. ``leave_out``: patterns of
+    items whose coming and going is no news."""
     before, skipped_before = _inventory(previous)
     after, skipped_after = _inventory(current)
-    skipped = skipped_before | skipped_after | only_in_one(previous, current)
+    skipped = (skipped_before | skipped_after).union(*not_comparable(previous, current))
     found: list[dict] = []
     for item in sorted(set(before) | set(after)):
-        if _in_section(item, skipped):
+        if _in_section(item, skipped) or any(fnmatchcase(item, pattern) for pattern in leave_out):
             continue
         old, new = before.get(item), after.get(item)
         old_value = "" if old is None else str(old.get("metric_value") or "")
@@ -162,7 +175,8 @@ def evaluate(handover: dict, env: dict | None = None, *, now: float | None = Non
     previous_at = str(reads[1].get("collected_at") or "")
     levels = _levels(env)
     rows: list[dict] = []
-    found = changes(reads[1], reads[0])
+    leave_out = tuple(str(env.get("CHANGE_LEAVE_OUT", "") or "").split())
+    found = changes(reads[1], reads[0], leave_out)
     for change in found:
         status = levels.get(change["kind"])
         if not status:
@@ -179,11 +193,15 @@ def evaluate(handover: dict, env: dict | None = None, *, now: float | None = Non
                         f"source_metric={source}, source_ids={ids}, source_at={at}"),
         })
     stated = ", ".join(f"{kind} {level}" for kind, level in levels.items()) or "none"
-    new = sorted((only_in_one(reads[1], reads[0]) & _made_of(reads[0])[0]) - {SECTIONS_ITEM, "read_as"})
+    only_in_one, listed_otherwise = not_comparable(reads[1], reads[0])
+    new = sorted((only_in_one & set(_made_of(reads[0])[0])) - {SECTIONS_ITEM, "read_as"})
     rows.append(_summary("OK", f"{len(rows)} change(s) reported, {len(found) - len(rows)} of a kind not reported, "
                                f"between the read of {previous_at} and the read of {newest_at} of {source} "
                                f"(reported: {stated})"
-                               + (f"; read for the first time, the baseline: {' '.join(new)}" if new else "")))
+                               + (f"; read for the first time, the baseline: {' '.join(new)}" if new else "")
+                               + (f"; listed in another way than at the read before, the baseline: {' '.join(sorted(listed_otherwise))}"
+                                  if listed_otherwise else "")
+                               + (f"; not compared, by the metric's setting: {' '.join(leave_out)}" if leave_out else "")))
     return rows
 
 

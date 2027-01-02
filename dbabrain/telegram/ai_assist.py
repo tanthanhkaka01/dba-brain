@@ -480,7 +480,7 @@ class Runner:
                  secrets: dict[str, str], call: ai_agent.ModelCall | None = None,
                  download: Any = None, now: datetime | None = None,
                  clock: Any = time.monotonic, tool_root: Path | None = None,
-                 deliver: Any = None) -> None:
+                 deliver: Any = None, budget_started_at: float | None = None) -> None:
         self.config = config
         self.config_path = Path(config_path)
         self.data_dir = self.config_path.absolute().parent / "data"  # absolute(), never resolve(): config.json is a link into memory on a sealed worker (2.0.0)
@@ -493,7 +493,10 @@ class Runner:
         self.now = now
         self.clock = clock
         self.started = clock()
-        self.deadline = self.started + float(settings.run_budget_seconds)
+        # From the start of the process where the scheduler runs it: its timeout is counted from there, and a pass that
+        # is not the process's first has that much less (db.another_pass).
+        self.deadline = (self.started if budget_started_at is None else budget_started_at) + float(
+            settings.run_budget_seconds)
         self.target = StoreTarget.coerce(config.store)
         self.store = AiAssistStore(self.target)
         self.send_store = DbaBrainStore(self.target)
@@ -1202,7 +1205,8 @@ def ask_from_cli(*, config: Any, config_path: str | Path, question: str, asker: 
 
 
 def run_ai_assist(*, config: Any, config_path: str | Path, call: ai_agent.ModelCall | None = None,
-                  download: Any = None, now: datetime | None = None) -> dict[str, Any]:
+                  download: Any = None, now: datetime | None = None,
+                  budget_started_at: float | None = None) -> dict[str, Any]:
     """One run of the job. *Not configured* and *not installed* are states: said, and skipped."""
     from dbabrain.lib.secret_text import load_secret_text
 
@@ -1220,5 +1224,5 @@ def run_ai_assist(*, config: Any, config_path: str | Path, call: ai_agent.ModelC
     if missing:
         return {"ok": True, "skipped": True, "reason": missing}
     runner = Runner(config=config, config_path=config_path, settings=settings, api_key=api_key, secrets=secrets,
-                    call=call, download=download, now=now)
+                    call=call, download=download, now=now, budget_started_at=budget_started_at)
     return runner.run()

@@ -550,3 +550,12 @@ def test_probes_from_before_the_timing_existed_say_so():
     assert probe["available"] is False
     assert probe["targets"][0]["untimed"] == 1
     assert "0.30.0" in probe["reason"]
+
+
+def test_a_database_query_store_was_not_read_in_is_named_and_makes_no_interval():
+    """2.11.0.1: a login that may not enter one database lost the percentiles of all."""
+    row = _make_row(metric_code="QUERY_LATENCY_PERCENTILES", metric_item="not_read:Stage", metric_value="", metric_unit="unreadable",
+                    message="database=Stage, not_read=the login may not enter this database", collected_at="2026-10-02T01:00:00Z")
+    block = build_latency([row])["sqlserver"]
+    assert block["collected"] and not block["available"] and block["databases"] == []
+    assert block["notRead"] == [{"database": "Stage", "why": "the login may not enter this database"}]

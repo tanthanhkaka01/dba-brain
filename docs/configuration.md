@@ -340,7 +340,7 @@ would cost more than the work being scheduled. Everything that is *not* that hot
 rule through the CLI instead:
 
 ```bash
-python -m dbabrain.common.cli due-check @data/due_request.json
+python -m dbabrain.common.cli due-check "@data/due_request.json"
 # -> {"due": false, "reason": "interval not elapsed: 270s/300s",
 #     "last_run": "...", "next_due_at": "..."}
 ```
@@ -466,7 +466,7 @@ else is JSON. Start from [`.env.example`](../.env.example).
 | `DBABRAIN_STORE_CONFIG` | Overrides the store declaration path, for a side-install or a test. |
 | `DBABRAIN_<APP>_CONFIG` | Per-app configuration path — see §2. |
 | `TELEGRAM_BOT_TOKEN` | The bot token, if you supply it by environment instead of the secret store. The variable *name* comes from `bot_token_env`. |
-| `DBABRAIN_SSH_KNOWN_HOSTS` | A file to pin SSH host keys in (0.35.0): a host's key is written there the first time it is seen, and a different key refuses the connection before anything is sent. Unset, every key is accepted, as before. |
+| `DBABRAIN_SSH_KNOWN_HOSTS` | Another file for the SSH host keys this node has met; without it `runtime/ssh_known_hosts`. A host's key is said and kept there at the first connection, and a different one refuses before anything is sent (2.11: until then only where this named a file). A host that was rebuilt: `ssh-keygen -R <host> -f <file>`, then connect again. Name a cluster's nodes by their own addresses: one that moves between two machines answers with two keys. |
 | `DBABRAIN_LOG_SCOPE` | Overrides the log scope name, when one app runs under several names. |
 
 **A database login's reference doubles as an environment variable name.** At use time the `password_ref`
@@ -490,6 +490,10 @@ comes from the package. A path in configuration
 the installer put it: the shipped files live with the component that runs them
 (`dbabrain/metrics/collectors/`, `dbabrain/common/backup_scripts/`, and so on), and
 `BUILTIN_ASSET_ROOTS` in `dbabrain/lib/paths.py` is the one place the two spellings meet.
+
+Your copy goes on winning after its reason has gone, and hides every later mend of that file. `dbabrain metrics own-files` lists yours with
+what each is to the package's: the same, different in comments alone, or something else. `--remove <path> --apply` takes one out, on a
+sealed node with its sealed copy; one that says something else goes only with `--also-different`, and one the package does not have not at all.
 
 ---
 
@@ -524,7 +528,7 @@ dbabrain export-data '{"bundle": "prod-bundle.json", "format": "txt"}'
 mkdir estate && cd estate
 dbabrain import-data '{"bundle": "prod-bundle.json", "root": ".", "plan_only": true, "format": "txt"}'   # writes nothing
 dbabrain import-data '{"bundle": "prod-bundle.json", "root": ".", "format": "txt"}'
-export DBABRAIN_SECRET_KEY='<the source machine's passphrase>'
+read -rsp 'Passphrase: ' DBABRAIN_SECRET_KEY; echo; export DBABRAIN_SECRET_KEY   # the source machine's
 dbabrain check-credentials                              # proves the store decrypts here
 ```
 

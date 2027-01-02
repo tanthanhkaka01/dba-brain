@@ -81,7 +81,7 @@ BEGIN
     VALUES (
         'sql_agent_service',
         'Not installed',
-        NULL,
+        'service',
         'LOGGING',
         'status_desc=Not installed, startup_type_desc=Not applicable, service_account=Not applicable, note=SQL Server Express edition does not include SQL Server Agent'
     );
@@ -108,7 +108,7 @@ BEGIN
     SELECT TOP (1)
         'sql_agent_service',
         CASE WHEN @scheduled_jobs > 0 THEN CAST(ISNULL(status_desc, 'Not running') AS varchar(32)) ELSE 'Not enabled' END,
-        NULL,
+        'service',
         CASE WHEN @scheduled_jobs > 0 THEN 'CRITICAL' ELSE 'OK' END,
         CONCAT(
             'service_name=', ISNULL(servicename, 'SQL Server Agent'),
@@ -134,7 +134,7 @@ BEGIN
     SELECT TOP (1)
         CAST('sql_agent_service' AS varchar(256)) AS metric_item,
         CAST(status_desc AS varchar(32)) AS metric_value,
-        CAST(NULL AS varchar(32)) AS metric_unit,
+        CAST('service' AS varchar(32)) AS metric_unit,
         CASE
             WHEN status_desc = 'Running' THEN 'OK'
             WHEN @agent_not_automatic_is_down = 0 AND startup_type_desc IN ('Manual', 'Disabled') THEN 'OK'
@@ -155,7 +155,7 @@ BEGIN
         VALUES (
             'sql_agent_service',
             'Not installed',
-            NULL,
+            'service',
             'CRITICAL',
             'status_desc=Not installed, startup_type_desc=Unknown, service_account=Unknown, note=SQL Server Agent service not found in sys.dm_server_services'
         );

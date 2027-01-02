@@ -52,9 +52,16 @@ INSERT INTO @critical_types (error_type) VALUES
 DECLARE @since_hours int = 24;
 DECLARE @since datetime = DATEADD(hour, -@since_hours, GETDATE());
 
-INSERT INTO #errorlog
-EXEC master.dbo.xp_readerrorlog
-    0, 1, NULL, NULL, @since, NULL, N'desc';
+-- Two ways to the same log (2.11). securityadmin, the right this metric asks for, opens sp_readerrorlog and not the extended
+-- procedure beneath it: of two servers whose login has that role the log was told as unreadable. sp_readerrorlog takes no
+-- time window, so xp_readerrorlog stays the way wherever its EXECUTE is granted, and the whole log is read only where it is not.
+IF HAS_PERMS_BY_NAME(N'master.sys.xp_readerrorlog', N'OBJECT', N'EXECUTE') = 1
+    INSERT INTO #errorlog
+    EXEC master.dbo.xp_readerrorlog
+        0, 1, NULL, NULL, @since, NULL, N'desc';
+ELSE
+    INSERT INTO #errorlog
+    EXEC master.sys.sp_readerrorlog 0, 1;
 
 -- base_log/matched_errors used to be CTEs, and matched_errors was referenced three times
 -- further down (the aggregate, the worst-line pick, and the per-type detail). A CTE is not

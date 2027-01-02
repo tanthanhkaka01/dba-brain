@@ -15,7 +15,7 @@ from typing import Any
 from dbabrain.lib import server_tables as table_rules
 from dbabrain.lib.coerce import as_float
 from dbabrain.lib.json_io import load_json_file
-from dbabrain.lib.store_reads import CHANGE_UNIT, SUMMARY_UNIT, UNREADABLE_UNIT
+from dbabrain.lib.store_reads import CHANGE_UNIT, SECTIONS_ITEM, SUMMARY_UNIT, UNREADABLE_UNIT
 from dbabrain.reports import page_texts
 from dbabrain.reports.server_series import metric_summary_items
 
@@ -129,23 +129,27 @@ def build_tables(rows: list[dict[str, Any]], change_rows: list[dict[str, Any]],
             continue
         if table.get("one_row_by"):
             own = _one_row(own, table["one_row_by"])
-        sections = set(table.get("sections", []))
+        sections, units = set(table.get("sections", [])), set(table.get("units", []))
+        if units and not any(str(row.get("metric_unit") or "") in {*units, UNREADABLE_UNIT} for row in own):
+            continue
         listed, unread, summary, failed = [], [], [], []
         for row in own:
             unit = str(row.get("metric_unit") or "")
+            if unit == SUMMARY_UNIT and row.get("metric_item") == SECTIONS_ITEM:
+                continue
             if not str(row.get("metric_item") or "").strip():
                 failed.append(str(row.get("message") or "the collection failed and gave no reason"))
             elif unit == UNREADABLE_UNIT:
                 unread.append({"section": str(row["metric_item"]), "why": str(row.get("message") or "")})
             elif unit == SUMMARY_UNIT or row["metric_item"] in metric_summary_items().get(row["metric_code"], ()):
                 summary.append(str(row.get("message") or ""))
-            elif not sections or _section(row["metric_item"]) in sections:
+            elif (not sections or _section(row["metric_item"]) in sections) and (not units or unit in units):
                 listed.append(_row(row, table))
         # Advice first; within each half by the columns from the left.
         listed.sort(key=lambda one: (not one["remark"], _in_order(one["cells"])))
         used = [column for column in table["columns"] if any(one["cells"][column["field"]] not in ("", None) for one in listed)]
         built.append({
-            "key": table["key"], "title": table["title"], "note": table.get("note", ""),
+            "key": table["key"], "title": table["title"], "note": table.get("note", ""), "under": table.get("under", ""),
             "columns": [{"field": column["field"], "label": column["label"], "number": bool(column.get("number"))} for column in used],
             "rows": [{"cells": {column["field"]: one["cells"][column["field"]] for column in used}, "remark": one["remark"]} for one in listed],
             "remarked": sum(1 for one in listed if one["remark"]),

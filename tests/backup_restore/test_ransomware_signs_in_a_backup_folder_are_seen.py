@@ -5,7 +5,7 @@ and renamed files to `*.L0CK3D`. No engine writes such a file, so one in a backu
 attack, not a backup:
 
 * the backup folder is listed by those names only (``file-checksum``'s folder form with an include
-  list), so a clean folder costs one listing; a hit is CRITICAL, named, and engages the lockdown;
+  list), so a clean folder costs one listing; a hit is CRITICAL, named, and says how to hold every delete;
 * a file far from its own history - three times bigger or a third the size of the median of the
   same database's and type's earlier backups (BACKUP_SIZE_ANOMALY) - is a WARNING: encrypted data
   does not compress;
@@ -38,17 +38,13 @@ def test_the_markers_name_the_c3rb3r_wave_and_the_generic_notes():
         assert pattern in I.RANSOM_MARKERS
 
 
-def test_a_marker_in_the_folder_is_critical_and_engages_the_lockdown(monkeypatch, catalog):
-    engaged = []
+def test_a_marker_in_the_folder_is_critical_named_and_says_how_to_hold_everything(monkeypatch, catalog):
     monkeypatch.setattr(backup_module, "_ransom_markers",
                         lambda item, **k: {"checked": True, "error": None,
                                            "markers": ["read-me3.txt", "APPDB_FULL_1.bak.L0CK3D"]})
-    monkeypatch.setattr(backup_module, "_engage_lockdown",
-                        lambda app_config, metadata, *, reason, by: engaged.append(reason) or " - LOCKDOWN ON")
     row = receipts._scheduled(monkeypatch, catalog, receipts._job(), [receipts._line("A", "FULL", "/b/a.bak")])
     assert row["level"] == "critical" and "RANSOM MARKERS" in row["message"]
-    assert "read-me3.txt" in row["message"] and "LOCKDOWN ON" in row["message"]
-    assert engaged and "read-me3.txt" in engaged[0]
+    assert "read-me3.txt" in row["message"] and "/spbot_lockdown" in row["message"]
 
 
 def test_a_clean_folder_says_nothing(monkeypatch, catalog):

@@ -117,9 +117,10 @@ required_by, and an active record with a gap is refused with every gap named:
   pg_bin_dir     PostgreSQL on the host itself: the binaries that run its cluster
   a login        every engine: username (+ password or password_ref), its default credential
 
-The login - this command never asks for a password, so a record with none has no login:
+The login - a record that names none has none:
 
-  username       the login. With it, give exactly one of:
+  username       the login. On a terminal its password is asked for, not shown, when the request states
+                 neither of these; with nobody to ask, the request states one of them:
     password       stored straight into the ENCRYPTED store; never written in clear
     password_ref   the name of a secret that already exists
   credential_name  optional; derived from server_id + db_type when absent. It is written to the
@@ -250,8 +251,8 @@ def add_instance(request: dict[str, Any] | None = None, *,
     if username and password is None and not password_ref:
         raise InstanceAdminError(
             f"username {username!r} was given with no password and no password_ref, so the target "
-            "would resolve to no credential. Pass password to store one, or password_ref to point "
-            "at a secret that already exists.")
+            "would resolve to no credential. Run it on a terminal, where the password is asked for, or pass password to store one, "
+            "or password_ref to point at a secret that already exists.")
     # A database login on a machine with no database is a credential nothing will ever read, and
     # it looks configured. The OS login such a host actually needs is a different file and a
     # different command, so say which rather than writing the wrong one.

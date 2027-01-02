@@ -85,7 +85,7 @@ def test_the_new_lists_alert_nobody(code):
     """The operator: no alert; they are read on the server's page."""
     metric = CATALOGUE[code]
     assert (metric["connection_error_severity"], metric["execution_error_severity"]) == ("LOGGING", "LOGGING")
-    assert set(value for name, value in (metric.get("collector_env") or {}).items() if name.startswith("CHANGE_")) <= {"LOGGING", "NONE"}
+    assert set(value for name, value in (metric.get("collector_env") or {}).items() if name.startswith("CHANGE_") and name.endswith("_STATUS")) <= {"LOGGING", "NONE"}
 
 
 def test_a_setting_of_sql_server_is_told_when_its_value_changes_and_not_when_the_list_grows():

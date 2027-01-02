@@ -21,7 +21,7 @@ import html
 import json
 from typing import Any
 
-from dbabrain.lib import field_names
+from dbabrain.lib import field_names, report_pages
 
 
 def escape(value: Any) -> str:
@@ -317,9 +317,8 @@ def json_script(payload: Any) -> str:
 # --------------------------------------------------------------------------- #
 # Login
 # --------------------------------------------------------------------------- #
-def login_page(*, prefix: str, csrf: str, next_url: str = "", has_users: bool = True,
-               error: str = "", username: str = "", first_run: bool = False) -> str:
-    """The login form. ``has_users=False`` explains a store with no accounts yet; ``csrf`` is the token its post carries.
+def login_page(*, prefix: str, csrf: str, next_url: str = "", error: str = "", username: str = "", first_run: bool = False) -> str:
+    """The login form. ``first_run`` says how the first account is had; ``csrf`` is the token its post carries.
 
     Without that branch a fresh deployment answers every attempt with "wrong username or
     password", which reads as a broken login rather than an empty one.
@@ -328,12 +327,9 @@ def login_page(*, prefix: str, csrf: str, next_url: str = "", has_users: bool = 
     if error:
         banner = f'<div class="alert bad">{escape(error)}</div>'
     elif first_run:
-        banner = ('<div class="alert info">First sign-in: <code>admin</code> / <code>admin</code>. '
-                  'You will be asked to choose a new password before anything else.</div>')
-    elif not has_users:
-        banner = ('<div class="alert info">No accounts exist yet. Create the first one on the '
-                  'worker with<br><code>python -m dbabrain.webhost.cli user-add --username '
-                  '&lt;name&gt; --level 100 --password-stdin</code></div>')
+        banner = ('<div class="alert info">Nobody has signed in here yet. On the machine that runs dbabrain:<br>'
+                  '<code>dbabrain webhost bootstrap-admin</code><br>It prints the first password of <code>admin</code>, once; you choose '
+                  'your own at the first sign-in. In a container: <code>docker exec &lt;container&gt; dbabrain webhost bootstrap-admin</code>.</div>')
     body = f"""
 <div class="auth"><div class="auth-box">
   <div class="brand"><span class="mark">DB</span>DBA Brain</div>
@@ -411,18 +407,9 @@ def _top_bar(prefix: str, session: dict[str, Any], *, back: str = "") -> str:
 </header>"""
 
 
-#: The published pages, as they appear in the console sidebar. Stable file names only — the
-#: per-server pages (`index-usage_<slug>.html`) are reached from the inventory and from their own
-#: list, and listing one estate's servers in shipped code is what
-#: `check-identifiers` refuses.
-REPORT_PAGES = (
-    ("Fleet inventory", "database-inventory.html"),
-    ("Server metrics", "server-metrics.html"),
-    ("SLA", "sla.html"),
-    ("Backups", "backup.html"),
-    ("Restores", "restore.html"),
-    ("Index usage", "index-usage.html"),
-)
+#: The published reports, as they appear in the console sidebar (``lib.report_pages``, its order). The per-server pages
+#: are reached from the inventory and from their own list.
+REPORT_PAGES = tuple((page.label, page.file) for page in report_pages.reports())
 
 
 def _shell(*, prefix: str, session: dict[str, Any], nav: list[dict[str, Any]],

@@ -12,6 +12,8 @@ A table is ``{"key", "title", "metrics", "columns", ...}``, in the order the pag
 * ``columns`` - ``{"field", "label"}`` each: ``item``, ``value``, ``unit``, ``status``, ``message``, or a key of the row's
   message (``key=value``, parted by a comma or ``|``). ``number: true`` sorts it by size. A column no row has is not drawn;
 * ``sections`` - the sections (``<section>:<name>``) of the items it lists; none stated, all of them;
+* ``units`` - the ``metric_unit`` of the rows it lists, where the metric's rows are of several kinds (``grant`` among the accounts of an
+  instance); none stated, all of them. A server that has no such row, and none that was not read, has no such table;
 * ``one_row_by`` - ``{"fields": [...], "section"}``: rows that say the same in these fields are one thing told twice. The row of
   ``section`` is kept, and takes from the other what it does not say itself: a port Docker publishes stood once as its
   container's and once as a socket whose program was not read;
@@ -19,6 +21,7 @@ A table is ``{"key", "title", "metrics", "columns", ...}``, in the order the pag
   listed under the table, newest first;
 * ``remarks`` - ``{"when": {field: [values]}, "text"}``: what is said of a row every ``when`` holds for, by a whole word of
   the field, case aside. Such a row comes first. It is advice, and grades nothing;
+* ``under`` - the section of the page it stands under (:data:`SECTIONS`); without it, with the other tables near the page's end;
 * ``note`` - what the page says above it; ``why`` - the reason, for whoever edits it.
 """
 
@@ -26,12 +29,17 @@ from __future__ import annotations
 
 from typing import Any
 
-__all__ = ["SERVER_TABLES", "change_codes", "listed_codes", "stated_server_tables", "state_server_tables"]
+from dbabrain.lib import report_blocks
+
+__all__ = ["SECTIONS", "SERVER_TABLES", "change_codes", "listed_codes", "stated_server_tables", "state_server_tables"]
 
 #: The key of ``reports_config.json`` that holds the tables.
 SERVER_TABLES = "server_tables"
 
-_TABLE = {"key", "title", "metrics", "columns", "sections", "changes", "remarks", "note", "why", "one_row_by"}
+#: The sections of the server page a table may stand under, in the page's order.
+SECTIONS = report_blocks.codes("server_metrics", without=(*report_blocks.IN_THE_SERVER_PAGE, "tables"))
+
+_TABLE = {"key", "title", "metrics", "columns", "sections", "changes", "remarks", "note", "why", "one_row_by", "under", "units"}
 _COLUMN = {"field", "label", "number"}
 _REMARK = {"when", "text"}
 
@@ -71,9 +79,11 @@ def stated_server_tables(document: Any) -> list[dict[str, Any]]:
         for name in ("key", "title", "note", "why"):
             if name in table and not _text(table[name]):
                 raise ValueError(f"{where}.{name} must be a text")
-        for name in ("metrics", "sections", "changes"):
+        for name in ("metrics", "sections", "changes", "units"):
             if name in table and not _texts(table[name]):
                 raise ValueError(f"{where}.{name} must be a list of texts")
+        if "under" in table and table["under"] not in SECTIONS:
+            raise ValueError(f"{where}.under must be a section of the server page: {', '.join(SECTIONS)}")
         if table["key"] in seen:
             raise ValueError(f"{where}: the table {table['key']} is stated twice")
         seen.add(table["key"])

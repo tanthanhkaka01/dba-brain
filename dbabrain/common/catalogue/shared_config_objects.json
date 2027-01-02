@@ -3766,7 +3766,7 @@
                 "enabled": "active",
                 "ord": "sort_order"
             },
-            "field_count": 37,
+            "field_count": 38,
             "required_field_count": 6,
             "fields": [
                 {
@@ -4460,7 +4460,32 @@
                     },
                     "measured_against": "not a time value",
                     "purpose": "Verify the SQL Server's certificate: Encrypt=yes;TrustServerCertificate=no, only ODBC Driver 17/18, and no fallback to plaintext or pymssql (0.26.0). Off: the driver walk as before, which trusts any certificate.",
-                    "rule": "Reaches every metric and run-sql; restore and backup steps connect as before",
+                    "rule": "Reaches every connection dbabrain's drivers open; the backup and restore scripts sign in with sqlcmd on the database's own host",
+                    "required_by": {
+                        "sqlserver": "optional",
+                        "postgresql": "not_used",
+                        "oracle": "not_used",
+                        "mysql": "not_used",
+                        "host": "not_used"
+                    }
+                },
+                {
+                    "field": "sqlserver_encrypt",
+                    "type": "string",
+                    "required": false,
+                    "default": "prefer",
+                    "range_text": "prefer | require",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": false,
+                        "enum": [
+                            "prefer",
+                            "require"
+                        ]
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "How a connection of dbabrain to this SQL Server is encrypted (2.11). prefer: every byte first (Encrypt=yes), then as the server allows. require: encrypted or not at all, so nobody on the way can talk it down to plaintext. It proves nobody's identity: sqlserver_tls_verify does.",
+                    "rule": "Reaches every connection dbabrain's drivers open; the backup and restore scripts sign in with sqlcmd on the database's own host",
                     "required_by": {
                         "sqlserver": "optional",
                         "postgresql": "not_used",
@@ -5672,14 +5697,14 @@
                     "type": "object",
                     "required": false,
                     "default": "none",
-                    "range_text": "{severity, thresholds, suppress, collapse, severity_policy, collect_only, render_policy, condition_grouping, top_n, sparse_items, chart_summary_only, summary_items, cost, minimum_version, role, enabled, technical_error, backup_health, edition_rule, label, action, action_by_platform, action_by_db_type}",
+                    "range_text": "{severity, thresholds, suppress, collapse, severity_policy, collect_only, render_policy, condition_grouping, top_n, sparse_items, chart_summary_only, summary_items, alert_kind, cost, minimum_version, role, enabled, technical_error, backup_health, edition_rule, label, action, action_by_platform, action_by_db_type}",
                     "constraint": {
                         "kind": "object",
                         "nullable": true,
                         "free_form": true
                     },
                     "measured_against": "not a time value",
-                    "purpose": "How the reports grade and show this metric - and, since 0.39.0, what they call it and tell the reader to do about it: `label` is the name a page prints for the metric (the code in words when absent); `action` is the What to do sentence that is right wherever the metric is collected; `action_by_platform` {windows, linux} and `action_by_db_type` {sqlserver, postgresql, oracle, mysql} hold the words that differ by operating system or engine. The server page and the fleet page read them for the server in front of them (the engine's sentence, then the operating system's, then `action`, then the area's note). `summary_items` names the rows whose grade only sums up the metric's other rows - `databases` over the databases with a finding; a name that begins with `*` is an ending. The pages do not count such a row beside a finding of its own metric that is as grave; where none is, it is the finding and counts.",
+                    "purpose": "How the reports grade and show this metric - and, since 0.39.0, what they call it and tell the reader to do about it: `label` is the name a page prints for the metric (the code in words when absent); `action` is the What to do sentence that is right wherever the metric is collected; `action_by_platform` {windows, linux} and `action_by_db_type` {sqlserver, postgresql, oracle, mysql} hold the words that differ by operating system or engine. The server page and the fleet page read them for the server in front of them (the engine's sentence, then the operating system's, then `action`, then the area's note). `summary_items` names the rows whose grade only sums up the metric's other rows - `databases` over the databases with a finding; a name that begins with `*` is an ending. The pages do not count such a row beside a finding of its own metric that is as grave; where none is, it is the finding and counts. `alert_kind` (2.11) says what an alert of this metric is, which decides how the pages tell one that is over: `state` (it was so until a later read said otherwise: it began and cleared), `event` (it happened: it has a count and no end) or `instant` (it was so in the second it was read: one that did not last is a peak); a metric that states none is read as a state.",
                     "rule": "Free-form in 0.22.0: eighteen keys across the estate, and describing them wrong would be worse than listing them. Its full description is its own item. A sentence is written only for a platform or engine a variant of the metric collects on, and never names the other platform's tools; the sentences were a table in the report's code until 0.39.0, one per metric code for every platform"
                 },
                 {
@@ -7769,7 +7794,7 @@
             "legacy_fields": {
                 "groups": "level_chat_map"
             },
-            "field_count": 18,
+            "field_count": 19,
             "required_field_count": 0,
             "fields": [
                 {
@@ -7945,6 +7970,20 @@
                     },
                     "measured_against": "telegram_users.json level_given_at",
                     "purpose": "How long a level given to a username waits for its owner to write to the bot. A username can change hands, so a waiting level ends, and the first message from the name is told to the admins, who confirm the person."
+                },
+                {
+                    "field": "process_seconds",
+                    "type": "integer",
+                    "required": false,
+                    "default": "none - without it each pass is a process of its own",
+                    "range_text": "seconds, 1 and up",
+                    "constraint": {
+                        "kind": "integer",
+                        "nullable": false,
+                        "min": 1
+                    },
+                    "measured_against": "the start of the process",
+                    "purpose": "How long one process of run-workflow or ai-assist goes on from pass to pass where the scheduler started it. Before each pass it asks what the scheduler asks: the command's switch, its hours, the lease, its repeat_interval. It ends earlier once a tenth of the command's timeout is gone, which is counted from the start of the process."
                 },
                 {
                     "field": "update_offset",
@@ -12560,7 +12599,7 @@
             "kind_note": "kind 'output': not a command's whole answer but one item of output_backup_database.files - declared so every item is checked (shared_objects.check_value item_object) (2.2).",
             "used_in": [],
             "legacy_fields": {},
-            "field_count": 21,
+            "field_count": 22,
             "required_field_count": 13,
             "fields": [
                 {
@@ -12764,6 +12803,20 @@
                     },
                     "measured_against": "not a time value",
                     "purpose": "When the backup of the file began, UTC; null when not a UTC stamp."
+                },
+                {
+                    "field": "mtime_utc",
+                    "type": "string",
+                    "required": false,
+                    "default": "null - its script did not say, or the receipt is of a version before 2.11",
+                    "range_text": "text, or null",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": true,
+                        "allow_empty": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "When the file was last written, a UTC stamp - of an archived WAL segment, when the server archived it; null when its script did not say (2.11)."
                 },
                 {
                     "field": "chain_first",
@@ -14720,7 +14773,7 @@
             "legacy_fields": {
                 "database": "database_name"
             },
-            "field_count": 13,
+            "field_count": 14,
             "required_field_count": 0,
             "fields": [
                 {
@@ -14917,6 +14970,20 @@
                     "measured_against": "not a time value",
                     "purpose": "The database login, complete: db_type, host, port, username, password. The app that calls fills it from its own data/ (dbabrain.lib.data_sources.request_fill); common.cli reads no configuration (rules R09).",
                     "names_server": "machine"
+                },
+                {
+                    "field": "secrets",
+                    "type": "object",
+                    "required": false,
+                    "default": "none - optional",
+                    "range_text": "an object",
+                    "constraint": {
+                        "kind": "object",
+                        "nullable": true,
+                        "free_form": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "{ref: value} for exactly the secret refs the connection's sql_access names (an 8i bridge's signing secret) - never the whole store. The app that calls fills it from its own data/ (dbabrain.lib.data_sources.request_fill); no store is opened."
                 }
             ],
             "command_lines": {
@@ -21844,7 +21911,7 @@
             "kind_note": "kind 'output': the object under output_script_line.backup_file - declared so every line a script answers is checked; where the shell builds no JSON the script prints a compact JSON string and Python reads it as JSON (2.2).",
             "used_in": [],
             "legacy_fields": {},
-            "field_count": 14,
+            "field_count": 15,
             "required_field_count": 10,
             "fields": [
                 {
@@ -21963,6 +22030,20 @@
                     },
                     "measured_against": "not a time value",
                     "purpose": "When this file's backup began, UTC YYYY-MM-DDTHH:MM:SSZ; empty when unknown."
+                },
+                {
+                    "field": "written",
+                    "type": "string",
+                    "required": false,
+                    "default": "none - not stated",
+                    "range_text": "text",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": false,
+                        "allow_empty": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "When the file was last written, a UTC stamp (YYYY-MM-DDTHH:MM:SSZ); empty when the host did not say (2.11). Of an archived WAL segment: when the server archived it, which may be long before the run that lists it."
                 },
                 {
                     "field": "note",
@@ -26092,51 +26173,6 @@
             ]
         },
         {
-            "object": "output_lockdown_engaged",
-            "kind": "output",
-            "required": false,
-            "one_line": "The lockdown a run turned on.",
-            "parsed_in": "dbabrain/backup_restore/backup.py",
-            "produced_in": [
-                "dbabrain/backup_restore/backup.py"
-            ],
-            "commands": [],
-            "kind_note": "kind 'output': output_backup_run_metadata.lockdown - declared so it is checked (2.2).",
-            "used_in": [],
-            "legacy_fields": {},
-            "field_count": 2,
-            "required_field_count": 2,
-            "fields": [
-                {
-                    "field": "lockdown_id",
-                    "type": "integer",
-                    "required": true,
-                    "default": "required",
-                    "range_text": "0 or more, or null",
-                    "constraint": {
-                        "kind": "integer",
-                        "nullable": true,
-                        "min": 0
-                    },
-                    "measured_against": "not a time value",
-                    "purpose": "The lockdown row."
-                },
-                {
-                    "field": "already_on",
-                    "type": "boolean",
-                    "required": true,
-                    "default": "required",
-                    "range_text": "true | false, or null",
-                    "constraint": {
-                        "kind": "boolean",
-                        "nullable": true
-                    },
-                    "measured_against": "not a time value",
-                    "purpose": "It was already on."
-                }
-            ]
-        },
-        {
             "object": "output_backup_left_out",
             "kind": "output",
             "required": false,
@@ -26255,7 +26291,7 @@
             "kind_note": "kind 'output': job_runs.metadata_json of a backup run - declared so it is checked (2.2).",
             "used_in": [],
             "legacy_fields": {},
-            "field_count": 18,
+            "field_count": 17,
             "required_field_count": 6,
             "fields": [
                 {
@@ -26467,20 +26503,6 @@
                     },
                     "measured_against": "not a time value",
                     "purpose": "The instance metadata exported beside it."
-                },
-                {
-                    "field": "lockdown",
-                    "type": "object",
-                    "required": false,
-                    "default": "absent when it does not apply",
-                    "range_text": "a output_lockdown_engaged object",
-                    "constraint": {
-                        "kind": "object",
-                        "nullable": false,
-                        "object": "output_lockdown_engaged"
-                    },
-                    "measured_against": "not a time value",
-                    "purpose": "The lockdown it turned on."
                 },
                 {
                     "field": "left_out",
@@ -48015,9 +48037,23 @@
                     },
                     "measured_against": "not a time value",
                     "purpose": "true: the plan only - nothing copied or restored; false: start the restore on the node, as the schedule starts it, and answer at once with how to follow it."
+                },
+                {
+                    "field": "confirm_target",
+                    "type": "string",
+                    "required": false,
+                    "default": "none - optional",
+                    "range_text": "text",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": true,
+                        "allow_empty": false
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "The server_id of the target, as the person who asks for this restore says it. Asked for the first time an entry with overwrite_existing: true restores onto its target, since it may replace databases there. Never filled in from the entry or from a refusal: ask the person."
                 }
             ],
-            "field_count": 4,
+            "field_count": 5,
             "required_field_count": 3
         },
         {
@@ -50006,7 +50042,7 @@
             "kind_note": "kind 'output': what a common.cli command answers under `data`, not a config file. check-objects does not walk it; the suite holds each field to the code that produces it, and every command to exactly one of these entries.",
             "used_in": [],
             "legacy_fields": {},
-            "field_count": 10,
+            "field_count": 11,
             "required_field_count": 0,
             "fields": [
                 {
@@ -50090,6 +50126,19 @@
                     },
                     "measured_against": "not a time value",
                     "purpose": "The tables both sides have: {table, source_rows, destination_rows, difference (destination minus source; null when a side has no count)}."
+                },
+                {
+                    "field": "not_counted",
+                    "type": "array",
+                    "required": false,
+                    "default": "absent when it does not apply",
+                    "range_text": "a list",
+                    "constraint": {
+                        "kind": "array",
+                        "nullable": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "With exact: the tables left uncounted because counting them runs their owner's code: {side, table, why}."
                 },
                 {
                     "field": "only_in_source",
@@ -51237,7 +51286,7 @@
                         "free_form": true
                     },
                     "measured_against": "not a time value",
-                    "purpose": "The database login, complete: db_type, host, port, username, password - and, where they apply, database, instance_name, service_name, sqlserver_driver, sqlserver_tls_verify and sql_access (the 8i bridge); server_id and credential_name ride along as labels. The app that calls fills it from its own data/ (dbabrain.lib.data_sources.request_fill); common.cli reads no configuration (rules R09). It carries a password, so the request goes on stdin.",
+                    "purpose": "The database login, complete: db_type, host, port, username, password - and, where they apply, database, instance_name, service_name, sqlserver_driver, sqlserver_tls_verify, sqlserver_encrypt and sql_access (the 8i bridge); server_id and credential_name ride along as labels. The app that calls fills it from its own data/ (dbabrain.lib.data_sources.request_fill); common.cli reads no configuration (rules R09). It carries a password, so the request goes on stdin.",
                     "names_server": "machine"
                 },
                 {
@@ -51567,7 +51616,7 @@
                         "free_form": true
                     },
                     "measured_against": "not a time value",
-                    "purpose": "The database login, complete: db_type, host, port, username, password - and, where they apply, database, instance_name, service_name, sqlserver_driver, sqlserver_tls_verify and sql_access (the 8i bridge); server_id and credential_name ride along as labels. The app that calls fills it from its own data/ (dbabrain.lib.data_sources.request_fill); common.cli reads no configuration (rules R09). It carries a password, so the request goes on stdin.",
+                    "purpose": "The database login, complete: db_type, host, port, username, password - and, where they apply, database, instance_name, service_name, sqlserver_driver, sqlserver_tls_verify, sqlserver_encrypt and sql_access (the 8i bridge); server_id and credential_name ride along as labels. The app that calls fills it from its own data/ (dbabrain.lib.data_sources.request_fill); common.cli reads no configuration (rules R09). It carries a password, so the request goes on stdin.",
                     "names_server": "machine"
                 },
                 {
@@ -51900,7 +51949,7 @@
                         "free_form": true
                     },
                     "measured_against": "not a time value",
-                    "purpose": "The database login, complete: db_type, host, port, username, password - and, where they apply, database, instance_name, service_name, sqlserver_driver, sqlserver_tls_verify and sql_access (the 8i bridge); server_id and credential_name ride along as labels. The app that calls fills it from its own data/ (dbabrain.lib.data_sources.request_fill); common.cli reads no configuration (rules R09). It carries a password, so the request goes on stdin.",
+                    "purpose": "The database login, complete: db_type, host, port, username, password - and, where they apply, database, instance_name, service_name, sqlserver_driver, sqlserver_tls_verify, sqlserver_encrypt and sql_access (the 8i bridge); server_id and credential_name ride along as labels. The app that calls fills it from its own data/ (dbabrain.lib.data_sources.request_fill); common.cli reads no configuration (rules R09). It carries a password, so the request goes on stdin.",
                     "names_server": "machine"
                 },
                 {
@@ -54536,7 +54585,7 @@
                         "free_form": true
                     },
                     "measured_against": "not a time value",
-                    "purpose": "The database login, complete: db_type, host, port, username, password - and, where they apply, database, instance_name, service_name, sqlserver_driver, sqlserver_tls_verify and sql_access (the 8i bridge); server_id and credential_name ride along as labels. The app that calls fills it from its own data/ (dbabrain.lib.data_sources.request_fill); common.cli reads no configuration (rules R09). It carries a password, so the request goes on stdin.",
+                    "purpose": "The database login, complete: db_type, host, port, username, password - and, where they apply, database, instance_name, service_name, sqlserver_driver, sqlserver_tls_verify, sqlserver_encrypt and sql_access (the 8i bridge); server_id and credential_name ride along as labels. The app that calls fills it from its own data/ (dbabrain.lib.data_sources.request_fill); common.cli reads no configuration (rules R09). It carries a password, so the request goes on stdin.",
                     "names_server": "machine"
                 }
             ],
@@ -54806,7 +54855,7 @@
                         "free_form": true
                     },
                     "measured_against": "not a time value",
-                    "purpose": "The database login, complete: db_type, host, port, username, password - and, where they apply, database, instance_name, service_name, sqlserver_driver, sqlserver_tls_verify and sql_access (the 8i bridge); server_id and credential_name ride along as labels. The app that calls fills it from its own data/ (dbabrain.lib.data_sources.request_fill); common.cli reads no configuration (rules R09). It carries a password, so the request goes on stdin.",
+                    "purpose": "The database login, complete: db_type, host, port, username, password - and, where they apply, database, instance_name, service_name, sqlserver_driver, sqlserver_tls_verify, sqlserver_encrypt and sql_access (the 8i bridge); server_id and credential_name ride along as labels. The app that calls fills it from its own data/ (dbabrain.lib.data_sources.request_fill); common.cli reads no configuration (rules R09). It carries a password, so the request goes on stdin.",
                     "names_server": "machine"
                 }
             ]
@@ -60998,7 +61047,7 @@
                         "free_form": true
                     },
                     "measured_against": "not a time value",
-                    "purpose": "The database login, complete: db_type, host, port, username, password - and, where they apply, database, instance_name, service_name, sqlserver_driver, sqlserver_tls_verify and sql_access (the 8i bridge); server_id and credential_name ride along as labels. The app that calls fills it from its own data/ (dbabrain.lib.data_sources.request_fill); common.cli reads no configuration (rules R09). It carries a password, so the request goes on stdin.",
+                    "purpose": "The database login, complete: db_type, host, port, username, password - and, where they apply, database, instance_name, service_name, sqlserver_driver, sqlserver_tls_verify, sqlserver_encrypt and sql_access (the 8i bridge); server_id and credential_name ride along as labels. The app that calls fills it from its own data/ (dbabrain.lib.data_sources.request_fill); common.cli reads no configuration (rules R09). It carries a password, so the request goes on stdin.",
                     "names_server": "machine"
                 },
                 {
@@ -61716,7 +61765,7 @@
                         "free_form": true
                     },
                     "measured_against": "not a time value",
-                    "purpose": "The database login, complete: db_type, host, port, username, password - and, where they apply, database, instance_name, service_name, sqlserver_driver, sqlserver_tls_verify and sql_access (the 8i bridge); server_id and credential_name ride along as labels. The app that calls fills it from its own data/ (dbabrain.lib.data_sources.request_fill); common.cli reads no configuration (rules R09). It carries a password, so the request goes on stdin.",
+                    "purpose": "The database login, complete: db_type, host, port, username, password - and, where they apply, database, instance_name, service_name, sqlserver_driver, sqlserver_tls_verify, sqlserver_encrypt and sql_access (the 8i bridge); server_id and credential_name ride along as labels. The app that calls fills it from its own data/ (dbabrain.lib.data_sources.request_fill); common.cli reads no configuration (rules R09). It carries a password, so the request goes on stdin.",
                     "names_server": "machine"
                 },
                 {
@@ -61769,7 +61818,7 @@
                 "database": "database_name",
                 "databases": "database_names"
             },
-            "field_count": 6,
+            "field_count": 7,
             "required_field_count": 0,
             "fields": [
                 {
@@ -61856,8 +61905,22 @@
                         "free_form": true
                     },
                     "measured_against": "not a time value",
-                    "purpose": "The database login, complete: db_type, host, port, username, password - and, where they apply, database, instance_name, service_name, sqlserver_driver, sqlserver_tls_verify and sql_access (the 8i bridge); server_id and credential_name ride along as labels. The app that calls fills it from its own data/ (dbabrain.lib.data_sources.request_fill); common.cli reads no configuration (rules R09). It carries a password, so the request goes on stdin.",
+                    "purpose": "The database login, complete: db_type, host, port, username, password - and, where they apply, database, instance_name, service_name, sqlserver_driver, sqlserver_tls_verify, sqlserver_encrypt and sql_access (the 8i bridge); server_id and credential_name ride along as labels. The app that calls fills it from its own data/ (dbabrain.lib.data_sources.request_fill); common.cli reads no configuration (rules R09). It carries a password, so the request goes on stdin.",
                     "names_server": "machine"
+                },
+                {
+                    "field": "secrets",
+                    "type": "object",
+                    "required": false,
+                    "default": "none - optional",
+                    "range_text": "an object",
+                    "constraint": {
+                        "kind": "object",
+                        "nullable": true,
+                        "free_form": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "{ref: value} for exactly the secret refs the connection's sql_access names (an 8i bridge's signing secret) - never the whole store. The app that calls fills it from its own data/ (dbabrain.lib.data_sources.request_fill); no store is opened."
                 }
             ]
         },
@@ -62894,7 +62957,7 @@
             "legacy_fields": {
                 "dest": "destination"
             },
-            "field_count": 5,
+            "field_count": 6,
             "required_field_count": 0,
             "fields": [
                 {
@@ -62953,6 +63016,19 @@
                     },
                     "measured_against": "not a time value",
                     "purpose": "true: COUNT(*) per table on both sides - true numbers, every table read. Default false: the engine's catalog (SQL Server current, the others' statistics)."
+                },
+                {
+                    "field": "run_source_code",
+                    "type": "boolean",
+                    "required": false,
+                    "default": "none - optional",
+                    "range_text": "true or false",
+                    "constraint": {
+                        "kind": "boolean",
+                        "nullable": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "With exact: true counts also a table that runs its owner's code when it is counted - a policy that filters rows, a function an index of PostgreSQL calls - with this login's rights. Default false: it is left uncounted and named in not_counted."
                 },
                 {
                     "field": "timeout_seconds",
@@ -63841,7 +63917,7 @@
             "object": "metric_store_reads",
             "kind": "field",
             "required": false,
-            "one_line": "Which earlier results of dbabrain's own store a metric's collector is handed: a metric's results (2.1.0) or the backups the catalog holds (2.2.0).",
+            "one_line": "Which earlier results of dbabrain's own store a metric's collector is handed: a metric's results (2.1.0), the newest of each day (2.11) or the backups the catalog holds (2.2.0).",
             "parsed_in": "dbabrain/metrics/definitions.py",
             "shared_entry_point": "dbabrain.metrics.definitions._parse_store_reads",
             "kind_note": "kind is 'field': its names live directly on the store_reads object.",
@@ -63855,7 +63931,7 @@
                 }
             ],
             "legacy_fields": {},
-            "field_count": 8,
+            "field_count": 9,
             "required_field_count": 8,
             "fields": [
                 {
@@ -63863,18 +63939,19 @@
                     "type": "string",
                     "required": true,
                     "default": "none",
-                    "range_text": "metric_results | backup_catalog",
+                    "range_text": "metric_results | metric_results_by_day | backup_catalog",
                     "constraint": {
                         "kind": "string",
                         "nullable": false,
                         "enum": [
                             "metric_results",
+                            "metric_results_by_day",
                             "backup_catalog"
                         ]
                     },
                     "measured_against": "not a time value",
                     "purpose": "What is read: a metric's earlier results, or the backups of this server that dbabrain took and still holds (ended in a listed status, a file on the server or a copy verified on the repository).",
-                    "rule": "backup_catalog (2.2.0): metric_code null, target same_server - the catalog is kept by server_id - items backup levels (full, diff, log) or null, fields of database_name, level, file_types, backup_id, started_at, ended_at, and where the copy stands: offload_state (verified only when every file of the run is; null when its entry does not offload), unverified_files, offload_server_id, newest_verified_at (backup_run_id always travels), statuses a run's (RUNNING, DONE, ERROR); reads is per database and level. upgrade-config's store-reads step states metric_results on a declaration made before 2.2.0"
+                    "rule": "metric_results_by_day (2.11): the newest read of each day, UTC, of the last `reads` days, 31 at most, with this node's capacity_policy.json; such a metric runs on its own interval. backup_catalog (2.2.0): metric_code null, target same_server - the catalog is kept by server_id - items backup levels (full, diff, log) or null, fields of database_name, level, file_types, backup_id, started_at, ended_at, and where the copy stands: offload_state (verified only when every file of the run is; null when its entry does not offload), unverified_files, offload_server_id, newest_verified_at (backup_run_id always travels), statuses a run's (RUNNING, DONE, ERROR); reads is per database and level. upgrade-config's store-reads step states metric_results on a declaration made before 2.2.0"
                 },
                 {
                     "field": "metric_code",
@@ -63889,6 +63966,20 @@
                     "measured_against": "not a time value",
                     "purpose": "Whose results are handed over.",
                     "rule": "Refused at load when the catalog holds no such metric, or when it is stated for a backup_catalog read"
+                },
+                {
+                    "field": "or_metric_code",
+                    "type": "string",
+                    "required": false,
+                    "default": "none - the metric of metric_code alone",
+                    "range_text": "a metric_code of this catalog",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "Whose results are handed over where this target has none of metric_code: a disk is read by its host, or where nobody may ask that, by the engine.",
+                    "rule": "source metric_results_by_day alone"
                 },
                 {
                     "field": "target",
@@ -64355,14 +64446,14 @@
                     "type": "object",
                     "required": false,
                     "default": "none - upgrade-config (report-texts) writes each shipped setting a file does not state; a page built without one stops, naming that step",
-                    "range_text": "{windows: [{key, label, short, seconds, newest_only, min_fraction}], graded_window, judged_metrics: [{code, how, items, item_suffix, warning, critical, lowest_is_worst, min_ios, why}], held, engine_cpu_percent, read_back_seconds, stale_after_seconds, late_after, charts, table_rows, restore_calendar, cost_threshold_for_parallelism, score, standing_debt: {metrics, verdict_at_most}, fleet_cards: {critical_from_servers, warning_from_servers, always, names_most}, meters, metric_groups}",
+                    "range_text": "{windows: [{key, label, short, seconds, newest_only, min_fraction}], graded_window, judged_metrics: [{code, how, items, item_suffix, warning, critical, lowest_is_worst, min_ios, why}], held, engine_cpu_percent, stale_after_seconds, late_after, charts, table_rows, restore_calendar, cost_threshold_for_parallelism, score, standing_debt: {metrics, verdict_at_most}, fleet_cards: {critical_from_servers, warning_from_servers, always, names_most}, meters, metric_groups, alert_history: {rows: {server, fleet}, items_per_metric}}",
                     "constraint": {
                         "kind": "object",
                         "nullable": true,
                         "free_form": true
                     },
-                    "measured_against": "the newest stored sample: every window and every read_back_seconds is counted back from it",
-                    "purpose": "How the report pages read and judge what is stored (2.5): the spans a figure is read over and the one a severity is taken from, the metrics graded over them and by what thresholds, how far back each section reads, when a server counts as stale and a metric as late, how many points and rows are drawn, and which metrics' findings are a standing debt that a server's verdict takes no more than verdict_at_most from (none as shipped); and (2.9) which findings are the fleet page's: a critical one from critical_from_servers servers on, a warning from warning_from_servers, a card named in always whatever it is, each naming names_most servers at most - the others are read on their servers' pages. They were constants of the report builders.",
+                    "measured_against": "the newest stored sample: every window is counted back from it",
+                    "purpose": "How the report pages read and judge what is stored (2.5): the spans a figure is read over and the one a severity is taken from, the metrics graded over them and by what thresholds, when a server counts as stale and a metric as late, how many points and rows are drawn, and which metrics' findings are a standing debt that a server's verdict takes no more than verdict_at_most from (none as shipped); and (2.9) which findings are the fleet page's: a critical one from critical_from_servers servers on, a warning from warning_from_servers, a card named in always whatever it is, each naming names_most servers at most - the others are read on their servers' pages; and (2.11) how many rows each page lists of the alerts that are over, and how many items of one metric. How far back a block looks is not here: it is in the store, beside the block (db report-setting). They were constants of the report builders.",
                     "rule": "Every setting is stated, whole; one that is not a setting, a missing one or a threshold the wrong way round is refused by name (dbabrain/lib/page_rules.py says what each means). A text in page_texts.areas may name a rule's value as {graded_window}, {held_share} or {<METRIC_CODE>[warning]}, so the sentence follows the rule."
                 },
                 {
@@ -67881,17 +67972,18 @@
                     "type": "string",
                     "required": true,
                     "default": "required",
-                    "range_text": "point_in_time | dry_run",
+                    "range_text": "point_in_time | dry_run | confirm_target",
                     "constraint": {
                         "kind": "string",
                         "nullable": false,
                         "enum": [
                             "point_in_time",
-                            "dry_run"
+                            "dry_run",
+                            "confirm_target"
                         ]
                     },
                     "measured_against": "not a time value",
-                    "purpose": "The request's field that adds these arguments when it is stated (point_in_time) or true (dry_run)."
+                    "purpose": "The request's field that adds these arguments when it is stated (point_in_time, confirm_target) or true (dry_run)."
                 },
                 {
                     "field": "argv",
@@ -67905,7 +67997,7 @@
                         "item_kind": "string"
                     },
                     "measured_against": "not a time value",
-                    "purpose": "The arguments added, `{point_in_time}` filled from the request."
+                    "purpose": "The arguments added, `{point_in_time}` and `{confirm_target}` filled from the request."
                 }
             ]
         },
@@ -68004,7 +68096,7 @@
             "kind_note": "kind 'output': what a common.cli command answers under `data`, not a config file. check-objects does not walk it; the suite holds each field to the code that produces it, and every command to exactly one of these entries.",
             "used_in": [],
             "legacy_fields": {},
-            "field_count": 6,
+            "field_count": 7,
             "required_field_count": 0,
             "fields": [
                 {
@@ -68088,6 +68180,19 @@
                     },
                     "measured_against": "not a time value",
                     "purpose": "Set when kept configuration uses shapes this version moved."
+                },
+                {
+                    "field": "others_may_change",
+                    "required": false,
+                    "type": "array",
+                    "default": "none - optional",
+                    "range_text": "a list",
+                    "constraint": {
+                        "kind": "array",
+                        "nullable": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "Who else on this host may change the tool root, and so have the daemon run a command: a sentence each, with the command that ends it. Empty where nobody may."
                 }
             ]
         },

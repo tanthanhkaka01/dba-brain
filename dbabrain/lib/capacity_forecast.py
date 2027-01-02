@@ -1,65 +1,57 @@
-"""When does this run out? — turning stored capacity history into a date.
+"""When does this disk run out? The free space of the last two weeks, one read a day, turned into a date.
 
-Every report so far answers "how full is it now". The store already holds the rest of the answer:
-on 192.0.2.115 the ``L:`` volume fell from 618 GB free to 163 GB in three days while ``SALESDB``'s
-allocated log went 21 GB -> 95 GB -> 428 GB. Nothing computed a rate, so a volume days from full
-and one that has been flat for a month rendered identically — a number with no direction.
+Every report answers "how full is it now". A volume days from full and one that has been flat for a month look the same
+there: a number with no direction. The store holds the rest of the answer.
 
-Three rules keep a forecast from being worse than none:
+Two forecasts of one disk stood on one page until 2.11, and the one that alerted was the wrong one: it counted what the
+databases grew, 27 MB a day, and not what else filled the disk, 3.1 GB a day. The other was made by the page from a week
+of samples, told nobody, and began again whenever some gigabytes came free. Now the metric ``OS_DISK_DAYS_TO_FULL`` makes
+one, on every host, and the page draws it.
 
-* **Robust slope, not least squares.** Capacity series are punctuated by shrink/regrow cycles and
-  file moves, and a single 300 GB step would dominate a least-squares fit and predict the opposite
-  of the truth. The slope here is the median of all pairwise slopes (Theil-Sen), which ignores a
-  minority of jumps entirely.
-* **A reset restarts the history.** Free space jumping *up* means someone shrank, moved or deleted
-  something; growth measured across that instant describes two different worlds averaged together.
-  Only the segment after the last reset is used, and the forecast says how much history that left.
-* **Refuse to guess.** Below :data:`MIN_POINTS` samples or :data:`MIN_SPAN_HOURS` of span the
-  result is ``insufficient_history`` — never a confident zero. A "0 GB/day, never full" on two
-  samples is the most dangerous output this module could produce.
+* **One read a day**, the newest of each: a backup that is written and deleted every night is no growth.
+* **The median of every pair of days**, not a fitted line: one step of 300 GB would decide a line's direction.
+* **A cleanup is no growth backwards.** Free space that rises by a large step once in the period was somebody's doing: the
+  pairs that span it are left out, and both sides of it still count. A step that comes twice or more is how the disk is
+  used - a job that clears it every week - and then what is left over the whole period is what counts.
+* **No guess.** Under :data:`MIN_DAYS` days there is no forecast, and that is said: "never full" of two samples is the
+  most dangerous thing this could say.
 
-Policy (thresholds, horizons) lives in ``data/capacity_policy.json``, loaded the same way
-:mod:`dbabrain.lib.backup_policy` loads its own — config is data, and a report must still render
-when the file has not been deployed yet.
+How near is a finding, and what must stay free, are ``data/capacity_policy.json``. Pure.
 """
 
 from __future__ import annotations
 
-import json
+import datetime
 import statistics
-from dbabrain.lib.coerce import as_epoch, as_float
-from typing import Any
+from typing import Any, Sequence
 
+__all__ = ["CRITICAL_DAYS", "MIN_DAYS", "WARNING_DAYS", "forecast", "horizons", "reserve_gb", "rule_for", "said", "severity_for", "state_horizons"]
 
-#: Fewest samples that can produce a slope worth showing. Two points are a line through noise.
-MIN_POINTS = 6
-#: ...and they have to span real time: 6 samples five minutes apart say nothing about tomorrow.
-MIN_SPAN_HOURS = 12.0
-#: A reset is an *outlier* step, judged against how much this series normally moves — not against
-#: its range. Range alone is unusable: a nearly-flat volume has a tiny range, so ordinary jitter
-#: clears 10% of it and every sample looks like a shrink. Measured on the live estate that trimmed
-#: an 8-day history down to "12 resets seen" and `insufficient_history` on volumes that had never
-#: been touched. A robust rule is "many times the typical step".
-RESET_STEP_MULTIPLE = 8.0
-#: ...with an absolute floor, so a perfectly flat series (typical step 0) does not treat its first
-#: byte of movement as a reset.
-RESET_MIN_ABSOLUTE = 1.0
-
-
+#: Fewest days that make a forecast.
+MIN_DAYS = 7
+#: A rise from one day to the next is a cleanup from this share of the volume on, and this many times what a day usually
+#: moves: some gigabytes that come free are no cleanup.
+CLEANUP_SHARE, CLEANUP_TIMES = 0.05, 5
+#: What a node whose capacity_policy.json states no horizon is held to.
+CRITICAL_DAYS, WARNING_DAYS = 7, 30
 
 
 def rule_for(server_id: str = "", item: str = "", policy: dict | None = None) -> dict[str, Any]:
     """The horizons and reserve that apply to one volume: the first matching override, else the
     defaults. A 4 TB data volume and a 60 GB system volume are not the same problem, so the
-    thresholds are addressable per ``(server_id, item)`` without touching code."""
+    thresholds are addressable per ``(server_id, item)`` without touching code. ``L:\\`` and ``L:`` are one volume."""
+    def volume(name: Any) -> str:
+        text = str(name or "").strip().lower()
+        return text.rstrip("\\/") or text
+
     policy = policy or {}
     rule: dict[str, Any] = dict(policy.get("defaults") or {})
     for override in policy.get("overrides") or []:
         wanted_server = str(override.get("server_id") or "").strip().lower()
-        wanted_item = str(override.get("item") or "").strip().lower()
+        wanted_item = volume(override.get("item"))
         if wanted_server and wanted_server != str(server_id or "").strip().lower():
             continue
-        if wanted_item and wanted_item != str(item or "").strip().lower():
+        if wanted_item and wanted_item != volume(item):
             continue
         rule.update({k: v for k, v in override.items() if not k.startswith("_")})
         break
@@ -70,8 +62,8 @@ def horizons(policy: dict | None = None, *, server_id: str = "", item: str = "")
     """``(critical_days, warning_days)`` — how close to full is worth saying out loud."""
     rule = rule_for(server_id, item, policy)
     return (
-        int(rule.get("critical_days_to_full", 30) or 30),
-        int(rule.get("warning_days_to_full", 90) or 90),
+        int(rule.get("critical_days_to_full") or CRITICAL_DAYS),
+        int(rule.get("warning_days_to_full") or WARNING_DAYS),
     )
 
 
@@ -80,115 +72,70 @@ def reserve_gb(policy: dict | None = None, *, server_id: str = "", item: str = "
     return float(rule_for(server_id, item, policy).get("reserve_gb", 0) or 0)
 
 
-def _theil_sen_per_day(points: list[tuple[float, float]]) -> float:
-    """Median pairwise slope, in units per day.
-
-    Pairwise rather than fitted: a shrink/regrow spike is a minority of the pairs, so the median
-    steps straight over it. A least-squares line would be dragged to the spike and could report
-    growth on a volume that is actually draining.
-    """
-    slopes: list[float] = []
-    for i, (t0, v0) in enumerate(points):
-        slopes += [(v1 - v0) / (t1 - t0) * 86400.0 for t1, v1 in points[i + 1:] if t1 > t0]
-    return statistics.median(slopes) if slopes else 0.0
+def _cleanups(free: Sequence[float], total: float) -> list[int]:
+    """The places in ``free`` right after a rise that is somebody's cleanup."""
+    steps = [after - before for before, after in zip(free, free[1:])]
+    usual = statistics.median(abs(step) for step in steps) if steps else 0.0
+    return [place + 1 for place, step in enumerate(steps) if step > max(CLEANUP_SHARE * total, CLEANUP_TIMES * usual)]
 
 
-def _segment_after_last_reset(points: list[tuple[float, float]], *, direction: str) -> tuple[list[tuple[float, float]], int]:
-    """Drop everything up to the last reset. Returns ``(segment, resets_seen)``.
+def forecast(days: Sequence[tuple[str, float]], *, total: float, reserve: float = 0.0) -> dict[str, Any]:
+    """``days`` is ``[("2026-12-30", free GB)]``, oldest first, one a day; ``total`` the volume's size, ``reserve`` what must stay free.
 
-    For a *free space* series (``direction='down'``) a reset is a jump **up**: space came back, so
-    whatever consumed it before is not the same story as what is consuming it now. For a *size*
-    series (``direction='up'``) it is the mirror image — a jump down is a shrink.
-    """
-    if len(points) < 3:
-        return points, 0
-    steps = [points[i][1] - points[i - 1][1] for i in range(1, len(points))]
-    typical_step = statistics.median(abs(step) for step in steps)
-    threshold = max(typical_step * RESET_STEP_MULTIPLE, RESET_MIN_ABSOLUTE)
-    start = 0
-    resets = 0
-    for index in range(1, len(points)):
-        step = points[index][1] - points[index - 1][1]
-        jumped = step > threshold if direction == "down" else step < -threshold
-        if jumped:
-            start = index
-            resets += 1
-    return points[start:], resets
-
-
-def forecast(samples: list[tuple[Any, Any]], *, floor: float = 0.0,
-             direction: str = "down", ceiling: float | None = None) -> dict[str, Any]:
-    """Project a capacity series to the moment it reaches ``floor`` (or ``ceiling``).
-
-    ``samples`` is ``[(collected_at, value)]`` in any order. ``direction='down'`` is a free-space
-    series heading for ``floor``; ``direction='up'`` is a size series heading for ``ceiling``.
-
-    Always returns a dict with ``status``; ``insufficient_history`` is a first-class answer and the
-    caller must render it as such rather than as "no growth".
-    """
-    points = sorted(
-        (t, v) for t, v in ((as_epoch(a), as_float(b)) for a, b in samples)
-        if t is not None and v is not None
-    )
-    if len(points) < MIN_POINTS:
-        return {"status": "insufficient_history", "reason": f"{len(points)} sample(s), need {MIN_POINTS}",
-                "points": len(points)}
-
-    segment, resets = _segment_after_last_reset(points, direction=direction)
-    span_hours = (segment[-1][0] - segment[0][0]) / 3600.0 if len(segment) > 1 else 0.0
-    if len(segment) < MIN_POINTS or span_hours < MIN_SPAN_HOURS:
-        return {
-            "status": "insufficient_history",
-            "reason": (f"only {len(segment)} sample(s) over {span_hours:.1f}h since the last "
-                       f"resize/shrink" if resets else
-                       f"{len(segment)} sample(s) over {span_hours:.1f}h, need {MIN_SPAN_HOURS:.0f}h"),
-            "points": len(segment), "resets": resets, "span_hours": round(span_hours, 1),
-        }
-
-    per_day = _theil_sen_per_day(segment)
-    latest = segment[-1][1]
-    result: dict[str, Any] = {
-        "status": "ok",
-        "points": len(segment),
-        "span_hours": round(span_hours, 1),
-        "resets": resets,
-        "latest": round(latest, 2),
-        "per_day": round(per_day, 3),
-        "days_to_threshold": None,
-        "threshold": floor if direction == "down" else ceiling,
-    }
-    if direction == "down":
-        # Only a series actually falling can run out; a flat or growing one has no date.
-        if per_day < 0 and latest > floor:
-            result["days_to_threshold"] = round((latest - floor) / abs(per_day), 1)
-    else:
-        if per_day > 0 and ceiling is not None and latest < ceiling:
-            result["days_to_threshold"] = round((ceiling - latest) / per_day, 1)
-    return result
+    ``{days_read, since, free, per_day, days_to_full, cleaned_on}``: ``per_day`` in GB, below 0 where it fills, ``None``
+    under :data:`MIN_DAYS`; ``days_to_full`` is ``None`` for a volume that does not fill."""
+    free = [value for _day, value in days]
+    out: dict[str, Any] = {"days_read": len(days), "since": days[0][0] if days else "", "free": free[-1] if free else None,
+                           "per_day": None, "days_to_full": None, "cleaned_on": ""}
+    if len(days) < MIN_DAYS:
+        return out
+    at = [datetime.date.fromisoformat(day).toordinal() for day, _value in days]
+    cleanups = _cleanups(free, total)
+    cut = cleanups[0] if len(cleanups) == 1 else 0
+    if cut:
+        out["cleaned_on"] = days[cut][0]
+    per_day = statistics.median((free[later] - free[first]) / (at[later] - at[first])
+                                for first in range(len(days)) for later in range(first + 1, len(days))
+                                if (first < cut) == (later < cut))
+    out["per_day"] = round(per_day, 3)
+    if per_day < 0:
+        out["days_to_full"] = round(max(0.0, free[-1] - reserve) / -per_day, 1)
+    return out
 
 
-def severity_for(days_to_threshold: float | None, policy: dict | None = None,
+def state_horizons(document: dict[str, Any], shipped: dict[str, Any]) -> list[dict[str, str]]:
+    """The horizons a node was given before 2.11, 30 days for CRITICAL and 90 for WARNING, brought to the shipped ones: nobody was
+    alerted by them until then, and a disk that is full in 25 days would be CRITICAL. A node's own numbers stay. What
+    ``upgrade-config`` (``report-texts``) runs."""
+    ours = ((shipped or {}).get("capacity_policy") or {}).get("defaults") or {}
+    stated = document.get("capacity_policy") if isinstance(document, dict) else None
+    defaults = stated.get("defaults") if isinstance(stated, dict) else None
+    names = ("critical_days_to_full", "warning_days_to_full")
+    if not isinstance(defaults, dict) or [defaults.get(name) for name in names] != [30, 90] or not all(name in ours for name in names):
+        return []
+    defaults.update({name: ours[name] for name in names})
+    return [{"where": "capacity_policy.defaults", "field": name, "value": f"{ours[name]} (the shipped value)"} for name in names]
+
+
+def severity_for(days_to_full: float | None, policy: dict | None = None,
                  *, server_id: str = "", item: str = "") -> str:
     """CRITICAL / WARNING / OK for a projected exhaustion date."""
-    if days_to_threshold is None:
+    if days_to_full is None:
         return "OK"
     critical_days, warning_days = horizons(policy, server_id=server_id, item=item)
-    if days_to_threshold <= critical_days:
+    if days_to_full < critical_days:
         return "CRITICAL"
-    if days_to_threshold <= warning_days:
+    if days_to_full < warning_days:
         return "WARNING"
     return "OK"
 
 
-def describe(result: dict[str, Any], *, unit: str = "GB") -> str:
-    """One human sentence for a forecast, including the refusal case."""
-    if result.get("status") != "ok":
-        return f"insufficient history — {result.get('reason', 'not enough samples')}"
+def said(result: dict[str, Any]) -> str:
+    """The forecast in a sentence, the refusal too. No comma in it: it goes into a metric's message, where one ends a field."""
+    if result["per_day"] is None:
+        return f"no forecast yet: free space of {result['days_read']} day(s) is stored and it takes {MIN_DAYS}"
     per_day = result["per_day"]
-    trend = "falling" if per_day < 0 else ("growing" if per_day > 0 else "flat")
-    text = f"{trend} {abs(per_day):.2f} {unit}/day (median of {result['points']} samples over {result['span_hours']}h)"
-    if result.get("resets"):
-        text += f", measured since the last resize/shrink ({result['resets']} seen)"
-    if result.get("days_to_threshold") is not None:
-        text += f" — reaches {result['threshold']} {unit} in about {result['days_to_threshold']} day(s)"
-    return text
+    cleaned = f"; the room that was freed on {result['cleaned_on']} is not counted" if result["cleaned_on"] else ""
+    if result["days_to_full"] is None:
+        return f"does not fill: {per_day:+.2f} GB a day over {result['days_read']} days{cleaned}"
+    return f"loses {-per_day:.2f} GB a day over {result['days_read']} days since {result['since']}{cleaned}"

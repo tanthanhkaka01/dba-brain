@@ -148,7 +148,7 @@ def evaluate(handover: dict, env: dict | None = None) -> list[dict]:
         status = min(levels, key=store_reads.LEVEL_ORDER.__getitem__) if len(levels) >= sustain else "OK"
         above = sum(1 for level in levels if level != "OK")
         rows.append(store_reads.row(item, f"{shown:.2f}", "%", status, (
-            f"{words} {shown:.2f}% over the interval, sustained {above} of {sustain}, {item}_pct={shown:.2f}, "
+            f"{words} {shown:.2f}% over the interval, {store_reads.sustained_text(above, sustain, levels)}, {item}_pct={shown:.2f}, "
             f"{whole}_in_interval={base:.0f}, warn_pct={line:g}, min_{whole}={floor:g}, {seconds}, {limits}, "
             f"{_cited(intervals[:len(levels)], (part, whole))}")))
 

@@ -35,6 +35,14 @@ def test_the_newest_offset_zone_and_ntp_are_said_with_the_reference_and_its_unce
     assert (clock["zone"], clock["sync"], clock["syncStatus"]) == (420.0, "yes", "OK")
 
 
+def test_a_clock_set_within_the_day_is_said_beside_the_ntp_state():
+    clock = server_report.build_clock([
+        _entry("OS_TIME_SYNC", "clock_steps", 76.9, status="LOGGING", at=1001, message="clock_steps=1, jumps=1, largest_seconds=76.9, at=2026-12-29T12:01:00Z"),
+        _entry("OS_TIME_SYNC", "time_sync", None, text="yes", message="NTPSynchronized is yes.")])
+    assert (clock["sync"], clock["steps"], clock["stepLargest"], clock["stepAt"]) == ("yes", 2, 76.9, "2026-12-29T12:01:00Z")
+    assert "c.steps) small.push(" in (Path(server_report.__file__).parent / "templates" / "server_report.html").read_text(encoding="utf-8")
+
+
 def test_a_drifting_clock_keeps_the_collector_s_status():
     clock = server_report.build_clock([_entry("INSTANCE_CLOCK", "clock_offset", 7.2, status="WARNING",
                                               message=OFFSET.replace("+0.044", "+7.200"))])
@@ -53,7 +61,7 @@ def test_the_page_draws_the_clock_as_one_fact_of_the_verdict():
     assert "function clockFact(c)" in page and "clockLine" not in page
     facts = page[page.index("function verdict(h, server, clock)"):]
     assert facts.index("Series</div>") < facts.index("${clockFact(clock)}") < facts.index("</div>\n  </div>`;")
-    assert "+ verdict(d.health, server, d.clock)" in page
+    assert "verdict: () => verdict(d.health, server, d.clock)" in page
 
 
 def test_the_os_reading_stands_beside_the_sql_one():

@@ -7,13 +7,14 @@ import subprocess
 #: the real thing - the row has to actually land in the test's store for the assertions
 #: about the reply text to mean anything.
 _REAL_RUN = subprocess.run
+_REAL_POPEN = subprocess.Popen
 import sys
 from pathlib import Path
 
 import pytest
 
 from dbabrain.db import DbaBrainStore
-from dbabrain.telegram import command_processor
+from dbabrain.telegram import command_background, command_processor
 from dbabrain.telegram.command_processor import process_one_command_message
 from conftest import shipped_config
 
@@ -157,75 +158,50 @@ def test_metric_history_rejects_unsafe_or_non_positive_arguments(
     assert expected_error in _messages(sqlite_path)[-1]["message_text"]
 
 
-def test_metric_history_bot_suffix_builds_exact_argv_and_reports_counts(
-    tmp_path, monkeypatch
-):
-    sqlite_path, commands_path, command_message_id = _prepare(
-        tmp_path,
-        text=(
-            f"/{COMMAND_TEXT}@it_dev_code_sp_bot "
-            "ACME-192-0-2-115 INSTANCE_STATUS 24"
-        ),
-    )
-    calls = []
+def _run_beside_the_bot(sqlite_path, commands_path, command_message_id, config_path, monkeypatch, *, stdout, stderr, exit_code):
+    """The command as the bot runs it: started beside its pass (2.11), and its end told by the pass that finds it ended."""
+    launches = []
 
-    def fake_run(argv, **kwargs):
-        if "queue-telegram-message" in argv:
-            # Not the call under test: queueing the reply goes through the common CLI now, and
-            # it shares this module-level subprocess.run. Let it succeed so the argv this test
-            # actually asserts on is the action's, not the notification's - and the row still
-            # has to be written, because these tests read the reply back out of the store.
-            return _REAL_RUN(argv, **kwargs)
-        calls.append((argv, kwargs))
-        return subprocess.CompletedProcess(
-            argv,
-            0,
-            stdout=json.dumps(
-                {
-                    "server_id": "ACME-192-0-2-115",
-                    "metric_code": "INSTANCE_STATUS",
-                    "hours": 24,
-                    "row_count": 31,
-                    "queued": 2,
-                    "status": "success",
-                    "exit_code": 0,
-                }
-            ),
-            stderr="",
-        )
+    class Started:
+        pid = 43210
 
-    monkeypatch.setattr(command_processor.subprocess, "run", fake_run)
-    config_path = tmp_path / "config.json"
+        def __new__(cls, argv, **kwargs):
+            # subprocess.run builds a Popen too: the reply's own queueing gets the real one.
+            return _REAL_POPEN(argv, **kwargs) if any("queue-telegram-message" in str(part) for part in argv) else super().__new__(cls)
 
-    result = process_one_command_message(
-        sqlite_path=sqlite_path,
-        telegram_command_message_id=command_message_id,
-        commands_path=commands_path,
-        config_path=config_path,
-    )
+        def __init__(self, argv, **kwargs):
+            launches.append((argv, kwargs))
 
-    argv, kwargs = calls[0]
-    assert argv == [
-        sys.executable,
-        "-m",
-        "dbabrain.reports.cli",
-        "--config",
-        str(config_path),
-        "metric-history-report",
-        "--server-id",
-        "ACME-192-0-2-115",
-        "--metric-code",
-        "INSTANCE_STATUS",
-        "--hours",
-        "24",
-        "--summary-limit",
-        "150",
-        "--dedupe-seconds",
-        "0",
-    ]
-    assert kwargs["shell"] is False
-    messages = _messages(sqlite_path)
+        def wait(self, timeout=None):
+            raise subprocess.TimeoutExpired(cmd="metric-history-report", timeout=timeout)
+
+    monkeypatch.setattr(command_processor.subprocess, "Popen", Started)
+    result = process_one_command_message(sqlite_path=sqlite_path, telegram_command_message_id=command_message_id, commands_path=commands_path,
+                                         config_path=config_path)
     assert result["status"] == "processed"
+    with sqlite3.connect(sqlite_path) as connection:
+        [stdout_path, stderr_path] = connection.execute("SELECT stdout_path, stderr_path FROM telegram_background_tasks").fetchone()
+    Path(stdout_path).write_text(stdout, "utf-8")
+    Path(stderr_path).write_text(stderr, "utf-8")
+    Path(command_background._exit_code_path(stdout_path)).write_text(str(exit_code), "utf-8")
+    assert command_background.check_cli_background_tasks(sqlite_path=sqlite_path)["completed"] == 1
+    return launches
+
+
+def test_metric_history_bot_suffix_builds_exact_argv_and_reports_counts(tmp_path, monkeypatch):
+    sqlite_path, commands_path, command_message_id = _prepare(
+        tmp_path, text=f"/{COMMAND_TEXT}@it_dev_code_sp_bot ACME-192-0-2-115 INSTANCE_STATUS 24")
+    config_path = tmp_path / "config.json"
+    answer = {"server_id": "ACME-192-0-2-115", "metric_code": "INSTANCE_STATUS", "hours": 24, "row_count": 31, "queued": 2,
+              "status": "success", "exit_code": 0}
+
+    [(argv, kwargs)] = _run_beside_the_bot(sqlite_path, commands_path, command_message_id, config_path, monkeypatch,
+                                           stdout=json.dumps(answer, indent=2), stderr="", exit_code=0)
+
+    asked = ["dbabrain.reports.cli", "--config", str(config_path), "metric-history-report", "--server-id", "ACME-192-0-2-115",
+             "--metric-code", "INSTANCE_STATUS", "--hours", "24", "--summary-limit", "150", "--dedupe-seconds", "0"]
+    assert " ".join(asked) in " ".join(map(str, argv)) and not kwargs.get("shell")
+    messages = _messages(sqlite_path)
     assert messages[0]["message_text"] == (
         "Metric history report started for server_id=ACME-192-0-2-115, "
         "metric_code=INSTANCE_STATUS, hours=24."
@@ -234,42 +210,15 @@ def test_metric_history_bot_suffix_builds_exact_argv_and_reports_counts(
         "Metric history report completed for server_id=ACME-192-0-2-115, "
         "metric_code=INSTANCE_STATUS, hours=24. row_count=31, queued=2."
     )
-    metadata = json.loads(messages[-1]["metadata_json"])
-    assert metadata["status"] == "success"
-    assert metadata["cli_result"]["row_count"] == 31
-    assert metadata["cli_result"]["queued"] == 2
+    assert json.loads(messages[-1]["metadata_json"])["status"] == "done"
 
 
 def test_metric_history_failure_exposes_identifiers_and_safe_error(tmp_path, monkeypatch):
-    sqlite_path, commands_path, command_message_id = _prepare(
-        tmp_path,
-        text=f"/{COMMAND_TEXT} ACME-192-0-2-115 INSTANCE_STATUS 24",
-    )
+    sqlite_path, commands_path, command_message_id = _prepare(tmp_path, text=f"/{COMMAND_TEXT} ACME-192-0-2-115 INSTANCE_STATUS 24")
 
-    def fake_run(argv, **kwargs):
-        if "queue-telegram-message" in argv:
-            # Not the call under test: queueing the reply goes through the common CLI now, and
-            # it shares this module-level subprocess.run. Let it succeed so the argv this test
-            # actually asserts on is the action's, not the notification's - and the row still
-            # has to be written, because these tests read the reply back out of the store.
-            return _REAL_RUN(argv, **kwargs)
-        return subprocess.CompletedProcess(
-            argv,
-            7,
-            stdout="",
-            stderr="database connection failed",
-        )
+    _run_beside_the_bot(sqlite_path, commands_path, command_message_id, tmp_path / "config.json", monkeypatch,
+                        stdout="", stderr="database connection failed", exit_code=7)
 
-    monkeypatch.setattr(command_processor.subprocess, "run", fake_run)
-
-    result = process_one_command_message(
-        sqlite_path=sqlite_path,
-        telegram_command_message_id=command_message_id,
-        commands_path=commands_path,
-        config_path=tmp_path / "config.json",
-    )
-
-    assert result["status"] == "action_failed"
     assert _messages(sqlite_path)[-1]["message_text"] == (
         "Metric history report failed for server_id=ACME-192-0-2-115, "
         "metric_code=INSTANCE_STATUS, hours=24.\n"

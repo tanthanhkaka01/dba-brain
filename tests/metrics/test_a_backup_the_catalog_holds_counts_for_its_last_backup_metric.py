@@ -249,7 +249,7 @@ def test_a_source_its_model_does_not_know_leaves_the_metric_out(tmp_path, capsys
     path = tmp_path / "metric_definitions.json"
     path.write_text(json.dumps(document), encoding="utf-8")
     assert [metric.metric_code for metric in load_metric_definitions(path)] == ["BACKUP_AGE"]
-    assert "source: Input should be 'metric_results' or 'backup_catalog'" in capsys.readouterr().err
+    assert "source: Input should be 'metric_results', 'metric_results_by_day' or 'backup_catalog'" in capsys.readouterr().err
 
 
 def test_upgrade_states_the_source_a_declaration_read_and_gives_the_backup_metric_its_grader():

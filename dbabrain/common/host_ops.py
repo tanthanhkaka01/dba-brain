@@ -507,6 +507,12 @@ if ($pfroCount -gt 0) { Write-Output ('reboot_reason' + $TAB + 'PendingFileRenam
 # tab-separated record per fact parses the same everywhere. `whoami` is the login the facts were
 # read as, which both Windows scripts always printed; until 2026-12-17 this one did not, so every
 # Linux host answered it "" beside an is_admin false that could not say whose.
+#
+# When this boot began is told by the journal: the time of an entry less how long the host had been up then. `uptime -s` is the
+# clock of now less the up time, and moves with the clock: six minutes in five days on a host whose clock is set back daily. It
+# answers where no journal can be read. The entry is the last of the boot's first ten minutes, and the first one of a login that
+# sees none so early: a clock is set as a host starts, by its hypervisor and by NTP. One host was 71 s back from its 4th second to its
+# 13th, and those were the first lines its login could see.
 _LINUX_FACTS_SH = r"""
 set -u
 printf 'hostname\t%s\n' "$(hostname 2>/dev/null)"
@@ -514,8 +520,24 @@ printf 'whoami\t%s\n' "$(id -un 2>/dev/null || whoami 2>/dev/null)"
 if [ -r /etc/os-release ]; then . /etc/os-release; fi
 printf 'os\t%s\n' "${PRETTY_NAME:-$(uname -sr 2>/dev/null)}"
 printf 'remote_time\t%s\n' "$(date +%Y-%m-%dT%H:%M:%S 2>/dev/null)"
-printf 'uptime_seconds\t%s\n' "$(cut -d' ' -f1 /proc/uptime 2>/dev/null || echo 0)"
-printf 'last_boot\t%s\n' "$(uptime -s 2>/dev/null || echo '')"
+booted=$(journalctl -b 0 -o json -q --no-pager 2>/dev/null | awk '
+    function said(name,  text) {
+        if (!match($0, "\"" name "\" *: *\"[0-9]+")) return ""
+        text = substr($0, RSTART, RLENGTH); sub(/.*"/, "", text); return text }
+    { wall = said("__REALTIME_TIMESTAMP"); up = said("__MONOTONIC_TIMESTAMP")
+      if (wall == "" || up == "") next
+      if (seen && up / 1000000 > 600) exit
+      booted = (wall - up) / 1000000; seen = 1 }
+    END { if (seen) printf "%d", booted }')
+if [ -n "$booted" ]; then
+    uptime_seconds=$(($(date +%s) - booted))
+    last_boot=$(date -d "@$booted" '+%Y-%m-%d %H:%M:%S' 2>/dev/null)
+else
+    uptime_seconds=$(cut -d' ' -f1 /proc/uptime 2>/dev/null || echo 0)
+    last_boot=$(uptime -s 2>/dev/null || echo '')
+fi
+printf 'uptime_seconds\t%s\n' "$uptime_seconds"
+printf 'last_boot\t%s\n' "$last_boot"
 if [ "$(id -u)" = "0" ]; then printf 'is_admin\ttrue\n'; else printf 'is_admin\tfalse\n'; fi
 df -Pk -x tmpfs -x devtmpfs 2>/dev/null | awk 'NR>1 {printf "disk\t%s\t%s\t%s\n", $6, $4, $2}'
 for unit in __SERVICES__; do

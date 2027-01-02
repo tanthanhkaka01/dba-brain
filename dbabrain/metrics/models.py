@@ -191,6 +191,8 @@ class CollectSummary:
     skipped_window_count: int = 0
     # Batches skipped because another pass held the category's file claim lock.
     skipped_claimed_count: int = 0
+    # The metrics that gave no answer, whatever their row was graded: "<server> <metric>: <cause>".
+    not_collected: tuple[str, ...] = ()
     # The longest timeout a metric of the catalog has: what a further pass of the same process must still have
     # left of its command's timeout (metrics.cli).
     longest_timeout: int = 0

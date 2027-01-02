@@ -8,16 +8,21 @@
 #
 # What is read, and only that (nothing guessed):
 # - the boots: journalctl --list-boots (UTC) - each boot's first entry is when it came up, the boot
-#   before it's last entry when that one went down. The current boot's start is /proc/stat's btime,
-#   which every login can read: a journal that is not persistent, or not readable by this login (it
-#   needs root, adm or systemd-journal), holds no earlier boot, and then "down" is said to be unknown.
+#   before it's last entry when that one went down. A journal that is not persistent, or not readable by
+#   this login (it needs root, adm or systemd-journal), holds no earlier boot: then "down" is said to be
+#   unknown, and the current boot's start is /proc/stat's btime, which every login can read.
+# - which of them is this one: /proc/sys/kernel/random/boot_id. btime is the wall clock less the up time,
+#   so it moves when the clock is set, and it named the event: on a host set back every day two restarts
+#   were four, one of them down for -56 seconds (2.11). A listed boot is told by the journal's own time,
+#   which does not move; a boot known by btime alone is named by its id.
+# - a clock set between two boots can put the start before the stop: how long it was down is then not said.
 # - how it went down, from the last lines of the boot before: a clean shutdown leaves systemd's
 #   shutdown targets or "Journal stopped"; without them it ended unexpectedly (power, crash, reset).
 # - who asked: sudo's COMMAND= with reboot / shutdown / poweroff / halt / init / systemctl, its user;
 #   else systemd-logind's "System is rebooting / powering down"; else unattended-upgrades' reboot.
 # One row per start: metric_item restart:<up, UTC>, metric_unit event, status CRITICAL, the facts as
 # key=value pairs; the collector stores an event once. A summary row says the last boot and the count.
-# OS_NOW_EPOCH, OS_PROC_STAT and OS_JOURNALCTL stand for the clock, /proc/stat and journalctl in the
+# OS_NOW_EPOCH, OS_PROC_STAT, OS_JOURNALCTL and OS_BOOT_ID stand for the clock, /proc/stat, journalctl and the boot's id in the
 # tests; nothing sets them on a host.
 json_escape() { printf '%s' "$1" | tr '\t\r\n' '   ' | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\000-\037'; }
 clean() { printf '%s' "$1" | tr ';\r\n\t' ',   ' | sed 's/^ *//; s/ *$//'; }
@@ -34,6 +39,13 @@ if [ -z "$btime" ]; then
   exit 0
 fi
 login=$(id -un 2>/dev/null || echo unknown)
+boot_id=${OS_BOOT_ID-$(tr -d '-' < /proc/sys/kernel/random/boot_id 2>/dev/null)}
+booted=$btime
+# This boot's own first entry: its time less how long the host had been up then - right for whichever entry a login may see first.
+first_entry=$("$journal" -b 0 -o json -q --no-pager 2>/dev/null | head -n 1)
+wall=$(printf '%s' "$first_entry" | sed -n 's/.*"__REALTIME_TIMESTAMP" *: *"\([0-9]*\)[0-9]\{6\}".*/\1/p')
+up=$(printf '%s' "$first_entry" | sed -n 's/.*"__MONOTONIC_TIMESTAMP" *: *"\([0-9]*\)".*/\1/p')
+by_journal=no; if [ -n "$wall" ] && [ -n "$up" ]; then booted=$(( wall - up / 1000000 )); by_journal=yes; fi
 
 # The boots the journal lists: "<first epoch> <last epoch> <boot id>" a line, oldest first.
 boots=$("$journal" --list-boots --no-pager --utc -q 2>/dev/null | sed 's/—/ /g' | awk '
@@ -45,12 +57,13 @@ boots=$("$journal" --list-boots --no-pager --utc -q 2>/dev/null | sed 's/—/ /g
 
 rows=()
 count=0
-event() {  # up, down ("" unknown), facts
+event() {  # up, down ("" unknown), facts, name ("" the time it came up)
   local up=$1 down=$2 facts=$3 value="" pairs
   pairs="kind=host; down=$( [ -n "$down" ] && utc "$down" || echo unknown); up=$(utc "$up")"
-  if [ -n "$down" ]; then value=$(( up - down )); pairs="$pairs; down_seconds=$value"; fi
+  if [ -n "$down" ] && [ "$up" -ge "$down" ]; then value=$(( up - down )); pairs="$pairs; down_seconds=$value"
+  elif [ -n "$down" ]; then pairs="$pairs; clock=set between the two, so how long it was down is not known"; fi
   pairs="$pairs; $facts"
-  rows+=("{\"metric_item\":\"restart:$(utc "$up")\",\"metric_value\":\"$value\",\"metric_unit\":\"event\",\"status\":\"CRITICAL\",\"message\":\"$(json_escape "$pairs")\"}")
+  rows+=("{\"metric_item\":\"restart:${4:-$(utc "$up")}\",\"metric_value\":\"$value\",\"metric_unit\":\"event\",\"status\":\"CRITICAL\",\"message\":\"$(json_escape "$pairs")\"}")
   count=$((count + 1))
 }
 facts_of() {  # boot id of the boot that went down
@@ -93,9 +106,12 @@ total=$(printf '%s\n' "$boots" | grep -c .)
 while read -r first last id; do
   [ -z "$first" ] && continue
   listed=$((listed + 1))
-  # The current boot - the last listed - is btime's: one start, one item, whatever the journal's first
-  # entry says. Only the last: two restarts minutes apart are two boots, never one.
-  if [ "$listed" -eq "$total" ] && [ $(( first - btime )) -ge -300 ] && [ $(( first - btime )) -le 300 ]; then first=$btime; fi
+  # This boot is the last listed, by its id: told by the journal, whatever the clock has become since.
+  # A login that sees its own lines alone has a first one of days later: then it is the time worked out above.
+  if [ "$listed" -eq "$total" ] && [ "$id" = "$boot_id" ]; then
+    if [ "$by_journal" = yes ] && [ $(( first - booted )) -gt 300 ]; then first=$booted
+    elif [ "$total" -gt 1 ]; then booted=$first; fi
+  fi
   if [ -n "$prev_id" ] && [ "$first" -ge "$since" ] && [ "$first" -le "$now" ]; then
     event "$first" "$prev_last" "$(facts_of "$prev_id")"
   fi
@@ -103,12 +119,12 @@ while read -r first last id; do
   prev_id=$id
 done <<< "$boots"
 # The current boot, when the journal did not list a boot before it.
-if [ "$listed" -le 1 ] && [ "$btime" -ge "$since" ]; then
-  event "$btime" "" "shutdown=unknown; by=not readable (the journal lists no boot before this one to $login: it needs a persistent journal and root, adm or systemd-journal)"
+if [ "$listed" -le 1 ] && [ "$booted" -ge "$since" ]; then
+  event "$booted" "" "shutdown=unknown; by=not readable (the journal lists no boot before this one to $login: it needs a persistent journal and root, adm or systemd-journal)" "$boot_id"
 fi
 
-uptime=$(( now - btime ))
-summary="last_boot=$(utc "$btime"); uptime_seconds=$uptime; restarts=$count; lookback_hours=$lookback_hours; boots_listed=$listed"
+uptime=$(( now - booted ))
+summary="last_boot=$(utc "$booted"); uptime_seconds=$uptime; restarts=$count; lookback_hours=$lookback_hours; boots_listed=$listed"
 out="{\"metric_item\":\"boot\",\"metric_value\":\"$uptime\",\"metric_unit\":\"summary\",\"status\":\"OK\",\"message\":\"$(json_escape "$summary")\"}"
 for row in "${rows[@]}"; do out="$out,$row"; done
 printf '[%s]\n' "$out"

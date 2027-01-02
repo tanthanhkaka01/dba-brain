@@ -28,7 +28,7 @@ import xml.etree.ElementTree as ET
 from typing import Any
 
 from dbabrain.common import db_catalog, sql_run
-from dbabrain.lib import errors
+from dbabrain.lib import errors, mysql_locks
 from dbabrain.lib import sql_access as sql_access_rules
 from dbabrain.lib import sql_reading
 from dbabrain.lib.read_only_sql import ReadOnlyRefusal
@@ -535,7 +535,7 @@ FROM information_schema.processlist WHERE command <> 'Sleep' AND id <> CONNECTIO
 """,
     # Proven on a MySQL 8.4.13 lab: InnoDB's row-lock waits, each with the session that holds the lock.
     # sys.innodb_lock_waits is MySQL 5.7+ and MariaDB 10.6+; a metadata lock is not in it - it shows in `waits` as
-    # the session's state ("Waiting for table metadata lock").
+    # the session's state ("Waiting for table metadata lock"). MySQL 8.0 and later is asked by _MYSQL8_BLOCKING instead.
     ("mysql", "blocking"): """
 SELECT waiting_pid AS waiting_session_id, blocking_pid AS blocking_session_id, wait_age_secs AS wait_seconds,
        locked_table, locked_index, locked_type, waiting_lock_mode, blocking_lock_mode,
@@ -562,6 +562,23 @@ SELECT count_star AS execution_count, ROUND(sum_timer_wait / 1000000000) AS tota
 FROM performance_schema.events_statements_summary_by_digest ORDER BY sum_timer_wait DESC LIMIT {n}
 """,
 }
+
+
+#: The same rows on MySQL 8.0 and later, from the transactions that wait and by key: there the view of `sys` reads every row lock of the
+#: server, under the mutex each new lock needs (`lib.mysql_locks` says until when, and why this does not).
+_MYSQL8_BLOCKING = """
+SELECT STRAIGHT_JOIN r.trx_mysql_thread_id AS waiting_session_id, b.trx_mysql_thread_id AS blocking_session_id,
+       TIMESTAMPDIFF(SECOND, r.trx_wait_started, CONVERT_TZ(UTC_TIMESTAMP(), '+00:00', 'SYSTEM')) AS wait_seconds,
+       CONCAT('`', rl.object_schema, '`.`', rl.object_name, '`') AS locked_table, rl.index_name AS locked_index, rl.lock_type AS locked_type,
+       rl.lock_mode AS waiting_lock_mode, bl.lock_mode AS blocking_lock_mode,
+       LEFT(r.trx_query, 1000) AS waiting_sql, LEFT(b.trx_query, 1000) AS blocker_sql
+FROM information_schema.innodb_trx r
+JOIN performance_schema.data_lock_waits w ON w.requesting_engine_transaction_id = r.trx_id
+LEFT JOIN information_schema.innodb_trx b ON b.trx_id = w.blocking_engine_transaction_id
+LEFT JOIN performance_schema.data_locks rl ON rl.engine_lock_id = w.requesting_engine_lock_id AND rl.engine = w.engine
+LEFT JOIN performance_schema.data_locks bl ON bl.engine_lock_id = w.blocking_engine_lock_id AND bl.engine = w.engine
+WHERE r.trx_state = 'LOCK WAIT' ORDER BY wait_seconds DESC LIMIT {n}
+"""
 
 
 #: Oracle 8.1.7 behind the legacy bridge (2026-12-09, each read on an 8.1.7 instance): no WAIT_CLASS, no
@@ -650,6 +667,10 @@ def db_activity(request: Any) -> dict[str, Any]:
     if sql is None:
         raise DbInspectError(f"db-activity has no {view!r} view for {db_type}; it has: "
                              f"{', '.join(v for e, v in _ACTIVITY if e == db_type) or 'none'}.")
+    if (db_type, view) == ("mysql", "blocking"):
+        listed = (_run(parsed, mysql_locks.HAS_DATA_LOCK_WAITS, max_rows=1) or [[]])[0]
+        if listed and mysql_locks.has_data_lock_waits(next(iter(listed[0].values()))):
+            sql = _MYSQL8_BLOCKING
     limit = _limit(request)
     # deadlocks: max_rows counts deadlocks, and each is a row per process - two or more.
     rows_cap = limit * 8 if view == "deadlocks" else limit
@@ -658,6 +679,8 @@ def db_activity(request: Any) -> dict[str, Any]:
         raise DbInspectError(f"{db_type} keeps one error log here; log_number is 0 only, got {log_number}.")
     if (db_type, view) == ("postgresql", "errorlog"):
         _postgresql_log_collected(parsed)
+    if (db_type, view) == ("sqlserver", "deadlocks"):
+        _deadlocks_kept(parsed)
     extension = _statements_schema(parsed) if (db_type, view) == ("postgresql", "top_queries") else ""
     text = sql.format(n=limit, extension=extension, log_number=log_number, tail=PG_LOG_TAIL_BYTES, search=_search_literal(search, db_type))
     try:
@@ -684,6 +707,17 @@ def db_activity(request: Any) -> dict[str, Any]:
     if view == "errorlog":
         answer.update(log_number=log_number, search=search)
     return answer
+
+
+def _deadlocks_kept(parsed: dict[str, Any]) -> None:
+    """Refuse the deadlocks view on a SQL Server whose own functions it is not written in, naming the version: 2008 R2 answered
+    with a syntax error, and that server keeps no file of system_health at all."""
+    row = (_run(parsed, "SELECT CAST(SERVERPROPERTY('ProductVersion') AS varchar(32)) AS version", max_rows=1) or [[]])[0]
+    version = str(next(iter(row[0].values()), "") if row else "")
+    major = version.partition(".")[0]
+    if major.isdigit() and int(major) < 14:
+        raise DbInspectError(f"db-activity reads deadlocks from SQL Server 2017 (14) on; this instance is {version}. What it kept of "
+                             "them: LOCK_DEADLOCK_RECENT in the store, and the error log where trace flag 1222 is on.")
 
 
 _DEADLOCK_PARTS = re.compile(r"^\*\*\* \((\d+)\) (TRANSACTION|HOLDS THE LOCK\(S\)|WAITING FOR THIS LOCK TO BE GRANTED):",

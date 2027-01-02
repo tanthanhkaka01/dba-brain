@@ -177,6 +177,29 @@ def test_a_login_already_on_the_target_keeps_what_it_has(monkeypatch, tmp_path):
     assert "postgres" in existing["detail"] and existing["status"] == "WARN"
 
 
+def test_a_replay_that_is_cut_says_what_landed_and_a_second_one_finishes_it_without_doubling(monkeypatch, tmp_path):
+    """UC-279-TC04: the connection went after the role was made. The login is on the target then, and is the bundle's all the same."""
+    root, ran = _bundle(tmp_path), []
+
+    class Cut(_Target):
+        def cursor(self):
+            class C:
+                def execute(self, sql):
+                    if ran:
+                        raise RuntimeError("server closed the connection unexpectedly")
+                    ran.append(sql)
+            return C()
+    _target(monkeypatch)
+    monkeypatch.setattr(P, "_connect", lambda request: (Cut([]), {}))
+    answer = P.replay_principals(_request(root))
+    said = {gate["name"]: gate["detail"] for gate in answer["gates"]}
+    assert not answer["ok"] and said["replay.roles"].startswith("1 ok, 0 failed") and said["replay.memberships"].startswith("0 ok, 1 failed")
+
+    again = _target(monkeypatch, there=("postgres", "ord516_app"))
+    assert P.replay_principals(_request(root))["ok"]
+    assert again == ['GRANT "ord516_readers" TO "ord516_app"'], "the role is not made twice, and gets what it had not"
+
+
 def test_a_dry_run_counts_what_it_would_run_and_runs_nothing(monkeypatch, tmp_path):
     ran = _target(monkeypatch)
     answer = P.replay_principals(_request(_bundle(tmp_path), dry_run=True))

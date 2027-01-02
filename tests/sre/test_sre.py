@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from dbabrain.lib import errors
 from dbabrain.sre.automation import list_known_workflows
 from dbabrain.sre.config import SreOperationalConfig, load_sre_operational_config
 from dbabrain.sre.inventory import list_inventory_assets
@@ -98,9 +99,11 @@ def test_first_node():
     assert node["name"] == "pg-01"
 
 
-def test_guest_user_default():
-    config = _make_config(credentials={})
-    assert config.guest_user() == "tuser"
+@pytest.mark.parametrize("stated", [{}, {"guest_user": ""}, {"guest_user": "a b"}, {"guest_user": "x; rm -rf /"}, {"guest_user": "Root"}])
+def test_a_guests_login_that_is_not_stated_or_is_no_login_is_refused_by_name(stated):
+    """R5-07: an empty one was ``tuser``, silently."""
+    with pytest.raises(errors.InvalidConfig, match="credentials.guest_user"):
+        _make_config(credentials=stated).guest_user()
 
 
 def test_guest_user_from_credentials():

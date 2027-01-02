@@ -152,7 +152,7 @@ def evaluate(handover: dict, env: dict | None = None) -> list[dict]:
         elif first["db_ms"] < min_db_seconds * 1000:
             note = f"not graded: under {min_db_seconds:g}s of DB time in the interval"
         else:
-            note = f"sustained {above} of {sustain}"
+            note = f"{store_reads.sustained_text(above, sustain, levels)}"
         used = reads[:len(chain) + 1]
         oldest_first = list(reversed(used))
         ids = [value for read in oldest_first for value in (read["classes"].get(item, {}).get("id"), read["db_id"])

@@ -404,9 +404,10 @@ def node_standing(data_dir: str | Path, *, key: str | None, now: datetime,
     return standing(token, now=now, public_keys=public_keys)
 
 
-#: The exit code of a hand run refused because its key ENDED (or was revoked, or is not one) - not
-#: 1, which is a failure of the work. A node that never had a key exits 0: not configured is a
-#: state, not a failure (the house rule), and a metrics-only install is a correct one.
+#: The exit code of a hand run the gate refused, whatever the reason - not 1, which is a failure of the work. Until
+#: 2.11 a node that was never registered ended with 0, by the house rule that *not configured* is a state and no
+#: failure: `backup-add` wrote nothing there, and the script that called it read a success. The rule is
+#: the scheduler's, and it keeps it: ``jobs.key_gate`` does not start such a command at all.
 EXIT_NEEDS_KEY = 3
 
 
@@ -433,7 +434,7 @@ def said_at_the_door(decision: Decision, *, app: str, stream: Any = None) -> int
     out = stream if stream is not None else sys.stderr
     if not decision.allowed:
         print(f"{app}: {decision.sentence}", file=out)
-        return 0 if decision.state == "none" else EXIT_NEEDS_KEY
+        return EXIT_NEEDS_KEY
     if decision.level != "ok" and decision.sentence:
         print(f"{app}: {decision.level.upper()}: {decision.sentence}", file=out)
     return None

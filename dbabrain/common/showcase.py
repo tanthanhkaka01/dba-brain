@@ -436,14 +436,20 @@ def apply_to_script(mapping: "pseudonym.Mapping", body: str) -> str:
     fetch their series as JSON, and its keys are as much a part of the program as the page's.
     """
     rebuilt: list[str] = []
-    cursor = 0
+    cursor, key = 0, ""
     for begins, ends in _js_string_spans(body):
         rebuilt.append(body[cursor:begins])
         after = ends + 1
         while after < len(body) and body[after] in " \t\r\n":
             after += 1
         is_key = after < len(body) and body[after] == ":"
-        rebuilt.append(body[begins:ends] if is_key else mapping.apply(body[begins:ends]))
+        said = body[begins:ends]
+        if is_key:
+            key = said
+            rebuilt.append(said)
+        else:  # a cell that is replaced whole (`mapping.cells`), else the names in it
+            rebuilt.append(mapping.cells.get((key, said)) or mapping.apply(said))
+            key = ""
         cursor = ends
     rebuilt.append(body[cursor:])
     return "".join(rebuilt)
@@ -890,6 +896,16 @@ def build_mapping(*, data_dir: str | Path | None = None, pages_text: str = "",
         # The beginning of a name is as much of its made-up one, so a reader finds the two to be one.
         if whole in mapping.as_dict() and short.casefold() not in KEEP:
             mapping.add_pair(short, mapping.as_dict()[whole][:len(short)])
+    # The cells of a shared folder are replaced whole, where they stand: a name in one is a plain word as often as not, and that word
+    # anywhere else is the pages' own. A name known by itself keeps the made-up one it has everywhere.
+    made = {term.casefold(): fake for term, fake in mapping.as_dict().items()}
+    shares = pseudonym.Mapping({}, avoid=terms)
+    for (key, value), how in (names.whole if names else {}).items():
+        written = showcase_names.cell_made_up(
+            how, value, name=lambda one: made.get(one.casefold()) or shares.add(one, "share"),
+            domain=lambda one: made.get(one.casefold()) or shares.add(one, "host"), account=lambda one: made.get(one.casefold()) or shares.add(one, "credential"))
+        if written != value:
+            mapping.cells.update(showcase_names.cell_replacements(key, value, written))
     # A name that is a sentence - a job's - is written into a page with its `&` and its quotes escaped.
     for term, fake in list(mapping.as_dict().items()):
         in_json = term.replace("\\", "\\\\").replace('"', '\\"').replace("<", "\\u003c").replace(">", "\\u003e")
@@ -1053,8 +1069,8 @@ _HREF_PATTERN = re.compile(r'href="(?!https?:|//|/|\.\.)([^"/?#]+\.html?)(\?[^"#
                            re.IGNORECASE)
 
 
-#: A page named as a **JSON string value** rather than an ``href``. The fleet page carries its
-#: server list as data — ``"index_usage_file":"index-usage_<server_id>.html"`` — and the browser
+#: A page named as a **JSON string value** rather than an ``href``. A page may carry a
+#: list as data — ``"index_usage_file":"index-usage_<server_id>.html"``, as the server page did until 2.11 — and the browser
 #: follows that name, so it is a link in every sense except the one :data:`_HREF_PATTERN` matches.
 #:
 #: Found on 2026-09-14 by opening the published showcase on GitHub Pages: every per-server index

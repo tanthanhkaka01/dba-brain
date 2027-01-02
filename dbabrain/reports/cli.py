@@ -22,8 +22,7 @@ from dbabrain.reports.metrics_reports import (
 from dbabrain.reports.inventory_health import build_inventory_health
 from dbabrain.reports.backfill import backfill_dated_reports
 from dbabrain.reports.index_report import create_index_reports
-from dbabrain.reports.inventory_summary import build_inventory_workflow
-from dbabrain.reports.service import ReportWorkflowError, force_hourly_report, metric_history_report
+from dbabrain.reports.service import ReportWorkflowError, force_hourly_report, inventory_workflow, metric_history_report
 
 
 def positive_int(value: str) -> int:
@@ -210,7 +209,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     workflow_parser.add_argument("--dry-run", action="store_true", help="Build the overlay but do not merge or render the summary.")
     workflow_parser.add_argument("--beauty", type=int, default=0,
                                  help="1 = also render the styled HTML + Markdown inventory report. Default 0 (plain summary only).")
-    workflow_parser.set_defaults(report_function=build_inventory_workflow)
+    workflow_parser.set_defaults(report_function=inventory_workflow)
 
     index_parser = subparsers.add_parser(
         "index-usage-report",

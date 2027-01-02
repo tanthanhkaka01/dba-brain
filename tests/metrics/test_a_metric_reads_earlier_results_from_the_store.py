@@ -19,6 +19,7 @@ import copy
 import dataclasses
 import importlib.util
 import json
+import types
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -184,6 +185,22 @@ def test_a_failed_read_is_never_a_read_and_an_old_one_is_not_handed(tmp_path):
     rows = store.fetch_reads(metric_code="OS_CPU_COUNTERS", target_id=TARGET.target_id, items=None,
                              statuses=["OK", "WARNING"], reads=3, newer_than=_now(60))
     assert {row["collected_at"] for row in rows} == {_now(20)}
+
+
+def test_a_failed_read_graded_logging_is_no_read_and_an_empty_good_one_is(tmp_path):
+    """A failure was told by its grade: 21 metrics grade theirs LOGGING, and one refused connect was handed on as a read of nothing."""
+    store = MetricStore(tmp_path / "store.sqlite")
+    _counters(store, [(50, 1, 1)])
+    failed = collector._metric_result(types.SimpleNamespace(metric_code="OS_CPU_COUNTERS", collector_type="cmd", category="os"), TARGET, 1,
+                                      _now(30), status="LOGGING", message="ssh: connect timed out", collector_failed=True)
+    assert (failed.status, failed.error_type) == ("LOGGING", "CONNECT_FAILED"), "the grade is the metric's, the kind is the failure's"
+    store.insert_results(run_id=metric_run(store, 1), results=[
+        failed,
+        _row(None, None, at=_now(20), status="LOGGING", message="stored before 2.11: a failure that names no kind"),
+        _row(None, None, at=_now(10), status="OK", message="SQL returned no rows.")])
+    rows = store.fetch_reads(metric_code="OS_CPU_COUNTERS", target_id=TARGET.target_id, items=None,
+                             statuses=["OK", "LOGGING"], reads=5, newer_than=_now(60))
+    assert sorted({row["collected_at"] for row in rows}) == [_now(50), _now(10)]
 
 
 def test_one_of_target_or_server_is_named_never_both(tmp_path):

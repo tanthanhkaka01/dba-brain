@@ -47,7 +47,8 @@ management views need; `VIEW ANY DEFINITION` is what the configuration and princ
 
 Two signals need a little more, and **a missing right drops only that signal** — the metric still
 returns what it could read rather than failing the target: SQL Agent job status wants membership of
-`SQLAgentReaderRole` in `msdb`, and the error-log signals want `EXECUTE` on `xp_readerrorlog`.
+`SQLAgentReaderRole` in `msdb`, and the error-log signals want `securityadmin` (from SQL Server 2022 `VIEW ANY ERROR LOG` is
+enough) or `EXECUTE` on `xp_readerrorlog`.
 
 Server-metadata *export* is a different job with a different account. Reading every login's
 password hash needs `CONTROL SERVER`, which is `sysadmin` in all but name — do not grant it to the
@@ -393,7 +394,7 @@ connects with; for production turn the switches on:
 
 | Hop | Default | To verify the machine |
 | --- | --- | --- |
-| SQL Server (metrics, `run-sql`) | `Encrypt=optional`, then plaintext; any certificate trusted; pymssql as a last resort | `"sqlserver_tls_verify": true` on the instance in `db_instances.json`: `Encrypt=yes;TrustServerCertificate=no`, ODBC Driver 17/18 only, no fallback. Restore and backup steps connect as before. |
+| SQL Server (metrics, `run-sql`) | Every byte encrypted first (`Encrypt=yes`, 2.11), then as the server allows; any certificate trusted; pymssql as a last resort. `"sqlserver_encrypt": "require"` on the instance: encrypted or not at all | `"sqlserver_tls_verify": true` on the instance in `db_instances.json`: `Encrypt=yes;TrustServerCertificate=no`, ODBC Driver 17/18 only, no fallback. Restore and backup steps connect as before. |
 | PostgreSQL store | `sslmode=prefer`, which goes on without TLS where the server offers none | `"sslmode": "verify-full"` (or `verify-ca`, `require`) in the `postgresql` block of `data/store_config.json`; the system trust store, or `SSL_CERT_FILE` |
 | WinRM | HTTP on 5985; with `ssl`, any certificate | `"ssl": true, "cert_validation": true` in the target's `cmd_access`; its backups and restores check it too |
 | Vault certificate fetch | TLS verified | `certificate_api_verify_tls: false` turns it off, and says so on every fetch |
@@ -402,9 +403,9 @@ The session cookie of the console crosses the network in clear while the listene
 put TLS in front of the console and set `cookie_secure: true` in `webhost_config.json` (`docs/12`).
 
 **Not yet defended - know these before production:**
-- SSH host keys are verified only when `DBABRAIN_SSH_KNOWN_HOSTS` names a file: pinned at
-  first use, a changed key refuses (`SshHostKeyChanged`). Unset, every hop accepts whatever key
-  answers. Two shell-out hops in the SRE app (`ssh -o StrictHostKeyChecking=no`) are outside it.
+- An SSH host's key is taken the first time a node connects to it, said and kept in `runtime/ssh_known_hosts`; from then on a
+  different key refuses (`SshHostKeyChanged`), before a password is sent. The first connection itself is not proven: compare the
+  SHA256 it says with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the host, or put the hosts' keys in the file beforehand.
 - Who may read a Linux entry's backups on their host is the entry's `backup_files_readable_by` (2.10); `everyone`,
   which an upgrade writes because it is what every entry ran on, lets each account of the host take the database
   with them. State `owner` where the engine is in a container or the login that copies owns the files.

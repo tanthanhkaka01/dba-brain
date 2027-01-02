@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from dbabrain.lib.config import load_config, resolve_config_path
-from dbabrain.lib import errors, secret_text, web_auth
+from dbabrain.lib import errors, hidden_input, secret_text, web_auth
 from dbabrain.lib.stdout_lines import line_by_line
 from dbabrain.logging_ops import log_command_failure, log_function_call, setup_app_logger
 from dbabrain.logging_ops.runtime_stdout import patch_stdout
@@ -101,8 +101,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
     boot = subparsers.add_parser(
         "bootstrap-admin",
-        help="Add the first-run admin / admin (level 100, changed at first sign-in) to a store "
-             "that already holds accounts. Nothing if an active admin exists.")
+        help="Make the first account, admin (level 100), and print its password, once; it is changed at the "
+             "first sign-in. Run again before that sign-in, it gives another. Nothing if admin is somebody's.")
     _add_key_args(boot)
     boot.set_defaults(handler=_handle_bootstrap_admin)
 
@@ -174,7 +174,9 @@ def _read_password(args) -> str:
         return sys.stdin.readline().rstrip("\r\n")
     if getattr(args, "password", None):
         return str(args.password)
-    raise SystemExit("A password is required: pass --password-stdin (preferred) or --password.")
+    if hidden_input.stdin_is_a_console():
+        return hidden_input.hidden(f"Password of {args.username}", twice=True)
+    raise SystemExit("A password is required: run it on a terminal, where it is asked for, or pass it with --password-stdin.")
 
 
 def _stores(args):
@@ -391,10 +393,10 @@ def _handle_sessions(args, config, logger) -> int:
 def _handle_bootstrap_admin(args, config, logger) -> int:
     from dbabrain.db.web_auth_store import BOOTSTRAP_USERNAME, WebAuthStore
 
-    added = WebAuthStore.from_config(config).add_bootstrap_admin(actor="webhost.cli bootstrap-admin")
-    if added:
-        print(f"added {BOOTSTRAP_USERNAME} / {BOOTSTRAP_USERNAME} (level 100) - the password must be "
-              "changed at its first sign-in")
+    password = WebAuthStore.from_config(config).first_sign_in(actor="webhost.cli bootstrap-admin")
+    if password:
+        print(f"username: {BOOTSTRAP_USERNAME}\npassword: {password}\nIt is shown this once and kept nowhere: sign in and choose your own. "
+              "Lost before that: run this again.")
     else:
         print(f"an active {BOOTSTRAP_USERNAME} account already exists - nothing changed "
               "(user-password resets it)")

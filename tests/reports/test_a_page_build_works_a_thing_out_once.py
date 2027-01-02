@@ -147,7 +147,7 @@ def test_the_pages_of_a_build_are_read_over_one_connection(tmp_path, monkeypatch
     monkeypatch.setattr(server_report, "MetricStore", _in_a_stretch)
     store = {"sqlite_path": tmp_path / "store.sqlite", "output_dir": tmp_path, "stamp": "1", "snapshot_date": "x", "days": 7}
     assert _said(lambda: backup_restore_report.build_page(**store))
-    assert _said(lambda: server_report.build_server_pages(**store, models=[], inventory_href="x"))
+    assert _said(lambda: server_report.build_server_pages(**store, models=[]))
 
 
 def test_an_sla_run_is_read_over_one_connection_and_stored_over_its_own(monkeypatch):

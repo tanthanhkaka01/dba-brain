@@ -73,6 +73,14 @@ def connect_sqlserver(
     ).conn
 
 
+#: ``sqlserver_encrypt`` of an instance (2.11). ``prefer``, where none is stated: every byte encrypted first, then as the server
+#: allows. ``require``: encrypted or not at all - nobody on the way can talk the connection down to plaintext.
+ENCRYPT_PREFER, ENCRYPT_REQUIRE = "prefer", "require"
+
+#: The servers that could not encrypt, by address: asked once a process, and reached as they allow from then on.
+_CANNOT_ENCRYPT: set[str] = set()
+
+
 @dataclass
 class OdbcAttempt:
     """One candidate that was tried, and how it went. The audit trail behind a driver choice."""
@@ -110,6 +118,7 @@ def open_sqlserver_odbc(
     driver: str = "",
     tls_verify: bool = False,
     old_password: str = "",
+    encrypt: str = ENCRYPT_PREFER,
 ) -> OdbcConnection:
     """The candidate walk, with the result of every attempt kept.
 
@@ -119,7 +128,14 @@ def open_sqlserver_odbc(
     ``tls_verify`` (an instance's ``sqlserver_tls_verify``) narrows the walk to drivers that can
     verify a certificate, at ``Encrypt=yes;TrustServerCertificate=no``, and never steps down to
     plaintext: a TLS failure there is the answer, not a reason to try without TLS.
-    Off by default - the walk below is what fourteen live instances connect with.
+    Off by default: it takes a certificate this machine trusts.
+
+    ``encrypt`` (an instance's ``sqlserver_encrypt``): the walk begins with ``Encrypt=yes;TrustServerCertificate=yes``. Until
+    2.11 it began with ``optional``, which encrypts the login packet and nothing after it unless the server forces it: every
+    statement and every row crossed the network readable, a new login's password in an ``ALTER LOGIN`` with them. The handshake
+    is the one ``optional`` makes for the login, so it costs no connect more: 25 instances from 2008 R2 to 2025 took it, in the
+    same time (2026-12-30). ``require`` goes no further than that; ``prefer`` goes on to the walk as it was where a server has
+    no TLS this machine can speak. It proves nobody's identity - ``tls_verify`` does.
 
     **Why the attempts are kept.** Until 2026-08-19 this walk reported itself as the single word
     ``odbc``: which of five drivers answered, at which encryption setting, and whether it had to
@@ -145,6 +161,16 @@ def open_sqlserver_odbc(
             raise error_kinds.InvalidConfig(
                 "sqlserver_tls_verify is set, and no installed ODBC driver can verify the server's "
                 f"certificate - install one of: {', '.join(VERIFYING_DRIVERS)}.")
+    else:
+        encrypted = [(name, "yes") for name in dict.fromkeys(name for name, _ in candidates) if name in VERIFYING_DRIVERS]
+        if encrypt == ENCRYPT_REQUIRE:
+            candidates = encrypted
+            if not candidates:
+                raise error_kinds.InvalidConfig(
+                    "sqlserver_encrypt is require, and the ODBC driver used here cannot encrypt a whole connection - "
+                    f"install, or name in sqlserver_driver, one of: {', '.join(VERIFYING_DRIVERS)}.")
+        elif server not in _CANNOT_ENCRYPT:
+            candidates = encrypted[:1] + candidates
     for candidate_driver, encryption_mode in candidates:
         conn_str = build_sqlserver_conn_str(
             driver=candidate_driver,
@@ -159,6 +185,8 @@ def open_sqlserver_odbc(
         try:
             conn = pyodbc_module.connect(conn_str, timeout=timeout, **change)
             register_output_converters(conn)
+            if any(tried.encryption == "yes" for tried in attempts):
+                _CANNOT_ENCRYPT.add(server)
             attempts.append(OdbcAttempt(candidate_driver, encryption_mode, True))
             return OdbcConnection(conn=conn, driver=candidate_driver,
                                   encryption=encryption_mode, attempts=attempts)
@@ -326,6 +354,7 @@ def connect_sqlserver_with_fallback(
     autocommit: bool = False,
     tls_verify: bool = False,
     old_password: str = "",
+    encrypt: str = ENCRYPT_PREFER,
 ) -> SqlServerConnection:
     """Open a SQL Server connection over ODBC, falling back to pymssql.
 
@@ -333,7 +362,8 @@ def connect_sqlserver_with_fallback(
     :func:`open_sqlserver_odbc`). ODBC only: pymssql has no such login, so there is no fallback.
 
     ``tls_verify`` keeps both fallbacks shut - to plaintext ODBC and to pymssql, which verifies
-    nothing - so an instance that asks for a verified connection gets one or an error.
+    nothing - so an instance that asks for a verified connection gets one or an error. ``encrypt`` ``require`` keeps every way
+    to plaintext shut, pymssql with them (:func:`open_sqlserver_odbc`).
 
     **The one place dbabrain reaches a SQL Server instance.** The rule it encodes: use the
     target's configured ``sqlserver_driver`` when it names one (``pymssql`` goes straight to
@@ -358,7 +388,7 @@ def connect_sqlserver_with_fallback(
         return _connect_pymssql(
             host=host, port=port, database=database, username=username, password=password,
             connect_timeout=connect_timeout, command_timeout=command_timeout,
-            autocommit=autocommit,
+            autocommit=autocommit, encrypt=encrypt,
             odbc_error=RuntimeError("Configured sqlserver_driver=pymssql."),
         )
 
@@ -380,6 +410,7 @@ def connect_sqlserver_with_fallback(
             driver=driver,
             tls_verify=tls_verify,
             old_password=old_password,
+            encrypt=encrypt,
         )
     except Exception as odbc_exc:  # noqa: BLE001 - pymssql reaches servers ODBC cannot TLS with.
         if driver or tls_verify or old_password:
@@ -387,7 +418,7 @@ def connect_sqlserver_with_fallback(
         return _connect_pymssql(
             host=host, port=port, database=database, username=username, password=password,
             connect_timeout=connect_timeout, command_timeout=command_timeout,
-            autocommit=autocommit, odbc_error=odbc_exc,
+            autocommit=autocommit, odbc_error=odbc_exc, encrypt=encrypt,
         )
 
     conn = opened.conn
@@ -417,29 +448,58 @@ def _connect_pymssql(
     command_timeout: int,
     autocommit: bool,
     odbc_error: Exception,
+    encrypt: str = ENCRYPT_PREFER,
 ) -> SqlServerConnection:
+    """By pymssql, encrypted first as over ODBC - and never for an instance that requires it: this driver may be asked to encrypt
+    and not do it (:func:`_says_it_is_encrypted`). A second connect only where the first failed for want of encryption: a login
+    the server refused is not offered twice, and a server that does not answer is not waited for twice."""
+    if encrypt == ENCRYPT_REQUIRE:
+        raise error_kinds.Unreachable(
+            "sqlserver_encrypt is require, and pymssql, the last resort, cannot be held to it: the connection is not made. "
+            f"ODBC error: {odbc_error}") from odbc_error
     try:
         import pymssql  # type: ignore[import-not-found]
     except ImportError as exc:
         raise error_kinds.Unreachable(
             f"SQL Server ODBC connect failed and pymssql is not installed. ODBC error: {odbc_error}"
         ) from exc
+    server = f"{host},{port}"
+    given = {"server": host, "port": port, "user": username, "password": password, "database": database,
+             "login_timeout": connect_timeout, "timeout": command_timeout, "autocommit": autocommit}
+    modes = [""] if server in _CANNOT_ENCRYPT else ["require", ""]
+    for mode in modes:
+        try:
+            conn = pymssql.connect(**given, **({"encryption": mode} if mode else {}))
+            break
+        except Exception as exc:  # noqa: BLE001 - keep both driver errors visible for troubleshooting.
+            if mode != modes[-1] and _may_be_for_want_of_encryption(str(exc)):
+                continue
+            raise error_kinds.Unreachable(
+                f"SQL Server pymssql connect failed: {exc}. ODBC error: {odbc_error}"
+            ) from exc
+    if mode != modes[0]:
+        _CANNOT_ENCRYPT.add(server)
+    return SqlServerConnection(conn=conn, driver="pymssql", odbc_error=odbc_error,
+                               encryption="yes" if mode and _says_it_is_encrypted(conn) else "")
+
+
+def _says_it_is_encrypted(conn: Any) -> bool:
+    """The server's own word on this session. pymssql 2.3.13 takes ``encryption='require'``, says nothing and connects in
+    plaintext; 2.4.8 encrypts (both seen 2026-12-30). A login that may not read the row is told nothing, so neither is the caller."""
+    from dbabrain.common import sql_run  # it imports this module
+
     try:
-        conn = pymssql.connect(
-            server=host,
-            port=port,
-            user=username,
-            password=password,
-            database=database,
-            login_timeout=connect_timeout,
-            timeout=command_timeout,
-            autocommit=autocommit,
-        )
-    except Exception as exc:  # noqa: BLE001 - keep both driver errors visible for troubleshooting.
-        raise error_kinds.Unreachable(
-            f"SQL Server pymssql connect failed: {exc}. ODBC error: {odbc_error}"
-        ) from exc
-    return SqlServerConnection(conn=conn, driver="pymssql", odbc_error=odbc_error)
+        said = sql_run.query_value(PymssqlCursorAdapter(conn.cursor()), "SELECT CAST(encrypt_option AS varchar(8)) FROM sys.dm_exec_connections WHERE session_id = @@SPID")
+        return str(said or "").strip().upper() == "TRUE"
+    except Exception:  # noqa: BLE001 - not known is not encrypted.
+        return False
+
+
+def _may_be_for_want_of_encryption(error_text: str) -> bool:
+    """FreeTDS has one number (20002, *Adaptive Server connection failed*) for a handshake that failed and for a login that was
+    refused; the server's own message is beside it in the second case."""
+    lowered = error_text.lower()
+    return "20002" in lowered and "18456" not in lowered and "login failed" not in lowered
 
 
 def register_output_converters(conn: Any) -> Any:
@@ -522,10 +582,9 @@ def sqlserver_driver_candidates(pyodbc_module: Any, preferred_driver: str = "") 
     **Driver 18 with ``Encrypt=optional``, first attempt, no fallback** — measured through the
     ``tool.actual`` report.
 
-    So the change would have bought nothing and cost something real: ``optional`` encrypts whenever
-    the server offers a certificate, and ``Encrypt=no`` is plaintext. Re-ordering by version would
-    have quietly downgraded them. The order below stays as it is because the
-    evidence says it is already right, not because nobody looked.
+    So the change would have bought nothing. The order below stays as it is because the
+    evidence says it is already right, not because nobody looked. (It was also kept for *optional encrypts whenever the
+    server offers a certificate*, which is not so: see ``encrypt`` in :func:`open_sqlserver_odbc`, 2.11.)
     """
     drivers = list(pyodbc_module.drivers())
     preferred_driver = preferred_driver.strip()
@@ -533,9 +592,8 @@ def sqlserver_driver_candidates(pyodbc_module: Any, preferred_driver: str = "") 
         if preferred_driver not in drivers:
             raise error_kinds.InvalidConfig(f"Configured SQL Server ODBC driver is not installed: {preferred_driver}")
         if preferred_driver == "ODBC Driver 18 for SQL Server":
-            # Prefer encrypted transport ("optional" = encrypt when the server offers
-            # a cert, proceed if not) over plaintext ("no"), so credentials/data are
-            # encrypted whenever the server supports it and only fall back to cleartext.
+            # What is left when a server cannot encrypt (open_sqlserver_odbc asks for that first): "optional" is the driver's
+            # name for the old "no" - the login packet is encrypted, the rest only where the server forces it.
             # NOTE: "optional" is an ODBC Driver 18 value only — Driver 17 rejects it
             # ("Invalid value specified for connection string attribute 'Encrypt'").
             return [(preferred_driver, "optional"), (preferred_driver, "no")]

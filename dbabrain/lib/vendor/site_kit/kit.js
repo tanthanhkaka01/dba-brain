@@ -1,7 +1,8 @@
-// Site kit 1.22.7: the shared behaviour of a family of static sites (and, from 1.2.0, of app pages: the k-app frame).
+// Site kit 1.31.1: the shared behaviour of a family of static sites (and, from 1.2.0, of app pages: the k-app frame).
 // Load it in <head> WITHOUT defer or async: it sets the light/dark theme before the page paints,
-// then wires the page up once the document is parsed. Its own network request (1.14.0) is the site's version file,
-// on a page the build marked <html data-k-build data-k-version-source>; the only other one it can cause is a
+// then wires the page up once the document is parsed. Its own network requests are the site's version file (1.14.0),
+// on a page the build marked <html data-k-build data-k-version-source>, the search's list once the search is opened
+// (1.26.0, data-k-search) and the rest of a long side menu once it is used (1.28.0, data-k-side-src); the only other one it can cause is a
 // youtube-nocookie.com player, created when a visitor presses a video's poster (data-video). The theme choice stays
 // in this browser's localStorage under "theme".
 (() => {
@@ -23,7 +24,7 @@
     root.setAttribute('data-theme', LOCK || stored() || system());
     // The kit's own version (independent of the page's): on <html data-kit-version>, and written into every element
     // marked data-k-kit-version (e.g. the app frame's menu foot), so a page always shows which kit it runs on.
-    const KIT_VERSION = '1.22.7';
+    const KIT_VERSION = '1.31.1';
     root.setAttribute('data-kit-version', KIT_VERSION);
     // The app frame's side menu folded to its icons (k-app, 1.2.0): set before the page paints.
     try { if (localStorage.getItem('k-side') === 'folded') root.setAttribute('data-k-side', 'folded'); } catch (e) { /* not kept */ }
@@ -95,6 +96,29 @@
         spacing: 5,
         wrapperBorderRadius: 'var(--k-radius-sm)',
     }, params || {}));
+    // 1.23.0: work under way, shown (the owner, 2026-12-26, on ops: a button was pressed and nothing on the page said so).
+    // kitBusy(control, work) runs work() and until it ends marks the page (data-k-busy: the pointer turns) and the control, a
+    // button (aria-busy: a ring in the place of its words) or null for work no button started. A button that is busy starts
+    // nothing: the second press gives undefined. The marks stay BUSY_SHOWN ms at least, so work that ends at once is seen too;
+    // what work() gives, or throws, comes back without waiting for them.
+    const BUSY_SHOWN = 400;
+    let busyWorks = 0;
+    window.kitBusy = async (control, work) => {
+        if (control && control.getAttribute('aria-busy') === 'true') return undefined;
+        const began = performance.now();
+        busyWorks += 1;
+        root.setAttribute('data-k-busy', '');
+        if (control) control.setAttribute('aria-busy', 'true');
+        try {
+            return await work();
+        } finally {
+            setTimeout(() => {
+                if (control) control.removeAttribute('aria-busy');
+                busyWorks -= 1;
+                if (!busyWorks) root.removeAttribute('data-k-busy');
+            }, Math.max(0, BUSY_SHOWN - (performance.now() - began)));
+        }
+    };
     // 1.17.5: charts (the owner, 2026-12-09: "report templates that are good-looking, clear, easy to
     // read"). After kitLoad('echarts') (Apache ECharts 5.6.0, lib/echarts/), kitChart(el, option) draws option in the
     // kit's look and returns the chart: SVG (sharp in print), the series in the kit's colours in their fixed order, text,
@@ -210,6 +234,40 @@
         if (media && media.addEventListener) media.addEventListener('change', () => { if (!stored() && !LOCK) { root.setAttribute('data-theme', system()); showTheme(); } });
         showTheme();
 
+        // 1.24.0: a table wider than a phone (the owner, 2026-12-26: "why fix every article? does the kit not have it?"): it scrolled
+        // sideways, and the columns out of sight were the answer in most articles. One that does not fit is shown as cards, a row
+        // each, as .k-compare is (kit.css, .k-table--cards); one that fits stays a table. Measured, not guessed from the number of
+        // columns: again when the width changes, when the fonts are there, and when a <details> around it opens. The labels are the
+        // column heads. The roles are said because a browser drops a table's own once its rows are blocks.
+        const wide = [...document.querySelectorAll('.k-table-wrap > .k-table:not(.k-compare)')]
+            .filter((table) => table.tHead && table.tHead.rows.length === 1 && !table.querySelector('[colspan], [rowspan]'));
+        wide.forEach((table) => {
+            const heads = [...table.tHead.rows[0].cells].map((cell) => cell.textContent.trim().replace(/\s+/g, ' '));
+            table.setAttribute('role', 'table');
+            table.querySelectorAll('thead, tbody, tfoot').forEach((part) => part.setAttribute('role', 'rowgroup'));
+            [...table.rows].forEach((row) => {
+                row.setAttribute('role', 'row');
+                [...row.cells].forEach((cell, i) => {
+                    cell.setAttribute('role', cell.tagName === 'TD' ? 'cell' : row.parentNode === table.tHead ? 'columnheader' : 'rowheader');
+                    if (cell.tagName === 'TD' && heads[i] && !cell.hasAttribute('data-label')) cell.setAttribute('data-label', heads[i]);
+                });
+            });
+        });
+        const phone = window.matchMedia ? matchMedia('(max-width: 639.98px)') : { matches: false };
+        const fitTables = () => {
+            wide.forEach((table) => table.classList.remove('k-table--cards'));
+            if (!phone.matches) return;
+            wide.filter((table) => table.parentNode.scrollWidth > table.parentNode.clientWidth + 1)
+                .forEach((table) => table.classList.add('k-table--cards'));
+        };
+        if (wide.length) {
+            let width = innerWidth;
+            fitTables();
+            addEventListener('resize', () => { if (innerWidth !== width) { width = innerWidth; fitTables(); } });  // a phone's address bar changes the height
+            document.addEventListener('toggle', (event) => { if (event.target.querySelector && event.target.querySelector('.k-table')) fitTables(); }, true);
+            if (document.fonts && document.fonts.ready) document.fonts.ready.then(fitTables);
+        }
+
         // Menus are <details>, so they open without scripts; here they also close on a click
         // outside, on Escape, and once a link inside is followed. One open at a time.
         const menus = [...document.querySelectorAll('details.k-menu, details.k-dropdown')];
@@ -225,21 +283,34 @@
             if (open) { open.open = false; open.querySelector('summary').focus(); }
         });
 
-        // The header marks the section being read: the last one begun in the top 40% of the screen.
-        const spyLinks = [...document.querySelectorAll('.k-nav a[href^="#"], .k-menu__links a[href^="#"], .k-subnav a[href^="#"]')]
-            .filter((link) => link.hash.length > 1 && document.getElementById(link.hash.slice(1)));
-        if (spyLinks.length) {
+        // The header marks the section being read: the last one begun in the top 40% of the screen. An article's headings (1.26.0, .k-toc)
+        // are marked by the one at the top: short parts follow each other there, and the one a reader has just chosen is to be marked.
+        const spy = (links, line) => {
+            const spyLinks = links.filter((link) => link.hash.length > 1 && document.getElementById(link.hash.slice(1)));
+            if (!spyLinks.length) return;
             const ids = [...new Set(spyLinks.map((link) => link.hash.slice(1)))];
             const sections = ids.map((id) => document.getElementById(id));
             const mark = () => {
                 let current = null;
-                sections.forEach((section) => { if (section.getBoundingClientRect().top < innerHeight * 0.4) current = section.id; });
+                sections.forEach((section) => { if (section.getBoundingClientRect().top < line()) current = section.id; });
                 if (innerHeight + scrollY >= root.scrollHeight - 2) current = ids[ids.length - 1];
                 spyLinks.forEach((link) => link.classList.toggle('is-active', link.hash.slice(1) === current));
             };
             addEventListener('scroll', mark, { passive: true });
             mark();
-        }
+        };
+        spy([...document.querySelectorAll('.k-nav a[href^="#"], .k-menu__links a[href^="#"], .k-subnav a[href^="#"]')], () => innerHeight * 0.4);
+        spy([...document.querySelectorAll('.k-toc a[href^="#"]')], () => 150);
+
+        // 1.26.0: a details[data-k-wide-open="1100"] is open on a window of that width and closed below it (an article's headings, a
+        // list of topics): one element for both, no copy in the page. A link followed in a closed-by-default one closes it again.
+        document.querySelectorAll('details[data-k-wide-open]').forEach((part) => {
+            const wide = matchMedia('(min-width: ' + parseInt(part.dataset.kWideOpen, 10) + 'px)');
+            const fit = () => { part.open = wide.matches; };
+            wide.addEventListener('change', fit);
+            part.addEventListener('click', (event) => { if (!wide.matches && event.target.closest('a[href]')) part.open = false; });
+            fit();
+        });
 
         // Blocks fade in as they reach the screen (CSS skips this with reduced motion).
         const reveal = [...document.querySelectorAll('.k-reveal, .k-reveal-group')];
@@ -381,6 +452,7 @@
             const scale = Math.max(1, Math.min(window.devicePixelRatio || 1, 2, CAPTURE_SIDE / height, CAPTURE_SIDE / width));
             const clone = root.cloneNode(true);
             clone.querySelectorAll('script, [data-k-capture-skip]').forEach((node) => node.remove());
+            clone.querySelectorAll('[aria-busy]').forEach((node) => node.removeAttribute('aria-busy'));  // 1.23.0: the button pressed, at rest
             const canvases = [...document.querySelectorAll('canvas')];
             [...clone.querySelectorAll('canvas')].forEach((copy, index) => {
                 const source = canvases[index];
@@ -560,7 +632,9 @@
     // "k-side"); [data-k-side-open] opens it as a drawer (narrow screens), closed by its backdrop, Escape or a link
     // followed. A side link whose href is the page's address or hash is marked aria-current, and its group opens.
     const app = () => {
-        const side = document.querySelector('[data-k-side]');
+        // 1.31.1: never <html>, which carries the same word while the menu is folded (above): a page opened folded took it for the menu, the
+        // backdrop could not be put beside it, and neither the drawer nor, in a deferred script, anything after app() was set up.
+        const side = document.querySelector('[data-k-side]:not(html)');
         if (!side) return;
         const folds = [...document.querySelectorAll('[data-k-side-fold]')];
         const showFold = () => folds.forEach((button) => button.setAttribute('aria-pressed', String(root.getAttribute('data-k-side') === 'folded')));
@@ -579,14 +653,53 @@
             side.after(backdrop);
         }
         const opens = [...document.querySelectorAll('[data-k-side-open]')];
+        // 1.28.0: a tree with more links than a page should carry (a thousand of them were three quarters of every page). The page holds
+        // every section, and of its own section the groups and the links of its own group. The rest stands in one file [data-k-side-src]
+        // names, {section: [[group, name, [[address, words], ...]], ...]}: a details[data-k-side-more="section"] takes its groups from it, a
+        // [data-k-side-more="section/group"] its links, each address behind data-k-side-base (a language). Asked for when the menu is used -
+        // the pointer over it, the focus in it, the drawer opened - and kept by the browser, the file's address being its content's. What it
+        // fills is closed, so nothing on the page moves. Not there: each section keeps the link it has, and the next use asks again.
+        const source = side.getAttribute('data-k-side-src');
+        let rest = null;
+        const linksOf = (list) => list.map(([address, words]) => {
+            const link = document.createElement('a');
+            link.className = 'k-side__sub';
+            link.href = (side.getAttribute('data-k-side-base') || '') + address;
+            link.textContent = words;
+            return link;
+        });
+        const groupOf = ([, name, list]) => {
+            const group = document.createElement('details');
+            group.className = 'k-side__group';
+            group.innerHTML = '<summary class="k-side__link"><span class="k-side__text"></span><span class="k-side__count"></span><svg class="k-icon k-side__chev" aria-hidden="true"><use href="' + SPRITE + '#caret-down"></use></svg></summary>';
+            group.querySelector('.k-side__text').textContent = name;
+            group.querySelector('.k-side__count').textContent = list.length;
+            group.append(...linksOf(list));
+            return group;
+        };
+        const fill = () => {
+            if (!source || !window.fetch || rest) return;
+            rest = fetch(source).then((answer) => {
+                if (!answer.ok) throw new Error('HTTP ' + answer.status);
+                return answer.json();
+            }).then((tree) => side.querySelectorAll('details[data-k-side-more]').forEach((part) => {
+                const [section, group] = part.getAttribute('data-k-side-more').split('/');
+                const groups = tree[section] || [];
+                part.append(...(group ? linksOf((groups.find((one) => one[0] === group) || [0, 0, []])[2]) : groups.map(groupOf)));
+                part.removeAttribute('data-k-side-more');
+            })).catch(() => { rest = null; });
+        };
+        side.addEventListener('pointerenter', fill, { passive: true });
+        side.addEventListener('focusin', fill);
         const setOpen = (open) => {
+            if (open) fill();
             side.classList.toggle('is-open', open);
             backdrop.hidden = !open;
             opens.forEach((button) => button.setAttribute('aria-expanded', String(open)));
         };
         opens.forEach((button) => button.addEventListener('click', () => setOpen(!side.classList.contains('is-open'))));
         backdrop.addEventListener('click', () => setOpen(false));
-        side.querySelectorAll('a[href]').forEach((link) => link.addEventListener('click', () => setOpen(false)));
+        side.addEventListener('click', (event) => { if (event.target.closest('a[href]')) setOpen(false); });
         document.addEventListener('keydown', (event) => { if (event.key === 'Escape' && side.classList.contains('is-open')) setOpen(false); });
         // 1.10.0: a section or group with data-k-keep="id" is remembered open or closed ("k-side-open", the ids open);
         // folded at first. The one holding the page shown opens by itself, every level of it.
@@ -624,6 +737,137 @@
         if (now && (now.offsetTop + now.offsetHeight > nav.scrollTop + nav.clientHeight || now.offsetTop < nav.scrollTop)) {
             nav.scrollTop = Math.max(0, now.offsetTop - nav.offsetTop - nav.clientHeight / 3);
         }
+    };
+
+    // Text as it is compared (1.26.0): small letters, no accents, so "khoi phuc" finds "khôi phục".
+    const fold = (text) => text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[đĐ]/g, 'd').toLowerCase();
+    const wordsOf = (text) => fold(text).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+
+    // A list filtered while one types (1.26.0): <input data-k-filter="#list">; an entry stays when it holds every word. An element
+    // [data-k-filter-none="#list"] is shown when none is left.
+    const filters = () => document.querySelectorAll('[data-k-filter]').forEach((input) => {
+        const list = document.querySelector(input.dataset.kFilter);
+        if (!list) return;
+        const parts = [...list.querySelectorAll('[data-k-filter-part]')];        // 1.28.0: headed parts of a list, each hidden when nothing in it is left
+        const entries = [...(parts.length ? list.querySelectorAll('[data-k-filter-part] li') : list.children)].map((entry) => [entry, fold(entry.textContent)]);
+        const none = document.querySelector('[data-k-filter-none="' + input.dataset.kFilter + '"]');
+        const apply = () => {
+            const words = wordsOf(input.value);
+            let left = 0;
+            entries.forEach(([entry, text]) => { entry.hidden = !words.every((word) => text.includes(word)); if (!entry.hidden) left += 1; });
+            parts.forEach((part) => { part.hidden = !part.querySelector('li:not([hidden])'); });
+            if (none) none.hidden = left > 0;
+        };
+        input.addEventListener('input', apply);
+        if (input.value) apply();       // the browser put back what was typed before
+    });
+
+    // The site's search (1.26.0), in the browser: [data-k-search] - a link to the page that lists everything, for a browser without
+    // scripts - names one file, [[address, title, line], ...], put behind data-k-search-base (a language) and fetched when the search is
+    // first opened. Also opened by "/" and by any [data-k-search-open]. Every word must be found; a number counts most, for people
+    // look for an error by it (1555 finds ORA-01555), then the title, the address, the line. What is typed leaves the browser nowhere.
+    const search = () => {
+        const opener = document.querySelector('[data-k-search]');
+        if (!opener || !window.HTMLDialogElement || !window.fetch) return;
+        const vi = (root.getAttribute('lang') || '').startsWith('vi');
+        const T = vi ? { hint: 'Mã lỗi hoặc vài chữ: ORA-01555, deadlock, LEFT JOIN…', close: 'Đóng', label: 'Tìm bài viết', wait: 'Đang tải danh sách…', start: 'Gõ mã lỗi hoặc vài chữ, có dấu hay không dấu đều được.',
+            none: 'Không có trang nào chứa đủ các chữ này. Hãy thử ít chữ hơn.', many: (n, shown) => (n > shown ? n + ' trang, đây là ' + shown + ' trang sát nhất.' : n + ' trang.'), fail: 'Không tải được danh sách. Hãy thử lại sau.' }
+            : { hint: 'An error number or a few words: ORA-01555, deadlock, LEFT JOIN…', close: 'Close', label: 'Search the articles', wait: 'Loading the list…', start: 'Type an error number or a few words.',
+                none: 'No page has all of these words. Try fewer.', many: (n, shown) => (n > shown ? n + ' pages, these ' + shown + ' come closest.' : n + (n === 1 ? ' page.' : ' pages.')), fail: 'The list could not be loaded. Please try again later.' };
+        const base = opener.getAttribute('data-k-search-base') || '';
+        const MOST = 25;
+        let rows = null;
+        let dialog = null;
+        const load = () => fetch(opener.getAttribute('data-k-search')).then((answer) => {
+            if (!answer.ok) throw new Error('HTTP ' + answer.status);
+            return answer.json();
+        }).then((list) => { rows = list.map(([address, title, line]) => ({ address, title, line, t: ' ' + wordsOf(title).join(' ') + ' ', a: ' ' + wordsOf(address).join(' ') + ' ', l: fold(line) })); });
+        const worth = (row, word) => {
+            const number = /^\d{3,}$/.test(word) ? 20 : 0;
+            if (row.t.includes(' ' + word + ' ')) return 14 + number;
+            if (row.t.includes(' ' + word)) return 10 + number;
+            if (row.t.includes(word)) return 6 + number;
+            if (row.a.includes(' ' + word)) return 5 + number;
+            if (row.a.includes(word)) return 4 + number;
+            return row.l.includes(word) ? 2 : 0;
+        };
+        const find = (text) => {
+            const words = wordsOf(text);
+            const phrase = words.length > 1 ? words.join(' ') : null;
+            return rows.map((row) => {
+                const each = words.map((word) => worth(row, word));
+                return { row, sum: each.every(Boolean) ? each.reduce((a, b) => a + b, 0) + (phrase && row.t.includes(phrase) ? 12 : 0) : 0 };
+            }).filter((hit) => hit.sum).sort((a, b) => b.sum - a.sum || a.row.title.length - b.row.title.length).map((hit) => hit.row);
+        };
+        const make = () => {
+            dialog = document.createElement('dialog');
+            dialog.className = 'k-dialog k-search';
+            dialog.setAttribute('aria-label', T.label);
+            dialog.innerHTML = '<div class="k-search__bar"><svg class="k-icon" aria-hidden="true"><use href="' + SPRITE + '#magnifying-glass"></use></svg>'
+                + '<input type="search" autocomplete="off" spellcheck="false" maxlength="120"><button class="k-icon-btn" type="button"><svg class="k-icon" aria-hidden="true"><use href="' + SPRITE + '#x"></use></svg></button></div>'
+                + '<p class="k-search__state" role="status"></p><ul class="k-search__list"></ul>';
+            const input = dialog.querySelector('input');
+            const state = dialog.querySelector('.k-search__state');
+            const list = dialog.querySelector('.k-search__list');
+            input.placeholder = T.hint;
+            input.setAttribute('aria-label', T.label);
+            dialog.querySelector('button').setAttribute('aria-label', T.close);
+            dialog.querySelector('button').addEventListener('click', () => dialog.close());
+            dialog.addEventListener('click', (event) => { if (event.target === dialog) dialog.close(); });
+            const draw = () => {
+                list.textContent = '';
+                if (!rows) return;
+                if (!wordsOf(input.value).length) { state.textContent = T.start; return; }
+                const hits = find(input.value);
+                state.textContent = hits.length ? T.many(hits.length, MOST) : T.none;
+                list.append(...hits.slice(0, MOST).map((row) => {
+                    const entry = document.createElement('li');
+                    const link = document.createElement('a');
+                    link.href = base + row.address;
+                    const title = document.createElement('b');
+                    title.textContent = row.title;
+                    link.append(title);
+                    if (row.line) { const line = document.createElement('span'); line.textContent = row.line; link.append(line); }
+                    entry.append(link);
+                    return entry;
+                }));
+                list.scrollTop = 0;
+            };
+            input.addEventListener('input', draw);
+            dialog.addEventListener('keydown', (event) => {
+                const links = [...list.querySelectorAll('a')];
+                const at = links.indexOf(document.activeElement);
+                // Escape in a search field only empties it; here one press closes the search.
+                if (event.key === 'Escape') { event.preventDefault(); dialog.close(); }
+                else if (event.key === 'Enter' && event.target === input && !event.isComposing && links[0]) links[0].click();
+                else if (event.key === 'ArrowDown' && links.length) { event.preventDefault(); links[Math.min(at + 1, links.length - 1)].focus(); }
+                else if (event.key === 'ArrowUp' && at >= 0) { event.preventDefault(); (links[at - 1] || input).focus(); }
+            });
+            dialog.ready = () => {
+                draw();
+                if (rows) return;
+                state.textContent = T.wait;
+                load().then(draw, () => { state.textContent = T.fail; });
+            };
+            document.body.append(dialog);
+        };
+        const open = () => {
+            if (!dialog) make();
+            if (!dialog.open) dialog.showModal();
+            dialog.querySelector('input').select();
+            dialog.ready();
+        };
+        document.addEventListener('click', (event) => {
+            if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || !event.target.closest('[data-k-search], [data-k-search-open]')) return;
+            event.preventDefault();
+            open();
+        });
+        document.addEventListener('keydown', (event) => {
+            if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey || document.querySelector('dialog[open]')) return;
+            if (event.target.closest('input, textarea, select, [contenteditable]')) return;
+            event.preventDefault();
+            open();
+        });
     };
 
     // A newer build on the server (1.14.0, kit-bs 1.13.0's rule; the owner, 2026-12-04: "static files must carry a version,
@@ -909,6 +1153,6 @@
         }
     };
 
-    if (document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', init); document.addEventListener('DOMContentLoaded', app); document.addEventListener('DOMContentLoaded', fresh); document.addEventListener('DOMContentLoaded', assist); }
-    else { init(); app(); fresh(); assist(); }
+    if (document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', init); document.addEventListener('DOMContentLoaded', filters); document.addEventListener('DOMContentLoaded', search); document.addEventListener('DOMContentLoaded', app); document.addEventListener('DOMContentLoaded', fresh); document.addEventListener('DOMContentLoaded', assist); }
+    else { init(); filters(); search(); app(); fresh(); assist(); }
 })();

@@ -179,4 +179,4 @@ def test_postgresql_is_told_as_folders():
 
 def test_the_page_draws_the_section_and_wakes_its_headings():
     text = TEMPLATE.read_text(encoding="utf-8")
-    assert "+ filesBlock(d.files)" in text and re.search(r"^\s*bindPhysicalFiles\(\);", text, re.MULTILINE)
+    assert "files: () => filesBlock(d.files)" in text and re.search(r"^\s*bindPhysicalFiles\(\);", text, re.MULTILINE)

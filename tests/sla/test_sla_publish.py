@@ -111,14 +111,15 @@ def test_index_marks_inventory_disabled_when_absent(tmp_path):
     reports = tmp_path / "reports"
     reports.mkdir()
     # no inventory report present -> inventory card is disabled (not a link)
-    html_no_inv = render_index_html(summary, directory=reports)
+    publish_html(summary, recent_runs=[], out_dir=reports)
+    html_no_inv = render_index_html(directory=reports)
     assert 'href="sla.html"' in html_no_inv
     assert 'href="database-inventory.html"' not in html_no_inv
     # once an inventory report exists, the card becomes a link
     (reports / "database-inventory.html").write_text("x", encoding="utf-8")
-    html_with_inv = render_index_html(summary, directory=reports)
+    html_with_inv = render_index_html(directory=reports)
     assert 'href="database-inventory.html"' in html_with_inv
-    path = publish_index(summary, out_dir=reports)
+    path = publish_index(out_dir=reports)
     assert path.name == "index.html"
 
 

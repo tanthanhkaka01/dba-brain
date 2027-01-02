@@ -387,6 +387,7 @@ def _DbInstance() -> type[Declared]:
         target_id: StrictStr | None = None
         sqlserver_driver: StrictStr | None = None
         sqlserver_tls_verify: StrictBool = None
+        sqlserver_encrypt: Literal['prefer', 'require'] = None
         sort_order: Annotated[StrictInt, Field(ge=0)] | None = None
         db_instance_name: StrictStr | None = None
         note: StrictStr | None = None
@@ -749,6 +750,7 @@ def _TelegramSettings() -> type[Declared]:
         send_threads: Annotated[StrictInt, Field(ge=1)] = None
         question_timeout_seconds: Annotated[StrictInt, Field(ge=60)] = None
         pending_level_seconds: Annotated[StrictInt, Field(ge=1)] = None
+        process_seconds: Annotated[StrictInt, Field(ge=1)] = None
         update_offset: Annotated[StrictInt, Field(ge=0)] | None = None
         groups_file: StrictStr | None = None
         level_chat_map: dict[str, Any] | None = None
@@ -1332,6 +1334,7 @@ def _BackupFileAnswer() -> type[Declared]:
         engine_verify_text: StrictStr
         encrypted: StrictBool | None
         backup_started_at: StrictStr | None
+        mtime_utc: StrictStr | None = None
         chain_first: StrictStr = None
         chain_last: StrictStr = None
         chain_checkpoint: StrictStr = None
@@ -1591,6 +1594,7 @@ def _DbInspectRequest() -> type[Declared]:
         search: StrictStr | None = None
         timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = None
         connection: dict[str, Any] | None = None
+        secrets: dict[str, Any] | None = None
     return DbInspectRequest
 
 
@@ -2472,6 +2476,7 @@ def _ReceiptBackupFileAnswer() -> type[Declared]:
         verify: Literal['passed', 'failed', 'not_run']
         encrypted: StrictBool | None
         start: StrictStr
+        written: StrictStr = None
         note: StrictStr = None
         chain: ReceiptChainAnswer | None = None
         wal_ranges: StrictStr = None
@@ -2970,16 +2975,6 @@ def _ServerMetadataSummaryAnswer() -> type[Declared]:
     return ServerMetadataSummaryAnswer
 
 
-def _LockdownEngagedAnswer() -> type[Declared]:
-    class LockdownEngagedAnswer(Declared):
-        'The lockdown a run turned on.'
-
-        object_name = 'output_lockdown_engaged'
-        lockdown_id: Annotated[StrictInt, Field(ge=0)] | None
-        already_on: StrictBool | None
-    return LockdownEngagedAnswer
-
-
 def _BackupLeftOutAnswer() -> type[Declared]:
     class BackupLeftOutAnswer(Declared):
         'What the retry of a failed backup run leaves out, and what the next run is counted from.'
@@ -3021,7 +3016,6 @@ def _BackupRunMetadataAnswer() -> type[Declared]:
         size_anomalies: list[StrictStr] = None
         scrub: BackupScrubCountedAnswer = None
         server_metadata: ServerMetadataSummaryAnswer = None
-        lockdown: LockdownEngagedAnswer = None
         left_out: BackupLeftOutAnswer = None
         counted_from: Annotated[StrictStr, NOT_BLANK] = None
     return BackupRunMetadataAnswer
@@ -6894,6 +6888,7 @@ def _McpRunRestoreEntryRequest() -> type[Declared]:
         restore_id: Annotated[StrictStr, NOT_BLANK] = Field(description="The restore entry of the node's restore_config.json - what is restored, from where, onto which target, under which names; the node's admin lists them (`dbabrain backup-restore list-restores`). An incident restore is an entry of its own.")
         point_in_time: Annotated[StrictStr, NOT_BLANK] | None = Field(default=None, description="Restore to this moment, 'YYYY-MM-DD HH:MM:SS +HH:MM'. Absent: the latest the chain reaches.")
         dry_run: StrictBool = Field(description='true: the plan only - nothing copied or restored; false: start the restore on the node, as the schedule starts it, and answer at once with how to follow it.')
+        confirm_target: Annotated[StrictStr, NOT_BLANK] | None = Field(default=None, description='The server_id of the target, as the person who asks for this restore says it. Asked for the first time an entry with overwrite_existing: true restores onto its target, since it may replace databases there. Never filled in from the entry or from a refusal: ask the person.')
     return McpRunRestoreEntryRequest
 
 
@@ -7140,6 +7135,7 @@ def _CompareDatabasesAnswer() -> type[Declared]:
         exact: StrictBool | None = None
         rows_from: StrictStr | None = None
         tables: list[Any] | None = None
+        not_counted: list[Any] | None = None
         only_in_source: list[Any] | None = None
         only_in_destination: list[Any] | None = None
         same_count: Annotated[StrictInt, Field(ge=0)] | None = None
@@ -8395,6 +8391,7 @@ def _DbStatusRequest() -> type[Declared]:
         database_name: StrictStr | None = None
         database_names: list[StrictStr] | None = None
         connection: dict[str, Any] | None = None
+        secrets: dict[str, Any] | None = None
     return DbStatusRequest
 
 
@@ -8542,6 +8539,7 @@ def _CompareDatabasesRequest() -> type[Declared]:
         destination: DatabaseSideRequest | None = None
         tables: list[StrictStr] | None = None
         exact: StrictBool | None = None
+        run_source_code: StrictBool | None = None
         timeout_seconds: Annotated[StrictInt, Field(ge=1)] | None = None
     return CompareDatabasesRequest
 
@@ -8626,11 +8624,12 @@ def _MonitorUser() -> type[Declared]:
 
 def _MetricStoreReads() -> type[Declared]:
     class MetricStoreReads(Declared):
-        "Which earlier results of dbabrain's own store a metric's collector is handed: a metric's results (2.1.0) or the backups the catalog holds (2.2.0)."
+        "Which earlier results of dbabrain's own store a metric's collector is handed: a metric's results (2.1.0), the newest of each day (2.11) or the backups the catalog holds (2.2.0)."
 
         object_name = 'metric_store_reads'
-        source: Literal['metric_results', 'backup_catalog']
+        source: Literal['metric_results', 'metric_results_by_day', 'backup_catalog']
         metric_code: Annotated[StrictStr, NOT_BLANK] | None
+        or_metric_code: Annotated[StrictStr, NOT_BLANK] | None = None
         target: Literal['same', 'same_server']
         items: list[StrictStr] | None
         f_fields: list[StrictStr] = Field(alias='fields')
@@ -9062,7 +9061,7 @@ def _McpRestoreConditionalArgs() -> type[Declared]:
         'One part of the restore command line, added when its parameter is stated.'
 
         object_name = 'mcp_restore_conditional_args'
-        parameter: Literal['point_in_time', 'dry_run']
+        parameter: Literal['point_in_time', 'dry_run', 'confirm_target']
         argv: list[StrictStr]
     return McpRestoreConditionalArgs
 
@@ -9090,6 +9089,7 @@ def _InitAnswer() -> type[Declared]:
         guide_saved_copy: StrictStr | None = None
         next_steps: StrictStr | None = None
         config_upgrade: dict[str, Any] | None = None
+        others_may_change: list[Any] | None = None
     return InitAnswer
 
 
@@ -9548,10 +9548,9 @@ _FACTORIES: dict[str, tuple[str, Callable[[], type[Declared]], tuple[str, ...]]]
     'output_ransom_check': ('RansomCheckAnswer', _RansomCheckAnswer, ()),
     'output_backup_scrub_counted': ('BackupScrubCountedAnswer', _BackupScrubCountedAnswer, ()),
     'output_server_metadata_summary': ('ServerMetadataSummaryAnswer', _ServerMetadataSummaryAnswer, ()),
-    'output_lockdown_engaged': ('LockdownEngagedAnswer', _LockdownEngagedAnswer, ()),
     'output_backup_left_out': ('BackupLeftOutAnswer', _BackupLeftOutAnswer, ('output_backup_taken_database',)),
     'output_backup_taken_database': ('BackupTakenDatabaseAnswer', _BackupTakenDatabaseAnswer, ()),
-    'output_backup_run_metadata': ('BackupRunMetadataAnswer', _BackupRunMetadataAnswer, ('output_backup_adopt', 'output_backup_stop', 'output_backup_catalogued', 'output_chain_gap', 'output_ransom_check', 'output_backup_scrub_counted', 'output_server_metadata_summary', 'output_lockdown_engaged', 'output_backup_left_out')),
+    'output_backup_run_metadata': ('BackupRunMetadataAnswer', _BackupRunMetadataAnswer, ('output_backup_adopt', 'output_backup_stop', 'output_backup_catalogued', 'output_chain_gap', 'output_ransom_check', 'output_backup_scrub_counted', 'output_server_metadata_summary', 'output_backup_left_out')),
     'output_restore_run_metadata': ('RestoreRunMetadataAnswer', _RestoreRunMetadataAnswer, ('output_restore_by_id',)),
     'output_retention_window': ('RetentionWindowAnswer', _RetentionWindowAnswer, ()),
     'output_retention_record': ('RetentionRecordAnswer', _RetentionRecordAnswer, ('output_retention_window',)),

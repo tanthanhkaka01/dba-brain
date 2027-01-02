@@ -31,5 +31,6 @@ def test_a_card_after_the_first_is_not_pushed_right():
 
 def test_both_cards_render_as_links_with_the_old_column_width_gone(tmp_path):
     (tmp_path / "database-inventory.html").write_text("x", encoding="utf-8")
-    page = render_index_html(None, directory=tmp_path)
+    (tmp_path / "sla.html").write_text("x", encoding="utf-8")
+    page = render_index_html(directory=tmp_path)
     assert page.count('class="hub-card"') == 2 and "max-width: 760px" not in page

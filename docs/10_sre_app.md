@@ -2,7 +2,7 @@
 
 ## Overview
 
-> **Needs the node's registration certificate.** Every `sre` command (`run-cmd-adhoc` and `run-filled` included) starts only on a node that holds one: its admin runs `dbabrain mcp register` once the node is linked, and again before each certificate's term ends, 14 days at most ([16](./16_mcp_app.md#the-certificate-opens-the-premium-features)). Without one the scheduler does not start them and a run by hand says how to get one and exits 0; once it has expired, is revoked or superseded, they refuse with exit 3. [03](./03_app_command_daemon.md#the-gate-what-starts-without-the-nodes-certificate-and-the-warnings-23) has the gate.
+> **Needs the node's registration certificate.** Every `sre` command (`run-cmd-adhoc` and `run-filled` included) starts only on a node that holds one: its admin runs `dbabrain mcp register` once the node is linked, and again before each certificate's term ends, 14 days at most ([16](./16_mcp_app.md#the-certificate-opens-the-premium-features)). Without one, or once it has expired, is revoked or superseded, the scheduler does not start them and a run by hand says how to get one and exits 3. [03](./03_app_command_daemon.md#the-gate-what-starts-without-the-nodes-certificate-and-the-warnings-23) has the gate.
 
 `dbabrain.sre` does three things: it builds a VMware Workstation lab (clone and provision VMs, deploy database clusters with Ansible, check them, run commands through a bastion host); it builds and moves lab database **containers** (`create-db-docker`, `move-db-docker`); and it runs one shell command (`run-cmd-adhoc`) or one `common.cli` command (`run-filled`) against a server of the inventory named by its `server_id`.
 
@@ -690,7 +690,7 @@ Two plays run sequentially:
 1. **Install Oracle DB software on all nodes** — Unzips DB Home on both orapri and orastb, runs `runInstaller` in silent software-only mode, runs `root.sh`, deploys `listener.ora` and `tnsnames.ora`, starts the listener on both nodes.
 2. **Create primary database** — Runs `dbca` in silent mode on orapri only to create `dgpri` (SID), enables archivelog mode, enables `dg_broker_start=TRUE`.
 
-This play takes 20–40 minutes. An idempotency marker (`.db-sre-dg-primary-ready`) is written to skip DB creation on re-runs.
+This play takes 20–40 minutes. An idempotency marker (`.db-sre-dg-primary-ready`) is written to skip DB creation on re-runs. A re-run signs in with the stated `oracle_system_password` first and stops when the database has another: it changes no password (MySQL and RAC the same; Grafana's is set at every run).
 
 ### Step 10 — Create Standby and Configure DG Broker
 
@@ -1524,11 +1524,11 @@ Flags:
 
 ```powershell
 # Rehearsal: resolve credentials and inspect the run-cmd payload without executing
-python -m dbabrain.sre.cli run-cmd-adhoc @req.json --dry-run
+python -m dbabrain.sre.cli run-cmd-adhoc "@req.json" --dry-run
 
 # Run it: the question names the command and where it runs; "confirm": "yes" in the
 # request answers it when no terminal is attached
-python -m dbabrain.sre.cli run-cmd-adhoc @req.json --key-base64 <base64 passphrase>
+python -m dbabrain.sre.cli run-cmd-adhoc "@req.json" --key-base64 <base64 passphrase>
 ```
 
 Prefer `@file` to `-` from PowerShell 5.1: its pipe prepends a byte-order mark to what it sends.
@@ -1547,9 +1547,9 @@ command does not; a command the node fills nothing for is refused with the list 
 
 ```powershell
 # which login and policy the server_id resolves to; runs nothing
-python -m dbabrain.sre.cli run-filled host-restart @restart.json --dry-run --key-base64 <base64 passphrase>
+python -m dbabrain.sre.cli run-filled host-restart "@restart.json" --dry-run --key-base64 <base64 passphrase>
 # restart and prove the host back: {"target": "<server_id>", "confirm": true, "reason": "..."}
-python -m dbabrain.sre.cli run-filled host-restart @restart.json --key-base64 <base64 passphrase>
+python -m dbabrain.sre.cli run-filled host-restart "@restart.json" --key-base64 <base64 passphrase>
 ```
 
 ### Lab Database Docker Instances
@@ -1578,7 +1578,7 @@ It can run three ways:
    **Where a lab's two folders come from (0.29.0).** A lab lives in two folders on its host: the containers folder, where each instance's compose file sits, and the backup folder mounted into the container. They are the node's facts, stated in `data/sre_config.json` as `"sre": {"docker_db": {"containers_dir": "/opt/db_ops/containers", "backup_mount": "/opt/db_ops/backup"}}` (the shipped file's values). `create-db-docker`, `move-db-docker` and `control.cli worker-create-db-docker` take a flag, else this block, and nothing else: the code held both as constants until 0.29.0 and holds neither now, so a node that states none and gives no flag is refused by name. The folder matters most for a lab that already exists - a move and a forced re-create find it under the containers folder and its name, not by the `compose_path` its record carries. `upgrade-config` writes the two folders into a node that states none (`lib.lab_folders` reads the block for the apps; the command that builds a lab reads no configuration).
 
    **`--backup-mount`, and a lab that is backup-ready as built (0.23.0).** SQL Server mounts the node's backup folder (`sre.docker_db.backup_mount` in `sre_config.json` - `/opt/db_ops/backup` in the shipped file) unless the flag says otherwise, and is refused when neither says; PostgreSQL, Oracle (Free and XE) and MySQL mount the folder only when it is passed. With a mount a lab's backups go under **`<mount>/<lab name>`** - `create-db-docker` prints it as *Backup folder*; it is the backup entry's `backup_dir` and a restore's `source_backup_host_dir` - and the lab is ready to be backed up with no work by hand:
-   - **PostgreSQL** (single, and the HA primary): the container makes that folder as root on start and hands it to postgres, and runs with `archive_mode=on`, `archive_command` into its `wal/` and `summarize_wal=on` (incrementals need WAL summaries).
+   - **PostgreSQL** (single, and the HA primary): the container makes that folder as root on start and hands it to postgres, and runs with `archive_mode=on`, `archive_command` into its `wal/` and `summarize_wal=on` (incrementals need WAL summaries). The command writes beside the segment's name, syncs and renames, and syncs the folder before it answers (2.11): a copy cut off half way is written again, and a segment is not answered for before the disk holds it.
    - **Oracle Free single**: `initdb/10-archivelog.sql` runs once, after the image creates the database, and turns ARCHIVELOG on - the image has no switch for it (read from its entrypoint, 23.26.3). The Data Guard lab runs ARCHIVELOG already.
    - **Oracle XE single**: the same first-start script, mounted into `/container-entrypoint-initdb.d`. XE 11 is a non-CDB, so the script has no pluggable step.
    - **HA labs**: the Oracle and PostgreSQL primaries mount the folder, and every SQL Server replica does (a backup may run on any).
@@ -1957,8 +1957,8 @@ the absolute path.
 
 | Key | Purpose |
 |---|---|
-| `guest_user` | SSH user on all lab VMs (also used for `vmrun -gu`) |
-| `guest_password` | Guest password (used by `vmrun -gp` and `sudo`) |
+| `guest_user` | SSH user on all lab VMs (also used for `vmrun -gu`), and who is given sudo without a password there. No default: a Linux login's form, else the scripts refuse to start |
+| `guest_password` | Guest password (used by `vmrun -gp` and `sudo`). A script that holds it goes to the guest on standard input, or as a file in a folder of that login alone: never in a command, which the guest's process list shows |
 | `ssh_identity_file` | Path to Windows host private key (e.g. `~/.ssh/id_ed25519`) |
 
 ### `sre.inventory`

@@ -128,11 +128,12 @@ def table_columns(cursor: Any, schema: str, table: str) -> list[dict[str, Any]]:
 
 
 def insertable_columns(cursor: Any, schema: str, table: str) -> list[str]:
-    """The columns a data load may write: everything except computed ones.
+    """The columns a data load may write: everything except computed ones and a ``rowversion``.
 
     A computed column is rejected by ``INSERT`` outright, so a copy that selects ``*`` from the
     source builds a column list the destination refuses — and the failure names a column count,
-    not the column.
+    not the column. A ``rowversion`` is the server's own counter of the database, refused the same way:
+    the destination gives each row one of its own (:func:`rowversion_column`).
     """
     return [str(row["name"]) for row in rows(cursor, f"""
         SELECT c.name
@@ -140,8 +141,15 @@ def insertable_columns(cursor: Any, schema: str, table: str) -> list[str]:
         LEFT JOIN sys.computed_columns cc
                ON cc.object_id = c.object_id AND cc.column_id = c.column_id
         WHERE c.object_id = OBJECT_ID({_object(schema, table)}) AND cc.definition IS NULL
+          AND c.system_type_id <> 189
         ORDER BY c.column_id
     """)]
+
+
+def rowversion_column(cursor: Any, schema: str, table: str) -> str:
+    """The table's ``rowversion`` column, or ``""``; a table has one at the most."""
+    return str(scalar(cursor, "SELECT MAX(name) FROM sys.columns WHERE system_type_id = 189 "
+                              f"AND object_id = OBJECT_ID({_object(schema, table)})") or "")
 
 
 def has_identity(cursor: Any, schema: str, table: str) -> bool:
@@ -297,6 +305,15 @@ def filtered_tables(cursor: Any, schema: str) -> dict[str, str]:
         WHERE s.name = {_s(schema)} AND p.is_enabled = 1 AND f.predicate_type_desc = 'FILTER'
         GROUP BY t.name
     """)}
+
+
+def sees_security_policies(cursor: Any) -> bool:
+    """Whether :func:`filtered_tables` would find a policy there is. The catalog shows a login what it has a right on, and a policy it may
+    not see goes on hiding rows from it. Before SQL Server 2016 there is none to see."""
+    return bool(scalar(cursor, """
+        SELECT CASE WHEN OBJECT_ID(N'sys.security_policies') IS NULL THEN 1
+                    WHEN HAS_PERMS_BY_NAME(DB_NAME(), N'DATABASE', N'VIEW DEFINITION') = 1 THEN 1
+                    ELSE COALESCE(HAS_PERMS_BY_NAME(DB_NAME(), N'DATABASE', N'VIEW SECURITY DEFINITION'), 0) END"""))
 
 
 def foreign_keys(cursor: Any, schema: str) -> list[dict[str, Any]]:

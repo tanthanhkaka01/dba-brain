@@ -94,14 +94,13 @@ def _pages(tmp_path) -> dict[str, str]:
     summary = SlaValidationSummary(status="PASSED", policy_count=0, result_count=0, passed_count=0, at_risk_count=0, failed_count=0,
                                    no_data_count=0, window_end="2026-10-02T00:00:00Z", results=())
     pages = {
-        "server-metrics.html": server_report.render_page(servers=[{"name": STATEMENT}], snapshot_date="2026-12-23", stamp="1", days=7,
-                                                         inventory_href="database-inventory.html"),
+        "server-metrics.html": server_report.render_page(servers=[{"name": STATEMENT}], snapshot_date="2026-12-23", stamp="1", days=7),
         "backup.html": backup_restore_report.render_page(files={"files": [], "note": STATEMENT}, snapshot_date="2026-12-23"),
         "database-inventory.html": inventory_report.render_html({"servers": 1, "note": STATEMENT}, [], [], "2026-12-23"),
         "restore.html": backup_restore_report.render_restore_page(snapshot_date="2026-12-23"),
         "index-usage.html": index_report.write_index_report_html(entry, "", tmp_path).read_text(encoding="utf-8"),
         "sla.html": publish.render_html(summary, recent_runs=[]),
-        "index.html": publish.render_index_html(summary, directory=tmp_path),
+        "index.html": publish.render_index_html(directory=tmp_path),
     }
     # And one as the web host serves it, with the assistant's box and its rules.
     return {**pages, "backup.html, boxed": corner_box.with_corner_box(pages["backup.html"], api="/dbabrain/api/assist/", name="Phanes")}

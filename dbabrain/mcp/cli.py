@@ -131,7 +131,7 @@ def _ready(node: Any, users: Any) -> str:
     try:
         users.check_linked_admin(linked)
     except McpUsersError as exc:
-        return f"{exc}. Register the node and its admin first: `dbabrain mcp register @admin.json`."
+        return f"{exc}. Register the node and its admin first: `dbabrain mcp register \"@admin.json\"`."
     except Exception as exc:  # noqa: BLE001 - the store: said
         return f"this node's users cannot be read ({type(exc).__name__}: {exc})."
     try:

@@ -14,18 +14,19 @@ __GROUPED_CSS__
 <header class="masthead">
   <div class="wrap">
     __PAGE_BANNER__
-    <h1 class="title">Restores</h1>
+    <!--dbo:block:title--><h1 class="title">Restores</h1>
     <p class="subtitle">what each instance can be restored to, the restore drills that prove it, and the restores
-      that ran, from the backup catalog · snapshot __SNAPSHOT_DATE__ · the backups themselves are on
-      <a href="backup.html">Backups</a></p>
+      that ran, from the backup catalog · snapshot __SNAPSHOT_DATE__</p><!--/dbo:block:title-->
   </div>
 </header>
 
 <div class="wrap">
-  __REPOSITORIES__
-  __CALENDARS__
-  __DRILLS__
-  __RESTORES__
+  <!--dbo:blocks-->
+  <!--dbo:block:repositories-->__REPOSITORIES__<!--/dbo:block:repositories-->
+  <!--dbo:block:restore_points-->__CALENDARS__<!--/dbo:block:restore_points-->
+  <!--dbo:block:drills-->__DRILLS__<!--/dbo:block:drills-->
+  <!--dbo:block:restores-->__RESTORES__<!--/dbo:block:restores-->
+  <!--/dbo:blocks-->
 </div>
 
 <script>

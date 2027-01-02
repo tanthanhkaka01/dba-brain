@@ -85,7 +85,7 @@ def test_the_sessions_are_held_to_the_limit_and_a_login_that_sees_its_own_alone_
 
 def test_the_right_to_give_rights_on_is_read_where_it_stands_and_the_accounts_own_schema_is_listed():
     code = _code("050_mysql_user_permissions.sql")
-    assert "'GRANT OPTION'," not in code and code.count("OR up.IS_GRANTABLE = 'YES') > 0") == 2
+    assert "'GRANT OPTION'," not in code and code.count("OR up.IS_GRANTABLE = 'YES') > 0") == 3
     assert "NOT IN ('sys', 'performance_schema', 'information_schema')" in code
     assert "sp.TABLE_SCHEMA = 'mysql' AND SUM(sp.PRIVILEGE_TYPE IN ('INSERT','UPDATE','DELETE'" in code
 

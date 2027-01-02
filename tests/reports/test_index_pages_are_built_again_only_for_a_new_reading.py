@@ -19,6 +19,7 @@ from conftest import metric_run
 from dbabrain.db import DbaBrainStore, lockdown_store
 from dbabrain.db.metric_results import MetricResult
 from dbabrain.db.metric_store import MetricStore
+from dbabrain.db.report_declaration import ReportPagesStore
 from dbabrain.lib import version
 from dbabrain.reports import index_report, inventory_summary
 
@@ -91,7 +92,7 @@ def test_a_server_that_leaves_the_window_leaves_the_list_at_the_next_pass(node):
     assert "Not collected any more" in (node.out / index_report.INDEX_PAGE).read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("changed", ["version", "lockdown", "sibling", "order"])
+@pytest.mark.parametrize("changed", ["version", "lockdown", "sibling", "order", "block"])
 def test_what_stands_around_the_reading_is_part_of_the_page(node, monkeypatch, changed):
     options = {}
     if changed == "version":
@@ -100,6 +101,9 @@ def test_what_stands_around_the_reading_is_part_of_the_page(node, monkeypatch, c
         monkeypatch.setattr(lockdown_store, "page_notice", lambda: "LOCKDOWN 3 is on")
     elif changed == "sibling":
         (node.out / "sla.html").write_text("published since", encoding="utf-8")
+    elif changed == "block":
+        lockdown_store.watch_for_pages(node.path)
+        ReportPagesStore(node.path).set_block(page="index_usage", block="all_indexes", number=2.5, by="dba")
     else:
         options["order"] = ["ACME-2", "ACME-1"]
     assert node.publish(**options)["published"] == 2

@@ -1,3 +1,9 @@
+-- BACKUP_JOB_STATUS (SQL Server): the last run of each enabled Agent job that writes a backup.
+--
+-- Which job that is, is read from what its steps do (2.11): BACKUP DATABASE or BACKUP LOG, or a procedure called whose name says
+-- backup (Ola Hallengren's DatabaseBackup, a shop's own). It was read from the job's name, and a name with FULL or LOG in it was
+-- enough: "UpdateIsFull" stood as the backup job of one server and a job that empties a log of two others. BACKUP LOG ... TO DISK
+-- = 'NUL' writes none either. A maintenance plan's step is a package whose content is not here: there the name decides, as before.
 WITH job_history AS
 (
     SELECT
@@ -13,33 +19,43 @@ WITH job_history AS
     FROM msdb.dbo.sysjobhistory AS h
     WHERE h.run_date > 0
 ),
+backup_steps AS
+(
+    SELECT
+        s.job_id,
+        s.subsystem,
+        -- One blank for a line end or a tab, and for two blanks: "BACKUP   DATABASE" is one statement however it is written.
+        command = REPLACE(REPLACE(REPLACE(REPLACE(UPPER(s.command COLLATE DATABASE_DEFAULT), CHAR(13), ' '), CHAR(10), ' '), CHAR(9), ' '), '  ', ' ')
+    FROM msdb.dbo.sysjobsteps AS s
+),
 backup_jobs AS
 (
     SELECT
         j.job_id,
         j.name COLLATE DATABASE_DEFAULT AS job_name
     FROM msdb.dbo.sysjobs AS j
-    WHERE
-        (
-            j.name LIKE '%backup%'
-            OR j.name LIKE '%DatabaseBackup%'
-            OR j.name LIKE '%FULL%'
-            OR j.name LIKE '%DIFF%'
-            OR j.name LIKE '%LOG%'
-        )
-        AND j.enabled = 1
-        AND j.name NOT LIKE '%CommandLog Cleanup%'
-        AND j.name NOT LIKE '%sp_delete_backuphistory%'
-        AND j.name NOT LIKE '%delete_backuphistory%'
-        AND j.name NOT LIKE '%Cleanup%'
-        AND j.name NOT LIKE '%Clean up%'
-        AND j.name NOT LIKE '%Shrink%'
-        AND j.name NOT LIKE '%DBLog%'
-        AND j.name NOT LIKE '%Reorganize%'
-        AND j.name NOT LIKE '%Rebuild%'
-        AND j.name NOT LIKE '%Index%'
-        AND j.name NOT LIKE '%Statistics%'
-        AND j.name NOT LIKE '%Maintenance Cleanup%'
+    WHERE j.enabled = 1
+      AND EXISTS
+      (
+          SELECT 1
+          FROM backup_steps AS s
+          WHERE s.job_id = j.job_id
+            AND
+            (
+                (
+                    (s.command LIKE '%BACKUP DATABASE%' OR s.command LIKE '%BACKUP LOG%')
+                    AND s.command NOT LIKE '%DISK%=%''NUL''%' AND s.command NOT LIKE '%DISK%=%''NUL:''%'
+                )
+                OR
+                (
+                    s.command LIKE '%EXEC%BACKUP%'
+                    AND s.command NOT LIKE '%BACKUPHISTORY%' AND s.command NOT LIKE '%BACKUP_HISTORY%'
+                    AND s.command NOT LIKE '%BACKUP DATABASE%' AND s.command NOT LIKE '%BACKUP LOG%'
+                )
+                OR
+                (s.subsystem = 'SSIS' AND j.name LIKE '%backup%' AND j.name NOT LIKE '%history%' AND j.name NOT LIKE '%clean%')
+            )
+      )
 ),
 latest_run AS
 (
@@ -98,57 +114,8 @@ SELECT
     CAST('NOT_FOUND' AS varchar(64)) AS metric_value,
     CAST(NULL AS varchar(32)) AS metric_unit,
     'LOGGING' AS status,
-    'No enabled SQL Agent backup job found by name pattern.' AS message
+    'No enabled SQL Agent job has a step that writes a backup.' AS message
 WHERE NOT EXISTS
 (
     SELECT 1 FROM backup_jobs
 );
-
--- -- check next if have critical
--- DECLARE @JobNamePattern nvarchar(200) = N'%Nightly_Backup%';
-
--- WITH h AS
--- (
---     SELECT
---         j.name AS job_name,
---         h.step_id,
---         h.step_name,
---         h.run_status,
---         run_status_text =
---             CASE h.run_status
---                 WHEN 0 THEN 'FAILED'
---                 WHEN 1 THEN 'SUCCEEDED'
---                 WHEN 2 THEN 'RETRY'
---                 WHEN 3 THEN 'CANCELED'
---                 WHEN 4 THEN 'IN_PROGRESS'
---                 ELSE 'UNKNOWN'
---             END,
---         run_datetime =
---             CONVERT(datetime,
---                 STUFF(STUFF(CAST(h.run_date AS char(8)), 5, 0, '-'), 8, 0, '-')
---                 + ' '
---                 + STUFF(STUFF(RIGHT('000000' + CAST(h.run_time AS varchar(6)), 6), 3, 0, ':'), 6, 0, ':')
---             ),
---         h.run_duration,
---         h.sql_severity,
---         h.sql_message_id,
---         h.message
---     FROM msdb.dbo.sysjobhistory h
---     INNER JOIN msdb.dbo.sysjobs j
---         ON j.job_id = h.job_id
---     WHERE
---       j.name LIKE @JobNamePattern
--- )
--- SELECT TOP (100)
---     job_name,
---     step_id,
---     step_name,
---     run_status_text,
---     run_datetime,
---     run_duration,
---     sql_severity,
---     sql_message_id,
---     message
--- FROM h
--- WHERE run_status = 0
--- ORDER BY run_datetime DESC, step_id;

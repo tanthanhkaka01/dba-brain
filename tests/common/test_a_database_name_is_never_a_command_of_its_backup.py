@@ -54,7 +54,8 @@ case "$q" in
   *backupset*) case "$q" in *"= '${FAKE_NO_FULL:-none}'"*) echo 0 ;; *"= '${FAKE_NO_HISTORY:-none}'"*) echo "no answer" ;; *) echo 1 ;; esac ;;
   "BACKUP "*)
     printf '%s\0' "$q" >> "$FAKE_LOG"; cat "$FAKE_SAID"
-    case "$q" in *"[${FAKE_FAIL:-none}]"*) exit 1 ;; esac
+    case "$q" in *"[${FAKE_FAIL:-none}]"*) printf '%s\n' "${FAKE_FAIL_SAYS:-}"
+      [ -z "${FAKE_LEAVES:-}" ] || printf '%s' "$FAKE_LEAVES" > "$(printf '%s' "$q" | sed "s/^.* TO DISK = '//;s/' WITH INIT.*//;s/''/'/g")"; exit 1 ;; esac
     printf x > "$(printf '%s' "$q" | sed "s/^.* TO DISK = '//;s/' WITH INIT.*//;s/''/'/g")" ;;
   *) printf '%s\0' "$q" >> "$FAKE_LOG" ;;
 esac
@@ -164,6 +165,24 @@ def test_linux_a_backup_the_engine_refused_is_a_failure_whatever_its_words_pass_
 
     assert done.returncode == 1 and "ERROR backup failed: a b (full)" in done.stderr
     assert [item["db"] for item in script_receipt.read(done.stdout, where="t")["backup_files"]] == ["ordinary"]
+
+
+KILLED = "Msg 596, Level 21, State 1, Server S, Line 1\nCannot continue the execution because the session is in the kill state."
+FULL_DISK = ("Msg 3202, Level 16, State 1, Server S, Line 1\nWrite on \"/bk/a.bak\" failed: 112(There is not enough space on the disk.)\n"
+             "BACKUP DATABASE is terminating abnormally.")
+
+
+@needs_bash
+@pytest.mark.parametrize("says, leaves, reason", [(KILLED, "", "Msg 596"), (FULL_DISK, "half a file", "not enough space on the disk")], ids=["killed", "disk full"])
+def test_linux_a_backup_cut_by_a_kill_or_a_full_disk_fails_by_its_reason_and_half_a_file_is_no_backup(tmp_path, says, leaves, reason):
+    """UC-230-TC09, TC11: the next database is taken, the run fails and names the one that was cut, and what stands in the folder of it is in
+    no receipt, so that no catalogue ever offers it."""
+    done, batches = _run_sh(tmp_path, ["cut", "ordinary"], FAKE_FAIL="cut", FAKE_FAIL_SAYS=says, FAKE_LEAVES=leaves)
+
+    assert _backed_up(batches) == ["cut", "ordinary"] and done.returncode == 1
+    assert "ERROR backup failed: cut (full)" in done.stderr and reason in done.stdout + done.stderr
+    assert [item["db"] for item in script_receipt.read(done.stdout, where="t")["backup_files"]] == ["ordinary"]
+    assert not [batch for batch in batches if VERIFY.fullmatch(batch) and "/cut/" in batch], "nor is it proven as one"
 
 
 @needs_bash

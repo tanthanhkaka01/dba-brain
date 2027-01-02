@@ -100,6 +100,9 @@ DUMP_LEVEL = 5
 #: The colour of a day with no valid full or diff of its own that a log chain from an earlier one covers all 24h of
 #: (2.2).
 LOG_LEVEL = 6
+#: The colour of a day with no valid full or diff of its own that a chain from an earlier one reaches a part of. It was drawn as a
+#: day with nothing, over the text of the hours a restore reaches in it.
+PART_LEVEL = 7
 #: An engine with no words of its own here reads the catalog's.
 CATALOG_WORDS = {"full": "full", "diff": "diff", "log": "log", "logs": "log(s)"}
 
@@ -121,7 +124,8 @@ def legend_levels(engine: str) -> list[tuple[int, str]]:
     engine's logical full when it has one."""
     w = words(engine)
     keys = sorted(levels(engine).items(), reverse=True)
-    keys[2:2] = [(LOG_LEVEL, f"{w['log'].capitalize()} chain only, covering 24h")]
+    keys[2:2] = [(LOG_LEVEL, f"{w['log'][:1].upper() + w['log'][1:]} chain only, covering 24h")]
+    keys.append((PART_LEVEL, f"{w['log'][:1].upper() + w['log'][1:]} chain only, not covering 24h"))
     dump = w.get("dump")
     return keys + ([(DUMP_LEVEL, f"{dump.capitalize()} only")] if dump else [])
 
@@ -144,6 +148,7 @@ class _File:
     name: str = ""        # a dump's name on the day (expdp full / exp full)
     c: coords.Coordinates = coords.NONE   # its chain coordinates, when the catalog holds them (2.1.0)
     aside: bool = False   # a WAL-type file that is no segment (.backup, .history): no place in the log to read
+    end: datetime | None = None   # when an archived WAL segment was written; its ``at`` is when a run listed it
     file: str = ""        # its file name - what a day names when the catalog holds no number for it
 
 
@@ -189,6 +194,7 @@ def _files(rows: list[dict], engine: str = "") -> list[_File]:
             why, c = known.why or why, known.c if known.c != coords.NONE else c
         merged[key] = _File(at=at, level=level, valid=not why, why=why, name=DUMP_TYPES.get(kind, ""), c=c,
                             aside=aside and (known is None or known.aside),
+                            end=_instant(row.get("mtime_utc")) if kind == "WAL" else None,
                             file=(known.file if known is not None and known.file else str(row.get("file_name") or "")))
     return sorted(merged.values(), key=lambda f: (f.at, f.c.first or 0))
 
@@ -243,6 +249,20 @@ def _reached(base: _File, walked: list[_File], still: list[_File], ends: tuple, 
     if len(ends) > 1:
         return max(base.at, coords.least_reach(ends, lambda log: log.at, closed) or base.at)
     return max([base.at, *(log.at for log in [*walked, *still])])
+
+
+def _written_until(base: _File, walked: list[_File], still: list[_File], ends: tuple, closed: dict | None = None
+                   ) -> tuple[datetime, bool]:
+    """:func:`_reached` as a person may ask for it, and whether that hour is known. An archived WAL segment is listed by a run after
+    it was written - after a host that hung, half an hour after - so the chain ends when its last segment was written (``end``).
+    A row that holds no such hour ends *at the latest* when it was listed, and is said so."""
+    reached = _reached(base, walked, still, ends, closed)
+    last = [log for log in [*walked, *still] if log.at == reached] if len(ends) <= 1 else []
+    if not last or reached <= base.at:
+        return reached, True
+    if all(log.end is not None for log in last):
+        return max(base.at, min(reached, max(log.end for log in last))), True
+    return reached, not any(coords.WAL_NAMED.match(log.file.upper()) for log in last)
 
 
 def _bases(files: list[_File], w: dict[str, str], cumulative: bool, engine: str = "") -> list[tuple[_File, str]]:
@@ -328,7 +348,11 @@ def recovery_point(rows: list[dict], *, engine: str, cumulative: bool, redo: lis
                 continue
             run = run + 1 if point.level == "log" else 0
             most = max(most, run)
-        return {"at": points[-1].at, "by": points[-1].level, "base": first.at, "gaps": gaps, "most_logs": most}
+        last = points[-1]
+        # The WAL segments of one run are one point: it is reached when the last of them was written, where all of them say.
+        written = [f.end for f in files if id(f) in walked and f.at == last.at] if last.level == "log" else []
+        until = max(end for end in written if end) if written and all(written) else last.at
+        return {"at": max(first.at, min(until, last.at)), "by": points[-1].level, "base": first.at, "gaps": gaps, "most_logs": most}
     dumps = [f for f in files if f.level == "dump" and f.valid]
     return {"at": dumps[-1].at, "by": "dump", "base": dumps[-1].at, "gaps": [], "most_logs": 0} if dumps else None
 
@@ -351,7 +375,7 @@ def _holds(spans: list[tuple[datetime, datetime]], start: datetime, end: datetim
 
 def unit_days(rows: list[dict], *, engine: str, cumulative: bool, now: datetime, offset_minutes: int,
               since: date, rpo_seconds: float | None = None, redo: list | None = None) -> dict[date, dict]:
-    """``{day: {"level": 0-5, "tip": text}}`` for one unit's ``rows`` - ``BackupCatalogStore.chain_rows``
+    """``{day: {"level": 0-7, "tip": text}}`` for one unit's ``rows`` - ``BackupCatalogStore.chain_rows``
     of its fulls, diffs and logs, any order - for every day from ``since`` on that a restore reaches.
     ``cumulative``: a diff restores onto a full (SQL Server), not onto the incremental before it.
 
@@ -365,7 +389,7 @@ def unit_days(rows: list[dict], *, engine: str, cumulative: bool, now: datetime,
     moment of it, from its midnight to the next - today to ``now`` less ``rpo_seconds``, the gap the unit's schedules
     allow (its configured RPO). A covered day is 4 when a valid full ended in it, 3 when only a diff did,
     :data:`LOG_LEVEL` when neither - its logs carry a chain from an earlier base. A day not covered is 2 with a valid
-    full of its own, 1 with a diff, and otherwise not coloured - its text still says the part a restore reaches. The way
+    full of its own, 1 with a diff, and :data:`PART_LEVEL` with neither - its text says the part a restore reaches. The way
     the industry reads it: a recoverable range, AWS RDS's earliest and latest restorable time, SSMS's timeline - not a
     count of backups."""
     files = _files(rows, engine)
@@ -421,7 +445,8 @@ def unit_days(rows: list[dict], *, engine: str, cumulative: bool, now: datetime,
             # The chain stops where the numbers stop: a log with no range may be the one that goes on from there.
             if not chain:
                 return f"{name} {clock}, {w['log']} chain stops at the {name} - {named}"
-            to = f"{(max(log.at for log in chain) + shift):%d %b %H:%M}"
+            until, known = _written_until(base, walked, still, ends, closed)
+            to = f"{(until + shift):%d %b %H:%M}" + ("" if known else " at the latest")
             return f"{name} {clock} + {len(chain)} {w['logs']}, {w['log']} chain stops after {to} - {named}"
         if why == "" and chain:
             # On a RAC database the earliest thread's end: what a restore reaches, not the furthest log.
@@ -439,7 +464,7 @@ def unit_days(rows: list[dict], *, engine: str, cumulative: bool, now: datetime,
             return f"{name} {clock}, {w['log']} chain broken - no {w['log']} holds its {word} {point}"
         if why == "invalid" and stopped is not None:
             return (f"{name} {clock}, {w['log']} chain broken - the {w['log']} of "
-                    f"{(stopped.at + shift):%d %b %H:%M} {stopped.why}")
+                    f"{((stopped.end or stopped.at) + shift):%d %b %H:%M} {stopped.why}")
         if not walked:
             return (f"{name} {clock}, {w['log']} chain broken after {(chain[-1].at + shift):%d %b %H:%M} (no "
                     f"change after the {name} until then) - no {w['log']} holds its {word} {point}")
@@ -459,8 +484,12 @@ def unit_days(rows: list[dict], *, engine: str, cumulative: bool, now: datetime,
         if coords.roll_from(engine, base.c) is None:
             return base.at
         walked, still, _stopped, _why, ends, closed = walk_of(base)
-        return _reached(base, walked, still, ends, closed)
+        until, known = _written_until(base, walked, still, ends, closed)
+        if not known:
+            unsure.add(until)
+        return until
 
+    unsure: set[datetime] = set()   # the ends that are no later than this, and may be earlier
     spans = [(base.at, reach(base), base) for base, why in usable if not why]
     every = _merged([(lo, hi) for lo, hi, _base in spans])
     today = (now + shift).date()
@@ -496,14 +525,16 @@ def unit_days(rows: list[dict], *, engine: str, cumulative: bool, now: datetime,
                 if _holds(every, start, end):
                     item["level"] = 4 if "full" in own else 3 if "diff" in own else LOG_LEVEL
                 else:
-                    item["level"] = 2 if "full" in own else 1 if "diff" in own else 0
+                    item["level"] = (2 if "full" in own else 1 if "diff" in own
+                                     else PART_LEVEL if any(hi > lo for lo, hi in reached) else 0)
                 upto = (f"now less the RPO {rpo_seconds:,.0f}s, {(end + shift):%H:%M}" if day == today and rpo_seconds
                         else f"now, {(end + shift):%H:%M}" if day == today else "")
                 def clock(moment: datetime) -> str:
                     return "24:00" if moment >= start + timedelta(days=1) else f"{(moment + shift):%H:%M}"
 
                 item["reach"] = ("point in time: " + ", ".join(
-                    clock(lo) + (f"-{clock(hi)}" if hi > lo else "") for lo, hi in reached)
+                    clock(lo) + (f"-{clock(hi)}" + (" at the latest" if hi in unsure and day != today else "") if hi > lo else "")
+                    for lo, hi in reached)
                     + (f" (today, judged to {upto})" if upto else ""))
             day += timedelta(days=1)
     for dump in dumps:
@@ -518,7 +549,7 @@ def unit_days(rows: list[dict], *, engine: str, cumulative: bool, now: datetime,
         item["lines"].append(f"{dump.name} {clock} (imported, no {w['log']} applies)")
         item["dump"] = item.get("dump") or dump.name
     for day, item in days.items():
-        if not item["level"] and item.get("dump"):
+        if item["level"] in (0, PART_LEVEL) and item.get("dump"):
             item["level"] = DUMP_LEVEL
         head = ((names.get(item["level"]) if item["level"] != DUMP_LEVEL else None) or (f"{item['dump'].capitalize()} only" if item.get("dump") else no_base(engine)))
         head += f" on {day:%a %d %b %Y} ({zone})"
@@ -587,14 +618,17 @@ def render(days: dict[date, dict], *, engine: str, today: date, offset_minutes: 
 
 
 def legend(offset_minutes: int, engines: list[str]) -> str:
-    """One line per engine on the page, each in its own words; the clock once, on the first."""
-    lines = []
-    for n, engine in enumerate(engines or [""]):
-        keys = "".join(f'<span class="k-cal__key"><i class="k-cal__swatch" data-k-level="{level}"></i>{escape(text)}</span>'
-                       for level, text in legend_levels(engine))
-        head = f'<span class="k-cal__key"><b>{escape(engine)}</b></span>' if engine else ""
-        clock = (f'<span class="k-cal__key"><b>Days in the {escape(format_offset(offset_minutes))} clock</b></span>'
-                 if n == 0 else "")
-        lines.append(f'<div class="k-cal__keys">{head}{keys}<span class="k-cal__key"><i class="k-cal__swatch" '
-                     f'data-k-level="0"></i>{escape(no_base(engine))}</span>{clock}</div>')
-    return f'<div class="k-cal rp-cal rp-legend">{"".join(lines)}</div>'
+    """What each colour means, as a table: a colour a row, best first, an engine of the page a column, each in its own words. Three
+    lines of seven colours each were read word by word to find one."""
+    shown = engines or [""]
+    said = {engine: {**dict(legend_levels(engine)), 0: no_base(engine)} for engine in shown}
+    order = [level for level, _text in legend_levels("")]
+    order += [level for level in (DUMP_LEVEL, 0) if any(level in texts for texts in said.values())]
+    head = "".join(f'<th scope="col">{escape(engine or "Every engine")}</th>' for engine in shown)
+    rows = "".join(
+        f'<tr><th scope="row"><i class="k-cal__swatch" data-k-level="{level}"></i></th>'
+        + "".join(f'<td>{escape(said[engine][level])}</td>' if level in said[engine] else '<td class="rp-none">-</td>' for engine in shown)
+        + "</tr>" for level in order)
+    return (f'<div class="k-cal rp-cal rp-legend"><table><caption>What a day\'s colour means. Days in the '
+            f'{escape(format_offset(offset_minutes))} clock</caption><thead><tr><th scope="col">Colour</th>{head}</tr></thead>'
+            f'<tbody>{rows}</tbody></table></div>')

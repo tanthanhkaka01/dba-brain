@@ -277,6 +277,11 @@ def folder(term: str, *, attempt: int = 0) -> str:
     return _numbered(f"{_pick(_SUBJECTS, str(term or ''), 'dir', attempt)}{_pick(_QUALIFIERS, str(term or ''), 'dirq', attempt)}_Backup", attempt)
 
 
+def share(term: str, *, attempt: int = 0) -> str:
+    """A folder a host shares, called after a team, a person or what lies in it."""
+    return _numbered(f"{_pick(_SUBJECTS, str(term or ''), 'share', attempt)}{_pick(_QUALIFIERS, str(term or ''), 'shareq', attempt)}", attempt)
+
+
 def entry(term: str, *, attempt: int = 0) -> str:
     """What a restore is called in the configuration of this tool."""
     made = f"{_pick(_SUBJECTS, str(term or ''), 'entry', attempt)}_{_pick(_QUALIFIERS, str(term or ''), 'entryq', attempt)}"
@@ -361,6 +366,7 @@ BY_KIND = {
     "lock": lock,
     "windows service": windows_service,
     "folder": folder,
+    "share": share,
     "value": value,
     "note": note,
     "entry": entry,
@@ -376,11 +382,11 @@ BY_KIND = {
 
 
 #: The kinds whose made-up name is picked again when the first pick may not be used.
-_PICKED = frozenset({table, index, procedure, function, view, trigger, constraint, column, job, certificate, tablespace, lock, windows_service, folder, entry, value})
+_PICKED = frozenset({table, index, procedure, function, view, trigger, constraint, column, job, certificate, tablespace, lock, windows_service, folder, share, entry, value})
 
 #: Of those, the ones no two names of may share: a page lists them beside one another, and two procedures under one name read as
 #: one that ran twice. Tables and indexes come by the ten thousand and repeat, as they do across the databases of a real estate.
-_UNSHARED = frozenset({procedure, function, view, trigger, job, certificate, tablespace, lock, windows_service, folder, entry})
+_UNSHARED = frozenset({procedure, function, view, trigger, job, certificate, tablespace, lock, windows_service, folder, share, entry})
 
 
 def generic(term: str) -> str:
@@ -434,6 +440,9 @@ class Mapping:
         #: Each database fake (casefolded) -> the real database (casefolded) that holds it. See
         #: :meth:`add`: no fake database name is given to two databases.
         self._database_fakes: dict[str, str] = {}
+        #: ``(a key of a page's data, the text it holds)`` -> the whole text written instead: a cell whose names are plain words, which
+        #: are replaced nowhere else (``common/showcase_names.py``).
+        self.cells: dict[tuple[str, str], str] = {}
         #: Each made-up address -> the real one that holds it, and the way back.
         self._address_fakes: dict[str, str] = {}
         self._addresses: dict[str, str] = {}

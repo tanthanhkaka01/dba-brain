@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from dbabrain.lib import data_sources, field_names, sql_access, task_input
+from dbabrain.lib import data_sources, field_names, sql_access, stated_facts, task_input
 from dbabrain.lib.data_sources import _server_id_from_instance
 from dbabrain.lib.json_io import load_json_file
 from dbabrain.lib.notify import NotifyConfig, NotifyRule, levels_read_once, parse_notify_config
@@ -245,6 +245,7 @@ def collect_sql_tasks(
     commands = load_sql_commands(data_dir / "sql_commands.json")
     targets = load_sql_targets(data_dir / "sql_targets.json")
 
+    off = stated_facts.servers_switched_off(data_sources.load_inventory(data_dir))
     targets_by_sql_id: dict[int, list[SqlTarget]] = {}
     for target in targets:
         if include_inactive or target.active:
@@ -289,6 +290,8 @@ def collect_sql_tasks(
                 "database_name": target.database_name,
                 "credential_name": target.credential_name,
                 "active": bool(target.active),
+                # The server's own switch (instance-active): off, and the schedule passes this target over.
+                "server_active": target.server_id not in off,
                 "manual_only": bool(target.manual_only),
                 "output_format": target.output_format,
                 # TimeWindow.to_dict, never a subset written here: this used to fall back to four

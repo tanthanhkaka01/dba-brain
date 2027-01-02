@@ -383,14 +383,15 @@ AI_KEY_USAGE = (
 )
 
 SECRET_SET_USAGE = (
-    "usage: <request> | python -m dbabrain.common.cli secret-set -\n"
+    "usage: python -m dbabrain.common.cli secret-set <REF>          asks for the value on the terminal, not shown\n"
+    "       <request> | python -m dbabrain.common.cli secret-set -\n"
     "\n"
     "Stores ONE secret in data/encrypted_secret_text.json without it ever being written in clear:\n"
     "the store is decrypted, the ref added, and the whole of it re-encrypted with the same key.\n"
     "encrypt-secret is the bulk path and needs a plaintext file first; this is the single-entry one\n"
     "- a bot token, an API key, a password no instance-add covers.\n"
     "\n"
-    "The request is a JSON object ON STDIN ONLY (-). Inline JSON puts the secret on the command line,\n"
+    "A request is a JSON object ON STDIN ONLY (-). Inline JSON puts the secret on the command line,\n"
     "where every process on this machine can read it, and @file is the plaintext this exists to avoid.\n"
     "\n"
     '  {"ref": "TELEGRAM_BOT_TOKEN", "value": "<the secret>"}\n'
@@ -1157,6 +1158,8 @@ INSTANCE_ACTIVE_USAGE = (
     "usage: python -m dbabrain.common.cli instance-active '<json>'|@<file>|-\n"
     "\n"
     "Switch one server_id in db_instances.json on or off for every app - its active flag.\n"
+    "Off: nothing scheduled runs on it - no metric, report or SQL task. A backup or restore\n"
+    "entry has an active flag of its own: switch that off too.\n"
     "metrics.enabled is the metrics app's own switch under it: metric-toggle, scope all.\n"
     "\n"
     '  {\"server_id\": \"ACME-192-0-2-115\", \"active\": true}\n'

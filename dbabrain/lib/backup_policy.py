@@ -875,7 +875,7 @@ def _summarize(databases: list[dict]) -> dict:
         "reason": reason,
         "byType": by_type,
         "collectedAt": max((record["as_of"] for record in databases), default=""),
-        "worstDatabases": [record["database"] for record in failing[:8]],
+        "worstDatabases": [record["database"] for record in failing],
         "kept": _kept_text(databases),
     }
     if any("data_backup" in record for record in databases):

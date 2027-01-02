@@ -622,6 +622,9 @@ def _plan_data(ctx: PlanContext) -> list[Step]:
             "typo, or for a table excluded by exclude_tables.")
     steps = []
     filtered = schema_catalog.filtered_tables(ctx.cursor, ctx.source_schema)
+    if wanted and not schema_catalog.sees_security_policies(ctx.cursor):
+        ctx.notes.append("the source's login may not see security policies (VIEW DEFINITION on the database): where one filters a table, the rows it "
+                         "hides from this login are missing from the copy, and both counts agree")
     for table in wanted:
         if table in filtered:
             # SQL Server runs the policy's function for whoever reads, and a count reads.
@@ -631,6 +634,9 @@ def _plan_data(ctx: PlanContext) -> list[Step]:
                 continue
             ctx.code.say("data", f"rows of {table}", f"read through {policy}: the rows it hides are not copied")
         columns = schema_catalog.insertable_columns(ctx.cursor, ctx.source_schema, table)
+        own = schema_catalog.rowversion_column(ctx.cursor, ctx.source_schema, table)
+        if own:
+            ctx.notes.append(f"rows of {table}: {own} is a rowversion, which the server gives itself: each row has a new one on the destination")
         steps.append(Step(
             phase="data", name=table, kind="data",
             guard=mssql_ddl.guard_table_empty(ctx.dest_schema, table),
@@ -654,6 +660,17 @@ def _plan_modules(ctx: PlanContext) -> list[Step]:
                     rights.left_out(label, "its text does not say for certain where its EXECUTE AS stands")
                     continue
             rights.say(label, whose)
+        if ctx.dest_schema != ctx.source_schema:
+            kind = _MODULE_KIND.get(module["type"], "module")
+            definition = mssql_ddl.module_under(definition, ctx.dest_schema, module["name"])
+            if not definition:
+                ctx.notes.append(f"{kind} {module['name']}{LEFT_OUT}its text does not say for certain where its own name stands, and it would "
+                                 f"be made in {ctx.source_schema}, not in {ctx.dest_schema}")
+                continue
+            named = mssql_ddl.times_schema_is_named(definition, ctx.source_schema)
+            if named:
+                ctx.notes.append(f"{kind} {module['name']}: its text names the schema {ctx.source_schema} {named} time(s) and is copied as it is - "
+                                 f"on the destination it reads and writes {ctx.source_schema} there, not {ctx.dest_schema}")
         steps.append(Step(phase="modules", name=module["name"], sql=mssql_ddl.as_create_or_alter(definition),
                           detail={"type": module["type_desc"]}))
     return steps

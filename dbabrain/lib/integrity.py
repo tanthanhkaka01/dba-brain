@@ -657,6 +657,10 @@ def parse_file_lines(text: str) -> list[dict[str, Any]]:
         size = item.get("size")
         size = size if isinstance(size, int) and not isinstance(size, bool) and size >= 0 else None
         verify = str(item.get("verify") or "not_run").strip().lower()
+        note = str(item.get("note") or "")
+        short = "" if verify == "failed" else wal_not_whole(path, size, str(item.get("type") or ""))
+        if short:
+            verify, note = "failed", short
         encrypted = item.get("encrypted")
         started = str(item.get("start") or "").strip()
         file_type = str(item.get("type") or "").strip().upper()
@@ -674,13 +678,16 @@ def parse_file_lines(text: str) -> list[dict[str, Any]]:
             # A verify the script named in a word this reader does not know is a verify that did not pass
             # (2.2): read as not_run, the file was graded ok.
             "engine_verify": verify if verify in ENGINE_VERIFY_RESULTS else "failed",
-            "engine_verify_text": (str(item.get("note") or "") if verify in ENGINE_VERIFY_RESULTS else
+            "engine_verify_text": (note if verify in ENGINE_VERIFY_RESULTS else
                                    f"the script said verify={verify}, which is none of "
                                    f"{', '.join(ENGINE_VERIFY_RESULTS)}. {item.get('note') or ''}".strip()),
             # A boolean, as the catalog's column is (it was 1 / 0); null is unknown, never false.
             "encrypted": encrypted if isinstance(encrypted, bool) else None,
             # Anything but a UTC stamp is unknown, never a guess: the catalog falls back to the run's.
             "backup_started_at": started if _UTC_STAMP.match(started) else None,
+            # When it was last written: of an archived WAL segment, when the server archived it. The run that lists it may come
+            # long after - a host that hung took the last hour of a chain for the hour it was up again.
+            "mtime_utc": str(item.get("written") or "") if _UTC_STAMP.match(str(item.get("written") or "")) else None,
             # Where the file sits in its engine's log sequence (2.1.0): absent when unknown.
             **chain_coordinates.from_receipt(item, file_type=file_type, file_name=path, size_bytes=size),
         })
@@ -963,6 +970,20 @@ WAL_SEGMENT_NAME = re.compile(r"^[0-9A-F]{24}$")
 #: The backup-history file a base backup leaves in the archive (``<segment>.<offset>.backup``) - not a
 #: segment a restore replays, but a file it copies, so the WAL job records it. Matched upper-cased.
 WAL_HISTORY_NAME = re.compile(r"^[0-9A-F]{24}\.[0-9A-F]{8}\.BACKUP$")
+
+
+def wal_not_whole(file_name: Any, size_bytes: Any, file_type: Any = "WAL") -> str:
+    """Why an archived WAL file cannot be a whole segment, or "": a segment's name with a size no cluster gives its segments -
+    empty, or cut off. Every segment is written whole, so what is missing is lost. The script that lists them holds each to its
+    own cluster's size as well; this is what every other way into the catalog is held to. Not judged: a ``.history``, a
+    ``.backup`` or a ``.partial`` file, small by right, and a size nobody could read."""
+    name = str(file_name or "").replace("\\", "/").rsplit("/", 1)[-1].upper()
+    if str(file_type or "").upper() != "WAL" or not WAL_SEGMENT_NAME.match(name) or size_bytes is None:
+        return ""
+    if chain_coordinates.postgresql_wal(name, size_bytes) or int(name[:8], 16) == 0:
+        return ""
+    return (f"{size_bytes} bytes: a whole WAL segment of that name is not that size, so what it held is lost, and no restore goes past it until the "
+            "next base backup")
 
 
 def file_verdict(item: dict[str, Any]) -> str:

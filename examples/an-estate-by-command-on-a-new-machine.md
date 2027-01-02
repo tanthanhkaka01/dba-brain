@@ -106,7 +106,7 @@ the same folder.
 ## 3. Key, role, clock
 
 ```powershell
-$env:DBABRAIN_SECRET_KEY = "<your passphrase>"     # this shell only
+$env:DBABRAIN_SECRET_KEY = [Net.NetworkCredential]::new('', (Read-Host 'Passphrase' -AsSecureString)).Password   # typed, not shown; this shell only
 $env:DBABRAIN_NODE_ROLE  = "worker"
 dbabrain db --config config.json timezone --set Europe/Berlin
 dbabrain db --config config.json timezone

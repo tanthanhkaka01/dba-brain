@@ -82,6 +82,7 @@ import urllib.request
 import uuid
 from collections import deque
 from collections.abc import Callable, Coroutine, Mapping
+from datetime import datetime, timezone
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -135,6 +136,24 @@ def _post(url: str, body: dict[str, Any], headers: dict[str, str] | None = None)
 def machine_name() -> str:
     """What this machine calls itself - shown on dbabrain.dev's pages, never trusted there."""
     return socket.gethostname()
+
+
+def link_that_ended(ended: Any, *, here: str = "") -> str:
+    """Whose link a new one replaced (``ended`` of the answer to ``/node/link/key``): an account has one, so its other machine is cut
+    off at this moment, and nothing on this one said which that was. The name is what that machine called itself."""
+    if ended is None:
+        return "No other machine was linked with this account."
+    if not isinstance(ended, Mapping):
+        return "A machine this account linked before is unlinked."
+    name = "".join(one for one in str(ended.get("node") or "") if one.isprintable())[:120]
+    since = ended.get("linked_at")
+    when = (f", linked {datetime.fromtimestamp(since, timezone.utc):%Y-%m-%d %H:%M} UTC"
+            if isinstance(since, int) and not isinstance(since, bool) and since > 0 else "")
+    node_id = f", node {ended['node_id']}" if ended.get("node_id") else ""
+    if name and name == here:
+        return f"It replaced the earlier link of {name}{when}{node_id} - this machine's own, unless another is called the same."
+    return (f"This ENDED the account's link of {name or 'a machine that gave no name'}{when}{node_id}: Claude reaches that machine no more. "
+            "If it was to stay linked, run `dbabrain mcp connect --relink` there, which ends this one.")
 
 
 def link_by_key(node: Any, *, post=_post, public_keys: Any = None, name: str = "") -> dict[str, Any]:
@@ -1281,7 +1300,7 @@ async def serve(node: Any, *, server: str, token: str, accounts_of: Callable[[],
                     refused = RegistrationRefused(
                         f"dbabrain.dev refused this node's connection ({status}): "
                         f"{refused_why(exc) or 'no reason given'}. Its admin registers it again - `dbabrain mcp "
-                        "register @admin.json` on this node (after `dbabrain mcp connect --relink` when the node token "
+                        "register \"@admin.json\"` on this node (after `dbabrain mcp connect --relink` when the node token "
                         "itself is no longer live); until then it does not try again.")
                     break
                 # Anything else is taken for passing - 503 (dbabrain.dev's registry not read, or the connection not
@@ -1477,7 +1496,7 @@ def connect_node(node: Any, *, accounts_of: Callable[[], list[dict]], accounts_a
         token = str(answer["node_token"])
         store_token(node, token, str(answer.get("email") or ""), str(answer.get("server_record") or ""))
         _say(f"linked this machine to Claude for {answer.get('email')} at {answer['server']} with this node's dbabrain "
-             "key; the token is sealed in the node's store. A machine this account linked before is unlinked.")
+             f"key; the token is sealed in the node's store. {link_that_ended(answer.get('ended', ''), here=machine_name())}")
     why = ready_here()
     if why:
         raise RelayError(f"the relay does not start - {why}")

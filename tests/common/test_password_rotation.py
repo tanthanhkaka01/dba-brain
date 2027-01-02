@@ -7,6 +7,8 @@ tests below pin the ordering that keeps the two together, and the refusals that 
 change from being recorded as done.
 """
 
+import base64
+import hashlib
 import json
 
 import pytest
@@ -124,10 +126,26 @@ class _Cursor:
         self._log = log
         self._fail = fail_on_execute
 
+    #: What each of its two questions answers: PostgreSQL 15 (no scram_iterations yet), and MySQL's other accounts of the name.
+    ANSWERS = {"password_encryption": (("encryption", "iterations"), [("scram-sha-256", None)]), "mysql.user": (("account",), [("dba@10.%",)])}
+    description = None
+
     def execute(self, statement, *args):
         self._log.append(statement)
         if self._fail:
             raise RuntimeError("rejected by the server")
+        columns, self._rows = next((answer for asked, answer in self.ANSWERS.items() if asked in statement), ((), []))
+        self.description = [(name, None, None, None, None, None, None) for name in columns] or None
+
+    def fetchall(self):
+        return self._rows
+
+    def fetchmany(self, _count):
+        rows, self._rows = self._rows, []
+        return rows
+
+    def nextset(self):
+        return None
 
 
 class _Connection:
@@ -213,8 +231,54 @@ def test_the_change_is_committed_before_its_connection_is_closed_on_every_engine
     result = rot.rotate_ref("REF")
 
     assert result["status"] == "SUCCESS"
-    assert log == [log[0], "COMMIT"]              # the change statement, then its commit
-    assert log[0].startswith("ALTER")
+    [change] = [at for at, said in enumerate(log) if said.startswith("ALTER")]
+    assert log[change + 1] == "COMMIT"            # the change statement, then its commit
+    assert not [said for said in log if "OldPass1!" in said and db_type in ("postgresql", "mysql")]
+
+
+def test_postgresql_is_sent_what_it_would_keep_of_the_password_and_never_the_password(monkeypatch):
+    """2.10.0.14: ``ALTER USER ... PASSWORD 'x'`` is DDL, which a server with ``log_statement = ddl`` writes into its log as it came."""
+    log = []
+    monkeypatch.setattr(rot, "resolve_ref_target", lambda ref, **k: _target(password_ref=ref, db_type="postgresql"))
+    monkeypatch.setattr(rot.sql_run, "connect_target", lambda target, **k: _Connection(log))
+
+    result = rot.rotate_ref("REF", new_password="NewPass1!")
+
+    assert result["status"] == "SUCCESS" and result["_new_password"] == "NewPass1!"
+    assert "NewPass1!" not in " ".join(log)
+    [change] = [said for said in log if said.startswith("ALTER USER")]
+    assert "PASSWORD 'SCRAM-SHA-256$4096:" in change
+
+
+def test_the_verifier_is_the_one_the_server_would_make():
+    """RFC 7677's own example, and PostgreSQL's md5 of ``password || user``."""
+    from dbabrain.lib import pg_verifier
+
+    salt = base64.b64decode("W22ZaJ0SNY7soEsUEjb6gQ==")
+    assert pg_verifier.scram_sha_256("pencil", salt=salt) == (
+        "SCRAM-SHA-256$4096:W22ZaJ0SNY7soEsUEjb6gQ==$WG5d8oPm3OtcPnkdi4Uo7BkeZkBFzpcXkuLmtbsT4qY=:wfPLwcE6nTWhTAmQ7tl2KeoiWGPlZqQxSrmfPwDl2dU=")
+    assert pg_verifier.verifier("secret", "app", encryption="md5") == "md5" + hashlib.md5(b"secretapp").hexdigest()
+    assert pg_verifier.verifier("secret", "app", encryption="scram-sha-256", iterations="8192").startswith("SCRAM-SHA-256$8192:")
+
+
+@pytest.mark.parametrize("password, encryption, why", [("m\u1eadt-kh\u1ea9u", "scram-sha-256", "ASCII"), ("secret", "plain", "no form known here")])
+def test_a_password_whose_verifier_would_not_be_the_servers_is_refused(password, encryption, why):
+    from dbabrain.lib import pg_verifier
+
+    with pytest.raises(pg_verifier.VerifierError, match=why):
+        pg_verifier.verifier(password, "app", encryption=encryption)
+
+
+def test_mysql_changes_the_account_that_signed_in_and_names_the_others_of_its_name(monkeypatch):
+    """It changed ``'user'@'%'`` alone: where the login is ``'user'@'10.%'``, no account of that name or another one than it signs in as."""
+    log = []
+    monkeypatch.setattr(rot, "resolve_ref_target", lambda ref, **k: _target(password_ref=ref, db_type="mysql"))
+    monkeypatch.setattr(rot.sql_run, "connect_target", lambda target, **k: _Connection(log))
+
+    result = rot.rotate_ref("REF")
+
+    assert log[0].startswith("ALTER USER CURRENT_USER() IDENTIFIED BY '") and "@'%'" not in log[0]
+    assert "dba@10.% keep(s) the old password" in result["detail"]
 
 
 def test_a_host_whose_current_password_already_fails_is_skipped_not_guessed_at(monkeypatch):

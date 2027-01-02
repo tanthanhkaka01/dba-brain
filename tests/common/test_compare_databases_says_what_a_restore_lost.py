@@ -46,6 +46,8 @@ def catalog(monkeypatch):
                         lambda resolved, **_: _Connection(str(resolved.get("database_name") or ""), counted))
     monkeypatch.setattr(sql_run, "query_rows", lambda cursor, sql, **_: [
         {"schema_name": s, "table_name": t, "row_count": n} for s, t, n in _CATALOG[cursor.database]])
+    # What a count would run is asked of the catalog first (2.11): nothing, unless a test says so.
+    monkeypatch.setattr(database_compare.schema_catalog, "filtered_tables", lambda _cursor, _schema: {})
 
     def count(cursor, sql, **_):
         counted.append(f"{cursor.database}: {sql}")
@@ -58,6 +60,30 @@ def catalog(monkeypatch):
 def _request(**more):
     return {"source": {"connection": _LOGIN, "database_name": "SALES"},
             "destination": {"database_name": "SALES_restored"}, **more}
+
+
+def test_a_table_whose_count_runs_its_owners_code_is_named_and_not_counted(catalog, monkeypatch):
+    monkeypatch.setattr(database_compare.schema_catalog, "filtered_tables", lambda cursor, _schema: {"Customers": "p"} if cursor.database == "SALES" else {})
+    answer = compare_databases(_request(exact=True))
+    assert answer["not_counted"] == [{"side": "source", "table": "dbo.Customers", "why": "the security policy p filters it"}]
+    [customers] = [table for table in answer["tables"] if table["table"] == "dbo.Customers"]
+    assert customers == {"table": "dbo.Customers", "source_rows": None, "destination_rows": 7, "difference": None}
+    assert not [sql for sql in catalog if sql.startswith("SALES:") and "Customers" in sql]
+
+
+def test_with_consent_every_table_is_counted(catalog, monkeypatch):
+    monkeypatch.setattr(database_compare.schema_catalog, "filtered_tables", lambda _cursor, _schema: {"Customers": "p"})
+    assert compare_databases(_request(exact=True, run_source_code=True))["not_counted"] == []
+    assert [sql for sql in catalog if "Customers" in sql]
+
+
+def test_on_postgresql_what_a_partition_runs_its_parent_runs(monkeypatch):
+    answers = {"row_security_active": [{"name": "guarded"}], "pg_inherits": [{"child": "p1", "parent": "p"}, {"child": "p", "parent": "top"}]}
+    monkeypatch.setattr(sql_run, "query_rows", lambda _cursor, sql, **_: next(rows for word, rows in answers.items() if word in sql))
+    monkeypatch.setattr(database_compare.schema_copy_engines.PostgreSQL, "source_code", lambda *_a: {
+        ("index", "p1", "ix"): {"calls": "app.f", "on_read": True}, ("check", "other", "ck"): {"calls": "app.g", "on_read": False}})
+    found = database_compare._runs_when_counted(object(), "postgresql", "app")
+    assert set(found) == {"guarded", "p1", "p", "top"} and "index ix calls app.f" in found["p"]
 
 
 def test_a_table_whose_rows_differ_says_by_how_many(catalog):

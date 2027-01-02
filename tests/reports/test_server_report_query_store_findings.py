@@ -11,7 +11,8 @@ had happened. The operator asked for the findings to be kept for a day so that t
 
 from __future__ import annotations
 
-from dbabrain.reports.page_texts import page_rules
+from dbabrain.lib import report_settings
+from dbabrain.reports import page_settings
 from dbabrain.reports.server_report import build_query_store_findings
 
 CODE = "QUERY_STORE_QUERY_ISSUES"
@@ -85,9 +86,8 @@ def test_a_server_without_the_metric_has_no_section():
 
 
 def test_the_window_is_a_day_as_shipped_and_the_section_says_the_one_configured(monkeypatch):
-    assert page_rules()["read_back_seconds"]["query_store_findings"] == 86400
     assert build_query_store_findings([])["summary"]["window"] == "24 h"
-    monkeypatch.setitem(page_rules()["read_back_seconds"], "query_store_findings", 6 * 3600)
+    monkeypatch.setattr(page_settings, "_LOADED", report_settings.declared({("server_metrics", "query_store_findings", "period_seconds", ""): 6 * 3600}))
     assert build_query_store_findings([])["summary"]["window"] == "6 h"
 
 
@@ -114,3 +114,14 @@ def test_a_message_from_before_the_sum_still_reads():
     (row,) = build_query_store_findings([_finding("2026-10-02T00:05:00Z", 305494, 171479)])["findings"]
 
     assert row["queryBadPlans"] is None and row["queryBadCpuSec"] is None
+
+
+def test_a_database_that_was_not_read_is_no_finding_and_is_named_beside_them():
+    """2.11.0.1. One that was not read yesterday and is today is not named any more."""
+    def unread(stamp, name):
+        return {"metric_code": "QUERY_STORE_QUERY_ISSUES", "metric_item": f"not_read:{name}", "metric_value": None, "metric_unit": "unreadable", "status": "LOGGING",
+                "message": f"db_name={name}, not_read=the login may not enter this database", "collected_at": stamp}
+    section = build_query_store_findings([unread("2026-10-02T00:05:00Z", "Old"), unread("2026-10-02T00:20:00Z", "Stage"),
+                                          _finding("2026-10-02T00:20:00Z", 305494, 171479)])
+    assert len(section["findings"]) == 1 and section["summary"]["count"] == 1
+    assert section["notRead"] == [{"database": "Stage", "why": "the login may not enter this database"}]

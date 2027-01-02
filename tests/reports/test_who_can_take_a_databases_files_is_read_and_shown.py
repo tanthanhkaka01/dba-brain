@@ -154,6 +154,15 @@ def test_a_linux_host_lists_its_admin_accounts_settings_and_what_it_could_not_re
                                     "why": "/root/.ssh/authorized_keys needs root: dbadmin is not root"}]
 
 
+def test_a_sudo_rule_for_a_group_this_host_does_not_know_says_so():
+    """%admin stood under sudo as if somebody were in it; the collector had said that the host has no such group."""
+    rows = _map(protection.HOST_ADMINS_CODE, [
+        ("sudo:%admin", "(ALL) ALL", "rule", "group=%admin, this host does not know it: a domain's, or left over, file=/etc/sudoers"),
+        ("sudo:ops", "(ALL) NOPASSWD: ALL", "rule", "account=ops, without_a_password=yes")])
+    said = {row["account"]: row["source"] for row in protection.build_admins(rows)["accounts"]}
+    assert said == {"%admin": "this host does not know it: a domain's, or left over", "ops": "without a password"}
+
+
 def test_a_windows_host_lists_administrators_with_their_source_and_the_domain_admins_answer():
     block = protection.build_admins(WINDOWS)
     assert [(row["group"], row["account"], row["kind"], row["source"]) for row in block["accounts"]] == [
@@ -192,7 +201,7 @@ def test_who_is_root_by_a_rule_or_a_socket_is_an_administrator_and_who_may_log_o
     assert [(row["group"], row["account"], row["source"]) for row in block["accounts"]] == [
         ("lxd", "ops", "writes to /run/lxd-installer.socket"), ("sudo", "%dba-team", ""), ("sudo", "dbadmin", "without a password")]
     assert block["distinctAccounts"] == 2, "a rule for a group nobody here is in is no account"
-    assert block["logons"] == [{"account": "dbadmin", "shell": "/bin/bash", "password": "locked"}] and block["settings"] == []
+    assert block["settings"] == [], "an account that may sign in is no setting: it is in the page's table of accounts"
 
 
 def test_a_change_row_of_the_newest_read_is_listed_as_a_change_not_as_an_account():

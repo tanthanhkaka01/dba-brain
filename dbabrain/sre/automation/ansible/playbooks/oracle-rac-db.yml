@@ -86,6 +86,37 @@
       delegate_to: "{{ groups['oracle_rac'][0] }}"
       run_once: true
 
+    # A run over a database that is there creates none, and its passwords stay: with another in the configuration it ended well all the
+    # same. Over the listener: on the node itself SYS signs in without one.
+    - name: Sign in with the stated SYS password where the database is already there
+      ansible.builtin.shell:
+        cmd: exec {{ oracle_db_home }}/bin/sqlplus -L -S /nolog
+        stdin: |
+          SET HEADING OFF FEEDBACK OFF
+          CONNECT sys/"{{ oracle_sys_password }}"@//{{ groups['oracle_rac'][0] }}:{{ oracle_scan_port }}/{{ oracle_db_name }} AS SYSDBA
+          SELECT 'signed' || '-in' FROM dual;
+          EXIT;
+        executable: /bin/bash
+      become_user: oracle
+      environment:
+        ORACLE_HOME: "{{ oracle_db_home }}"
+      register: oracle_sys_sign_in
+      no_log: true
+      changed_when: false
+      failed_when: false
+      delegate_to: "{{ groups['oracle_rac'][0] }}"
+      run_once: true
+      when: rac_db_marker.stat.exists and not oracle_db_force_recreate
+
+    - name: Refuse a password this database does not have
+      ansible.builtin.assert:
+        that: "'signed-in' in (oracle_sys_sign_in.stdout | default(''))"
+        fail_msg: >-
+          The database is already there and SYS does not sign in over the listener with the stated oracle_sys_password: this playbook changes no
+          password of a database it finds. State the one it has, or change it in the database first (ALTER USER), or start the listener.
+      run_once: true
+      when: rac_db_marker.stat.exists and not oracle_db_force_recreate
+
     - name: Deploy DBCA RAC response file
       ansible.builtin.template:
         src: ../templates/oracle-dbca-rac-response.rsp.j2

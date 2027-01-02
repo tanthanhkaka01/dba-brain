@@ -123,11 +123,14 @@ def _judged(*stored):
 
 
 def test_the_cpu_tile_reads_the_whole_interval_and_the_one_second_opens_no_incident():
-    series = _judged(BUSY_SECOND, _stored("OS_CPU_BUSY_INTERVAL", "host", CALM_HOUR, unit="%"))
+    stored = (BUSY_SECOND, _stored("OS_CPU_BUSY_INTERVAL", "host", CALM_HOUR, unit="%"))
+    series = _judged(*stored)
     tile = _tiles(series)["cpu"]
 
     assert (tile["status"], tile["value"], tile["sourceCode"]) == ("OK", "42.5%", "OS_CPU_BUSY_INTERVAL")
-    assert server_health.build_timeline(series) == []
+    judged_elsewhere = [(entry["code"], entry["item"]) for entry in series if entry.get("supersededBy")]
+    history = server_series.load_alert_history(stored, days=7, leave_out=judged_elsewhere)
+    assert server_health.build_timeline(history, now=NOW) == []
     assert server_health.build_problems(series, now=NOW) == []
 
 

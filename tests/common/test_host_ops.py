@@ -12,7 +12,12 @@ behaviours that made that script's own report worth writing:
 """
 
 import json
+import os
+import shutil
 import socket
+import subprocess
+from datetime import datetime, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -202,6 +207,54 @@ def test_a_linux_hosts_facts_name_the_login_they_were_read_as():
                                 platform="linux")
 
     assert (facts["whoami"], facts["is_admin"], facts["hostname"]) == ("tuser", False, "pg-01")
+
+
+class _LinuxHostWithAJournal(FakeSession):
+    """The facts script run for real in bash, on a host whose journal and ``uptime`` answer what the test says."""
+
+    def __init__(self, folder: Path, *, journal: str, uptime_says: str) -> None:
+        super().__init__(["unused"], platform="linux", username="tuser")
+        self.folder = folder
+        for name, answer in (("journalctl", journal), ("uptime", uptime_says)):
+            (folder / f"{name}.said").write_text(answer, encoding="utf-8", newline="\n")
+            (folder / name).write_text(f'#!/bin/bash\ncat "$(dirname "$0")/{name}.said"\n', encoding="utf-8", newline="\n")
+            (folder / name).chmod(0o755)
+
+    def run_script(self, script, *, shell=None, timeout_seconds=None, env=None, check=False):
+        (self.folder / "facts.sh").write_text(str(script), encoding="utf-8", newline="\n")
+        done = subprocess.run([shutil.which("bash"), "-c", 'cd "$1" && PATH="$(pwd):$PATH"; export PATH; . ./facts.sh', "bash", self.folder.as_posix()],
+                              capture_output=True, text=True, timeout=60, env={**os.environ, "TZ": "UTC"})
+        return RemoteResult(method="ssh", host="10.0.0.5", command="facts", exit_code=done.returncode, stdout=done.stdout, stderr=done.stderr)
+
+
+BOOTED = datetime(2026, 12, 26, 7, 0, 35, tzinfo=timezone.utc)
+
+
+def _journal(*lines: tuple[float, int]) -> str:
+    """A line of the journal for each ``(how long the host was up, by how much its clock was off then)``, in seconds."""
+    return "".join(json.dumps({"MESSAGE": "x", "_SOURCE_REALTIME_TIMESTAMP": "1", "__REALTIME_TIMESTAMP": str(int((BOOTED.timestamp() + up + off) * 1_000_000)),
+                               "__MONOTONIC_TIMESTAMP": str(int(up * 1_000_000))}) + "\n" for up, off in lines)
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="the script is run in bash")
+@pytest.mark.parametrize("lines", [
+    [(6, -75), (12, -75), (18, 0), (460, 0), (90_000, -76), (400_000, -380)], [(0.6, -4), (3.6, -75), (12.7, 0), (599, 0), (601, -9)], [(3600, 0), (90_000, -76)]],
+    ids=["a login that sees its own lines", "a login that sees them all", "a login whose first line is an hour later"])
+def test_the_last_boot_of_a_linux_host_does_not_move_when_its_clock_is_set(tmp_path, lines):
+    """A host set back a minute a day answered a boot six minutes early after five days. And as it started its clock was set twice, 71 s
+    back and 75 s on: the first line a login could see was of the seconds between."""
+    booted = BOOTED
+    facts = host_ops.read_facts(_LinuxHostWithAJournal(tmp_path, journal=_journal(*lines), uptime_says="2026-12-26 06:54:14\n"), platform="linux")
+
+    assert facts["last_boot"] == "2026-12-26 07:00:35"
+    assert facts["uptime_days"] == pytest.approx((datetime.now(timezone.utc) - booted).total_seconds() / 86400, abs=.02)
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="the script is run in bash")
+def test_a_linux_host_whose_journal_cannot_be_read_still_says_when_it_booted(tmp_path):
+    facts = host_ops.read_facts(_LinuxHostWithAJournal(tmp_path, journal="", uptime_says="2026-12-26 06:54:14\n"), platform="linux")
+
+    assert facts["last_boot"] == "2026-12-26 06:54:14"
 
 
 def test_a_single_windows_service_still_arrives_as_a_list():

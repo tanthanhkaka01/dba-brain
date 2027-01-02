@@ -23,7 +23,7 @@
 #      (default 200: segments hashed in one run).
 # Exit: 0 on success, non-zero on failure. Prints {"result":{"status":"ok",...}} only on a completed run.
 # Receipt (0.34.0; JSON lines since 2.2 - output_script_line): one {"backup_file": ...} line per archived
-# segment after CATALOG_AFTER - its sha256 and size - then {"result": ...} as the last line.
+# segment after CATALOG_AFTER - its sha256, its size, when it was archived - then {"result": ...} as the last line.
 set -u
 
 container="${DOCKER_CONTAINER:-}"
@@ -272,19 +272,49 @@ esac
 wal_names="$(run_db "ls -1 '${wal_dir}' 2>/dev/null" | tr -d '\r' \
     | grep -E '^[0-9A-F]{24}(\.[0-9A-F]{8}\.backup)?$' | sort | awk -v after="$catalog_after" '($0 "") > (after "")' \
     | head -n "$catalog_max" | tr '\n' ' ')"
+# >>> whole segments (tests/lib/test_a_wal_segment_that_is_not_whole_is_never_ok.py runs this block)
+# How many bytes a whole segment of this cluster is, in its own word (initdb may have given another than 16 MB). Unreadable: empty, and no
+# segment is judged by its size here - dbabrain still refuses a size no cluster has.
+segment_bytes() {
+    local said
+    said="$(run_db "env PGOPTIONS=-csearch_path=pg_catalog psql ${pg_conn:-} -tAc 'show wal_segment_size'" 2>/dev/null | tr -d '[:space:]')"
+    case "$said" in
+        *[!0-9]GB|*[!0-9]MB|*[!0-9]kB|GB|MB|kB) ;;
+        *GB) printf '%s' "$(( ${said%GB} * 1024 * 1024 * 1024 ))" ;;
+        *MB) printf '%s' "$(( ${said%MB} * 1024 * 1024 ))" ;;
+        *kB) printf '%s' "$(( ${said%kB} * 1024 ))" ;;
+    esac
+}
+# What the receipt says of one archived file ($1 its name, $2 its bytes, $3 a whole segment's): verify, note, and the segment's place in the
+# log where its size cannot tell it. The archive_command answers for a segment before the disk holds it, so a host that stops can leave one
+# empty: PostgreSQL counts it as archived, its copy has the same checksum, and every restore ends there.
+judge_segment() {
+    local name="$1" size="$2" whole="$3" first
+    seg_verify=not_run; seg_note="checked when it is replayed"; seg_chain=null
+    case "$name" in *.*) return ;; esac
+    [ -n "$whole" ] && [ -n "$size" ] && [ "$size" != "$whole" ] || return 0
+    first=$(( (16#${name:8:8} << 32) | (16#${name:16:8} * whole) ))
+    seg_verify=failed
+    seg_note="${size} bytes, and a whole WAL segment of this cluster is ${whole}: what it held is lost, and no restore goes past it until the next base backup"
+    seg_chain="{\"chain_first\":\"${first}\",\"chain_last\":\"$(( first + whole ))\",\"chain_timeline\":\"$(( 16#${name:0:8} ))\"}"
+}
+# <<< whole segments
 if [ -n "$wal_names" ]; then
+    whole_segment="$(segment_bytes)"
     # One call for the whole batch: a docker exec per segment would cost more than the hashing.
     # The names are 24 hex characters, checked above, so they need no quoting.
     # Each name, size and sha256 is listed inside the container (a hex name, a number, a hex hash - no tab or
     # quote can be in them); the receipt line is printed out here, where its path on this server is read
     # through the container's mounts.
     tab="$(printf '\t')"
-    run_db "cd '${wal_dir}' && for f in ${wal_names}; do s=\$(stat -c %s \"\$f\" 2>/dev/null); h=\$(sha256sum \"\$f\" 2>/dev/null | cut -d' ' -f1); printf 'SEG\t%s\t%s\t%s\n' \"\$f\" \"\$s\" \"\$h\"; done" \
-        | while IFS="$tab" read -r mark f s h; do
+    run_db "cd '${wal_dir}' && for f in ${wal_names}; do s=\$(stat -c %s \"\$f\" 2>/dev/null); m=\$(stat -c %Y \"\$f\" 2>/dev/null); h=\$(sha256sum \"\$f\" 2>/dev/null | cut -d' ' -f1); printf 'SEG\t%s\t%s\t%s\t%s\n' \"\$f\" \"\$s\" \"\$h\" \"\$m\"; done" \
+        | while IFS="$tab" read -r mark f s h m; do
             [ "$mark" = "SEG" ] || { printf '%s\n' "$mark${f:+$tab$f}"; continue; }
             p="${wal_dir}/${f}"
-            printf '{"backup_file":{"db":"cluster","type":"WAL","size":%s,"sha256":%s,"verify":"not_run","encrypted":false,"start":"","note":"checked when it is replayed","host_path":%s,"container":%s,"path":%s}}\n' \
-                "$(json_int "$s")" "$(json_text "$h")" "$(json_text "$(host_path_of "$p")")" "$(json_text "$container")" \
+            judge_segment "$f" "$s" "$whole_segment"
+            case "$m" in ''|*[!0-9]*) written="" ;; *) written="$(date -u -d "@$m" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)" ;; esac
+            printf '{"backup_file":{"db":"cluster","type":"WAL","size":%s,"sha256":%s,"verify":"%s","encrypted":false,"start":"","written":%s,"note":%s,"chain":%s,"host_path":%s,"container":%s,"path":%s}}\n' \
+                "$(json_int "$s")" "$(json_text "$h")" "$seg_verify" "$(json_text "$written")" "$(json_text "$seg_note")" "$seg_chain" "$(json_text "$(host_path_of "$p")")" "$(json_text "$container")" \
                 "$(json_text "$p")"
         done \
         || printf 'warning: hashing the archived WAL reported an error\n' >&2

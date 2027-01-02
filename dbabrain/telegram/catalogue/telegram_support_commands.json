@@ -420,9 +420,15 @@
                     "--dedupe-seconds",
                     "{dedupe_seconds}"
                 ],
+                "background": true,
+                "detached": true,
+                "startup_grace_seconds": 3,
+                "timeout_seconds": 600,
+                "success_output_contains": "\"status\": \"success\"",
                 "start_text": "Metric history report started for server_id={server_id}, metric_code={metric_code}, hours={hours}.",
                 "success_text": "Metric history report completed for server_id={server_id}, metric_code={metric_code}, hours={hours}. row_count={row_count}, queued={queued}.",
                 "failure_text": "Metric history report failed for server_id={server_id}, metric_code={metric_code}, hours={hours}.\nExit code: {exit_code}\nError: {error_summary}",
+                "timeout_text": "Metric history report timed out for server_id={server_id}, metric_code={metric_code}. Exceeded {timeout_seconds}s.",
                 "defaults": {
                     "summary_limit": 150,
                     "dedupe_seconds": 0
@@ -455,6 +461,7 @@
                         "required": true,
                         "validator": "regex",
                         "pattern": "[1-9][0-9]*",
+                        "maximum": 720,
                         "validation_error": "hours must be a positive integer",
                         "prompt_text": "Please input a positive number of hours"
                     }
@@ -1895,7 +1902,7 @@
             "is_private": 1,
             "need_file": 0,
             "action_type": "cli_execute",
-            "_note": "The lockdown (0.35.0): while it is on, no prune, no backup delete, no restore over an existing database and no free SQL write; backups and checks keep running. It engages by itself when the scrub finds three or more stored backup files changed or gone, or ransomware's marks in a backup folder. status reads it; on needs a reason and off a note - both are kept with who typed them - and both a typed yes. Private-only and clearance 50, like the other commands that change a live system: turning it off is what lets the cleanup delete again, so it is not something a group member should be able to do by accident.",
+            "_note": "The lockdown (0.35.0): while it is on, no prune, no backup delete, no restore over an existing database and no free SQL write; backups and checks keep running. Nothing turns it on by itself (2.11): an alert of stored backup files changed or gone, or of ransomware's marks in a backup folder, says how to. status reads it; on needs a reason and off a note - both are kept with who typed them - and both a typed yes. Private-only and clearance 50, like the other commands that change a live system: turning it off is what lets the cleanup delete again, so it is not something a group member should be able to do by accident.",
             "action_config": {
                 "working_dir": "tools/dbabrain",
                 "command_argv": [

@@ -179,6 +179,18 @@ row is left in flight and logged at error level.
 **A chat that fails a pass costs only itself.** Its error is logged and counted (`errors`); every
 other chat's counts and any pause Telegram imposed are kept.
 
+## One process runs pass after pass (2.11)
+
+`run-workflow` is due every second and `ai-assist` every three, and mostly they find nothing. Each pass was a process of its
+own - an interpreter, the tool - 33 of them a minute on one estate. Where the scheduler started it, the process now waits out the
+command's `repeat_interval` and begins the next pass itself, for `process_seconds` of `telegram_config.json` (30 as shipped;
+without the field each pass is a process, as before). Before each pass it asks what the scheduler asks (`db/another_pass.py`):
+the command switched on and inside its hours, the lease still this node's, nobody waiting with a *Run now*. A pass reads its
+configuration afresh. A pass that ends with an error ends the process: what follows is `retry_interval`'s. No pass is begun once a
+tenth of the command's timeout is gone, since that is counted from the start of the process. `job_runs` holds a row a process, so the
+two show fewer and longer runs. **Backup and restore and the SQL tasks start a process a pass**: beside a waiting process of an
+`async` command the scheduler would start the next.
+
 ## Every chat gets its own share of a pass (0.25.0)
 
 **A pass takes the oldest `send_per_chat` rows of each chat (5, from `telegram_config.json`), every
@@ -187,8 +199,8 @@ flooded faster than Telegram drains it holds back no other chat, nor the bot's o
 
 **A 429 pauses that chat, not the pass.** The row goes back to `send_status = 0` unchanged and the
 pass moves on to the next chat without sleeping. The chat's pause (Telegram's `retry_after`) is kept
-in `runtime/telegram_chat_pauses.json` for the passes that follow - each pass is a process of its
-own - and the chat is left alone until it is over. A message's *first* part is handed back that way,
+in `runtime/telegram_chat_pauses.json` for the passes that follow, in this process or the
+next - and the chat is left alone until it is over. A message's *first* part is handed back that way,
 since nothing of it has been sent; a later part still waits, because part of the body has landed.
 
 `send-one` still waits a limit out: it is a person sending one row.
@@ -444,7 +456,7 @@ The command `/spbot_report_metric_history <server_id> <metric_code> <hours>` cal
 /spbot_report_metric_history ACME-192-0-2-108 SYSTEM_CPU_MEMORY 24
 ```
 
-The three arguments select one exact server/metric pair and a UTC window from `now - hours` through `now`. The Reports App reads the matching stored samples and queues the result at Telegram's `logging` level. This command does not collect metrics; when an argument is omitted, the standard multi-step conversation prompts for it.
+The three arguments select one exact server/metric pair and a UTC window from `now - hours` through `now`. The Reports App reads the matching stored samples and queues the result at Telegram's `logging` level. This command does not collect metrics; when an argument is omitted, the standard multi-step conversation prompts for it. It runs beside the bot (`background`), and `hours` may be 720 at most: `maximum` on the parameter, a whole number's largest value, checked where it is asked for and where it runs. `upgrade-config` (`metric-history-limit`) writes both into a command that states neither.
 
 Runs a configured CLI command from `command_template` or `command_argv`. Values come from `defaults` merged with conversational `parameters`. `conditional_args` can append arguments based on parameter values. Set `background` or `detached` to `true` for long-running commands; otherwise execution remains synchronous. Start/success/failure/timeout messages are driven by generic templates in `action_config`. For a background command that records its own authoritative outcome in the runtime store (e.g. restore), add a `completion_probe` so the poller reports the real result from `job_runs` instead of relying only on the detached process staying alive and its stdout marker.
 

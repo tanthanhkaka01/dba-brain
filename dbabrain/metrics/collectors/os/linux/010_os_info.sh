@@ -24,8 +24,14 @@ kernel=$(uname -r)
 arch=$(uname -m)
 hostname=$(hostname -f 2>/dev/null || hostname)
 timezone=$(timedatectl show -p Timezone --value 2>/dev/null || cat /etc/timezone 2>/dev/null || echo "unknown")
-uptime_seconds=$(awk '{printf "%d", $1}' /proc/uptime 2>/dev/null || echo 0)
-boot_epoch=$(( $(date +%s) - uptime_seconds ))
+# When this boot began, by the journal: its first entry's time less how long the host had been up then. The wall clock less the up time is not that:
+# it moves with the clock - 76 s further off a day on a host whose clock is set back daily - and /proc/uptime runs fast while the clock is slewed.
+first_entry=$(${OS_JOURNALCTL:-journalctl} -b 0 -o json -q --no-pager 2>/dev/null | head -n 1)
+wall=$(printf '%s' "$first_entry" | sed -n 's/.*"__REALTIME_TIMESTAMP" *: *"\([0-9]*\)[0-9]\{6\}".*/\1/p')
+up=$(printf '%s' "$first_entry" | sed -n 's/.*"__MONOTONIC_TIMESTAMP" *: *"\([0-9]*\)".*/\1/p')
+now=${OS_NOW_EPOCH:-$(date +%s)}
+if [ -n "$wall" ] && [ -n "$up" ]; then boot_epoch=$(( wall - up / 1000000 )); uptime_seconds=$(( now - boot_epoch ))
+else uptime_seconds=$(awk '{printf "%d", $1}' /proc/uptime 2>/dev/null || echo 0); boot_epoch=$(( now - uptime_seconds )); fi
 last_boot=$(date -u -d "@$boot_epoch" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "unknown")
 
 # --- the machine: what its firmware calls itself, and else what systemd reads of the processor ---------------------------------

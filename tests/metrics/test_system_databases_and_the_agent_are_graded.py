@@ -79,6 +79,13 @@ def test_a_database_not_online_is_graded_critical(relative):
 # SQL Server Agent service grading and guards
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("relative", VARIANTS)
+def test_the_agents_row_says_that_it_is_a_service(relative):
+    """Every SQL Server had one database more than it has, and that one not online."""
+    code = _code(_text(relative)).replace("''", "'")
+    assert code.count("'service'") == 4 and "NULL AS varchar(32)) AS metric_unit" not in code[code.index("sql_agent_service"):]
+
+
+@pytest.mark.parametrize("relative", VARIANTS)
 def test_sql_agent_service_is_emitted_as_a_metric_item(relative):
     """A row with metric_item 'sql_agent_service' must be returned for the Agent service."""
     code = _code(_text(relative))

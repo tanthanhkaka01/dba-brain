@@ -3,6 +3,7 @@ from __future__ import annotations
 from dbabrain.lib.json_io import load_json_file
 from dbabrain.lib import errors
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -41,7 +42,12 @@ class SreOperationalConfig:
         return str(self.vmware.get("net_interface", "")).strip()
 
     def guest_user(self) -> str:
-        return str(self.credentials.get("guest_user", "tuser")).strip() or "tuser"
+        """The login of the lab's guests. Stated, or nothing runs: ``tuser`` stood here for an empty one, and was given root without a
+        password on every guest whatever this said."""
+        user = str(self.credentials.get("guest_user") or "").strip()
+        if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", user):
+            raise errors.InvalidConfig(f"sre_config.json credentials.guest_user must be the guests' login, in a Linux login's form; it is {user!r}")
+        return user
 
     def guest_password(self) -> str | None:
         value = resolve_password_fields(self.credentials, data_dir=self.data_dir()).get(

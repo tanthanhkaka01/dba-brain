@@ -443,4 +443,5 @@ def disabled_target(request: dict[str, Any], *, data_dir: Path) -> str:
     if bool(instance.get("enabled", True)):
         return ""
     return (f"{instance.get('server_id') or name} is switched off in this node's inventory (enabled: false): "
-            "list-targets marks it so and nothing scheduled runs on it. This call ran on it anyway.")
+            "list-targets marks it so and nothing scheduled runs on it, except a backup or restore entry that is active itself. "
+            "This call ran on it anyway.")

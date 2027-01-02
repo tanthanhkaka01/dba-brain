@@ -70,6 +70,20 @@ def test_a_process_is_ranked_by_what_it_takes_now_not_over_its_life(tmp_path):
     assert float(rows["backup"]["metric_value"]) == 50 and float(rows["postgres"]["metric_value"]) == 1
 
 
+def test_what_came_and_went_within_the_sample_is_a_row_of_its_own(tmp_path):
+    """A database that starts a process a connection took 40 % of a host's busy time and stood at 0.6 %: the list never said how much it left out."""
+    def busy(folder, ticks):
+        (tmp_path / folder / "stat").write_text(f"cpu  {ticks} 0 0 900 50 0 0 0 0 0\n", newline="\n")
+
+    before = _proc(tmp_path / "before", uptime=1000, cpus=4, ticks={10: ("python", 0, 0)})
+    after = _proc(tmp_path / "after", uptime=1010, cpus=4, ticks={10: ("python", 800, 0)})
+    busy("before", 0)
+    busy("after", 2800)
+    rows = {row["metric_item"]: row for row in _run(tmp_path, CPU, OS_PROC_ROOT=before, OS_PROC_ROOT_AFTER=after, OS_TOP_N="1")}
+    assert (rows["python"]["metric_value"], rows["(came and went)"]["metric_value"], rows["(came and went)"]["status"]) == ("20.00", "50.00", "OK")
+    assert "host_cpu_percent=70.00" in rows["(came and went)"]["message"]
+
+
 def test_the_processes_of_one_name_are_one_row_that_names_the_busiest(tmp_path):
     rows = _two_reads(tmp_path, {pid: ("python", 0, 0) for pid in (11, 12, 13)},
                       {11: ("python", 100, 0), 12: ("python", 700, 0), 13: ("python", 200, 0)})

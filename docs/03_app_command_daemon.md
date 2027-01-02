@@ -414,7 +414,7 @@ them once a scan:
   is refused as a scheduled one is (a restore included) and closed with the reason, not put back. **A gate that
   cannot be built** (the store or the node's facts unreadable) is `KeyGate.unreadable(why)`: it refuses every
   gated command with that why - until 2.3 it was None, and None started everything. A run by hand asks the same door
-  (`db.node_certificate.gate_here`): no certificate exits 0 (a state), one that no longer holds exits 3.
+  (`db.node_certificate.gate_here`): refused, it says why and exits 3, on a node that was never registered too (0 until 2.11).
 - **The metric alerts wait with the other reports** (2.3): `rp_metric_hourly_warning` and
   `rp_metric_hourly_critical` are scheduled reports run by `reports run-scheduled`, and that command needs the
   certificate as every report does.
@@ -459,6 +459,22 @@ active, and on a fresh
 `dbabrain init` root one `--once` pass finishes every job `status=done` in a few seconds —
 `tests/jobs/test_every_app_command_runs_on_an_unconfigured_install.py` holds it to that. A service is
 proved by starting the daemon normally, not by `--once`.
+
+**Keep it up: `--print-service`.** It prints what the host's service manager needs - a systemd unit on Linux, a scheduled task on
+Windows, or the one named (`systemd`, `task`) - with this node's folder, interpreter and account in it, and on stderr how to put it in
+place. It starts and writes nothing, and the passphrase is in neither: the steps ask for it.
+
+```bash
+dbabrain daemon --print-service > dbabrain.service
+```
+
+- The unit: `Restart=always`, and a stop ends the web host and the runs it started too (`KillMode=control-group`). The passphrase is in
+  `/etc/dbabrain/secret.env`, which root alone reads.
+- The task: no time limit (Windows ends a task after 72 hours unless it says so), one at a time, started at boot and looked at every five
+  minutes - Task Scheduler's own *restart on failure* looks at no exit code. The passphrase is in the account's environment.
+
+Both were run on 2026-12-28 with a made-up daemon that was killed or ended with an error: started again within twelve seconds and
+within the minute the trial had set.
 
 Use a different data directory:
 

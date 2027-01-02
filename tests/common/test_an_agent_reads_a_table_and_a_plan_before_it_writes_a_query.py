@@ -171,6 +171,27 @@ def test_a_mysql_holds_part_the_server_did_not_print_is_left_empty_not_guessed()
     assert first["holds"] == "" and first["waits_for"].startswith("RECORD `lab`.`proof_e2` PRIMARY")
 
 
+@pytest.mark.parametrize("has_table", [1, 0])
+def test_who_blocks_whom_on_mysql_8_is_read_by_key_from_those_that_wait(monkeypatch, has_table):
+    """2.10.0.18: ``sys.innodb_lock_waits`` holds up a busy MySQL 8.0 server while it lists all its row locks."""
+    asked = []
+
+    def run(_parsed, sql, **_k):
+        asked.append(sql)
+        return [[{"n": has_table}]] if "information_schema.tables" in sql else [[{"waiting_session_id": 8, "blocking_session_id": 7}]]
+    monkeypatch.setattr(D, "_setup", lambda request, command: ({"database": ""}, {"server_id": "S"}, "mysql"))
+    monkeypatch.setattr(D, "_run", run)
+
+    answer = D.db_activity({"view": "blocking", "max_rows": 5})
+
+    assert answer["count"] == 1 and len(asked) == 2
+    if has_table:
+        assert "WHERE r.trx_state = 'LOCK WAIT'" in asked[1] and "sys.innodb_lock_waits" not in asked[1] and asked[1].rstrip().endswith("LIMIT 5")
+        assert "STRAIGHT_JOIN" in asked[1], "from the transactions that wait, never from the locks"
+    else:
+        assert "FROM sys.innodb_lock_waits" in asked[1]
+
+
 def test_a_mysql_login_without_process_is_told_the_grant(monkeypatch):
     denied = "Access denied; you need (at least one of) the PROCESS privilege(s) for this operation (1227)"
     with pytest.raises(D.DbInspectError, match="GRANT PROCESS"):
@@ -182,7 +203,9 @@ def test_the_deadlocks_view_counts_deadlocks_and_answers_a_row_per_process(monke
     deadlocks, so the rows asked of the server leave room for each one's two or more processes."""
     asked = {}
 
-    def run(parsed, sql, *, database, max_rows):
+    def run(parsed, sql, *, database="", max_rows):
+        if "ProductVersion" in sql:
+            return [[{"version": "14.0.1000.169"}]]
         asked.update(sql=sql, max_rows=max_rows)
         return [[{"deadlock_utc": "2026-12-03T00:00:00", "victim": 1, "session_id": 55},
                  {"deadlock_utc": "2026-12-03T00:00:00", "victim": 0, "session_id": 53}]]
@@ -192,6 +215,14 @@ def test_the_deadlocks_view_counts_deadlocks_and_answers_a_row_per_process(monke
     answer = D.db_activity({"server_id": "S", "view": "deadlocks", "max_rows": 3})
     assert "xml_deadlock_report" in asked["sql"] and "TOP (3)" in asked["sql"] and asked["max_rows"] == 24
     assert answer["count"] == 2 and answer["rows"][0]["victim"] == 1
+
+
+def test_a_sql_server_the_deadlocks_view_is_not_written_for_is_told_its_version(monkeypatch):
+    """2008 R2 answered "Incorrect syntax near the keyword 'FROM'"."""
+    monkeypatch.setattr(D, "_setup", lambda request, command: ({"database": "master"}, {"server_id": "S"}, "sqlserver"))
+    monkeypatch.setattr(D, "_run", lambda parsed, sql, **_: [[{"version": "10.50.1600.1"}]])
+    with pytest.raises(D.DbInspectError, match=r"SQL Server 2017 \(14\) on; this instance is 10\.50\.1600\.1"):
+        D.db_activity({"server_id": "S", "view": "deadlocks"})
 
 
 def _errorlog(monkeypatch, request, *, fail=None):

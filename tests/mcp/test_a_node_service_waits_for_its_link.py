@@ -16,6 +16,7 @@ its server record names - that half is held in ``test_mcp_connect_links_by_the_n
 
 from __future__ import annotations
 
+import re
 import types
 from pathlib import Path
 
@@ -258,6 +259,19 @@ def test_a_node_not_linked_yet_links_first_then_asks_whether_it_is_ready(monkeyp
     with pytest.raises(relay.RelayError, match="does not start - not registered"):
         _connect(_Node([{}]), ready=lambda: "not registered.", run=lambda _t: pytest.fail("connected"))
     assert linked == ["t-new"], "linked before it registers - the registration needs the link"
+
+
+@pytest.mark.parametrize("ended, said", [
+    ({"node": "OLD-PC", "linked_at": 1797800000, "node_id": "n-1"}, r"ENDED the account's link of OLD-PC, linked 2026-12-20 .* UTC, node n-1: .*--relink` there"),
+    ({"node": "OLD\x1b[2J\nPC", "linked_at": 0, "node_id": None}, r"link of OLD\[2JPC: Claude reaches that machine no more"),
+    ({"node": "", "linked_at": 0, "node_id": None}, "link of a machine that gave no name"),
+    ({"node": "pc", "linked_at": 0, "node_id": "n-1"}, "replaced the earlier link of pc, node n-1 - this machine's own"),
+    (None, "No other machine was linked"),
+    ("", "A machine this account linked before is unlinked"),
+])
+def test_a_new_link_says_whose_it_ended(ended, said):
+    """2.10.0.29: an account has one link, and the machine cut off was named nowhere. A site from before 2.11 does not say (the last case)."""
+    assert re.search(said, relay.link_that_ended(ended, here="pc"))
 
 
 class _Users:

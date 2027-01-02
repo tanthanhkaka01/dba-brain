@@ -121,6 +121,7 @@ def connection_from(instance: Mapping[str, Any], credential: Mapping[str, Any], 
         "service_name": str(instance.get("service_name") or ""),
         "sqlserver_driver": str(instance.get("sqlserver_driver") or ""),
         "sqlserver_tls_verify": instance.get("sqlserver_tls_verify") is True,
+        **({"sqlserver_encrypt": instance["sqlserver_encrypt"]} if instance.get("sqlserver_encrypt") else {}),
         "sql_access": dict(instance.get("sql_access") or {"method": "direct"}),
     }
     # SQL Server connects to master unless a request names a database: the inventory's field is
@@ -343,11 +344,13 @@ def fill_request(command: str, request: Mapping[str, Any], *, data_dir: str | Pa
         filled["policy"] = instance_policy(data_dir=data_dir)
     if _RULES in needs and "rules" not in filled:
         filled["rules"] = operation_rules(_operation(command, filled), data_dir=data_dir)
-    if ours and "secrets" not in filled:
+    if ours and "secrets" not in filled and _takes_secrets(command):
         # An 8i target is reached through a bridge whose token is signed with a stored secret; a
         # common.cli command opens no store, so the refs its inventory record names travel with the
         # request - for every command that runs SQL on it, not run-sql alone (read-instance on every 8i target
-        # answered that the bridge's secret was not stated, run-select the same minute ran).
+        # answered that the bridge's secret was not stated, run-select the same minute ran). One whose request does
+        # not declare it does not reach an 8i, and is left to say so itself: handed the secret, it was refused as a
+        # request with an unknown key, and nobody read why.
         block = filled["connection"].get("sql_access") or {}
         if sql_access_rules.secret_refs(dict(block)):
             filled["secrets"] = bridge_secrets(block, secrets if secrets is not None else _secrets_once(data_dir))
@@ -356,6 +359,13 @@ def fill_request(command: str, request: Mapping[str, Any], *, data_dir: str | Pa
     if _BUNDLE_SECRETS in needs and "secrets" not in filled and filled.get("bundle_dir"):
         filled["secrets"] = bundle_secrets(str(filled["bundle_dir"]), secrets=secrets or {})
     return filled
+
+
+def _takes_secrets(command: str) -> bool:
+    """Whether ``command``'s own request declares ``secrets`` (the reference, ``lib.models``)."""
+    from dbabrain.lib import model_rules, models
+
+    return model_rules.declares(models.COMMAND_REQUESTS.get(command, ""), "secrets")
 
 
 def _run_sql_route(filled: Mapping[str, Any], target: str, *, data_dir: str | Path | None) -> dict[str, Any]:
@@ -429,7 +439,7 @@ def _metric_batch(filled: dict[str, Any], *, data_dir: str | Path | None, secret
         link = sql_connection(name, credential_name=str(filled.pop("credential_name", "") or ""),
                               data_dir=data_dir, secrets=secrets)
         target.update({key: link[key] for key in ("db_type", "host", "port", "database", "service_name", "username",
-                                                  "password", "sqlserver_driver", "sqlserver_tls_verify", "sql_access")
+                                                  "password", "sqlserver_driver", "sqlserver_tls_verify", "sqlserver_encrypt", "sql_access")
                        if key in link})
         if sql_access_rules.is_legacy(link.get("sql_access")):
             target["credential"] = {key: link[key] for key in ("username", "password", "role") if key in link}

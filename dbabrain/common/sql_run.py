@@ -813,6 +813,7 @@ def connect_target(target: dict[str, Any], *, timeout_seconds: int = DEFAULT_TIM
             password=str(target["password"]),
             sqlserver_driver=str(target.get("sqlserver_driver") or "").strip(),
             sqlserver_tls_verify=target.get("sqlserver_tls_verify") is True,
+            sqlserver_encrypt=str(target.get("sqlserver_encrypt") or ""),
             # What makes the driver choice version-aware. The resolver has already merged the
             # request's stated facts over the inventory's, so by here there is one profile and
             # `db_connect` never has to ask where a field came from.

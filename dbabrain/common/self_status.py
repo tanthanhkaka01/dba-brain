@@ -456,7 +456,7 @@ def render(facts: dict[str, Any]) -> str:
     state = ours.get("status")
     if state == "running":
         lines.append(f"dbabrain up : {ours['hours']:.2f} h  "
-                     f"(since {format_display_text(ours.get('since'))})")
+                     f"(since {format_display_text(ours.get('since'))}, pid {ours.get('pid')})")
     elif state == "stale":
         # Worth saying, not hiding: the file is only left behind when the daemon died without
         # unwinding, which is the difference between "stopped" and "was killed".

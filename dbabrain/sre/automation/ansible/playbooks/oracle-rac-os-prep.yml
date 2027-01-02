@@ -258,7 +258,7 @@
         mode: "0700"
         state: directory
 
-    - name: Deploy SSH config (StrictHostKeyChecking=no) for grid
+    - name: Deploy SSH config (a node's key is kept at first use, a changed one refused) for grid
       ansible.builtin.copy:
         dest: /home/grid/.ssh/config
         owner: grid
@@ -266,9 +266,9 @@
         mode: "0600"
         content: |
           Host *
-            StrictHostKeyChecking no
+            StrictHostKeyChecking accept-new
 
-    - name: Deploy SSH config (StrictHostKeyChecking=no) for oracle
+    - name: Deploy SSH config (a node's key is kept at first use, a changed one refused) for oracle
       ansible.builtin.copy:
         dest: /home/oracle/.ssh/config
         owner: oracle
@@ -276,7 +276,7 @@
         mode: "0600"
         content: |
           Host *
-            StrictHostKeyChecking no
+            StrictHostKeyChecking accept-new
 
     - name: Populate known_hosts for grid user
       ansible.builtin.shell: |

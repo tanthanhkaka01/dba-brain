@@ -22,6 +22,7 @@ import pytest
 from conftest import whole
 
 from dbabrain.common import db_catalog, db_inspect, sql_run
+from dbabrain.lib import model_rules, request_check
 from dbabrain.lib.data_sources import request_fill
 
 BRIDGE = {"method": "api", "bridge_url": "http://192.0.2.9:8765/query", "secret_ref": "BRIDGE_REF"}
@@ -73,10 +74,22 @@ def test_the_commands_that_run_sql_are_found():
     assert {"run-sql", "db-activity", "table-info", "list-databases", "db-status"} <= set(SQL_COMMANDS)
 
 
+#: The commands that never reach an 8i: SQL Server's or MySQL's own sessions and jobs, and a load that binds its rows.
+NOT_OVER_THE_BRIDGE = {"shrink-log", "kill-spid", "start-job", "disable-job", "trace-session", "create-table-from-xlsx"}
+
+
 @pytest.mark.parametrize("command", SQL_COMMANDS)
 def test_every_command_that_runs_sql_on_an_8i_target_carries_its_bridges_secret(data_dir, command):
-    filled = _filled(command, data_dir, sql_text="select 1 from dual")
-    assert filled["secrets"] == {"BRIDGE_REF": "sign-me"}, command
+    filled = _filled(command, data_dir)
+    assert filled.get("secrets") == (None if command in NOT_OVER_THE_BRIDGE else {"BRIDGE_REF": "sign-me"}), command
+
+
+@pytest.mark.parametrize("command", SQL_COMMANDS)
+def test_what_the_node_completes_is_a_request_the_command_takes(data_dir, command):
+    """The secret was sent to db-status and to db-activity, whose references named none: *Extra inputs are not permitted*, for the
+    state of an 8i that was down. What a request misses is its caller's; what the node adds has to be known to the command."""
+    unknown = [one["field"] for one in request_check.check(command, _filled(command, data_dir)) if model_rules.UNDECLARED in one["detail"] or one["field"] == "secrets"]
+    assert not unknown, f"{command} is handed {unknown}, which its request does not declare"
 
 
 @pytest.mark.parametrize("run", [lambda r: db_inspect.db_activity({**r, "view": "requests"}),

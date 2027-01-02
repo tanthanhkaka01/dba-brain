@@ -251,3 +251,14 @@ def test_every_item_the_collector_emits_has_a_home_on_the_page():
 
     assert emitted <= rendered, f"collected but never shown: {sorted(emitted - rendered)}"
     assert rendered <= emitted, f"shown but never collected: {sorted(rendered - emitted)}"
+
+
+def test_the_page_does_not_say_that_a_pool_at_its_target_is_well_spent():
+    """2.11.0.6: on a server whose cache was pressed to 17 seconds by one object, this section said it was not short of memory."""
+    from pathlib import Path
+
+    page = Path("dbabrain/reports/templates/server_report.html").read_text(encoding="utf-8")
+    block = page[page.index("function memoryBlock(m, tables){"):]
+    said = " ".join(block[:block.index("</details>")].split())
+    assert "or the cache pressed by a part that does not give its memory back" in said
+    assert "Who holds it is said right under this" in said and "Who holds it is not read on this server" in said, "with the table, and without it"

@@ -22,6 +22,60 @@
 -- History is the last 7 days from sysjobhistory (step_id = 0 is the job's own outcome row, not a
 -- step's). Counting attempts rather than reading only the latest outcome is what makes a job that
 -- fails every other run distinguishable from one that is simply broken right now.
+--
+-- The last outcome is sysjobservers', which SQLAgentReaderRole and a plain SELECT on the job tables do not open: over that
+-- one table the whole list was refused on two servers (2.11). Without it the outcome is the newest one the history keeps,
+-- and last_outcome_from says which it was. The last run is that of the outcome, not of the 7 days the counts are of: a job of each month was
+-- SUCCEEDED and never run (2.11). A job that never ran has no outcome; where the history alone can be read, one without a run in it is UNKNOWN.
+--
+-- The next run is the Agent's own (sysjobactivity, or sp_help_jobactivity for a login refused it): sysjobschedules is up to 20 minutes behind, and says a
+-- moment that has passed for a job that runs more often. It is read where the activity says nothing. A field added to the message is added to
+-- _JOB_FIELDS of the page too (server_sections.py): each value ends at the next name it knows.
+SET NOCOUNT ON;
+
+IF OBJECT_ID('tempdb..#outcome') IS NOT NULL DROP TABLE #outcome;
+CREATE TABLE #outcome (job_id uniqueidentifier, last_run_outcome int, last_run varchar(20) NULL);
+DECLARE @outcome_from varchar(20) = 'sysjobservers';
+IF HAS_PERMS_BY_NAME(N'msdb.dbo.sysjobservers', N'OBJECT', N'SELECT') = 1
+    EXEC (N'INSERT INTO #outcome (job_id, last_run_outcome, last_run) SELECT s.job_id, CASE WHEN s.last_run_date > 0 THEN s.last_run_outcome END,
+           CASE WHEN s.last_run_date > 0 THEN CONVERT(varchar(8), s.last_run_date) + '' '' + STUFF(STUFF(RIGHT(''000000'' + CAST(s.last_run_time AS varchar(6)), 6), 5, 0, '':''), 3, 0, '':'') END FROM msdb.dbo.sysjobservers AS s;');
+ELSE
+BEGIN
+    SET @outcome_from = 'sysjobhistory';
+    INSERT INTO #outcome (job_id, last_run_outcome, last_run)
+    SELECT h.job_id, h.run_status, CONVERT(varchar(8), h.run_date) + ' ' + STUFF(STUFF(RIGHT('000000' + CAST(h.run_time AS varchar(6)), 6), 5, 0, ':'), 3, 0, ':')
+    FROM msdb.dbo.sysjobhistory AS h
+    JOIN (SELECT n.job_id, MAX(n.instance_id) AS instance_id FROM msdb.dbo.sysjobhistory AS n WHERE n.step_id = 0 GROUP BY n.job_id) AS newest
+      ON newest.instance_id = h.instance_id;
+END;
+
+IF OBJECT_ID('tempdb..#next') IS NOT NULL DROP TABLE #next;
+IF OBJECT_ID('tempdb..#asked') IS NOT NULL DROP TABLE #asked;
+CREATE TABLE #next (job_id uniqueidentifier PRIMARY KEY, next_run datetime);
+DECLARE @schedule_note varchar(60) = '';
+BEGIN TRY
+  IF HAS_PERMS_BY_NAME(N'msdb.dbo.syssessions', N'OBJECT', N'SELECT') = 1 AND HAS_PERMS_BY_NAME(N'msdb.dbo.sysjobactivity', N'OBJECT', N'SELECT') = 1
+    INSERT INTO #next (job_id, next_run)
+    SELECT ja.job_id, MIN(ja.next_scheduled_run_date)
+    FROM msdb.dbo.sysjobactivity AS ja
+    WHERE ja.next_scheduled_run_date >= GETDATE() AND ja.session_id = (SELECT MAX(sa.session_id) FROM msdb.dbo.syssessions AS sa)
+    GROUP BY ja.job_id;
+  ELSE
+  BEGIN
+    CREATE TABLE #asked (session_id int NULL, job_id uniqueidentifier NULL, job_name sysname NULL, run_requested_date datetime NULL,
+                         run_requested_source sysname NULL, queued_date datetime NULL, start_execution_date datetime NULL, last_executed_step_id int NULL,
+                         last_executed_step_date datetime NULL, stop_execution_date datetime NULL, next_scheduled_run_date datetime NULL,
+                         job_history_id int NULL, message nvarchar(4000) NULL, run_status int NULL, operator_id_emailed int NULL,
+                         operator_id_netsent int NULL, operator_id_paged int NULL);
+    INSERT INTO #asked EXEC msdb.dbo.sp_help_jobactivity;
+    INSERT INTO #next (job_id, next_run)
+    SELECT job_id, MIN(next_scheduled_run_date) FROM #asked WHERE next_scheduled_run_date >= GETDATE() GROUP BY job_id;
+  END;
+END TRY
+BEGIN CATCH
+  SET @schedule_note = ' (by the schedule, up to 20 min behind)';
+END CATCH;
+
 SELECT
     j.name COLLATE DATABASE_DEFAULT AS metric_item,
     CASE WHEN j.enabled = 1 THEN 'ENABLED' ELSE 'DISABLED' END AS metric_value,
@@ -30,19 +84,20 @@ SELECT
     (
         'enabled=' + CAST(j.enabled AS varchar(1)) +
         ', last_outcome=' + ISNULL(
-            CASE js.last_run_outcome
+            CASE ISNULL(js.last_run_outcome, CASE WHEN @outcome_from = 'sysjobhistory' THEN 5 END)
                 WHEN 0 THEN 'FAILED'
                 WHEN 1 THEN 'SUCCEEDED'
                 WHEN 2 THEN 'RETRY'
                 WHEN 3 THEN 'CANCELED'
-                ELSE 'UNKNOWN'
-            END, 'none') +
+                WHEN 5 THEN 'UNKNOWN'
+            END, CASE WHEN js.last_run_outcome IS NULL THEN 'none' ELSE 'UNKNOWN' END) +
+        ', last_outcome_from=' + @outcome_from +
         ', category=' + ISNULL(c.name COLLATE DATABASE_DEFAULT, 'none') +
         ', owner=' + ISNULL(SUSER_SNAME(j.owner_sid), 'unknown') +
         ', steps=' + CAST(ISNULL(st.step_count, 0) AS varchar(10)) +
         ', schedule=' + ISNULL(sc.schedule_text, 'unscheduled') +
-        ', next_run=' + ISNULL(sc.next_run_text, 'none') +
-        ', last_run=' + ISNULL(h.last_run_text, 'never') +
+        ', next_run=' + ISNULL(CONVERT(varchar(8), nx.next_run, 112) + ' ' + CONVERT(varchar(8), nx.next_run, 108), ISNULL(sc.next_run_text + @schedule_note, 'none')) +
+        ', last_run=' + ISNULL(js.last_run, CASE WHEN @outcome_from = 'sysjobhistory' THEN 'none kept' ELSE 'never' END) +
         ', max_duration_seconds_7d=' + ISNULL(CAST(h.max_duration_seconds AS varchar(20)), 'n/a') +
         ', runs_7d=' + CAST(ISNULL(h.run_count, 0) AS varchar(10)) +
         ', succeeded_7d=' + CAST(ISNULL(h.success_count, 0) AS varchar(10)) +
@@ -55,8 +110,8 @@ FROM msdb.dbo.sysjobs AS j
 LEFT JOIN msdb.dbo.syscategories AS c
     ON c.category_id = j.category_id
 OUTER APPLY (
-    SELECT TOP 1 s.last_run_outcome
-    FROM msdb.dbo.sysjobservers AS s
+    SELECT TOP 1 s.last_run_outcome, s.last_run
+    FROM #outcome AS s
     WHERE s.job_id = j.job_id
 ) AS js
 OUTER APPLY (
@@ -104,13 +159,13 @@ OUTER APPLY (
     WHERE sj.job_id = j.job_id
     ORDER BY s.active_start_time, s.schedule_id
 ) AS sc
+LEFT JOIN #next AS nx
+    ON nx.job_id = j.job_id
 OUTER APPLY (
     SELECT
         COUNT(*) AS run_count,
         SUM(CASE WHEN hi.run_status = 1 THEN 1 ELSE 0 END) AS success_count,
         SUM(CASE WHEN hi.run_status = 0 THEN 1 ELSE 0 END) AS failed_count,
-        MAX(CAST(hi.run_date AS varchar(8)) + ' '
-            + STUFF(STUFF(RIGHT('000000' + CAST(hi.run_time AS varchar(6)), 6), 5, 0, ':'), 3, 0, ':')) AS last_run_text,
         MAX((hi.run_duration / 10000) * 3600
             + ((hi.run_duration / 100) % 100) * 60
             + (hi.run_duration % 100)) AS max_duration_seconds
@@ -120,3 +175,7 @@ OUTER APPLY (
       AND hi.run_date >= CAST(CONVERT(varchar(8), DATEADD(day, -7, GETDATE()), 112) AS int)
 ) AS h
 ORDER BY j.name;
+
+IF OBJECT_ID('tempdb..#next') IS NOT NULL DROP TABLE #next;
+IF OBJECT_ID('tempdb..#asked') IS NOT NULL DROP TABLE #asked;
+IF OBJECT_ID('tempdb..#outcome') IS NOT NULL DROP TABLE #outcome;

@@ -14,8 +14,8 @@ import re
 
 import pytest
 
-from dbabrain.lib import health_model, page_rules as P, report_windows
-from dbabrain.reports import page_texts, server_report
+from dbabrain.lib import health_model, page_rules as P, report_settings, report_windows
+from dbabrain.reports import page_settings, page_texts, server_report
 from dbabrain.reports.server_health import build_health
 from dbabrain.reports.server_latency import build_probe_latency
 from dbabrain.reports.server_series import _downsample, _tier, build_freshness
@@ -88,9 +88,9 @@ def test_a_fourth_window_is_drawn_with_no_code(rules):
     assert "last 90 minutes" in drawn
 
 
-def test_the_probes_heading_says_the_span_it_was_read_over(rules):
+def test_the_probes_heading_says_the_span_it_was_read_over(monkeypatch):
     assert build_probe_latency([])["window"] == "24 h"
-    rules["read_back_seconds"]["probe"] = 6 * 3600
+    monkeypatch.setattr(page_settings, "_LOADED", report_settings.declared({("server_metrics", "latency", "period_seconds", "INSTANCE_STATUS"): 6 * 3600}))
     assert build_probe_latency([])["window"] == "6 h"
 
 
@@ -183,7 +183,9 @@ def test_a_file_that_states_none_stops_the_page_naming_the_step(tmp_path):
     (lambda r: r["judged_metrics"][0].update(critical=50), "critical is not a field of it"),
     (lambda r: r["judged_metrics"][1].update(critical=9000), "critical must be below warning"),
     (lambda r: r["judged_metrics"][0].update(how="guess"), "how must be one of"),
-    (lambda r: r["read_back_seconds"].update(probe=0), "must be a number above 0"),
+    (lambda r: r["stale_after_seconds"].update(server=0), "must be a number above 0"),
+    (lambda r: r.update(read_back_seconds={"workload": 172800}), "read_back_seconds is stated there no more.*upgrade-config"),
+    (lambda r: r["alert_history"].update(shown_seconds={}), "alert_history.shown_seconds is stated there no more.*report-setting"),
     (lambda r: r["charts"].update(max_points=1.5), "must be a whole number"),
     (lambda r: r["held"].update(share=1.5), "at most 1"),
     (lambda r: r["meters"]["cache_hit"].update(critical=99), "cache_hit: critical must be below warning"),
@@ -207,3 +209,20 @@ def test_upgrade_config_writes_the_settings_not_stated_and_leaves_the_nodes_own(
     assert own[P.PAGE_RULES]["graded_window"] == "day"
     assert len(changes) == len(SHIPPED[P.PAGE_RULES]) - 1
     assert P.state_page_rules(own, SHIPPED) == [], "a second run has nothing to write"
+
+
+def test_upgrade_config_takes_the_periods_out_and_says_how_to_keep_ones_own():
+    """How far back a block looks is in the store since 2.11. A value of the node's own is not carried over by itself: the change names the
+    command that sets it, and one that was the shipped one asks for nothing."""
+    rules = copy.deepcopy(SHIPPED[P.PAGE_RULES])
+    rules["read_back_seconds"] = {"workload": 172800, "latency": 172800, "probe": 21600, "diagnostics": 86400, "query_store_findings": 86400}
+    rules["alert_history"]["shown_seconds"] = {"server": {"state": 604800, "event": 604800, "instant": 604800},
+                                               "fleet": {"state": 86400, "event": 432000, "instant": 86400}}
+    document = {P.PAGE_RULES: rules}
+
+    changes = {change["field"]: change["value"] for change in P.state_page_rules(document, SHIPPED)}
+
+    assert P.stated_page_rules(document) == SHIPPED[P.PAGE_RULES]
+    assert changes["read_back_seconds"].endswith("To keep your own: dbabrain db report-setting --page server_metrics --block latency --for INSTANCE_STATUS --value 21600")
+    assert changes["alert_history.shown_seconds"].endswith("To keep your own: dbabrain db report-setting --page inventory --block came_and_went --for event --value 432000")
+    assert P.state_page_rules(document, SHIPPED) == []

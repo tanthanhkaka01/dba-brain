@@ -7,6 +7,7 @@ page cannot tell "nothing is wrong" from "nothing is looked at"; the note tells 
 
 from pathlib import Path
 
+from dbabrain.lib import report_blocks
 from dbabrain.reports.server_report import build_payload, collection_state
 
 TEMPLATE = Path(__file__).resolve().parents[2] / "dbabrain" / "reports" / "templates" / "server_report.html"
@@ -45,5 +46,6 @@ def test_the_payload_carries_it_and_the_page_draws_it_first():
     assert build_payload([], [], now=0, collection={"off": True, "scope": "all"})["collection"]["off"] is True
     assert build_payload([], [], now=0)["collection"] == {}
     page = TEMPLATE.read_text(encoding="utf-8")
-    assert "collectionNote(d.collection)\n    + verdict(d.health, server" in page
+    drawn = report_blocks.codes("server_metrics", without=report_blocks.IN_THE_SERVER_PAGE)
+    assert drawn[:2] == ("collection", "verdict") and "collection: () => collectionNote(d.collection)" in page
     assert "Metrics are switched off for this server" in page

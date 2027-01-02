@@ -688,6 +688,9 @@ def _make_fake_paramiko(monkeypatch, *, stdout_data: bytes = b"", exit_code: int
             captured["stdin_written"] += data
 
     class _FakeSSHClient:
+        def load_host_keys(self, _path):
+            pass
+
         def set_missing_host_key_policy(self, policy):
             pass
 
@@ -746,7 +749,7 @@ def _make_fake_paramiko(monkeypatch, *, stdout_data: bytes = b"", exit_code: int
 
     fake_paramiko = types.ModuleType("paramiko")
     fake_paramiko.SSHClient = _FakeSSHClient
-    fake_paramiko.AutoAddPolicy = lambda: None
+    fake_paramiko.MissingHostKeyPolicy = object
     fake_paramiko.AuthenticationException = PermissionError
     fake_paramiko.ssh_exception = fake_ssh_exc
 

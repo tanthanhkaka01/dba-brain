@@ -1,0 +1,110 @@
+{
+  "oracle/082_oracle_data_encryption.sql": {
+    "sections": "none stated",
+    "code": "2a2bb03d660b45f8"
+  },
+  "oracle/082_oracle_data_encryption_11g.sql": {
+    "sections": "none stated",
+    "code": "3088c8d1ba558343"
+  },
+  "oracle/132_oracle_privileged_access.sql": {
+    "sections": "none stated",
+    "code": "0c0ca28d4671db56"
+  },
+  "oracle/133_oracle_instance_defences.sql": {
+    "sections": "none stated",
+    "code": "9533a4a494117e48"
+  },
+  "oracle/legacy_8i/132_oracle_privileged_access.sql": {
+    "sections": "none stated",
+    "code": "450cb7c1799a9aef"
+  },
+  "oracle/legacy_8i/133_oracle_instance_defences.sql": {
+    "sections": "none stated",
+    "code": "c282e07227b696f8"
+  },
+  "os/linux/016_security_host_admins.sh": {
+    "sections": "account|password|uid0|sudo|socket|sshd|key",
+    "code": "d7724a58c3bad762"
+  },
+  "os/linux/032_security_host_listeners.sh": {
+    "sections": "listen|dynamic@2|published|owner",
+    "code": "455b70646eb1af55"
+  },
+  "os/linux/034_security_host_shares.sh": {
+    "sections": "none stated",
+    "code": "1e6247135e3f7b63"
+  },
+  "os/linux/035_security_host_defences.sh": {
+    "sections": "firewall|firewall_rules|confinement|watcher|way_in",
+    "code": "0ba8aab5ac60ead2"
+  },
+  "os/linux/040_security_host_autostart.sh": {
+    "sections": "unit|timer|cron|boot",
+    "code": "410736259d85c84d"
+  },
+  "os/windows/017_security_host_admins.ps1": {
+    "sections": "group|check|rdp|leads_to_admin|sshd|key|account",
+    "code": "2f6f74837a6c70f6"
+  },
+  "os/windows/032_security_host_listeners.ps1": {
+    "sections": "listen|dynamic@2|owner",
+    "code": "608aee8fed226ee8"
+  },
+  "os/windows/034_security_host_shares.ps1": {
+    "sections": "none stated",
+    "code": "368ff4ece1fc74a5"
+  },
+  "os/windows/035_security_host_defences.ps1": {
+    "sections": "firewall|antivirus@2|way_in@2",
+    "code": "741e6316b99f54e7"
+  },
+  "os/windows/040_security_host_autostart.ps1": {
+    "sections": "service@2|task@2|run@2|startup@2|logon",
+    "code": "be0c76c61ee8c3d6"
+  },
+  "os/windows_wmi/032_security_host_listeners.vbs": {
+    "sections": "listen|dynamic@2|owner",
+    "code": "bd565beebcf97610"
+  },
+  "os/windows_wmi/034_security_host_shares.vbs": {
+    "sections": "none stated",
+    "code": "e70df87896a90fc8"
+  },
+  "postgresql/051_postgresql_identity_role.sql": {
+    "sections": "none stated",
+    "code": "10840a88c8d60266"
+  },
+  "postgresql/076_postgresql_data_encryption.sql": {
+    "sections": "none stated",
+    "code": "6f462ca9c2f6ae77"
+  },
+  "postgresql/088_postgresql_settings.sql": {
+    "sections": "none stated",
+    "code": "f8a245893372cf8d"
+  },
+  "postgresql/091_postgresql_privileged_access.sql": {
+    "sections": "none stated",
+    "code": "224c4d6686077dcd"
+  },
+  "postgresql/092_postgresql_instance_defences.sql": {
+    "sections": "none stated",
+    "code": "5fc824a3033bde57"
+  },
+  "sqlserver/050_sqlserver_configuration.sql": {
+    "sections": "none stated",
+    "code": "7b87e541021fd61d"
+  },
+  "sqlserver/082_sqlserver_data_encryption.sql": {
+    "sections": "none stated",
+    "code": "37c2c30610e5398e"
+  },
+  "sqlserver/125_sqlserver_privileged_access.sql": {
+    "sections": "none stated",
+    "code": "49f19ffd7ab1f24b"
+  },
+  "sqlserver/126_sqlserver_instance_defences.sql": {
+    "sections": "none stated",
+    "code": "6738808db3cf8ee3"
+  }
+}

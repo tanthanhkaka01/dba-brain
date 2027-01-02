@@ -121,6 +121,7 @@ def connect_engine(
     oracle_client_mode: str = "",
     profile: TargetProfile | None = None,
     sqlserver_tls_verify: bool = False,
+    sqlserver_encrypt: str = "",
     connect_timeout_seconds: int = DEFAULT_CONNECT_TIMEOUT_SECONDS,
     statement_timeout_seconds: int | None = DEFAULT_STATEMENT_TIMEOUT_SECONDS,
     autocommit: bool = False,
@@ -189,6 +190,7 @@ def connect_engine(
             sqlserver_driver=sqlserver_driver, connect_timeout=connect_timeout,
             statement_timeout=statement_timeout_seconds, autocommit=autocommit,
             sqlserver_tls_verify=bool(sqlserver_tls_verify),
+            sqlserver_encrypt=str(sqlserver_encrypt or ""),
             sqlserver_old_password=str(sqlserver_old_password or ""),
             login_names=bool(login_names),
         )
@@ -200,13 +202,14 @@ def connect_engine(
 
 def _connect_sqlserver(*, host, port, database, username, password, sqlserver_driver,
                        connect_timeout, statement_timeout, autocommit, sqlserver_tls_verify=False,
-                       sqlserver_old_password="", **_ignored) -> Any:
+                       sqlserver_encrypt="", sqlserver_old_password="", **_ignored) -> Any:
     return sql_execution.connect_sqlserver_with_fallback(
         host=host, port=port, database=database or "master",
         username=username, password=password,
         driver=str(sqlserver_driver or "").strip(), connect_timeout=connect_timeout,
         command_timeout=statement_timeout, autocommit=autocommit,
         tls_verify=bool(sqlserver_tls_verify), old_password=sqlserver_old_password,
+        encrypt=sqlserver_encrypt or sql_execution.ENCRYPT_PREFER,
     )
 
 

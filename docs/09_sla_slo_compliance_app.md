@@ -289,7 +289,7 @@ A group configured for the `sla` level receives every SLA run, pass or fail. Wit
 **One connection to the store for a run's reads, one for its page's** (`db.backend.one_connection`): a run asks some eighty questions, and over
 a connection each that was 25,000 new server processes of PostgreSQL a day. What a run stores goes over its own.
 
-**Web (`--publish-web`)** — renders a self-contained themed page to `<runtime>/reports/sla.html` (plus the day's `YYYYMMDD_sla.html` archive) and refreshes `<runtime>/reports/index.html`, a landing hub linking to the SLA page and the inventory report. Served by the Web host app at `http://<worker>:8080/report_dba/sla.html` and `/report_dba/`. The page is only rewritten when `validate --publish-web` runs (every 5 minutes in the shipped schedule), so a browser hard-refresh may be needed to see a new run.
+**Web (`--publish-web`)** — renders a self-contained themed page to `<runtime>/reports/sla.html` (plus the day's `YYYYMMDD_sla.html` archive) and refreshes `<runtime>/reports/index.html`, a landing hub with a card for each report ([12](./12_webhost_app.md)); the SLA page says its own state on its stamp, as every report does. Served by the Web host app at `http://<worker>:8080/report_dba/sla.html` and `/report_dba/`. The page is only rewritten when `validate --publish-web` runs (every 5 minutes in the shipped schedule), so a browser hard-refresh may be needed to see a new run.
 
 ### A policy graded from SQL task runs (2.2)
 

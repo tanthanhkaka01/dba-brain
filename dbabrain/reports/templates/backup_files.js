@@ -358,7 +358,9 @@ function backupFilesBlock(b, opts = {}){
     </tr><tr class="more" id="${idp}-more-${i}" hidden></tr>`;
   }).join("");
   const problems = b.notOk + b.changed + b.missing + (b.damaged || 0) + b.notProven + b.infected + (b.unsigned || 0);
-  const summary = [`${b.shown} file(s)`, b.notOk ? `${b.notOk} not ok` : "",
+  /* Of how many: the list is the newest of each, and *500 file(s)* said nothing of the 57,722 in the catalog. */
+  const many = b.ofHowMany, count = n => Number(n).toLocaleString("en-US");
+  const summary = [many ? `${count(many.others[0])} of ${count(many.others[1])} full and differential file(s), ${count(many.logs[0])} of ${count(many.logs[1])} log(s)` : `${b.shown} file(s)`, b.notOk ? `${b.notOk} not ok` : "",
     b.changed ? `${b.changed} changed` : "", b.missing ? `${b.missing} missing` : "",
     b.damaged ? `${b.damaged} damaged` : "", b.unsigned ? `${b.unsigned} not signed` : "",
     b.infected ? `${b.infected} infected` : "", `${b.used} copied for a restore`,
@@ -368,6 +370,7 @@ function backupFilesBlock(b, opts = {}){
   const serverOpts = (b.servers || []).map(s=>`<option>${esc(s)}</option>`).join("");
   const note = fleet
     ? `Every file a backup of every server wrote - its log backups (LOG, WAL, ARCHIVELOG) apart, under Log backups below - and every copy of a file no backup recorded,`
+    : many ? `The newest files a backup of this server wrote - fulls and differentials first, logs in the room they leave; the Backups page has more of the logs, under Log backups -`
     : `Every file a backup of this server wrote,`;
   const head = opts.inner
     ? `<div><p class="sec-note">${esc(summary)}</p><div data-bf="${idp}">`

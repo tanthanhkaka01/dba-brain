@@ -220,6 +220,26 @@ def test_the_counts_a_pass_reports_do_not_depend_on_the_fan_out(tmp_path, monkey
     assert sorted(parallel.message.split()) == sorted(serial.message.split())
 
 
+def test_a_pass_names_the_metrics_that_gave_no_answer(tmp_path, monkeypatch, capsys):
+    """A metric that fails is graded as its definition says, a WARNING as often as not: 950 collections run for proof had error_count 0, and in three
+    of them the metric had failed."""
+    from dbabrain.db.metric_results import MetricResult
+    from dbabrain.metrics import cli
+
+    def collect_one(*, target, metric, **_):
+        failed = target.server_id == "S2"
+        return [MetricResult(server_id=target.server_id, ip=target.ip, db_type=target.db_type, db_name=target.db_name, target_id=target.target_id,
+                             metric_code=metric.metric_code, metric_item="x", metric_value="1", metric_unit="", status="WARNING", importance=5, message="said",
+                             error_type="QUERY_FAILED" if failed else "CHECK_FAILED", collected_at="2026-12-30T09:48:00Z")]
+
+    _wire(monkeypatch, targets=[_target("S1"), _target("S2")], definitions=[_definition()], collect_one=collect_one, max_parallel=2)
+    summary = collect_metrics(config=_config(tmp_path), force=True)
+    assert (summary.error_count, summary.not_collected) == (0, ("S2 INSTANCE_STATUS: QUERY_FAILED",)), "a finding about the server is an answer"
+    cli._print_collect_summary(summary)
+    said = capsys.readouterr().out
+    assert "not_collected_count: 1" in said and "not collected: S2 INSTANCE_STATUS: QUERY_FAILED" in said
+
+
 def test_the_run_message_reads_the_same_however_the_hosts_behaved(tmp_path, monkeypatch):
     """Workers are merged in submission order, not completion order.
 

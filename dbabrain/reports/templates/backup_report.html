@@ -15,16 +15,17 @@ __GROUPED_CSS__
 <header class="masthead">
   <div class="wrap">
     __PAGE_BANNER__
-    <h1 class="title">Backups</h1>
+    <!--dbo:block:title--><h1 class="title">Backups</h1>
     <p class="subtitle">each instance's backups, what is missing and whether a restore of them is proven ·
-      snapshot __SNAPSHOT_DATE__ · the restore points, drills and restores are on <a href="restore.html">Restores</a></p>
-    <a class="back" href="server-metrics.html">a server's own files are on its page in Server metrics →</a>
+      snapshot __SNAPSHOT_DATE__</p><!--/dbo:block:title-->
   </div>
 </header>
 
 <div class="wrap">
-  __REPOSITORIES__
-  __BACKUPS__
+  <!--dbo:blocks-->
+  <!--dbo:block:repositories-->__REPOSITORIES__<!--/dbo:block:repositories-->
+  <!--dbo:block:backups-->__BACKUPS__<!--/dbo:block:backups-->
+  <!--dbo:block:files-->
   <section class="br-sec" id="files"><h2>Backup files</h2>
     <p class="subtitle">Every file the catalog holds - its size, its SHA-256, the engine's check, where it is now, its
       copy on the repository and every restore or copy that used it - each server's newest, folded until opened.</p>
@@ -32,6 +33,8 @@ __GROUPED_CSS__
       <div class="in"><div id="body"></div></div></details>
     <div id="logs"></div>
   </section>
+  <!--/dbo:block:files-->
+  <!--/dbo:blocks-->
 </div>
 
 <script>

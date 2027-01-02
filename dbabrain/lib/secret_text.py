@@ -40,6 +40,10 @@ from typing import Any
 from dbabrain.lib.file_lock import FileLock
 
 SECRET_KEY_ENV_VAR = "DBABRAIN_SECRET_KEY"
+#: What every command says that needs the passphrase and was given none. It names the variable, which all of them read, and no flag:
+#: half of them take none.
+NO_PASSPHRASE = (f"No passphrase: the encrypted store is opened with ${SECRET_KEY_ENV_VAR}, which this process does not have. Set it in the shell "
+                 "that runs this, or in what starts it.")
 #: A path, never a value: where a daemon started without the passphrase waits for it to be handed
 #: over in a file it reads once and removes (``dbabrain.jobs.unlock``, 1.0.0).
 UNLOCK_FILE_ENV_VAR = "DBABRAIN_UNLOCK_FILE"
@@ -90,7 +94,7 @@ def encrypt_secret_text(secrets: dict[str, Any], key: str, *, iterations: int = 
     With the broker's stand-in for a key (:func:`resolve_key` on a worker, 2.0.0) the daemon seals
     it: this process never holds the passphrase."""
     if not key:
-        raise ValueError("Encryption key must not be empty.")
+        raise errors.NotConfigured(NO_PASSPHRASE)
     if not isinstance(secrets, dict):
         raise TypeError("secrets must be a dict.")
     from dbabrain.lib import secret_broker
@@ -116,9 +120,7 @@ def decrypt_secret_text(blob: dict[str, Any], key: str) -> dict[str, str]:
 
     With the broker's stand-in for a key the daemon opens it (2.0.0)."""
     if not key:
-        raise errors.NotConfigured(
-            f"No decryption key provided. Pass --key or set the {SECRET_KEY_ENV_VAR} environment variable."
-        )
+        raise errors.NotConfigured(NO_PASSPHRASE)
     from dbabrain.lib import secret_broker
 
     if key == secret_broker.BROKER_KEY:
@@ -477,7 +479,7 @@ def encrypt_secret_text_file(source: str | Path, dest: str | Path, key: str) -> 
     Returns the number of secrets encrypted.
     """
     if not key:
-        raise ValueError("Encryption key must not be empty.")
+        raise errors.NotConfigured(NO_PASSPHRASE)
     source = Path(source)
     dest = Path(dest)
     if not source.exists():

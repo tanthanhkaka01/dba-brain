@@ -145,6 +145,20 @@ def test_create_metric_history_report_filters_exact_scope_and_relative_window(tm
     assert "future" not in result["report_text"]
 
 
+def test_only_the_rows_that_are_shown_are_read_and_every_row_is_counted(tmp_path, monkeypatch):
+    """R5-16: the whole window was read into the process to show the last of it."""
+    path = tmp_path / "runtime.sqlite"
+    insert_results(path, [metric_result(collected_at=f"2026-07-13T05:{minute:02d}:00Z", metric_value=str(minute)) for minute in range(40)])
+    read = []
+    newest = DbaBrainStore.fetch_metric_history_newest
+    monkeypatch.setattr(DbaBrainStore, "fetch_metric_history_newest", lambda self, **asked: read.append(newest(self, **asked)) or read[-1])
+    monkeypatch.setattr(DbaBrainStore, "fetch_metric_report_results", lambda *_a, **_k: pytest.fail("the whole window was read"))
+    result = create_metric_history_report(sqlite_path=path, server_id="ACME-192-0-2-245", metric_code="SYSTEM_CPU_MEMORY", hours=6, summary_limit=3, now=NOW)
+    assert [row["metric_value"] for row in read[0]] == ["37", "38", "39"]
+    assert result["row_count"] == 40 and result["displayed_row_count"] == 3
+    assert "Status: OK=40" in result["report_text"] and "37 older row(s) omitted" in result["report_text"]
+
+
 def test_metric_history_summary_limit_keeps_newest_rows_in_chronological_order(tmp_path):
     sqlite_path = tmp_path / "runtime.sqlite"
     insert_results(

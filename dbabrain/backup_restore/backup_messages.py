@@ -24,6 +24,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from dbabrain.db import lockdown_store
 from dbabrain.backup_restore.restore_messages import flow, row_said, size_said
 from dbabrain.backup_restore.restore_messages import span_said as _span
 from dbabrain.backup_restore.restore_messages import when_said as _when
@@ -159,12 +160,12 @@ def metadata_line(item: Any, *, done: bool, server_metadata: Any, stdout: Any = 
 def backup_done(item: Any, row: dict[str, Any], *, result: Any, started_at: str, finished_at: str | None,
                 catalog_summary: dict[str, Any] | None, scrub: dict[str, Any] | None,
                 anomalies: list[str], markers: list[str], server_metadata: Any,
-                chain: dict[str, Any] | None = None, lockdown: dict[str, Any] | None = None,
+                chain: dict[str, Any] | None = None,
                 chain_broken: list[dict[str, Any]] | None = None,
                 left_out: dict[str, Any] | None = None) -> dict[str, Any]:
     """Step 3: when, how many files, verified - and each finding on a line of its own; an Oracle entry
-    that records its RMAN chain says whether it was kept; a lockdown this run engaged, or found on,
-    said in the word itself - lockdown 3's alert said "gone: 3" and never "lockdown".
+    that records its RMAN chain says whether it was kept; stored files changed or gone, and ransomware's marks, with
+    how to hold every delete back by hand (``lockdown_store.BY_HAND``).
 
     A damaged stored file is a line of its own - the file, its database and level, the host's words - and
     so is the chain it breaks; a failed run's unproven log says the chain it breaks (``chain_broken``,
@@ -183,10 +184,8 @@ def backup_done(item: Any, row: dict[str, Any], *, result: Any, started_at: str,
         lines.append(f"❌ {chain_gap_said(gap)}")
     if markers:
         lines.append(f"❌ RANSOM MARKERS in {item.backup_dir}: {', '.join(markers[:5])}")
-    if lockdown:
-        lines.append(f"❌ LOCKDOWN ON (lockdown {lockdown.get('lockdown_id')}"
-                     + (", already on" if lockdown.get("already_on") else ", engaged by this run")
-                     + ") - no prune, delete at source, overwrite restore or writing SQL until it is turned off")
+    if markers or (scrub or {}).get("mismatch") or (scrub or {}).get("missing"):
+        lines.append(f"- {lockdown_store.BY_HAND}")
     if anomalies:
         lines.append("⚠ size far from its history: " + "; ".join(anomalies[:3]))
     if scrub:

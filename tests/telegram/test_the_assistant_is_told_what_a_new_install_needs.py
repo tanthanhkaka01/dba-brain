@@ -40,7 +40,7 @@ def test_inits_utc_is_said_with_the_step_that_sets_the_clock():
 
 def test_the_guide_lists_the_checks_after_instance_add_in_order():
     section = GUIDE[GUIDE.index("## 4. Add a database to monitor"):]
-    order = ["instance-add @instance.json", "check-credentials", "check-secret '{}'", "metrics collect --dry-run",
+    order = ['instance-add "@instance.json"', "check-credentials", "check-secret '{}'", "metrics collect --dry-run",
              "metrics collect   ", "metrics summary-latest"]
     places = [section.index(step) for step in order]
     assert places == sorted(places), dict(zip(order, places))
@@ -65,7 +65,7 @@ def test_a_relative_path_on_this_node_is_read_from_the_tool_root(tmp_path):
 
 ASSISTANT_GUIDE = ai_assist.GUIDE_PATH.read_text(encoding="utf-8")
 #: init's steps after the passphrase, in the order `init` prints them; each as the assistant's guide writes it.
-INIT_ORDER = ["key-request", "telegram ai-ask", "timezone --set", "instance-add --help", "instance-add @instance.json",
+INIT_ORDER = ["key-request", "telegram ai-ask", "timezone --set", "instance-add --help", 'instance-add "@instance.json"',
               "check-credentials", "check-secret '{}'", "metrics collect --dry-run", "metrics collect`",
               "metrics summary-latest", "daemon --config config.json --once", "daemon --config config.json` under"]
 
@@ -74,7 +74,7 @@ def test_the_assistants_setup_steps_are_inits_in_inits_order(tmp_path):
     from dbabrain.common import scaffold
 
     printed = scaffold.next_steps(tmp_path)
-    in_init = ["key-request", "telegram ai-ask", "timezone --set", "instance-add --help", "instance-add @instance.json",
+    in_init = ["key-request", "telegram ai-ask", "timezone --set", "instance-add --help", 'instance-add "@instance.json"',
                "check-credentials", "check-secret '{}'", "metrics collect --dry-run", "metrics collect\n",
                "metrics summary-latest", "--once", "daemon --config config.json\n"]
     places = [printed.index(step) for step in in_init]

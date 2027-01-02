@@ -63,7 +63,11 @@ try {
     $boots = @($starts | ForEach-Object { $_.Time })
     # The current boot, if the log does not hold it (cleared, or unreadable). Kernel-General 12 is written
     # seconds after LastBootUpTime; two minutes apart is another boot - restarts can be minutes apart.
-    if (-not ($boots | Where-Object { [Math]::Abs(($_ - $lastBoot).TotalSeconds) -le 120 })) { $boots += $lastBoot }
+    # Not where the log's newest start has no stop after it: that start is this boot, and LastBootUpTime has moved with
+    # the clock - it is the wall clock less the up time, and a clock set after a start made a restart that never was (2.11).
+    $newest = if ($boots.Count) { @($boots | Sort-Object)[-1] } else { [DateTime]::MinValue }
+    $ended = @($events | Where-Object { $_.Time -gt $newest -and (($_.Id -eq 13 -and $_.Provider -eq 'Microsoft-Windows-Kernel-General') -or ($_.Id -eq 6006 -and $_.Provider -eq 'EventLog')) })
+    if ((-not $boots.Count -or $ended.Count) -and -not ($boots | Where-Object { [Math]::Abs(($_ - $lastBoot).TotalSeconds) -le 120 })) { $boots += $lastBoot }
     $boots = @($boots | Sort-Object)
 
     $rows = @()

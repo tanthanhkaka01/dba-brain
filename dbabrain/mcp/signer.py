@@ -459,7 +459,7 @@ def init(folder: Path, request: dict[str, Any]) -> dict[str, Any]:
             "signing_key_add": _add_request(settings, key),
             "next_steps": [
                 "The node's admin, on the node: save signing_key_add as key.json and run "
-                "`dbabrain mcp signing-key-add @key.json`; the fingerprint it answers must be the one above.",
+                "`dbabrain mcp signing-key-add \"@key.json\"`; the fingerprint it answers must be the one above.",
                 f"Here: `dbabrain mcp signer-login --signer \"{folder}\"`."]}
 
 
@@ -505,7 +505,7 @@ def _pending_request(signer: Signer, pending: Key) -> dict[str, Any]:
         return {"signing_key_add": _add_request(signer.settings, pending),
                 "next_steps": [
                     f"The old key {old} has expired, and a node rotates only a live one: its admin adds the new key. On the "
-                    "node: save signing_key_add as key.json and run `dbabrain mcp signing-key-add @key.json`; the "
+                    "node: save signing_key_add as key.json and run `dbabrain mcp signing-key-add \"@key.json\"`; the "
                     f"fingerprint it answers must be {signed_intent.fingerprint(pending.public_key)}.",
                     f"Then here: {take}."]}
     return {"signing_key_rotate": {
@@ -513,7 +513,7 @@ def _pending_request(signer: Signer, pending: Key) -> dict[str, Any]:
                 "public_key": pending.public_key, "expires_at": pending.expires_at},
             "next_steps": [
                 "The node's admin, on the node: save signing_key_rotate as key.json, put the old key's signing_key_id in "
-                "(it is the one value to fill in) and run `dbabrain mcp signing-key-rotate @key.json`; the fingerprint it "
+                "(it is the one value to fill in) and run `dbabrain mcp signing-key-rotate \"@key.json\"`; the fingerprint it "
                 f"answers must be {signed_intent.fingerprint(pending.public_key)}.",
                 f"Then here: {take}. Until then the old key signs, and from the admin's step to this one the node refuses "
                 "it."]}

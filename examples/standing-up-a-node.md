@@ -22,7 +22,7 @@ The toolkit is `dbabrain` on PyPI, and every command is available two ways: the 
 Every shell that runs a step exports two variables:
 
 ```powershell
-$env:DBABRAIN_SECRET_KEY = "<your passphrase>"   # never written to a file by the toolkit
+$env:DBABRAIN_SECRET_KEY = [Net.NetworkCredential]::new('', (Read-Host 'Passphrase' -AsSecureString)).Password   # typed, not shown; the toolkit writes it to no file
 $env:PYTHONIOENCODING  = "utf-8"               # a Windows console is cp1252 and dies on an emoji
 ```
 
@@ -125,10 +125,10 @@ owns child processes, and killing only the parent leaves them behind.
 
 ## 5. The secret store, and how to put one secret in it
 
-One secret at a time, with `secret-set` - the request on stdin, nothing in clear on disk:
+One secret at a time, with `secret-set` - it asks for the value, shows nothing and leaves nothing in clear on disk:
 
 ```powershell
-'{"ref": "TELEGRAM_BOT_TOKEN", "value": "<bot token>"}' | dbabrain common secret-set -
+dbabrain common secret-set TELEGRAM_BOT_TOKEN
 ```
 
 `instance-add` and `remote-credential-add` store their passwords the same way, and `key-request`
@@ -145,7 +145,7 @@ machine. That is why `secret-set` accepts stdin only.
 ## 6. Telegram — the bot answers, then the alerts flow
 
 ```powershell
-'{"ref": "TELEGRAM_BOT_TOKEN", "value": "<bot token>"}' | dbabrain common secret-set -
+dbabrain common secret-set TELEGRAM_BOT_TOKEN      # the token from @BotFather, asked for
 dbabrain telegram --config config.json use-bot --ref TELEGRAM_BOT_TOKEN
 dbabrain telegram --config config.json bot-info
 ```
@@ -285,7 +285,7 @@ disabled `cmd_access` back on.
 ```
 
 ```powershell
-'{"ref": "TOKEN_BRIDGE", "value": "<bridge token>"}' | dbabrain common secret-set -
+dbabrain common secret-set TOKEN_BRIDGE
 ```
 
 **Nothing warns you if that ref is missing** — `check-credentials` passes, `check-secret` calls it
@@ -427,7 +427,7 @@ Get-Content logs\errors.log                  # only a header = nothing has faile
 dbabrain db --config config.json ops-status '{}'   # which app failed, when, and whether it is overdue
 dbabrain check-credentials                     # a target with no resolvable credential
 dbabrain common self-status '{"format":"txt"}'  # what this node is, and the addresses it serves
-dbabrain common db-status @db_status.json   # is one instance, database or schema up and usable
+dbabrain common db-status "@db_status.json"   # is one instance, database or schema up and usable
 ```
 
 `db_status.json` is `{"target": "ACME-192-0-2-248", "connection": {...}}` - the same `connection` block

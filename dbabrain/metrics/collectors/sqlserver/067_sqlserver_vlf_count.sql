@@ -13,7 +13,8 @@
 --
 -- sys.dm_db_log_info is SQL Server 2016 SP2+ / 2017+; the definition pins min_major_version 13
 -- so older instances select the unsupported variant instead of failing. The per-database
--- TRY/CATCH still covers a 2016 build below SP2, where the DMV is absent.
+-- TRY/CATCH still covers a 2016 build below SP2, where the DMV is absent: a database that could not be read is a row,
+-- unit 'unreadable', with why (2.11) - it had no row at all, which reads as a database that is not there.
 --
 -- Thresholds: the DECLAREs below, and why they are those numbers. The message
 -- carries the growth setting, because a log in percent-growth or tiny fixed-MB growth is the one
@@ -29,12 +30,16 @@ CREATE TABLE #vlf (db_name sysname, vlf_count int, log_mb decimal(18, 1),
 -- ceiling at "several thousand" (transaction log architecture guide) - and is 100 000 now.
 DECLARE @vlf_warning_count int = 1000;
 DECLARE @vlf_critical_count int = 100000;
-DECLARE @db sysname, @sql nvarchar(max);
-DECLARE db_cursor CURSOR LOCAL FAST_FORWARD FOR
-    SELECT d.name FROM sys.databases AS d
-    WHERE d.state = 0 AND d.source_database_id IS NULL AND HAS_DBACCESS(d.name) = 1
-    ORDER BY d.name;
-OPEN db_cursor; FETCH NEXT FROM db_cursor INTO @db;
+IF OBJECT_ID('tempdb..#db') IS NOT NULL DROP TABLE #db;
+CREATE TABLE #db (db_id int, db_name sysname, why nvarchar(400) NULL);
+INSERT INTO #db (db_id, db_name, why)
+SELECT d.database_id, d.name, CASE WHEN HAS_DBACCESS(d.name) = 1 THEN NULL ELSE N'this login may not use it, or it takes no connection now' END
+FROM sys.databases AS d
+WHERE d.state = 0 AND d.source_database_id IS NULL;
+
+DECLARE @id int, @db sysname, @sql nvarchar(max);
+DECLARE db_cursor CURSOR LOCAL STATIC FOR SELECT db_id, db_name FROM #db WHERE why IS NULL ORDER BY db_name;
+OPEN db_cursor; FETCH NEXT FROM db_cursor INTO @id, @db;
 WHILE @@FETCH_STATUS = 0
 BEGIN
     SET @sql = N'
@@ -47,11 +52,18 @@ BEGIN
                MAX(CAST(mf.is_percent_growth AS int))
         FROM sys.master_files AS mf
         WHERE mf.database_id = DB_ID(@dbname) AND mf.type_desc = ''LOG'';';
-    BEGIN TRY EXEC sys.sp_executesql @sql, N'@dbname sysname', @dbname = @db; END TRY BEGIN CATCH END CATCH;
-    FETCH NEXT FROM db_cursor INTO @db;
+    BEGIN TRY
+        EXEC sys.sp_executesql @sql, N'@dbname sysname', @dbname = @db;
+    END TRY
+    BEGIN CATCH
+        UPDATE #db SET why = N'error ' + CAST(ERROR_NUMBER() AS nvarchar(12)) + N': ' + LEFT(ERROR_MESSAGE(), 300) WHERE db_id = @id;
+    END CATCH;
+    FETCH NEXT FROM db_cursor INTO @id, @db;
 END
 CLOSE db_cursor; DEALLOCATE db_cursor;
 
+SELECT metric_item, metric_value, metric_unit, status, message
+FROM (
 SELECT
     CAST(v.db_name AS varchar(400)) AS metric_item,
     CAST(CAST(v.vlf_count AS varchar(16)) AS varchar(64)) AS metric_value,
@@ -65,8 +77,14 @@ SELECT
          + CASE WHEN v.is_percent_growth = 1 THEN N'%' ELSE N' MB' END
          + CASE WHEN v.vlf_count >= @vlf_warning_count
                 THEN N' | action=back up the log, shrink it, then regrow in one step with a fixed growth'
-                ELSE N'' END AS varchar(1000)) AS message
+                ELSE N'' END AS varchar(1000)) AS message,
+    v.vlf_count
 FROM #vlf AS v
-ORDER BY v.vlf_count DESC, v.db_name;
+UNION ALL
+SELECT CAST('not_read:' + d.db_name AS varchar(400)), 'not read', 'unreadable', 'LOGGING',
+       CAST(N'db=' + d.db_name + N' | why=' + REPLACE(d.why, N'|', N' ') AS varchar(1000)), -1
+FROM #db AS d WHERE d.why IS NOT NULL
+) AS q
+ORDER BY q.vlf_count DESC, q.metric_item;
 
 IF OBJECT_ID('tempdb..#vlf') IS NOT NULL DROP TABLE #vlf;

@@ -271,6 +271,14 @@ def test_a_clock_that_last_synchronised_two_days_ago_is_a_warning_though_its_sou
     assert rows["last_sync_age"]["status"] == "WARNING"
 
 
+def test_a_windows_clock_that_was_set_is_told_by_how_much_and_when(tmp_path):
+    output = _fixture(tmp_path, "w32tm.txt", "Source: dc01.example.local\n")
+    row = _run("008_os_time_sync.ps1", OS_W32TM_OUTPUT=output, OS_TIME_EVENTS="0",
+               OS_CLOCK_SET="2026-12-29T11:58:44Z/2026-12-29T12:00:00Z;2026-12-29T13:00:00.2Z/2026-12-29T13:00:00Z")["clock_steps"]
+    assert (row["metric_value"], row["status"]) == ("-76", "LOGGING")
+    assert "clock_steps=1," in row["message"] and "at=2026-12-29T12:00:00Z" in row["message"], "a fifth of a second is every synchronisation"
+
+
 # --------------------------------------------------------------------------- #
 # OS_MEMORY_USAGE and OS_MEMORY_PRESSURE: SQL Server's share and Windows' own signal
 # --------------------------------------------------------------------------- #
@@ -281,6 +289,19 @@ def test_memory_used_on_a_sql_server_host_is_logged_and_on_any_other_host_graded
 
     assert sql["memory_usage"]["status"] == "LOGGING" and "sql_server_host=yes" in sql["memory_usage"]["message"]
     assert other["memory_usage"]["status"] == "CRITICAL"
+
+
+def test_one_page_file_is_a_page_file_and_a_full_one_is_told(tmp_path):
+    """67 of 69 hosts were said to have none: one object handed out of an `if` has no Count in PowerShell 5.1."""
+    def usage(*files):
+        memory = _fixture(tmp_path, "memory.json", {"TotalVisibleMemorySize": 16 * 2**20, "FreePhysicalMemory": 2**23, "PageFiles": list(files)})
+        return _run("002_os_memory_usage.ps1", OS_MEMORY_FIXTURE=memory, OS_SQLSERVR_RUNNING="0")["pagefile_usage"]
+
+    one = usage({"AllocatedBaseSize": 19456, "CurrentUsage": 1024})
+    assert one["metric_value"] == "5.26" and "swap_total_gb=19, swap_used_gb=1" in one["message"] and one["status"] == "OK"
+    assert usage({"AllocatedBaseSize": 19456, "CurrentUsage": 18432})["status"] == "WARNING"
+    assert "swap_total_gb=20" in usage({"AllocatedBaseSize": 10240, "CurrentUsage": 0}, {"AllocatedBaseSize": 10240, "CurrentUsage": 0})["message"]
+    assert "no pagefile is configured" in usage()["message"]
 
 
 def _pressure(tmp_path: Path, *, available_mb: int, ptes: int | None, signal: str) -> dict[str, dict]:

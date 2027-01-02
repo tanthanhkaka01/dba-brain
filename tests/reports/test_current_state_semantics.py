@@ -32,6 +32,7 @@ from dbabrain.reports.inventory_health import (
     index_by_server,
 )
 from dbabrain.reports.inventory_report import _build_backup, _metric_problem_cards, _monitoring_gap_cards
+from dbabrain.reports import server_sections
 from dbabrain.reports.server_report import build_areas, build_freshness
 
 from dbabrain.lib import data_sources
@@ -130,6 +131,13 @@ def test_the_overlay_drops_items_the_latest_collection_did_not_produce():
     _ip, code_map = servers[SERVER]
 
     assert sorted(item for (_code, item) in code_map) == ["SALESDB"]
+
+
+def test_the_sql_server_agent_is_no_database():
+    """*Databases online* was 9 of 10 on a server all of whose databases are."""
+    servers = index_by_server([_row("DATABASE_STATUS", "SALESDB", "ONLINE"), _row("DATABASE_STATUS", "sql_agent_service", "Running", unit="service")])
+    block = server_sections.build_databases(servers[SERVER][1])
+    assert [row["name"] for row in block["databases"]] == ["SALESDB"] and (block["summary"]["online"], block["summary"]["count"]) == (1, 1)
 
 
 def test_a_metric_keeps_its_own_snapshot_and_does_not_follow_a_faster_one():

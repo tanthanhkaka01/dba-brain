@@ -27,6 +27,7 @@ GRADER_READING_ENV = "DBABRAIN_READING"
 #: The units an inventory's rows are written in beside its items - the words of its output contract.
 UNREADABLE_UNIT = "unreadable"   # a section that could not be read; its item names the section
 SUMMARY_UNIT = "summary"         # what the read was made with, or what a store metric compared
+SECTIONS_ITEM = "sections"       # the summary row that says what a read is made of: for the comparison, not for a reader
 CHANGE_UNIT = "change"           # a change between two reads (the _CHANGE store metrics)
 #: What a read-latency store metric's rows are in: the interval's I/O time over its reads.
 MS_PER_READ_UNIT = "ms_per_read"
@@ -139,6 +140,16 @@ LEVEL_ORDER = {"OK": 0, "WARNING": 1, "CRITICAL": 2}
 def row(item: str, value: object, unit: str, status: str, message: str) -> dict[str, Any]:
     """One row in the five columns every collector answers (``NORMALIZED_RESULT_FIELDS``)."""
     return {"metric_item": item, "metric_value": value, "metric_unit": unit, "status": status, "message": message}
+
+
+def sustained_text(above: int, sustain: int, levels: list[str]) -> str:
+    """``sustained 1 of 2, sample_level=CRITICAL``: how many of the intervals held reached a limit, and the grade of the newest
+    (``levels``, newest first) by itself where that is above OK.
+
+    A metric that alerts only on what lasts stores one interval at 100 % CPU as OK, and its row then said nowhere that the
+    figure was over a limit. The pages read it from here (:mod:`dbabrain.lib.alert_history`)."""
+    newest = levels[0] if levels else "OK"
+    return f"sustained {above} of {sustain}" + (f", sample_level={newest}" if newest != "OK" else "")
 
 
 _PAIR_RE = r"(,\s*)?\b{name}=[^,]*"

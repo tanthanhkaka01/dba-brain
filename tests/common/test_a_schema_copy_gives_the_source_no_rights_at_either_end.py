@@ -286,7 +286,7 @@ def _sqlserver_plan(**extra):
 
 def test_on_sql_server_a_module_with_execute_as_runs_with_its_callers_rights():
     steps, notes, sent = _sqlserver_plan()
-    assert steps["pay"] == "CREATE OR ALTER PROCEDURE app.pay WITH EXECUTE AS CALLER AS SELECT 'EXECUTE AS OWNER'"
+    assert steps["pay"] == "CREATE OR ALTER PROCEDURE [shop2].[pay] WITH EXECUTE AS CALLER AS SELECT 'EXECUTE AS OWNER'"
     assert "RETURNS int WITH EXECUTE AS CALLER AS BEGIN" in steps["total"]
     assert steps["plain"].endswith("AS EXECUTE AS USER = 'x'"), "a module of its caller's rights is copied as it is"
     assert ["function total: caller's rights", "procedure pay: caller's rights"] == [n for n in notes if n.endswith("caller's rights")]

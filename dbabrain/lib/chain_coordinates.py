@@ -267,6 +267,10 @@ def postgresql_base(wal_ranges: Any, *, parent: Any = "") -> dict[str, str]:
     return found
 
 
+#: A WAL segment's name, whatever its size.
+WAL_NAMED = re.compile(r"^[0-9A-F]{24}$")
+
+
 def postgresql_wal(file_name: Any, size_bytes: Any) -> dict[str, str]:
     """A WAL segment's range from its name and its size - ``{}`` for anything that is not a whole segment
     (a ``.history``, a ``.backup`` history file, a ``.partial``, a compressed copy)."""

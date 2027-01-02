@@ -24,7 +24,7 @@ import pytest
 from conftest import metric_run
 
 from dbabrain.db import DbaBrainStore, lockdown_store, restart_notice
-from dbabrain.lib import data_sources, page_banner, restart_events
+from dbabrain.lib import data_sources, restart_block, restart_events
 from dbabrain.lib.errors import InvalidConfig
 from dbabrain.lib.telegram_severity import classify_message
 from dbabrain.metrics.models import MetricResult
@@ -241,13 +241,11 @@ def test_a_start_after_a_log_without_a_shutdown_line_tells_the_last_write_as_its
 
 
 # ------------------------------------------------------------------------------------------- the page
-def test_every_page_leads_with_the_servers_that_restarted_in_the_stated_hours():
-    html = page_banner.render(title="Restores", restarts=(24, [(f"{SERVER} 192.0.2.10 - host restarted 2x: ...", ())]))
-    alert = html[html.index("<!--dbo:alert-->"):html.index("<!--/dbo:alert-->")]
+def test_the_block_names_the_servers_that_restarted_in_the_stated_hours():
+    alert = restart_block.render(24, [(f"{SERVER} 192.0.2.10 - host restarted 2x: ...", ())])
     assert 'class="dbo-alert dbo-restarts" role="alert"' in alert
     assert "Restarted in the last 24 h - 1 server" in alert and f"<li>{SERVER} 192.0.2.10" in alert
-    assert "dbo-restarts" not in page_banner.render(title="Restores")
-    assert "dbo-restarts" not in page_banner.render(title="Restores", restarts=(24, []))
+    assert restart_block.render(24, []) == ""
 
 
 def test_the_page_block_reads_the_store_the_pages_watch_and_only_the_stated_window(tmp_path, monkeypatch):
@@ -310,11 +308,15 @@ def test_only_the_inventory_and_the_server_page_draw_the_restart_block():
     root = Path(__file__).resolve().parents[2] / "dbabrain"
     for name in ("reports/backup_restore_report.py", "reports/index_report.py", "sla/publish.py"):
         assert "restart_notice" not in (root / name).read_text(encoding="utf-8"), name
-    assert "restarts=restart_notice.page_restarts()" in (root / "reports/inventory_report.py").read_text(encoding="utf-8")
-    server = (root / "reports/server_report.py").read_text(encoding="utf-8")
-    assert "restart_notice.server_restart_blocks()" in server and "restarts=" not in server
+    for name in ("lib/page_banner.py", "lib/report_pages.py", "db/report_head.py"):
+        text = (root / name).read_text(encoding="utf-8")
+        assert "restart_notice" not in text and "restarts=" not in text, f"{name}: the head is the same for every report"
+    assert "restart_block.render(*restart_notice.page_restarts())" in (root / "reports/inventory_report.py").read_text(encoding="utf-8")
+    assert "restart_notice.server_restart_blocks()" in (root / "reports/server_report.py").read_text(encoding="utf-8")
     template = (root / "reports/templates/server_report.html").read_text(encoding="utf-8")
-    assert '<div id="restartBlock"></div>' in template
+    fleet = (root / "reports/templates/inventory_report.html").read_text(encoding="utf-8")
+    assert template.index("</header>") < template.index('<div id="restartBlock"></div>') < template.index('id="picker"')
+    assert fleet.index("</header>") < fleet.index("__RESTARTS__") < fleet.index("Priority Attention"), "first of the page's own content"
     assert 'getElementById("restartBlock").innerHTML = server.restart || ""' in template
 
 def test_the_window_is_read_from_reports_config_and_nothing_stated_is_no_block(tmp_path):

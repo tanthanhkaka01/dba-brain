@@ -140,7 +140,7 @@ def test_the_landing_page_is_the_overview_of_the_menu(tmp_path):
     from dbabrain.sla.publish import render_index_html
 
     (tmp_path / "index.html").write_text("x", encoding="utf-8")
-    page = render_index_html(None, directory=tmp_path)
+    page = render_index_html(directory=tmp_path)
     _wears_the_frame(page, here="index.html")
 
 

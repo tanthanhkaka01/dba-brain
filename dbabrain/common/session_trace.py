@@ -36,7 +36,7 @@ is SQL Server's alone.
 
 from __future__ import annotations
 
-from dbabrain.lib import errors
+from dbabrain.lib import errors, mysql_locks
 from typing import Any
 
 from dbabrain.common import sql_run
@@ -151,10 +151,8 @@ SELECT t.trx_mysql_thread_id AS session_id, p.user AS login_name, p.host AS clie
        DATE_FORMAT(t.trx_started, '%Y-%m-%dT%H:%i:%s') AS transaction_begin_time,
        TIMESTAMPDIFF(SECOND, t.trx_started, CONVERT_TZ(UTC_TIMESTAMP(), '+00:00', 'SYSTEM')) AS tran_age_seconds, t.trx_rows_locked AS rows_locked,
        t.trx_rows_modified AS rows_modified, t.trx_lock_structs AS lock_structs,
-       (SELECT w.blocking_pid FROM sys.innodb_lock_waits w WHERE w.waiting_pid = t.trx_mysql_thread_id
-         LIMIT 1) AS blocking_session_id,
-       (SELECT GROUP_CONCAT(w.waiting_pid ORDER BY w.waiting_pid) FROM sys.innodb_lock_waits w
-         WHERE w.blocking_pid = t.trx_mysql_thread_id) AS blocked_session_ids,
+       {blocking_session_id} AS blocking_session_id,
+       {blocked_session_ids} AS blocked_session_ids,
        LEFT(COALESCE(t.trx_query, e.sql_text), 400) AS last_sql
 FROM information_schema.innodb_trx t
 LEFT JOIN information_schema.processlist p ON p.id = t.trx_mysql_thread_id
@@ -172,7 +170,7 @@ _FILTERS = {
     "oracle": ("s.sid", "(SYSDATE - t.start_date) * 86400",
                "EXISTS (SELECT 1 FROM v$session b WHERE b.blocking_session = s.sid)"),
     "mysql": ("t.trx_mysql_thread_id", "TIMESTAMPDIFF(SECOND, t.trx_started, CONVERT_TZ(UTC_TIMESTAMP(), '+00:00', 'SYSTEM'))",
-              "EXISTS (SELECT 1 FROM sys.innodb_lock_waits w WHERE w.blocking_pid = t.trx_mysql_thread_id)"),
+              mysql_locks.SYS_VIEW["blocks"]),
 }
 
 
@@ -244,6 +242,14 @@ def trace_sessions(request: Any) -> dict[str, Any]:
     session_column, age, blocks = _FILTERS.get(engine, ("s.session_id", "DATEDIFF(second, at.transaction_begin_time, "
                                                                         "GETDATE())", _BLOCKS))
 
+    # How MySQL is asked who waits behind whom depends on what it has: 8.0's view of `sys` holds up the others (lib.mysql_locks).
+    waits: dict[str, str] = {}
+    if engine == "mysql":
+        asked = {key: value for key, value in request.items() if key in {"target", "connection", "database_name", "timeout_seconds"}}
+        said = sql_run.run_sql({**asked, "sql_text": mysql_locks.HAS_DATA_LOCK_WAITS}).get("rows") or [[0]]
+        waits = mysql_locks.WAITS_BY_KEY if mysql_locks.has_data_lock_waits(said[0][0]) else mysql_locks.SYS_VIEW
+        blocks = waits["blocks"]
+
     filters = []
     session_id = request.get("session_id")
     try:
@@ -273,7 +279,7 @@ def trace_sessions(request: Any) -> dict[str, Any]:
         if key in {"target", "connection", "database_name", "timeout_seconds"}
     }
     statement = _OTHER_ENGINES.get(engine, _TRACE_SQL)
-    run_request["sql_text"] = statement.format(filters="\n  ".join(filters))
+    run_request["sql_text"] = statement.format(filters="\n  ".join(filters), **{name: text for name, text in waits.items() if name != "blocks"})
     result = sql_run.run_sql(run_request)
 
     columns = [str(name) for name in (result.get("columns") or [])]

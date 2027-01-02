@@ -9,17 +9,22 @@
 -- GRANT OPTION is no privilege of its own there: it is the column IS_GRANTABLE of the others, and looked for as a name it
 -- was never found (2.10.0). And a right to write in the schema mysql is a right to give oneself any other, so its rows
 -- are listed, WARNING when it can write; they were left out with the server's own schemas.
+-- metric_unit says what a row is (dbabrain/lib/principals.py): login, an account; grant, a right on one schema. Whether an account is
+-- locked is in mysql.user alone, which this login need not read, so it is not said.
 SELECT metric_item, metric_value, metric_unit, status, message
 FROM (
     SELECT
         CAST(up.GRANTEE AS CHAR(400)) AS metric_item,
         CAST('GLOBAL' AS CHAR(64)) AS metric_value,
-        CAST(NULL AS CHAR(32)) AS metric_unit,
+        CAST('login' AS CHAR(32)) AS metric_unit,
         CAST(CASE WHEN SUM(up.PRIVILEGE_TYPE IN
                  ('SUPER','FILE','SHUTDOWN','RELOAD','PROCESS','CREATE USER')
                   OR up.IS_GRANTABLE = 'YES') > 0
              THEN 'WARNING' ELSE 'OK' END AS CHAR(16)) AS status,
-        CAST(CONCAT('global_privs=[',
+        -- First, so that a long list cut at the end does not take it away.
+        CAST(CONCAT(CASE WHEN SUM(up.PRIVILEGE_TYPE IN ('SUPER','FILE','SHUTDOWN','RELOAD','PROCESS','CREATE USER')
+                  OR up.IS_GRANTABLE = 'YES') > 0 THEN 'HIGH_PRIVILEGE | ' ELSE '' END,
+             'server_perms=[',
              GROUP_CONCAT(up.PRIVILEGE_TYPE ORDER BY up.PRIVILEGE_TYPE SEPARATOR ','), ']',
              CASE WHEN SUM(up.IS_GRANTABLE = 'YES') > 0 THEN ', may give them on (GRANT OPTION)' ELSE '' END) AS CHAR(1000)) AS message,
         CASE WHEN SUM(up.PRIVILEGE_TYPE IN
@@ -34,12 +39,12 @@ FROM (
     SELECT
         CAST(CONCAT(sp.TABLE_SCHEMA, ' / ', sp.GRANTEE) AS CHAR(400)) AS metric_item,
         CAST('DB_GRANT' AS CHAR(64)) AS metric_value,
-        CAST(NULL AS CHAR(32)) AS metric_unit,
+        CAST('grant' AS CHAR(32)) AS metric_unit,
         CAST(CASE WHEN sp.TABLE_SCHEMA = 'mysql'
                    AND SUM(sp.PRIVILEGE_TYPE IN ('INSERT','UPDATE','DELETE','CREATE','DROP','ALTER')) > 0
              THEN 'WARNING' ELSE 'OK' END AS CHAR(16)) AS status,
-        CAST(CONCAT('privs=[',
-             GROUP_CONCAT(sp.PRIVILEGE_TYPE ORDER BY sp.PRIVILEGE_TYPE SEPARATOR ','), ']',
+        CAST(CONCAT('database=', sp.TABLE_SCHEMA, ', grantee=', sp.GRANTEE, ', priv=',
+             GROUP_CONCAT(sp.PRIVILEGE_TYPE ORDER BY sp.PRIVILEGE_TYPE SEPARATOR ','),
              CASE WHEN sp.TABLE_SCHEMA = 'mysql' THEN ', the schema that holds every account and its rights' ELSE '' END) AS CHAR(1000)) AS message,
         CASE WHEN sp.TABLE_SCHEMA = 'mysql' THEN 1 ELSE 2 END AS sort_rank
     FROM information_schema.SCHEMA_PRIVILEGES sp

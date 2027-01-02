@@ -236,16 +236,33 @@ def _without_negations(selector: str) -> str:
         i = j
 
 
-def _needed_words(selector: str, tabler_part: str) -> frozenset[str] | None:
-    """The words a page must hold for ``selector`` to match on it, or ``None`` for one kept on no page. ``tabler_part`` is
-    what is left of it once the page selectors an alias put in are taken out: only Tabler's own classes are checked against
-    :data:`SHADOWED`, so ``.kpi.alert .num`` (the page's) keeps its word."""
+_ANY_OF = re.compile(r":(?:is|where)\(")
+
+
+def _ways(selector: str) -> list[str]:
+    """``.a :is(.b, .c)`` → ``[".a  .b ", ".a  .c "]``: an element of such a list is one of its selectors and not all of
+    them. Asked for every class of the list, a page without one of them lost the rule for the others: a folded menu showed
+    pieces of the names it hides, for want of a chevron no report has."""
+    found = _ANY_OF.search(selector)
+    if found is None:
+        return [selector]
+    depth, end = 1, found.end()
+    while end < len(selector) and depth:
+        depth += 1 if selector[end] == "(" else -1 if selector[end] == ")" else 0
+        end += 1
+    return [way for one in _split_selectors(selector[found.end():end - 1])
+            for way in _ways(f"{selector[:found.start()]} {one} {selector[end:]}")]
+
+
+def _needed_words(selector: str, tabler_part: str) -> tuple[frozenset[str], ...] | None:
+    """The words a page must hold for ``selector`` to match on it - each set one way it can, any of them enough -, or
+    ``None`` for one kept on no page. ``tabler_part`` is what is left of it once the page selectors an alias put in are taken
+    out: only Tabler's own classes are checked against :data:`SHADOWED`, so ``.kpi.alert .num`` (the page's) keeps its word."""
     if any(name in SHADOWED for name in _CLASS.findall(_without_negations(tabler_part))):
         return None
-    names = {name.replace("\\", "") for name in _CLASS.findall(_without_negations(selector))}
-    if "data-bs-theme=dark" in selector.replace('"', ""):
-        names.add("data-bs-theme")
-    return frozenset(names)
+    dark = {"data-bs-theme"} if "data-bs-theme=dark" in selector.replace('"', "") else set()
+    return tuple({frozenset(dark | {name.replace("\\", "") for name in _CLASS.findall(way)}): None
+                  for way in _ways(_without_negations(selector))})
 
 
 def _aliased(selector: str, aliases: tuple[tuple[str, tuple[str, ...]], ...]) -> list[tuple[str, str]]:
@@ -280,7 +297,7 @@ def _read_rules(css: str, aliases: tuple[tuple[str, tuple[str, ...]], ...]) -> t
             else:
                 read.append(("text", prelude + "{" + body + "}"))
             continue
-        selectors: dict[str, frozenset[str]] = {}
+        selectors: dict[str, tuple[frozenset[str], ...]] = {}
         for selector in _split_selectors(prelude):
             for one, part in _aliased(selector, aliases):
                 needed = _needed_words(one, part)
@@ -309,7 +326,7 @@ def _filter(rules: tuple[tuple, ...], words: frozenset[str]) -> list[str]:
             if inner:
                 kept.append(rule[1] + "{" + "".join(inner) + "}")
         else:
-            selectors = [selector for selector, needed in rule[1] if needed <= words]
+            selectors = [selector for selector, ways in rule[1] if any(needed <= words for needed in ways)]
             if selectors:
                 kept.append(",".join(selectors) + rule[2])
     return kept
@@ -358,7 +375,7 @@ def stylesheet(page: str, aliases: dict[str, tuple[str, ...]] | None = None) -> 
     """Tabler's rules that can apply to ``page``, in the library's own order and words.
 
     ``page`` is the whole rendered document. A rule is kept when every class it selects (outside a
-    ``:not()``) appears as a word in it; rules selecting no class - the tokens on ``:root``, the
+    ``:not()``; of an ``:is()`` list, those of one entry) appears as a word in it; rules selecting no class - the tokens on ``:root``, the
     element base - are kept always. Keyframes are kept when a kept rule names them. ``aliases``
     defaults to :data:`ALIASES`.
     """

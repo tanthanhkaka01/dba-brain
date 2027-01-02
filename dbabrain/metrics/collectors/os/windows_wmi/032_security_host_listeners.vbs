@@ -1,11 +1,11 @@
 ' SECURITY_HOST_LISTENERS for a Windows host reached over WMI (Windows Server 2003: no PowerShell), run by cscript on
 ' the host. The same rows, items and words as os/windows/032_security_host_listeners.ps1:
 ' - listen:<proto>:<port>     a port below the range Windows gives out by itself: any, address or loopback;
-' - dynamic:<proto>:<program> the ports inside that range, one row a program, the numbers in the message. In 2003 it is
+' - dynamic:<proto>:<program>:<scope> the ports inside that range, one row a program and scope, the numbers in the message. In 2003 it is
 '   1025 to MaxUserPort (Tcpip\Parameters, 5000 where it is not set), so a database's own port (1521, 1433) and
 '   Remote Desktop's (3389) lie inside it: their row is named by the program, the port is in the message;
 ' - owner:<proto>:<port>      the program again, for the comparison of two reads.
-' Always LOGGING: an inventory. netstat -ano says the ports and the process ids; its words are translated on a localized
+' let_in= is "not read": the firewall of 2003 keeps its rules another way. Always LOGGING: an inventory. netstat -ano says the ports and the process ids; its words are translated on a localized
 ' Windows, so a listening TCP socket is told by its remote end (0.0.0.0:0). Nothing is changed on the host.
 Option Explicit
 On Error Resume Next
@@ -133,6 +133,7 @@ Do While Not run.StdOut.AtEndOfStream
                 If inside Then
                     key = "dynamic:" & proto & ":"
                     If program = "" Then key = key & "a process that has ended" Else key = key & program
+                    key = key & ":" & scope
                 Else
                     key = "listen:" & proto & ":" & port
                 End If
@@ -162,7 +163,7 @@ Else
         said = programs(key)
         If said = "" Then said = "not read"
         If scopes(key) = "any" Then wide = wide + 1
-        line = "protocol=" & bits(1) & ", port=" & ports(key) & ", scope=" & scopes(key) & ", program=" & said & ", addresses=" & wheres(key)
+        line = "protocol=" & bits(1) & ", port=" & ports(key) & ", scope=" & scopes(key) & ", let_in=not read, program=" & said & ", addresses=" & wheres(key)
         If together(key) <> "" Then line = line & ", services=" & together(key)
         rows = AddRow(rows, Row(key, scopes(key), "listener", "LOGGING", line))
         If bits(0) = "listen" And programs(key) <> "" Then
@@ -170,6 +171,7 @@ Else
         End If
     Next
     If owners <> "" Then rows = AddRow(rows, owners)
+    rows = AddRow(rows, Row("sections", "listen|dynamic@2|owner", "summary", "LOGGING", "what this read is made of; @2: one row a program and scope, not a program"))
     rows = AddRow(rows, Row("listeners", scopes.Count, "summary", "LOGGING", "on_every_address=" & wide & ", dynamic_range=" & low & "-" & high & _
         ", udp_client_sockets_not_listed=" & clients & ", read_by=netstat"))
 End If

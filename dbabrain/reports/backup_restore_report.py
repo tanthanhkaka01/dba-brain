@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from dbabrain.lib import backup_policy, data_sources, page_banner, page_kit, page_source, target_flags, time_window
-from dbabrain.db import lockdown_store, restore_drill
+from dbabrain.db import report_head, restore_drill
 from dbabrain.db.backend import one_connection
 from dbabrain.lib.coerce import as_utc_datetime
 from dbabrain.lib.html_json import json_for_html
@@ -992,11 +992,11 @@ def render_restores(catalog, *, limit: int | None = None) -> str:
 # --------------------------------------------------------------------------- #
 # The pages
 # --------------------------------------------------------------------------- #
-def _links(report_dir: str | Path | None, here: str):
+def _held(report_dir: str | Path | None):
+    """What the folder holds, for the menu; the two pages of this module are written together."""
     if report_dir is None:
         return None
-    return page_banner.siblings_present(
-        lambda name: name == here or (Path(report_dir) / name).exists() or name in (BACKUP_PAGE, RESTORE_PAGE))
+    return lambda name: (Path(report_dir) / name).exists() or name in (BACKUP_PAGE, RESTORE_PAGE)
 
 
 #: The grouped tables' and the calendars' own rules - layout only; their look is Tabler's table, badge and
@@ -1024,8 +1024,8 @@ GROUPED_CSS = """
   .br-repo-line:last-child{border-bottom:0}
   .br-repo,.br-repo-fc{margin:2px 0}
   .br-repo .br-note{display:block}
-  /* The restore points: six kinds of day, six colours, not shades - each level means something else (at
-     least four different colours). They are six of the kit's first seven (kit 1.22.0, --k-c1 ..
+  /* The restore points: seven kinds of day, seven colours, not shades - each level means something else (at
+     least four different colours). They are the kit's first seven (kit 1.22.0, --k-c1 ..
      --k-c7), the ones any two of which stay apart for normal and colour-blind sight, in light and in dark: Tabler's
      azure and indigo, a diff's day and a day of logs only, were nearly the same. Green and blue: a full's or a
      diff's day a point-in-time restore covers all 24h of; rust and gold: one it reaches only in part, or at the
@@ -1038,12 +1038,21 @@ GROUPED_CSS = """
      but the whole day covered, is another colour, between the blue and the red). Violet: past the blue on the way
      to the red, and not the magenta an Oracle dump already is. */
   .rp-cal [data-k-level="6"]{background:var(--k-c2)}
-  .rp-legend{margin:2px 0 12px}
+  /* Such a day that the chain reaches a part of: the last of the kit's seven. It was grey, a day with nothing. */
+  .rp-cal [data-k-level="7"]{background:var(--k-c6)}
+  .rp-legend{margin:2px 0 12px;overflow-x:auto}
+  /* What the colours mean: a colour a row, an engine a column. */
+  .rp-legend table{border-collapse:collapse;font-size:12px;width:auto}
+  .rp-legend caption{caption-side:top;text-align:left;color:var(--muted);padding:0 0 4px}
+  .rp-legend th,.rp-legend td{padding:3px 14px 3px 0;text-align:left;white-space:nowrap;border-bottom:1px solid var(--line);font-weight:400}
+  .rp-legend thead th{font-weight:600}
+  .rp-legend .k-cal__swatch{display:inline-block;vertical-align:middle}
+  .rp-legend .rp-none{color:var(--muted)}
   /* RPO and RTO: the instance's in its card's header, each database's under its name. */
   .rp-objs{display:inline-flex;flex-wrap:wrap;gap:4px;margin:2px 0 4px}
   .rp-objs-head{margin:0 0 0 8px}
   .rp-row .rp-objs{display:flex;flex-direction:column;align-items:flex-start;gap:2px}
-  .rp-obj{font-weight:600}
+  .rp-obj{font-weight:600;white-space:normal;overflow-wrap:anywhere;text-align:left}
   /* A calendar is as wide as its weeks (from the oldest backup, 30 days at least). Each server_id is a
      row of its own (several servers sharing a row grouped too much, and a server's days were read
      against its neighbour's); the databases inside one sit side by side and wrap onto more rows when
@@ -1072,23 +1081,22 @@ GROUPED_JS = """document.addEventListener("click", function (event) {
 });"""
 
 
-def _fill(template: Path, replacements: dict[str, str]) -> str:
+def _fill(page: str, template: Path, replacements: dict[str, str]) -> str:
     replacements = {"__GROUPED_CSS__": page_source.style(GROUPED_CSS), "__GROUPED_JS__": GROUPED_JS, **replacements}
     html = page_source.read(template)
     for key, value in replacements.items():
         html = html.replace(key, value)
-    return page_kit.inline(html)
+    return page_kit.inline(report_head.body(page, html))
 
 
 def render_page(*, files: dict, snapshot_date: str, report_dir: str | Path | None = None,
                 backups: str = "", stamp: str = "", repositories: str = "", state: tuple[str, str] = ("", "")) -> str:
     """``backup.html``, its file rows baked in - every file but the logs, whose rows are each server's own
     file, fetched when *Log backups* is opened (0.41.0)."""
-    return _fill(TEMPLATE_HTML, {
+    return _fill("backup", TEMPLATE_HTML, {
         "__REPORT_CSS__": report_css(),
         "__BANNER_CSS__": page_banner.CSS,
-        "__PAGE_BANNER__": page_banner.render(alert=lockdown_store.page_notice(), console=data_sources.console_href(), title="Backups", snapshot_at=snapshot_date, here=BACKUP_PAGE, state=state,
-                                              links=_links(report_dir, BACKUP_PAGE)),
+        "__PAGE_BANNER__": report_head.head(BACKUP_PAGE, snapshot_at=snapshot_date, state=state, held=_held(report_dir)),
         "__SNAPSHOT_DATE__": snapshot_date,
         "__STAMP__": stamp,
         "__LOG_ROW_LIMIT__": str(backup_catalog_sections.log_rows()),
@@ -1105,11 +1113,10 @@ def render_restore_page(*, snapshot_date: str, report_dir: str | Path | None = N
                         drills: str = "", restores: str = "", repositories: str = "",
                         state: tuple[str, str] = ("", "")) -> str:
     """``restore.html``: restore points, drills, restores - all baked in."""
-    return _fill(RESTORE_TEMPLATE, {
+    return _fill("restore", RESTORE_TEMPLATE, {
         "__REPORT_CSS__": report_css(),
         "__BANNER_CSS__": page_banner.CSS,
-        "__PAGE_BANNER__": page_banner.render(alert=lockdown_store.page_notice(), console=data_sources.console_href(), title="Restores", snapshot_at=snapshot_date, here=RESTORE_PAGE, state=state,
-                                              links=_links(report_dir, RESTORE_PAGE)),
+        "__PAGE_BANNER__": report_head.head(RESTORE_PAGE, snapshot_at=snapshot_date, state=state, held=_held(report_dir)),
         "__SNAPSHOT_DATE__": snapshot_date,
         "__REPOSITORIES__": repositories,
         "__CALENDARS__": calendars,

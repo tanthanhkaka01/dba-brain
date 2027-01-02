@@ -1,155 +1,104 @@
-"""Turning capacity history into a date, without inventing one.
+"""When a disk is full, by the free space of its last two weeks - and no date where there is none to give.
 
-The store already held the answer nobody was computing: 192.0.2.115's ``L:`` volume fell from
-618 GB free to 163 GB in three days while ``SALESDB``'s log grew 21 -> 428 GB. Every report showed the
-current number, so a volume two days from full and one flat for a month rendered identically.
-
-A forecast is only worth having if it is trustworthy in the two cases that break naive ones — a
-shrink/regrow spike, and not enough history — so those are what these tests are about.
+One disk had two forecasts on one page: 7,776 days by the metric that alerts, which counted the databases alone, and 31 by
+the page, which began again whenever some gigabytes came free. Neither was right: it had lost 3 GB a day for two weeks.
+And a host without a database had no metric at all: nobody was told that one would be full in six weeks.
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, timedelta
+
+import pytest
 
 from dbabrain.lib import capacity_forecast as cf
 
-START = datetime(2026, 8, 1, 0, 0, 0, tzinfo=timezone.utc)
+START = date(2026, 12, 16)
 
 
-def _series(values, *, hours_apart=1.0):
-    return [((START + timedelta(hours=i * hours_apart)).strftime("%Y-%m-%dT%H:%M:%SZ"), v)
-            for i, v in enumerate(values)]
+def _days(values, *, skip=()):
+    return [((START + timedelta(days=at)).isoformat(), float(value)) for at, value in enumerate(values) if at not in skip]
 
 
-def test_a_steadily_draining_volume_gets_a_date():
-    # 500 GB free, losing 24 GB/day (1 GB/hour) over two days.
-    result = cf.forecast(_series([500 - i for i in range(48)]))
-
-    assert result["status"] == "ok"
-    assert round(result["per_day"]) == -24
-    # 452 GB left at 24 GB/day is a bit under 19 days.
-    assert 18 < result["days_to_threshold"] < 20
+def _of(values, total=1000.0, **more):
+    return cf.forecast(_days(values), total=total, **more)
 
 
-def test_a_flat_volume_has_no_exhaustion_date():
-    """"Never full" must be expressed as no date, not as a huge number that sorts oddly."""
-    result = cf.forecast(_series([300.0] * 24))
-
-    assert result["status"] == "ok"
-    assert result["per_day"] == 0
-    assert result["days_to_threshold"] is None
+def test_a_disk_that_falls_steadily_has_a_date():
+    result = _of([120 - 3 * day for day in range(15)])
+    assert (result["per_day"], result["days_to_full"]) == (-3.0, 26.0)
+    assert cf.said(result) == "loses 3.00 GB a day over 15 days since 2026-12-16"
 
 
-def test_a_growing_volume_has_no_exhaustion_date():
-    result = cf.forecast(_series([100 + i for i in range(24)]))
-
-    assert result["days_to_threshold"] is None
-
-
-def test_a_shrink_does_not_reverse_the_trend():
-    """The case a least-squares fit gets backwards. The volume is draining hard; halfway through,
-    someone frees 300 GB. Fitting the whole series reports GROWTH on a volume that is emptying —
-    the median of pairwise slopes steps over the jump instead."""
-    draining = [500 - i * 5 for i in range(24)]          # -120 GB/day
-    after_shrink = [700 - i * 5 for i in range(24)]      # freed, then draining again
-    result = cf.forecast(_series(draining + after_shrink))
-
-    assert result["status"] == "ok"
-    assert result["per_day"] < 0, "a drained volume must not read as growing"
-    assert result["resets"] >= 1
-    # Only the post-shrink segment is used, so the reported history is the shorter one.
-    assert result["points"] == len(after_shrink)
+@pytest.mark.parametrize("values", [[300] * 15, [300 + day for day in range(15)]])
+def test_a_disk_that_does_not_fill_has_none(values):
+    result = _of(values)
+    assert result["days_to_full"] is None and result["per_day"] is not None and cf.said(result).startswith("does not fill")
 
 
-def test_ordinary_jitter_is_not_mistaken_for_a_shrink():
-    """Reset detection keyed on the series' RANGE trimmed an 8-day history down to
-    "12 resets seen" and insufficient_history on volumes nobody had touched: a nearly-flat series
-    has a tiny range, so normal noise clears any fraction of it. The rule is "many times the
-    typical step" instead."""
-    values = [300.0 + (0.05 if i % 2 else -0.05) for i in range(60)]
-
-    result = cf.forecast(_series(values))
-
-    assert result["status"] == "ok"
-    assert result["resets"] == 0
-    assert result["points"] == 60
+def test_some_gigabytes_that_come_free_do_not_start_the_count_again():
+    """270 GB to 207 in two weeks, 4 GB of it back on one day: by the old rule its history began that day."""
+    values = [270, 266.5, 263, 259.5, 256, 260, 256.5, 253, 249.5, 246, 242.5, 239, 235.5, 232, 228.5]
+    result = _of(values, total=3725)
+    assert result["cleaned_on"] == "" and -3.6 < result["per_day"] < -2.8 and result["days_read"] == 15
 
 
-def test_too_few_samples_refuses_rather_than_reporting_no_growth():
-    """The most dangerous output this module could produce is a confident "0 GB/day, never full"
-    from two samples."""
-    result = cf.forecast(_series([500, 499]))
-
-    assert result["status"] == "insufficient_history"
-    assert result["days_to_threshold"] is None if "days_to_threshold" in result else True
-    assert "sample" in result["reason"]
+def test_a_cleanup_is_said_and_both_its_sides_count():
+    """Fourteen days of -5 GB with 200 GB freed in the middle: over the whole of it the disk seems to gain."""
+    values = [100 - 5 * day for day in range(8)] + [265 - 5 * day for day in range(7)]
+    result = _of(values)
+    assert (result["per_day"], result["cleaned_on"], result["days_to_full"]) == (-5.0, "2026-12-24", 47.0)
+    assert "the room that was freed on 2026-12-24 is not counted" in cf.said(result)
 
 
-def test_samples_crammed_into_a_few_minutes_say_nothing_about_tomorrow():
-    result = cf.forecast(_series([500 - i for i in range(20)], hours_apart=0.05))
-
-    assert result["status"] == "insufficient_history"
-
-
-def test_a_reserve_counts_as_full():
-    """"Full" is reaching the reserve, not zero: a volume at its last 50 GB is already an
-    incident."""
-    with_reserve = cf.forecast(_series([500 - i for i in range(48)]), floor=50.0)
-    without = cf.forecast(_series([500 - i for i in range(48)]), floor=0.0)
-
-    assert with_reserve["days_to_threshold"] < without["days_to_threshold"]
+def test_a_cleanup_of_yesterday_leaves_the_pace_of_the_days_before_it():
+    result = _of([100 - 5 * day for day in range(14)] + [300])
+    assert (result["per_day"], result["days_to_full"]) == (-5.0, 60.0)
 
 
-def test_a_growing_database_file_projects_to_its_ceiling():
-    result = cf.forecast(_series([100 + i for i in range(48)]), direction="up", ceiling=200.0)
+def test_a_disk_that_a_job_clears_every_week_is_judged_by_what_is_left():
+    """It falls 20 GB a day and gets 120 back each Sunday: at the pace of a weekday it would be full on Thursday, every week."""
+    week = [300, 280, 260, 240, 220, 200]
+    result = _of([*week, *week, *week][:15], total=500)
+    assert result["cleaned_on"] == "" and (result["days_to_full"] is None or result["days_to_full"] > 60)
 
-    assert result["status"] == "ok"
-    assert result["per_day"] > 0
-    assert result["days_to_threshold"] is not None
+
+def test_too_few_days_are_no_forecast_and_never_a_disk_that_does_not_fill():
+    result = _of([500, 400, 300])
+    assert result["per_day"] is None and result["days_to_full"] is None
+    assert cf.said(result) == "no forecast yet: free space of 3 day(s) is stored and it takes 7"
 
 
-# --------------------------------------------------------------------------- #
-# Policy
-# --------------------------------------------------------------------------- #
-def test_horizons_come_from_config_not_from_code():
+def test_a_day_without_a_read_changes_no_pace():
+    values = [120 - 3 * day for day in range(15)]
+    assert cf.forecast(_days(values, skip=(4, 5, 9)), total=1000)["per_day"] == -3.0
+
+
+def test_what_must_stay_free_is_not_room():
+    assert _of([120 - 3 * day for day in range(15)], reserve=48)["days_to_full"] == 10.0
+    assert _of([60 - 3 * day for day in range(15)], reserve=48)["days_to_full"] == 0.0
+
+
+# --------------------------------------------------------------------------- how near is a finding
+def test_the_horizons_are_the_configurations():
     policy = {"defaults": {"critical_days_to_full": 10, "warning_days_to_full": 20}}
-
     assert cf.horizons(policy) == (10, 20)
-    assert cf.severity_for(5, policy) == "CRITICAL"
-    assert cf.severity_for(15, policy) == "WARNING"
-    assert cf.severity_for(500, policy) == "OK"
+    assert [cf.severity_for(days, policy) for days in (9.9, 10, 19.9, 20, None)] == ["CRITICAL", "WARNING", "WARNING", "OK", "OK"]
 
 
-def test_a_volume_can_override_the_fleet_horizons():
-    """A 4 TB data volume and a 60 GB system volume are not the same problem."""
-    policy = {
-        "defaults": {"critical_days_to_full": 30, "warning_days_to_full": 90, "reserve_gb": 0},
-        "overrides": [{"server_id": "ACME-1", "item": "L:\\", "critical_days_to_full": 45,
-                       "reserve_gb": 50}],
-    }
-
-    assert cf.horizons(policy, server_id="ACME-1", item="L:\\")[0] == 45
-    assert cf.reserve_gb(policy, server_id="ACME-1", item="L:\\") == 50
-    # A different volume on the same server keeps the fleet default.
-    assert cf.horizons(policy, server_id="ACME-1", item="C:\\")[0] == 30
+def test_a_volume_has_limits_of_its_own_under_either_spelling():
+    """SQL Server says ``L:\\`` and the host ``L:``: the exception was written in the first and is read by the second."""
+    policy = {"defaults": {"critical_days_to_full": 7, "warning_days_to_full": 30},
+              "overrides": [{"server_id": "ACME-1", "item": "L:\\", "critical_days_to_full": 45, "warning_days_to_full": 120, "reserve_gb": 50}]}
+    for item in ("L:\\", "L:", "l:"):
+        assert cf.horizons(policy, server_id="ACME-1", item=item) == (45, 120) and cf.reserve_gb(policy, server_id="ACME-1", item=item) == 50
+    assert cf.horizons(policy, server_id="ACME-1", item="C:") == cf.horizons(policy, server_id="ACME-2", item="L:") == (7, 30)
+    assert cf.horizons({"overrides": [{"item": "/", "critical_days_to_full": 3}]}, item="/")[0] == 3
 
 
-def test_no_date_is_never_a_severity():
-    assert cf.severity_for(None) == "OK"
-
-
-def test_the_refusal_reads_as_a_refusal():
-    text = cf.describe(cf.forecast(_series([500, 499])))
-
-    assert "insufficient history" in text
-
-
-def test_the_slope_is_the_median_of_every_pair_and_two_samples_of_one_moment_are_no_pair():
-    """Held to the definition, written out: neighbours alone would follow the noise, and a pair of one moment has no slope."""
-    import statistics
-
-    from dbabrain.lib.capacity_forecast import _theil_sen_per_day
-
-    points = [(0.0, 100.0), (3600.0, 97.0), (3600.0, 96.0), (7200.0, 120.0), (10800.0, 90.0), (18000.0, 88.0), (21600.0, 89.5)]
-    pairs = [(b[1] - a[1]) / (b[0] - a[0]) * 86400.0 for at, a in enumerate(points) for b in points[at + 1:] if b[0] > a[0]]
-    assert len(pairs) == 20 and _theil_sen_per_day(points) == statistics.median(pairs)
-    assert _theil_sen_per_day([(5.0, 1.0), (5.0, 2.0)]) == 0.0
+def test_the_limits_a_node_was_given_before_are_brought_to_the_shipped_ones_and_its_own_stay():
+    shipped = {"capacity_policy": {"defaults": {"critical_days_to_full": 7, "warning_days_to_full": 30, "reserve_gb": 0}}}
+    given = {"capacity_policy": {"defaults": {"critical_days_to_full": 30, "warning_days_to_full": 90, "reserve_gb": 5}}}
+    assert len(cf.state_horizons(given, shipped)) == 2 and given["capacity_policy"]["defaults"] == {
+        "critical_days_to_full": 7, "warning_days_to_full": 30, "reserve_gb": 5}
+    assert cf.state_horizons(given, shipped) == []
+    own = {"capacity_policy": {"defaults": {"critical_days_to_full": 30, "warning_days_to_full": 60}}}
+    assert cf.state_horizons(own, shipped) == [] and own["capacity_policy"]["defaults"]["warning_days_to_full"] == 60

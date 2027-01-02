@@ -213,15 +213,16 @@ def test_a_skip_names_what_refused_it_the_certificate_for_a_feature_and_the_key_
     assert notes == [("node certificate", "node_certificate"), ("dbabrain key", "dbabrain_key")]
 
 
-def test_the_reports_door_on_a_node_never_registered_says_how_and_exits_0(node, monkeypatch, capsys):
-    """No certificate is a state, not a failure: a metrics-only install is a correct one."""
+def test_the_reports_door_on_a_node_never_registered_says_how_and_exits_3(node, monkeypatch, capsys):
+    """The report asked for was not built, and 0 said it was (2.10.0.28). A metrics-only install is a correct one all the
+    same: its scheduler does not start such a command."""
     from dbabrain.reports import cli as reports_cli
 
     monkeypatch.setenv("DBABRAIN_DATA_DIR", str(node))
 
     code = reports_cli.main(["--config", "config.json", "inventory-workflow"])
 
-    assert code == 0
+    assert code == dk.EXIT_NEEDS_KEY
     assert "dbabrain mcp register" in capsys.readouterr().err
 
 
@@ -273,7 +274,7 @@ def test_with_no_certificate_run_scheduled_runs_no_report_not_even_an_alert(node
 
     code = reports_cli.main(["--config", "config.json", "run-scheduled"])
 
-    assert code == 0 and ran == [], "no certificate is a state: said, exit 0, and no report runs"
+    assert code == dk.EXIT_NEEDS_KEY and ran == []
     err = capsys.readouterr().err
     assert "dbabrain mcp register" in err and "metric alerts run" not in err
 
@@ -305,15 +306,17 @@ def test_a_certificate_dbabrain_dev_has_not_confirmed_within_the_window_starts_n
     assert not decision.allowed and "last confirmed by dbabrain.dev" in decision.sentence
 
 
-@pytest.mark.parametrize("command", ["restore-by-id", "restore-latest", "restore-workflow", "backup"])
+@pytest.mark.parametrize("command", ["restore-by-id", "restore-latest", "restore-workflow", "backup", "backup-add",
+                                     "restore-add"])
 def test_a_restore_by_hand_is_refused_at_the_door_without_a_certificate(node, monkeypatch, capsys, command):
     # The operator, 2026-12-17: *block it too* - no run of backup / restore passes without the certificate.
     from dbabrain.backup_restore import cli as backup_cli
 
     monkeypatch.setattr(backup_cli, "parse_args", lambda _argv: argparse.Namespace(command=command, key=None,
-                                                                                    key_base64=None, request=None))
+                                                                                    key_base64=None, request="{}"))
     monkeypatch.setenv("DBABRAIN_DATA_DIR", str(node))
-    assert backup_cli.main([command]) == 0, "no certificate is a state: the door says so and exits 0"
+    # 2.10.0.28: it ended with 0, and a script that registered an entry this way went on believing that it had.
+    assert backup_cli.main([command]) == dk.EXIT_NEEDS_KEY
     err = capsys.readouterr().err
     assert "registration certificate" in err and "dbabrain mcp register" in err and "goes on" not in err
 

@@ -804,9 +804,15 @@ def _backup_ready(spec: DockerDbSpec) -> dict[str, Any]:
             f"      - 'mkdir -p \"{wal}\" && chown -R postgres:postgres \"{folder}\" && exec docker-entrypoint.sh \"$$@\"'",
             "      - docker-entrypoint",
         ])
+        # PostgreSQL drops its own copy of a segment once this answers 0, so the copy and its folder are on the disk first: a
+        # host that stopped left an empty file under a segment's name. Written beside it and renamed, a copy cut off half way
+        # is written again; "test ! -f" refused it for good, and the archive stood still. A segment that is there already and
+        # is the same is done. "$$" is compose's escape for "$".
+        archive = (f'd={wal}; f="$$d/%f"; if [ -f "$$f" ]; then cmp -s "%p" "$$f" && sync "$$f" "$$d" && exit 0 || exit 1; fi; '
+                   'cp "%p" "$$f.part" && sync "$$f.part" && mv "$$f.part" "$$f" && sync "$$d"')
         ready["pg_archive_args"] = "\n".join([
             "      - -c", "      - archive_mode=on",
-            "      - -c", f"      - archive_command=test ! -f {wal}/%f && cp %p {wal}/%f",
+            "      - -c", f"      - 'archive_command={archive}'",
             "      - -c", "      - summarize_wal=on",
         ])
     else:

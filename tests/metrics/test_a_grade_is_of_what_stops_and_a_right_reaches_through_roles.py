@@ -131,8 +131,8 @@ def test_a_certificate_is_graded_by_what_its_expiry_stops():
 
 def test_a_shutdown_somebody_typed_is_no_crash_and_names_who():
     code = _code("sqlserver/116_sqlserver_instance_restart.sql")
-    assert "xp_readerrorlog @n, 1, N'Server shut down by', NULL, @stop_from, @stop_to" in code
-    assert code.count("kind = 'stop' WHERE archive IS NULL") == 3
+    assert "'stop', N'Server shut down by'" in code and "xp_readerrorlog @n, 1, @txt, NULL, @stop_from, @stop_to" in code
+    assert code.count("'stop', N'") == 3, "each of the three lines a stop writes"
 
 
 def test_a_run_that_was_cut_short_is_never_the_plan_another_is_held_to():

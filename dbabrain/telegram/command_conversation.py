@@ -37,7 +37,7 @@ from dbabrain.db import DbaBrainStore
 from dbabrain.lib.paths import DEFAULT_DATA_DIR, REPO_ROOT, TOOL_ROOT  # noqa: F401 - one definition, see that module
 from dbabrain.telegram.command_base import SupportCommand, _dispatch_log, _parameter_at_position
 from dbabrain.telegram.command_replies import COMMAND_STATUS_DONE
-from dbabrain.telegram.command_cli import safe_error_summary
+from dbabrain.telegram.command_cli import over_maximum, safe_error_summary
 
 
 def load_json_object(path: Path, root_key: str) -> list[dict[str, Any]]:
@@ -152,7 +152,7 @@ def answer_rejection(parameter: dict[str, Any], value: str) -> str | None:
                                         flags=re.IGNORECASE):
             return str(parameter.get("validation_error")
                        or f"Invalid value for {parameter.get('name', 'this step')}.")
-    return None
+    return over_maximum(parameter, candidate)
 
 
 def prompt_condition_holds(

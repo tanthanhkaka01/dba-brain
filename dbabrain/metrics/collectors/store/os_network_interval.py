@@ -156,7 +156,7 @@ def evaluate(handover: dict, env: dict | None = None) -> list[dict]:
             graded = "" if first["packets"] >= min_packets else f" (fewer than {min_packets:g} packets - not graded)"
             rows.append(store_reads.row(f"{name} {what}", f"{pct:.3f}", "%", status,
                              f"{what} {first[what]:.0f} of {first['packets']:.0f} packets ({pct:.2f}%){graded}, "
-                             f"sustained {above} of {sustain}, {what}_in_interval={first[what]:.0f}, "
+                             f"{store_reads.sustained_text(above, sustain, levels)}, {what}_in_interval={first[what]:.0f}, "
                              f"packets_in_interval={first['packets']:.0f}, {span}, {limits}, {sources}"))
         if first["speed"] is None:
             rows.append(store_reads.row(f"{name} utilisation", None, "%", "OK",
@@ -169,7 +169,7 @@ def evaluate(handover: dict, env: dict | None = None) -> list[dict]:
         pct = first["mbps"] * 100 / first["speed"]
         rows.append(store_reads.row(f"{name} utilisation", f"{pct:.1f}", "%", status,
                          f"busier direction {first['mbps']:.1f} of {first['speed']:g} Mbps ({pct:.1f}%), "
-                         f"sustained {above} of {sustain}, mbps={first['mbps']:.2f}, speed_mbps={first['speed']:g}, "
+                         f"{store_reads.sustained_text(above, sustain, levels)}, mbps={first['mbps']:.2f}, speed_mbps={first['speed']:g}, "
                          f"{span}, {limits}, {sources}"))
     return rows
 

@@ -52,7 +52,9 @@ BEGIN TRY
     SELECT 'network:endpoint ' + e.name, CASE WHEN e.is_encryption_enabled = 1 THEN 'encrypted, ' + e.encryption_algorithm_desc ELSE 'not encrypted' END, 'state', 'network',
            'endpoint ' + e.name, LOWER(e.role_desc) + ' of mirroring, ' + LOWER(e.state_desc)
     FROM sys.database_mirroring_endpoints AS e;
-END TRY BEGIN CATCH END CATCH;
+END TRY BEGIN CATCH
+    INSERT INTO #fact VALUES ('network', 'unreadable', 'unreadable', 'network', 'endpoints', 'the endpoints are not read: ' + LEFT(ERROR_MESSAGE(), 300));
+END CATCH;
 
 BEGIN TRY
     INSERT INTO #fact
@@ -100,7 +102,9 @@ END CATCH;
 BEGIN TRY
     SELECT @sessions = COUNT(*), @encrypted = SUM(CASE WHEN c.encrypt_option = 'TRUE' THEN 1 ELSE 0 END), @sql_logins = SUM(CASE WHEN c.auth_scheme = 'SQL' THEN 1 ELSE 0 END)
     FROM sys.dm_exec_connections AS c WHERE c.net_transport <> 'Shared memory' AND c.parent_connection_id IS NULL;
-END TRY BEGIN CATCH END CATCH;
+END TRY BEGIN CATCH
+    SELECT @sessions = NULL, @encrypted = NULL, @sql_logins = NULL;   -- 'not read' in the summary
+END CATCH;
 
 SELECT metric_item, metric_value, metric_unit, status, message
 FROM

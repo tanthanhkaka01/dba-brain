@@ -8,6 +8,7 @@ one report, and a log field escaped two ways is a log line that no longer splits
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import datetime, timezone
 
 
@@ -47,3 +48,14 @@ def format_message_time(value: datetime | None = None) -> str:
     from dbabrain.lib.timezone import format_display
 
     return format_display(value)
+
+
+def some_of(names: Iterable[object], most: int, *, between: str = ", ") -> str:
+    """The first ``most`` of ``names`` in one line, and how many it leaves out: ``a, b and 3 more``.
+
+    Take it where the line is written, never before: a list cut where it was read was counted afterwards, and a page said 20
+    logins where 25 had an old password.
+    """
+    listed = [str(name) for name in names]
+    left = len(listed) - most
+    return between.join(listed[:most]) + (f" and {left} more" if left > 0 else "")

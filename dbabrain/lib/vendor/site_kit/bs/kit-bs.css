@@ -1,4 +1,4 @@
-/* Site kit 1.22.7 - kit-bs: the kit on app pages built with Bootstrap 5.3 / Tabler 1.x (README "Bootstrap and Tabler apps").
+/* Site kit 1.31.1 - kit-bs: the kit on app pages built with Bootstrap 5.3 / Tabler 1.x (README "Bootstrap and Tabler apps").
    Load, in this order: ../kit.css, tabler.min.css, bootstrap-icons.min.css, kit-bs.css, then the app's own few rules;
    ../kit.js and kit-bs.js in <head> (no defer), bootstrap.bundle.min.js at the end of <body>.
    1. Tabler's tokens follow the kit's (type, colours light and dark, corners, shadows): every Bootstrap / Tabler
@@ -6,7 +6,8 @@
    2. The app frame for such pages (the "Shell Kit", sk- classes): a side menu that
       folds to its icons and is a drawer on narrow screens, a top bar, page head, filter bar, stat cards, tables usable
       on a phone, floating buttons, "what's new". It looks like the kit's own .k-app frame.
-   3. App building blocks (1.15.0); 4. store blocks (1.20.0; the category bar 1.21.0): a shop's catalogue, cart and floating contact buttons.
+   3. App building blocks (1.15.0); 4. store blocks (1.20.0; the category bar 1.21.0): a shop's catalogue, cart and floating contact buttons;
+      5. a shop's pages (1.29.0): head and foot, kinds to choose from, a price worked out, parts beside each other.
    Light and dark: the kit's [data-theme] on <html> (kit.js), which Tabler 1.6 reads as its own. */
 
 /* ---------- 1. Tabler's tokens from the kit's ---------- */
@@ -574,11 +575,11 @@ html.sk-embed .sk-shell > .page-wrapper { margin-left: 0 !important; }
 .sk-fab-round { display: grid; place-items: center; width: 3rem; height: 3rem; padding: 0; border-radius: 50%; font-size: 1.3rem; box-shadow: var(--k-shadow-lg); }
 html.sk-embed .sk-fab-stack { display: none !important; }
 :root { --sk-fitbar-h: 2.75rem; }
-.sk-fitbar { background: var(--sk-fitbar-bg, var(--k-accent)); }
+.sk-fitbar { min-height: var(--sk-fitbar-h); background: var(--sk-fitbar-bg, var(--k-accent)); }
 .sk-fitbar-in { display: flex; align-items: stretch; min-width: 0; }
 .sk-fitbar-links { flex: 1 1 auto; flex-wrap: wrap; min-width: 0; height: var(--sk-fitbar-h); overflow: hidden; }
 .sk-fitbar .sk-fitbar-links .nav-link, .sk-fitbar-toggle { display: flex; align-items: center; gap: .4rem; height: var(--sk-fitbar-h);
-    padding: 0 .8rem; color: var(--sk-fitbar-ink, #fff); font-size: .92rem; font-weight: 500; white-space: nowrap; }
+    padding: 0 .8rem; color: var(--sk-fitbar-ink, #fff); font-size: .92rem; font-weight: var(--sk-fitbar-weight, 500); white-space: nowrap; }
 .sk-fitbar .sk-fitbar-links .nav-link:hover, .sk-fitbar .sk-fitbar-links .nav-link.active, .sk-fitbar-toggle:hover,
 .sk-fitbar-toggle[aria-expanded="true"] { color: var(--sk-fitbar-ink, #fff); background: rgb(0 0 0 / .12); }
 .sk-fitbar-toggle { border: 0; background: rgb(0 0 0 / .08); font-weight: 600; }
@@ -618,6 +619,294 @@ html.sk-embed .sk-fab-stack { display: none !important; }
 @media (prefers-reduced-motion: reduce) { .sk-rail-item { transition: none; } }
 html.sk-embed .sk-rail-start, html.sk-embed .sk-rail-end { display: none !important; }
 
+/* ---------- 5. A shop's pages (1.29.0) ----------
+   Whole pages of a selling site: its head and foot, the kinds of goods over the products, a price worked out, words with
+   what to read next beside them, a picture beside a rule. A page sets its colours on :root and writes no rules of its own
+   for these:
+     --sk-tone-1, --sk-tone-2   the two grounds of bars, bands and heads (dark words on them)
+     --sk-hot                   a count, an amount to see first
+     --sk-head-ink              headings; --sk-accent-deep: small words in the accent; --sk-accent-soft: its palest ground
+     --sk-rail-start-bg, --sk-rail-end-bg, --sk-rail-ink; --sk-fitbar-weight: the heads of the two columns of pictures; the bar
+   <html data-sk-soft>          rounder corners, pill buttons, words a step heavier, headings told by their colour
+   .sk-store-bar                a thin bar above the head: address, hours, telephone
+   .sk-store-head               the head, always in sight; .sk-store-brand > .sk-store-logo + .sk-store-name; .sk-search (a
+                                form with .input-group: one pill, the button's ground only when pointed at); .sk-hotline;
+                                .sk-cart-btn > .sk-cart-icon (with .sk-count-dot) + its name
+   .sk-store-foot               the foot; .sk-store-foot-head, .sk-store-copyright, .sk-store-version
+   .sk-fab-round.sk-pictured    a floating button that is a picture, no disc behind it
+   .sk-strip                    goods running by on a band: .sk-strip-head, .sk-strip-track > .sk-strip-item (img,
+                                .sk-strip-words, .sk-strip-off)
+   .sk-price-old, .sk-price-off a price before a cut; the cut
+   .sk-product-kinds, .sk-product-words   what a card says of its product: its kinds, two lines about it
+   .sk-section-head             a part's name on a pill, a link at the right
+   .sk-filter > a.sk-filter-item (<small>count</small>, aria-current="page")   kinds to choose from: all in sight on a wide
+                                screen, one line to push aside on a phone
+   .sk-variants                 a product's kinds as buttons; .sk-line (img, .sk-line-info): a line of a cart or an order
+   .sk-beside > text + .sk-beside-side      words and, from 992 px, a column beside them that stays in sight; from one edge of
+                                the page to the other. --sk-beside-text (46rem), --sk-beside-top (9.5rem)
+   .sk-duo (.sk-duo-even) > 2 parts         beside each other from 992 px, the first wider (or both alike)
+   .sk-article (.sk-article-wide: as wide as the page), .sk-article-date, .sk-article-more
+   .sk-read-cards > a.sk-read-card (.sk-read-pic, <b>, <small>)   articles to read next
+   .sk-quote                    a price worked out: .sk-quote-steps (each <h3> + .sk-quote-choices of .btn), .sk-quote-result
+                                (<b> the amount, <dl> its lines, <ul> what it holds). In two columns from 992 px
+   table.k-table.sk-prices      prices by row and column; .sk-prices-list: names at the left, amounts at the right
+   .sk-figures > .sk-figure (.sk-figure-end)   a picture beside words, left or right */
+:root {
+    --sk-tone-1: color-mix(in srgb, var(--k-accent) 24%, var(--k-surface));
+    --sk-tone-2: color-mix(in srgb, var(--k-accent) 12%, var(--k-surface));
+    --sk-hot: var(--k-bad);
+    --sk-head-ink: var(--k-ink);
+    --sk-accent-deep: var(--k-accent);
+    --sk-accent-soft: color-mix(in srgb, var(--k-accent) 9%, var(--k-surface));
+    --sk-beside-text: 46rem;
+    --sk-beside-top: 9.5rem;
+}
+html[data-sk-soft] { --k-radius-sm: 18px; --k-radius: 26px; --k-radius-lg: 34px; }
+html[data-sk-soft], html[data-sk-soft] [data-bs-theme] { --tblr-border-radius: 14px; --tblr-border-radius-sm: 10px; --tblr-border-radius-lg: 20px; --tblr-border-radius-xl: 26px; }
+:where(html[data-sk-soft]) body { font-weight: 500; }
+:where(html[data-sk-soft]) :is(h1, h2, h3), :where(html[data-sk-soft]) :is(.h1, .h2, .h3, .h4) { color: var(--sk-head-ink); font-weight: 700; letter-spacing: -.01em; }
+:where(html[data-sk-soft]) .btn { --tblr-btn-border-radius: 999px; border-radius: 999px; font-weight: 600; }
+:where(html[data-sk-soft]) :is(.card, .list-group) { border-radius: var(--k-radius); overflow: hidden; }
+:where(html[data-sk-soft]) :is(.sk-product, .sk-shelf-item) { border-radius: var(--k-radius); }
+:where(html[data-sk-soft]) a { text-decoration: none; }
+:where(html[data-sk-soft]) .card-body > h2 { font-size: 1.05rem; }
+.sk-rail-start .sk-rail-head { color: var(--sk-rail-ink, var(--k-on-accent)); background: var(--sk-rail-start-bg, var(--k-accent)); }
+.sk-rail-end .sk-rail-head { color: var(--sk-rail-ink, var(--k-on-accent)); background: var(--sk-rail-end-bg, var(--k-accent)); }
+
+.sk-store-bar { background: var(--sk-tone-2); color: var(--k-ink); padding: .35rem 0; }
+.sk-store-bar a { color: inherit; }
+.sk-store-bar a:hover { text-decoration: underline; }
+.sk-store-head { position: sticky; top: 0; z-index: 1020; background: var(--k-surface); border-bottom: 1px solid var(--k-line); }
+.sk-store-brand { display: inline-flex; align-items: center; gap: .5rem; min-width: 0; color: var(--k-ink); font-weight: 700; font-size: 1.25rem; white-space: nowrap; }
+.sk-store-name { overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 575.98px) { .sk-store-head .sk-store-brand { flex: 1; font-size: 1.02rem; } }
+.sk-store-logo { width: 2.5rem; height: 2.5rem; border-radius: 50%; object-fit: cover; }
+.sk-search .input-group { background: var(--k-surface); border: 1px solid var(--k-accent); border-radius: 999px; }
+.sk-search .input-group:focus-within { box-shadow: 0 0 0 .2rem color-mix(in srgb, var(--k-accent) 18%, transparent); }
+.sk-search .form-control, .sk-search .form-control:focus { background: none; border: 0; border-radius: 999px 0 0 999px; box-shadow: none; }
+.sk-search .btn { margin: 3px; padding: .35rem .9rem; color: var(--k-ink); background: none; border: 0; border-radius: 999px !important; box-shadow: none; }
+.sk-search .btn:hover, .sk-search .btn:focus-visible { color: var(--k-ink); background: var(--sk-tone-1); }
+.sk-hotline { align-items: center; gap: .5rem; color: var(--k-ink); line-height: 1.1; }
+.sk-hotline i { color: var(--k-accent); font-size: 1.8rem; }
+.sk-hotline small { display: block; color: var(--k-muted); }
+.sk-cart-btn { display: inline-flex; flex: none; align-items: center; gap: .9rem; padding: .4rem .9rem; color: var(--k-ink); font-weight: 600; background: var(--sk-tone-2); border: 0; border-radius: 2rem; }
+.sk-cart-btn:hover, .sk-cart-btn:focus-visible { color: var(--k-ink); background: color-mix(in srgb, var(--sk-hot) 9%, var(--sk-tone-2)); }
+.sk-cart-icon { position: relative; display: inline-flex; font-size: 1.45rem; line-height: 1; }
+.sk-cart-icon img { display: block; width: 2rem; height: 2rem; object-fit: contain; }
+.sk-cart-btn .sk-count-dot { top: -.5rem; right: -.65rem; color: #fff; background: var(--sk-hot); }
+@media (max-width: 575.98px) { .sk-cart-btn { flex-direction: column; gap: .1rem; padding: .35rem .7rem; font-size: .68rem; line-height: 1.1; border-radius: .75rem; } .sk-cart-icon { font-size: 1.25rem; } }
+.sk-store-foot { margin-top: 2rem; background: var(--k-surface); border-top: 3px solid var(--sk-tone-1); }
+.sk-store-foot-head { color: var(--sk-hot); font-size: .85rem; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
+.sk-store-foot li { margin-bottom: .35rem; }
+.sk-store-copyright { color: var(--k-ink); background: var(--sk-tone-2); }
+.sk-store-version { margin-left: .5rem; opacity: .8; }
+.sk-fab-round.sk-pictured, .sk-fab-round.sk-pictured:hover { width: 4.75rem; height: 4.75rem; background: none; border: 0; border-radius: 1rem; box-shadow: none; }
+.sk-fab-round.sk-pictured img { width: 100%; height: 100%; object-fit: contain; filter: drop-shadow(0 2px 4px rgb(0 0 0 / .28)); transition: transform .15s; }
+.sk-fab-round.sk-pictured:hover img { transform: scale(1.07); }
+@media (max-width: 575.98px) { .sk-fab-round.sk-pictured, .sk-fab-round.sk-pictured:hover { width: 3.9rem; height: 3.9rem; } }
+@media (prefers-reduced-motion: reduce) { .sk-fab-round.sk-pictured img { transition: none; } }
+
+.sk-strip { display: flex; align-items: stretch; gap: .75rem; padding: .6rem; border-radius: var(--k-radius); color: var(--k-ink); background: linear-gradient(120deg, var(--sk-tone-1) 0%, color-mix(in srgb, var(--sk-tone-1), var(--sk-tone-2)) 50%, var(--sk-tone-2) 100%); }
+.sk-strip-head { display: flex; flex: 0 0 9.5rem; flex-direction: column; justify-content: center; padding-left: .5rem; }
+.sk-strip-head i { font-size: 1.4rem; line-height: 1; }
+.sk-strip-head h2 { margin: .2rem 0; color: var(--k-ink); font-size: 1.15rem; font-weight: 700; }
+.sk-strip-track { display: flex; flex: 1 1 0; gap: 12px; min-width: 0; overflow-x: auto; scroll-snap-type: x proximity; scrollbar-width: none; }
+.sk-strip-track::-webkit-scrollbar { display: none; }
+.sk-strip-item { position: relative; display: flex; flex: 0 0 17rem; align-items: center; gap: .6rem; padding: .5rem; color: var(--k-ink); background: var(--k-surface); border-radius: var(--k-radius-sm); scroll-snap-align: start; }
+.sk-strip-item img { flex: none; width: 4.5rem; height: 4.5rem; object-fit: contain; }
+.sk-strip-words { min-width: 0; font-size: .85rem; line-height: 1.35; }
+.sk-strip-words b { display: -webkit-box; margin-bottom: .2rem; overflow: hidden; font-weight: 500; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.sk-strip-words s, .sk-price-old { color: var(--k-muted); font-weight: 400; }
+.sk-strip-words strong { color: var(--sk-price); }
+.sk-strip-off, .sk-price-off { padding: .05rem .35rem; color: #fff; font-size: .75rem; font-weight: 700; background: var(--sk-price); border-radius: .35rem; }
+.sk-strip-off { position: absolute; top: .35rem; left: .35rem; }
+@media (max-width: 575.98px) { .sk-strip { flex-direction: column; } .sk-strip-track { flex: none; } .sk-strip-head { flex: none; flex-direction: row; align-items: center; gap: .5rem; justify-content: flex-start; } .sk-strip-item { flex-basis: 15.5rem; } }
+
+.sk-product-kinds, .sk-product-words { display: -webkit-box; overflow: hidden; color: var(--k-muted); font-size: .8rem; line-height: 1.4; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.sk-product-kinds b { color: var(--sk-accent-deep); font-weight: 600; }
+.sk-section-head { display: flex; align-items: center; gap: 1rem; margin: 1.8rem 0 .85rem; }
+.sk-section-head h2 { margin: 0; padding: .45rem 1.15rem; color: var(--sk-head-ink); font-size: 1.12rem; font-weight: 700; background: var(--sk-tone-1); border-radius: 999px; }
+.sk-section-head a { margin-left: auto; font-size: .9rem; white-space: nowrap; }
+.sk-filter { position: relative; display: flex; flex-wrap: wrap; gap: .4rem; margin: .75rem 0 1rem; }
+.sk-filter-item { padding: .32rem .8rem; color: var(--k-ink); font-size: .85rem; font-weight: 600; text-decoration: none; white-space: nowrap; background: var(--k-surface); border: 1px solid var(--k-line-strong); border-radius: 999px; }
+.sk-filter-item small { margin-left: .15rem; color: var(--k-muted); font-weight: 500; }
+.sk-filter-item:hover, .sk-filter-item:focus-visible { color: var(--k-ink); background: var(--sk-accent-soft); border-color: var(--k-accent); }
+.sk-filter-item[aria-current], .sk-filter-item[aria-current] small { color: var(--k-on-accent); }
+.sk-filter-item[aria-current] { background: var(--k-accent); border-color: var(--k-accent); }
+@media (max-width: 767.98px) {
+    .sk-filter { flex-wrap: nowrap; margin-inline: calc(var(--tblr-gutter-x, 1rem) * -.5); padding-inline: calc(var(--tblr-gutter-x, 1rem) * .5); overflow-x: auto; scrollbar-width: none; }
+    .sk-filter::-webkit-scrollbar { display: none; }
+    .sk-filter-item { flex: none; }
+}
+.sk-variants .btn.active { color: var(--sk-accent-deep); background: var(--sk-accent-soft); border-color: var(--k-accent); }
+.sk-variants .btn:disabled { text-decoration: line-through; }
+.sk-line { display: flex; gap: .6rem; padding: .6rem 0; border-bottom: 1px solid var(--k-line); }
+.sk-line > img { flex: none; width: 3.8rem; height: 3.8rem; object-fit: contain; background: #fff; border: 1px solid var(--k-line); border-radius: .9rem; }
+.sk-line-info { flex-grow: 1; min-width: 0; font-size: .9rem; }
+
+/* Signing in to a selling site (1.30.0): the ways to sign in, the one signed in at the head of the page, and the notes a site's keeper
+   leaves on it.
+   .sk-signin > a.sk-signin-btn   one way under the other: .sk-signin-mark (the maker's own mark, 20 px) and its words;
+                           --sk-signin-bg, --sk-signin-ink, --sk-signin-line are the maker's colours, the page sets them
+   .sk-signin-or           a word between two groups of ways, a line on each side
+   .sk-user-btn            the account at the head: .avatar and .sk-user-name (cut when long; on a phone the picture alone)
+   .sk-notes > .sk-note    notes, the newest first: .sk-note-head (state, day), .sk-note-text, .sk-note-pics, .sk-note-answer (what was
+                           answered); .sk-note.sk-note-done stands back */
+.sk-signin { display: grid; gap: .6rem; }
+.sk-signin-btn { display: flex; align-items: center; justify-content: center; gap: .65rem; min-height: 2.75rem; padding: .5rem 1rem;
+    color: var(--sk-signin-ink, var(--k-ink)); font-weight: 600; line-height: 1.25; text-align: center; text-decoration: none; background: var(--sk-signin-bg, var(--k-surface));
+    border: 1px solid var(--sk-signin-line, var(--k-line-strong)); border-radius: var(--tblr-border-radius, .375rem); transition: box-shadow .15s; }
+[data-sk-soft] .sk-signin-btn { border-radius: 999px; }
+.sk-signin-btn:hover, .sk-signin-btn:focus-visible { color: var(--sk-signin-ink, var(--k-ink)); box-shadow: var(--k-shadow); }
+.sk-signin-mark { flex: none; width: 1.25rem; height: 1.25rem; object-fit: contain; }
+.sk-signin-or { display: flex; align-items: center; gap: .75rem; margin: .35rem 0; color: var(--k-muted); font-size: .85rem; }
+.sk-signin-or::before, .sk-signin-or::after { content: ""; flex: 1 1 0; border-top: 1px solid var(--k-line); }
+.sk-user-btn { display: flex; align-items: center; gap: .5rem; max-width: 12rem; padding: .25rem .5rem; color: var(--sk-head-ink, var(--k-ink)); font-weight: 600; background: none; border: 0; }
+.sk-user-btn > .avatar { flex: none; width: 2rem; height: 2rem; }
+.sk-user-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 767.98px) { .sk-user-name { display: none; } .sk-user-btn { min-width: var(--sk-touch, 2.75rem); justify-content: center; padding: .25rem; } }
+.sk-notes { display: grid; gap: .75rem; }
+.sk-note { min-width: 0; padding: .75rem .85rem; background: var(--k-surface); border: 1px solid var(--k-line); border-radius: var(--k-radius-sm); }
+.sk-note-head { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .5rem; margin-bottom: .35rem; color: var(--k-muted); font-size: .8rem; }
+.sk-note-text { overflow-wrap: anywhere; white-space: pre-line; }
+.sk-note-pics { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .5rem; }
+.sk-note-pics img { width: 4.5rem; height: 4.5rem; object-fit: cover; border: 1px solid var(--k-line); border-radius: var(--k-radius-sm); }
+.sk-note-answer { margin-top: .5rem; padding: .5rem .65rem; overflow-wrap: anywhere; white-space: pre-line; font-size: .92rem; background: var(--k-surface-2); border-radius: var(--k-radius-sm); }
+.sk-note.sk-note-done .sk-note-text { color: var(--k-muted); }
+
+/* .sk-fab-start (1.31.0): the floating button in the left corner, where the right one is taken (.sk-fab-stack). */
+.sk-fab.sk-fab-start { right: auto; left: calc(var(--sk-fab-offset) + env(safe-area-inset-left)); }
+
+/* Feedback on the page itself (1.31.0): the panel an app opens from its .sk-fab - what is on screen taken as a picture and drawn on, files added, what one sent
+   with its answers. The button, the panel, the drop place and the pictures are .sk-fab, .sk-offcanvas-md, .sk-drop and .sk-thumb; here is the rest. The
+   script is the app's own; [data-private] is blurred while a picture is taken. */
+html.fb-busy, html.fb-busy * { cursor: progress !important; }
+/* While the screenshot is taken: what is marked private is blurred. */
+html.fb-capturing [data-private] { filter: blur(6px); }
+/* What one sent, as a table; a checked one greyed. */
+.fb-mine td { vertical-align: top; }
+.fb-mine tr.fb-mine-checked td { opacity: .65; }
+.fb-mine .form-check-input { cursor: pointer; width: 1.15rem; height: 1.15rem; }
+.fb-mine-bar { --pad: var(--tblr-offcanvas-padding-y, var(--bs-offcanvas-padding-y, 1rem)); position: sticky; top: calc(-1 * var(--pad)); margin-top: calc(-1 * var(--pad)); z-index: 2; background: var(--tblr-bg-surface, #fff); padding: calc(var(--pad) + .25rem) 0 .25rem; border-bottom: 1px solid var(--tblr-border-color, #e6e7e9); }
+.fb-capture { display: flex; gap: .75rem; align-items: flex-start; padding: .5rem; border: 1px solid var(--tblr-border-color, #dee2e6); border-radius: .5rem; margin-bottom: .5rem; }
+.fb-thumb-none { padding: .5rem; height: 5rem; }
+.fb-attachment { display: flex; gap: .5rem; align-items: center; margin-top: .5rem; }
+.fb-attachment img { width: 3rem; height: 3rem; object-fit: cover; border-radius: .25rem; }
+.fb-context { max-height: 14rem; overflow: auto; white-space: pre-wrap; font-size: .75rem; background: var(--tblr-bg-surface-secondary, #f6f8fb); padding: .5rem; border-radius: .25rem; }
+.fb-working {
+    position: fixed; right: 1rem; bottom: 1rem; z-index: 1060;
+    display: flex; align-items: center; padding: .5rem .9rem; border-radius: 999px;
+    background: #fff; box-shadow: 0 .25rem 1rem rgba(0, 0, 0, .25); font-size: .875rem;
+}
+.fb-retake {
+    position: fixed; left: 50%; bottom: 1rem; transform: translateX(-50%); z-index: 1060;
+    display: flex; gap: .5rem; align-items: center; padding: .5rem .75rem;
+    background: #fff; border-radius: 999px; box-shadow: 0 .25rem 1rem rgba(0, 0, 0, .25);
+}
+.fb-color span { display: inline-block; width: 1rem; height: 1rem; border-radius: 50%; background: var(--fb-color); vertical-align: middle; }
+.fb-annotate-body { display: flex; justify-content: center; align-items: center; height: calc(100vh - 9rem); background: #3b3b3b; }
+.fb-page-body { background: #6c757d; overflow: auto; }
+.fb-page-stage { width: var(--fb-w, 100%); height: var(--fb-h, 100%); margin: .5rem auto; }
+.fb-page-frame { border: 0; background: #fff; transform-origin: 0 0; box-shadow: 0 0 1rem rgba(0, 0, 0, .3); }
+.fb-message { white-space: pre-wrap; padding: .5rem .75rem; background: var(--tblr-bg-surface-secondary, #f6f8fb); border-radius: .25rem; }
+.fb-shot { display: inline-flex; flex-direction: column; width: 14rem; text-decoration: none; font-size: .75rem; color: inherit; }
+.fb-shot img { width: 100%; height: 9rem; object-fit: cover; object-position: top left; border: 1px solid var(--tblr-border-color, #dee2e6); border-radius: .25rem; }
+.fb-thread { display: flex; flex-direction: column; gap: .5rem; }
+.fb-comment { align-self: flex-start; max-width: 85%; white-space: pre-wrap; padding: .4rem .6rem; border-radius: .5rem; background: var(--tblr-bg-surface-secondary, #f1f3f5); }
+.fb-comment-other { align-self: flex-end; background: rgba(32, 107, 196, .1); }
+
+.sk-beside { display: grid; gap: 0 2rem; }
+.sk-beside > * { min-width: 0; }
+.sk-beside-side .sk-section-head { margin-top: 1.25rem; }
+@media (min-width: 992px) {
+    .sk-beside { grid-template-columns: minmax(0, var(--sk-beside-text)) minmax(0, 1fr); align-items: start; }
+    .sk-beside-side { position: sticky; top: var(--sk-beside-top); }
+}
+.sk-duo { display: grid; gap: 0 1.5rem; }
+.sk-duo > * { min-width: 0; }
+.sk-duo h2 { margin-top: 1rem; }
+@media (min-width: 992px) { .sk-duo { grid-template-columns: 1.55fr 1fr; align-items: start; } .sk-duo-even { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+.sk-read-cards { display: grid; gap: .75rem; }
+@media (min-width: 768px) { .sk-read-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (min-width: 1200px) { .sk-read-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (min-width: 992px) { .sk-beside-side .sk-read-cards { grid-template-columns: minmax(0, 1fr); } }
+.sk-read-card { display: flex; gap: .75rem; padding: 1rem; color: inherit; text-decoration: none; background: var(--k-surface); border: 1px solid var(--k-line); border-radius: var(--k-radius-sm); }
+.sk-read-card:hover { border-color: var(--k-accent); }
+.sk-read-card b { display: block; color: var(--sk-head-ink); line-height: 1.35; }
+.sk-read-card small { display: block; margin-top: .25rem; color: var(--k-muted); font-size: .85rem; line-height: 1.5; }
+.sk-read-pic { position: relative; flex: 0 0 56px; height: 56px; }
+.sk-read-pic img { display: block; width: 56px; height: 56px; border-radius: 50%; }
+.sk-read-pic i { position: absolute; right: -5px; bottom: -5px; display: grid; place-items: center; width: 24px; height: 24px; color: var(--k-accent); font-size: .8rem; line-height: 1; background: var(--k-surface); border: 1px solid var(--k-line); border-radius: 50%; }
+.sk-article { margin: 1rem 0 0; font-size: 1.02rem; line-height: 1.7; }
+.sk-article h1 { font-size: clamp(1.6rem, 4vw, 2.2rem); line-height: 1.25; }
+.sk-article a { color: var(--sk-accent-deep); text-decoration: underline; }
+.sk-article .k-eyebrow { color: var(--sk-accent-deep); }
+.sk-article .k-table-wrap { margin-bottom: 1rem; }
+.sk-article-more { margin-top: 1rem; font-size: .92rem; }
+.sk-article-more ul { margin: .4rem 0 0; padding-left: 1.1rem; }
+.sk-article-more li { margin-bottom: .35rem; }
+.sk-article-date { color: var(--k-muted); font-size: .85rem; }
+.sk-article-wide { max-width: none; margin-top: 0; font-size: 1rem; line-height: 1.6; }
+.sk-article-wide h1 { margin: 0 0 .4rem; font-size: clamp(1.4rem, 2.6vw, 1.9rem); }
+.sk-article-wide h2 { margin: 1.9rem 0 .7rem; font-size: 1.3rem; }
+.sk-article-wide h2:has(+ .sk-quote) { margin-top: .8rem; font-size: 1.1rem; }
+.sk-article-wide > p { max-width: none; margin-bottom: .6rem; }
+.sk-article-wide .sk-duo h2 { margin-top: 1rem; }
+.sk-article-wide .sk-article-date { margin-top: 1.5rem; }
+.sk-article-wide .k-table :is(th, td) { padding: 9px 14px; }
+.sk-article-wide .k-table-wrap { border-radius: var(--k-radius-sm); }
+.sk-article-wide .k-grid { margin-bottom: 1.5rem; }
+.sk-article-wide .k-steps { grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); }
+
+.sk-quote { display: grid; gap: 1rem; margin: 0 0 1.5rem; padding: 1rem; background: linear-gradient(135deg, var(--sk-accent-soft), color-mix(in srgb, var(--sk-tone-2) 30%, var(--k-surface))); border-radius: var(--k-radius); }
+.sk-quote[hidden] { display: none; }
+.sk-quote-steps { display: grid; gap: .9rem 1.5rem; align-content: start; }
+@media (min-width: 992px) {
+    .sk-quote { grid-template-columns: 1.55fr 1fr; padding: 1.1rem 1.25rem; }
+    .sk-quote-steps { grid-template-columns: auto minmax(0, 1fr); }
+    .sk-quote-steps > :nth-child(n+3) { grid-column: 1 / -1; }
+}
+.sk-quote h3 { margin: 0 0 .4rem; font-size: .95rem; }
+.sk-quote h3 small { color: var(--k-muted); font-weight: 500; }
+.sk-quote-choices { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.sk-quote-choices .btn { min-height: 0; padding: .4rem .75rem; font-size: .84rem; line-height: 1.3; }
+.sk-quote-choices .btn-outline-secondary { color: var(--k-ink); background: var(--k-surface); border-color: var(--k-line-strong); }
+.sk-quote-choices .sk-qty { background: var(--k-surface); }
+.sk-article .sk-quote a { text-decoration: none; }
+.sk-article .sk-quote a.btn-primary { color: var(--k-on-accent); }
+.sk-quote-result { display: flex; flex-direction: column; gap: .25rem; padding: 1rem 1.15rem; line-height: 1.45; background: var(--k-surface); border-radius: var(--k-radius); box-shadow: var(--k-shadow); }
+.sk-quote-result b { color: var(--sk-hot); font-size: 1.85rem; line-height: 1.15; }
+.sk-quote-result small { color: var(--k-muted); }
+.sk-quote-result dl { margin: .35rem 0 0; font-size: .88rem; }
+.sk-quote-result dl > div { display: flex; justify-content: space-between; gap: 1rem; padding: .2rem 0; border-top: 1px solid var(--k-line); }
+.sk-quote-result dt { font-weight: 500; }
+.sk-quote-result dd { margin: 0; font-weight: 600; white-space: nowrap; }
+.sk-quote-result ul { margin: .35rem 0 .7rem; padding-left: 1.05rem; font-size: .84rem; line-height: 1.4; }
+.sk-quote-result li { margin-bottom: .2rem; break-inside: avoid; }
+@media (min-width: 576px) { .sk-quote-result ul.sk-cols { columns: 2; column-gap: 1.5rem; } }
+.sk-prices th[scope=row] { color: var(--k-ink); font-weight: 600; white-space: nowrap; }
+.sk-prices td { white-space: nowrap; }
+.sk-prices td i { color: var(--k-accent); font-size: 1.15rem; }
+.sk-prices :is(th, td) { vertical-align: middle; }
+/* On a phone a table of prices is made to fit and stays a table (kit.js turns one that does not fit into cards): prices are read across. */
+@media (max-width: 575.98px) {
+    table.k-table.sk-prices:not(.sk-prices-list) :is(th, td) { padding: 8px 4px; font-size: .74rem; letter-spacing: -.01em; }
+    table.k-table.sk-prices:not(.sk-prices-list) tr > :first-child { padding-left: 10px; }
+    table.k-table.sk-prices:not(.sk-prices-list) th[scope=row] { white-space: normal; }
+}
+.sk-prices-list th[scope=row] { white-space: normal; }
+.sk-prices-list th small { display: block; color: var(--k-muted); font-size: .8rem; font-weight: 500; }
+.sk-prices-list td { text-align: right; }
+.sk-figures { display: grid; gap: .9rem; margin: 1rem 0 1.5rem; }
+@media (min-width: 992px) { .sk-figures { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.sk-figure { display: flex; align-items: center; gap: 1.1rem; padding: 1rem; background: var(--k-surface); border: 1px solid var(--k-line); border-radius: var(--k-radius); }
+.sk-figure img { flex: 0 0 42%; width: 42%; height: auto; border-radius: var(--k-radius-sm); }
+.sk-figure h3 { margin: 0 0 .3rem; font-size: 1.05rem; }
+.sk-figure p { margin: 0; font-size: .95rem; line-height: 1.55; }
+.sk-figure-end { flex-direction: row-reverse; }
+@media (max-width: 575.98px) { .sk-figure, .sk-figure-end { flex-direction: column; align-items: stretch; } .sk-figure img { flex: none; width: 100%; } }
+
 /* Fingers, keyboards, motion, print. */
 @media (pointer: coarse) {
     [data-sk-sidebar] .nav-link, [data-sk-sidebar] .dropdown-item, .sk-topbar .btn, .sk-topbar .nav-link,
@@ -630,7 +919,7 @@ html.sk-embed .sk-rail-start, html.sk-embed .sk-rail-end { display: none !import
     *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
 }
 @media print {
-    [data-sk-sidebar], .sk-topbar, .sk-fab, .sk-fab-stack, .sk-rail-start, .sk-rail-end, .sk-actions, .sk-cell-copy { display: none !important; }
+    [data-sk-sidebar], .sk-topbar, .sk-fab, .sk-fab-stack, .sk-rail-start, .sk-rail-end, .sk-actions, .sk-cell-copy, .sk-store-bar { display: none !important; }
     .sk-body { padding: 0 !important; }
     /* 1.15.0: on paper, black on white whatever the theme, and the fixed frame lets the page run on. */
     body { color: #000; background: #fff; }

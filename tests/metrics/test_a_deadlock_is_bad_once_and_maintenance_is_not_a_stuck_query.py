@@ -14,6 +14,7 @@ seen on the page, not counted against the queries.
 from __future__ import annotations
 
 import re
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -59,13 +60,56 @@ def test_an_old_deadlock_alone_no_longer_makes_a_collection_bad():
 
 def test_the_shipped_catalogue_states_the_interval_and_the_file_declares_it():
     variant = _variant("LOCK_DEADLOCK_RECENT", "sqlserver_modern_2012_plus")
-    assert variant.sql_settings == {"deadlock_status_window_seconds": 150, "deadlock_critical_24h": 5}
+    assert variant.sql_settings == {"deadlock_status_window_seconds": 150, "deadlock_critical_24h": 5, "folder_files_max": 2000}
 
     sql = apply_sql_settings((COLLECTORS / variant.file).read_text(encoding="utf-8"),
                              {"deadlock_status_window_seconds": 300, "deadlock_critical_24h": 9})
 
     assert "DECLARE @deadlock_status_window_seconds int = 300;" in sql
     assert "DECLARE @deadlock_critical_24h int = 9;" in sql
+
+
+# -- which files are read (2.10.0.49) ---------------------------------------------------------------- #
+def test_a_file_begun_before_the_day_is_read_alone():
+    """13 files, a gigabyte of a month and a half, were read whole each 150 seconds for a day that lay in one: 8 s, and 0.4 since."""
+    code = _code("sqlserver/015_sqlserver_deadlock_recent.sql")
+    alone = code.index("< @since BEGIN INSERT INTO @files (path) VALUES (@file); SET @files_read = 'the current one';")
+    assert alone < code.index("sys.dm_os_enumerate_filesystem(@folder"), "asked first: it needs no right and lists nothing"
+
+
+@pytest.mark.parametrize(("filetime", "begun"), [(134429115280130000, "2026-12-28 06:05:28"), (134427080688570000, "2026-12-25 21:34:28")])
+def test_a_files_name_says_when_it_was_begun(filetime, begun):
+    """Two files of two servers, held to the time the file system gave each: a name is 100 ns from 1601."""
+    code = _code("sqlserver/015_sqlserver_deadlock_recent.sql")
+    [(second, per_day, per_second, per_day_again, origin)] = re.findall(
+        r"DATEADD\((second), @begun_filetime % (\d+) / (\d+), DATEADD\(day, @begun_filetime / (\d+), CAST\('([\d-]+)' AS datetime2\)\)\) < @since", code)
+    assert second == "second" and per_day == per_day_again
+    read = datetime.fromisoformat(origin) + timedelta(days=filetime // int(per_day), seconds=filetime % int(per_day) // int(per_second))
+    assert read.strftime("%Y-%m-%d %H:%M:%S") == begun
+
+
+def test_a_folder_of_many_files_is_not_walked_through():
+    """59,000 text files beside the logs of one server: to list its folder took 25 s, to read every event file 2."""
+    code = _code("sqlserver/015_sqlserver_deadlock_recent.sql")
+    counted, listed = code.index("SELECT TOP (@most) is_directory"), code.index("SELECT full_filesystem_path, last_write_time")
+    assert counted < code.index("IF @beside < @folder_files_max") < listed
+
+
+def test_where_the_files_cannot_be_chosen_all_are_read_and_the_message_says_so():
+    code = _code("sqlserver/015_sqlserver_deadlock_recent.sql")
+    assert "BEGIN CATCH DELETE FROM @files; END CATCH; IF NOT EXISTS (SELECT 1 FROM @files) BEGIN INSERT INTO @files (path) VALUES (@folder + N'system_health*.xel'); SET @files_read = 'all'; END;" in code
+    assert "', files_read=' + @files_read" in code
+
+
+def test_the_file_being_written_to_is_read_whatever_its_time_says():
+    assert "OR path = @file" in _code("sqlserver/015_sqlserver_deadlock_recent.sql")
+
+
+def test_each_file_is_read_by_a_variable_so_that_the_reader_leaves_out_the_other_events():
+    """Joined by CROSS APPLY, one file took 21 s where this takes 0.4."""
+    code = _code("sqlserver/015_sqlserver_deadlock_recent.sql")
+    assert "CROSS APPLY sys.fn_xe_file_target_read_file" not in code
+    assert "FROM sys.fn_xe_file_target_read_file(@path, NULL, NULL, NULL) AS f WHERE f.object_name = N'xml_deadlock_report'" in code
 
 
 @pytest.mark.parametrize("relative", LONG_RUNNING)

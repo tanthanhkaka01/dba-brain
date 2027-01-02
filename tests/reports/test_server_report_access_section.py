@@ -53,6 +53,22 @@ def test_an_orphaned_user_is_named_and_sorted_first():
     assert out["summary"]["orphanedUsers"] == 1
 
 
+def test_the_roles_of_a_cluster_are_its_logins_and_a_right_on_a_database_is_nobody():
+    """PostgreSQL's page said "0 logins" and six orphans in red, postgres and PUBLIC among them: only SQL Server's rows name a login."""
+    def row(item, unit, message):
+        return {**_user(item, message, value="ROLE" if unit != "grant" else "DB_GRANT"), "metric_unit": unit}
+    out = build_access([
+        row("app@cluster", "login", "name=app, disabled=no, server_roles=[readers,writers], server_perms=[]"),
+        row("postgres@cluster", "login", "name=postgres, disabled=no, server_roles=[], server_perms=[SUPERUSER,CREATEDB] | HIGH_PRIVILEGE"),
+        row("readers@cluster", "group", "name=readers, disabled=yes, server_roles=[], server_perms=[]"),
+        row("'u'@'%'", "login", "server_perms=[SELECT]"),
+        row("app_db\\PUBLIC", "grant", "database=app_db, grantee=PUBLIC, priv=CONNECT,TEMPORARY")])
+    assert [(one["name"], one["high"], one["roles"], one["permissions"]) for one in out["logins"]] == [
+        ("postgres", True, [], ["SUPERUSER", "CREATEDB"]), ("'u'@'%'", False, [], ["SELECT"]), ("app", False, ["readers", "writers"], [])]
+    assert out["databaseUsers"] == [] and out["summary"]["orphanedUsers"] == 0 and out["summary"]["logins"] == 3
+    assert [one["disabled"] for one in out["logins"]] == [False, None, False], "an engine that does not say it is not said to have it switched on"
+
+
 def test_a_user_with_a_login_is_not_reported_as_orphaned():
     out = build_access([_user("APP\\dba_user", "login=dba_user | roles=[db_owner]")])
 

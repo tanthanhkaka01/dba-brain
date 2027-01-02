@@ -19,6 +19,7 @@ from dbabrain.reports.page_texts import page_rules
 from dbabrain.reports.server_report import (
     PAGE_NAME,
     build_server_pages,
+    load_alert_history,
     load_fleet_series,
     load_server_series,
     page_href,
@@ -308,7 +309,7 @@ def test_one_shared_page_indexes_the_fleet_and_the_series_live_in_per_server_fil
     out_dir = tmp_path / "reports"
     links = build_server_pages(
         sqlite_path=sqlite_path, models=models, output_dir=out_dir, stamp="20260713_150000",
-        snapshot_date="2026-07-13 15:00:00", days=7, inventory_href="database-inventory.html",
+        snapshot_date="2026-07-13 15:00:00", days=7,
     )
 
     assert links == {SERVER: page_href(SERVER)}
@@ -321,7 +322,7 @@ def test_one_shared_page_indexes_the_fleet_and_the_series_live_in_per_server_fil
     ]
 
     html = (out_dir / PAGE_NAME).read_text(encoding="utf-8")
-    assert "database-inventory.html" in html                 # back link is the stable one
+    assert 'class="back" href=' not in html, "the menu leads to the other reports"
     assert "Database size history" in html
     assert "MDF/NDF data and LDF log are shown separately" in html
     index = json.loads(re.search(r"const SERVERS = (\[.*?\]);\s*\n", html, re.S).group(1))
@@ -352,7 +353,7 @@ def test_instances_sharing_one_host_each_get_their_own_page(sqlite_path, tmp_pat
     out_dir = tmp_path / "reports"
     links = build_server_pages(
         sqlite_path=sqlite_path, models=models, output_dir=out_dir, stamp="20260714_090000",
-        snapshot_date="2026-07-14", days=7, inventory_href="database-inventory.html",
+        snapshot_date="2026-07-14", days=7,
     )
 
     assert len(links) == 3
@@ -379,7 +380,7 @@ def test_rebuilding_the_same_day_overwrites_instead_of_adding_files(sqlite_path,
     def build(stamp_value):
         build_server_pages(
             sqlite_path=sqlite_path, models=models, output_dir=out_dir, stamp=stamp_value,
-            snapshot_date="2026-07-13", days=7, inventory_href="database-inventory.html",
+            snapshot_date="2026-07-13", days=7,
         )
 
     for stamp_value in ("20260713_150000", "20260713_170000", "20260713_190000"):
@@ -512,18 +513,23 @@ def test_every_health_area_appears_even_when_nothing_was_collected_for_it():
     assert (backup["status"], backup["value"]) == ("UNKNOWN", "not collected")
 
 
+def _history(*entries, peaks=None):
+    """The same items as ``server_series.load_alert_history`` hands them: every sample, and when the metric was read."""
+    return [{**entry, "kind": "state", "peaks": peaks or {}, "moments": [point[0] for point in entry["points"]]} for entry in entries]
+
+
 def test_the_timeline_shows_when_a_problem_started_and_whether_it_cleared():
     ongoing = _series("OS_DISK_USAGE", "D:", 96.0, "CRITICAL",
                       history=["OK", "WARN", "CRITICAL", "CRITICAL"])
     cleared = _series("LOCK_BLOCKING_SESSIONS", "blocked", 0.0, "OK",
                       history=["OK", "WARNING", "OK"])
 
-    events = build_timeline([ongoing, cleared])
+    events = build_timeline(_history(ongoing, cleared), now=NOW)
 
     still_open = next(e for e in events if e["item"] == "D:")
     assert still_open["end"] is None                  # ongoing
     assert still_open["severity"] == "CRITICAL"       # it escalated while open
-    assert still_open["samples"] == 3
+    assert (still_open["times"], still_open["reads"]) == (1, 3)
 
     resolved = next(e for e in events if e["item"] == "blocked")
     assert resolved["end"] is not None                # cleared
@@ -665,8 +671,9 @@ def test_incidents_keep_room_for_the_ones_that_cleared(tmp_path):
     rows.append((SERVER, "OS_DISK_USAGE", "T:", "42", "percent", "OK", stamp(60)))
     seed(path, rows)
 
-    series, _ = load_server_series(load_fleet_series(path, days=7).get(SERVER, []), days=7)
-    timeline = build_payload(series, [], now=NOW)["timeline"]
+    stored = load_fleet_series(path, days=7).get(SERVER, [])
+    series, _ = load_server_series(stored, days=7)
+    timeline = build_payload(series, [], now=int(datetime.now(timezone.utc).timestamp()), history=load_alert_history(stored, days=7))["timeline"]
 
     cleared = [e for e in timeline if e["end"] is not None]
     assert any(e["item"] == "T:" for e in cleared), "the incident that recovered must survive the cap"

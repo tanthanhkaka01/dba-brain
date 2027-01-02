@@ -223,8 +223,7 @@ def test_the_built_server_file_carries_the_section(tmp_path):
     out = tmp_path / "reports"
 
     build_server_pages(sqlite_path=path, models=[{"server_id": SERVER, "ip": "192.0.2.250"}], output_dir=out,
-                       stamp="20261114_090000", snapshot_date="2026-11-14", days=7,
-                       inventory_href="database-inventory.html")
+                       stamp="20261114_090000", snapshot_date="2026-11-14", days=7)
 
     payload = json.loads((out / series_file_name(SERVER)).read_text(encoding="utf-8"))
     assert payload["restores"]["shown"] == 1 and "APPDB_LOG_20261113_0130.trn" in payload["restores"]["html"]
@@ -251,7 +250,7 @@ def test_the_page_folds_the_table_under_its_backup_files_and_opens_it_on_a_failu
     assert "Restores — 4 restore(s) of or onto this server · 1 failed · 1 refused" in page
     assert _section(estate)["html"] in page, "the table as Python drew it"
     script = TEMPLATE.read_text(encoding="utf-8")
-    assert script.index("+ backupFilesBlock(d.backupFiles)") < script.index("+ restoresBlock(d.restores)")
+    assert script.index("backup_files: () => backupFilesBlock(d.backupFiles)") < script.index("restores: () => restoresBlock(d.restores)")
 
 
 @pytest.mark.skipif(NODE is None, reason="node is not installed")

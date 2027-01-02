@@ -114,6 +114,32 @@ try {
     catch {
         $rows += New-MetricRow 'time_service_events' 'n/a' 'events' 'LOGGING' ("not read: the System log cannot be read here. " + $_.Exception.Message)
     }
+
+    # clock_steps: how far, how often and when this clock was set in the last OS_CLOCK_STEP_WINDOW_SECONDS (86400): Kernel-General 1, which holds the
+    # new time and the old. Every synchronisation writes one, so only a step of OS_CLOCK_STEP_LEAST_SECONDS (1) or more counts. A clock that is set
+    # back once a day is right again minutes later, and a read each hour misses it (2.11). Not graded: OS_CLOCK grades the clock itself.
+    $stepWindow = [int](Get-Setting 'OS_CLOCK_STEP_WINDOW_SECONDS' 86400); $least = [double](Get-Setting 'OS_CLOCK_STEP_LEAST_SECONDS' 1)
+    try {
+        $given = [Environment]::GetEnvironmentVariable('OS_CLOCK_SET')      # "<new>/<old>;<new>/<old>" in the tests
+        $set = @()
+        if ($null -ne $given) { $set = @($given -split ';' | Where-Object { $_ } | ForEach-Object { $two = $_ -split '/'; ,@(([datetime]$two[0]).ToUniversalTime(), ([datetime]$two[1]).ToUniversalTime()) }) }
+        elseif (-not $fixture) {
+            $set = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-General'; Id = 1; StartTime = (Get-Date).AddSeconds(-$stepWindow) } -MaxEvents 5000 -ErrorAction SilentlyContinue |
+                ForEach-Object { ,@($_.Properties[0].Value, $_.Properties[1].Value) } | Where-Object { $_[0] -is [datetime] -and $_[1] -is [datetime] })
+        }
+        $worst = 0.0; $when = 'none'; $steps = 0
+        foreach ($one in $set) {
+            $by = ($one[0] - $one[1]).TotalSeconds
+            if ([math]::Abs($by) -lt $least) { continue }
+            $steps++
+            if ([math]::Abs($by) -gt [math]::Abs($worst)) { $worst = $by; $when = $one[1].ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') }
+        }
+        $rows += New-MetricRow 'clock_steps' ([math]::Round($worst, 3)) 'seconds' $(if ($steps) { 'LOGGING' } else { 'OK' }) (
+            "clock_steps=$steps, jumps=0, largest_seconds=$([math]::Round($worst, 3)), at=$when, window_seconds=$stepWindow, from=the System log (not graded: OS_CLOCK grades the clock)")
+    }
+    catch {
+        $rows += New-MetricRow 'clock_steps' 'not read' 'unreadable' 'LOGGING' ('the System log cannot be read here: ' + $_.Exception.Message)
+    }
     ConvertTo-Json -InputObject @($rows) -Depth 4 -Compress
 }
 catch {

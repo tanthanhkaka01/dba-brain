@@ -8,14 +8,14 @@ from __future__ import annotations
 import datetime
 import re
 from pathlib import Path
-from dbabrain.lib import backup_policy, health_areas as area_table, health_model, interval_rates
+from dbabrain.lib import alert_history, backup_policy, health_areas as area_table, health_model, interval_rates
 from dbabrain.lib import page_rules as rule_table
 from dbabrain.lib import restart_events, severity_map, target_flags
 from dbabrain.lib.coerce import as_epoch, as_float
 from dbabrain.lib.inventory_render import named_by_folder
 from dbabrain.lib.json_io import load_json_file
 from dbabrain.lib.store_reads import SUMMARY_UNIT
-from dbabrain.reports import page_texts
+from dbabrain.reports import page_settings, page_texts
 from dbabrain.reports.server_series import (
     SEVERITY_RANK,
     _is_percent_unit,
@@ -938,48 +938,46 @@ def _action_fields(code: str, *, platform: object, db_type: object) -> dict:
     return {"action": sentence, "actionFor": whom}
 
 
-def build_timeline(series: list[dict], *, limit: int = 14) -> list[dict]:
-    """When each problem started, and whether it has cleared.
+def alerts_of(entry: dict) -> list[tuple[int, float | None, str, bool]]:
+    """``(epoch, value, severity, graded)`` of each sample of one ``load_alert_history`` entry that says something was wrong:
+    by its status, or - ``graded`` False - by the grade of that sample alone."""
+    found = []
+    for epoch, value, status in entry["points"]:
+        severity = severity_of(status)
+        if severity in ("CRITICAL", "WARNING") and alert_history.is_a_finding(entry["item"], status):
+            found.append((epoch, value, severity, True))
+        elif severity == "OK" and epoch in entry["peaks"]:
+            found.append((epoch, value, entry["peaks"][epoch], False))
+    return found
 
-    Answers "is this getting better or worse" — the one question a table of current values
-    cannot. Built from the status of every stored sample, so a warning that came and went at
-    03:00 is still visible at 09:00.
-    """
-    incidents = []
-    for entry in series:
-        # A weekly metric has one sample per item, so every fragmented index would open its
-        # own "ongoing incident" and bury the events this section exists for. Its state is
-        # already in Problems; an incident needs a before and an after.
-        if entry.get("lowCadence"):
+
+def build_incidents(history: list[dict], *, standing: frozenset[tuple[str, str]] = frozenset()) -> list[dict]:
+    """:func:`alert_history.incident` for each entry with an alert. ``standing``: the items the page finds not OK now, which is
+    what decides it for an *instant* - one bad sample a minute ago is a peak until enough of the hour's samples were bad."""
+    rules, rows = page_texts.page_rules(), []
+    for entry in history:
+        alerts = alerts_of(entry)
+        if not alerts:
             continue
-        open_incident = None
-        for epoch, _value, status in entry["points"]:
-            severity = severity_of(status)
-            if severity in ("CRITICAL", "WARNING"):
-                if open_incident is None:
-                    open_incident = {"label": entry["label"], "item": entry["item"],
-                                     "severity": severity, "start": epoch, "end": None, "samples": 1}
-                else:
-                    open_incident["samples"] += 1
-                    if SEVERITY_RANK[severity] > SEVERITY_RANK[open_incident["severity"]]:
-                        open_incident["severity"] = severity   # it got worse while it was open
-            elif open_incident is not None:
-                open_incident["end"] = epoch
-                incidents.append(open_incident)
-                open_incident = None
-        if open_incident is not None:
-            incidents.append(open_incident)      # still open at the end of the window
+        now_too = ((entry["code"], entry["item"]) in standing if entry["kind"] == "instant"
+                   else alerts[-1][3] and alerts[-1][0] == entry["moments"][-1])
+        rule = rule_table.judged_rule(rules, entry["code"], entry["item"]) or {}
+        rows.append({"code": entry["code"], "label": entry["label"], "silencedTo": entry.get("silencedTo", ""),
+                     "item": "no answer" if entry["item"] == health_model.COLLECTOR_ITEM else entry["item"],
+                     **alert_history.incident(alerts, kind=entry["kind"], unit=entry["unit"], standing=now_too,
+                                              once=alert_history.told_again(entry["item"], entry["unit"]),
+                                              moments=entry["moments"], lowest_is_worst=bool(rule.get("lowest_is_worst")))})
+    return rows
 
-    # Ongoing and cleared get their own share of the list. Sorting "ongoing first, then by
-    # start" filled all 14 slots on the ERP host with the same 14 standing security warnings,
-    # so every incident that came *and went* — a TempDB volume hitting 100% — was cut, and the
-    # section meant to show "better or worse" showed only "still bad".
-    ongoing = sorted((i for i in incidents if i["end"] is None), key=lambda i: -i["start"])
-    cleared = sorted((i for i in incidents if i["end"] is not None), key=lambda i: -i["end"])
-    half = max(1, limit // 2)
-    keep_ongoing = ongoing[:max(half, limit - len(cleared))]
-    keep_cleared = cleared[:max(half, limit - len(keep_ongoing))]
-    return keep_ongoing + keep_cleared
+
+def build_timeline(history: list[dict], *, now: int, standing: frozenset[tuple[str, str]] = frozenset()) -> list[dict]:
+    """What was wrong in the window, when it began and whether it is over: "is this getting better or worse", which no table
+    of current values answers.
+
+    Read from every stored sample (``server_series.load_alert_history``), so a warning that came and went at 03:00 is there at
+    09:00, and by what the metric's alert is (:mod:`dbabrain.lib.alert_history`). One row an item, with how many times."""
+    return alert_history.server_rows(build_incidents(history, standing=standing), now=now, rules=page_texts.page_rules(),
+                                     settings=page_settings.block_settings())
 
 
 def build_health(series: list[dict], problems: list[dict], *, now: int,

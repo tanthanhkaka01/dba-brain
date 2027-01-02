@@ -55,7 +55,7 @@ def test_the_server_metrics_page_carries_the_sections_and_each_server_its_engine
     servers = [{"slug": "ms-1", "name": "MS-1", "engine": "sqlserver", "status": "OK", "file": "a.json"},
                {"slug": "h-1", "name": "H-1", "engine": "host", "status": "OK", "file": "b.json"}]
     page = server_report.render_page(servers=servers, snapshot_date="2026-10-02", stamp="20261002",
-                                     days=7, inventory_href="database-inventory.html")
+                                     days=7)
     assert "__ENGINE_SECTIONS__" not in page and "__SERVERS__" not in page
     assert '["sqlserver","SQL Server"]' in page and '["host","Host only"]' in page
     assert '"engine":"host"' in page

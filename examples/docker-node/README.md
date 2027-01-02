@@ -161,6 +161,7 @@ echo '{}' | docker compose exec -T dbabrain dbabrain common self-status -
 docker compose exec dbabrain dbabrain db --config config.json ops-status '{}'
 curl -s -o /dev/null -w 'console %{http_code}\n' http://127.0.0.1:8080/dbabrain/login
 curl -s -o /dev/null -w 'reports %{http_code}\n' http://127.0.0.1:8080/report_dba/
+docker compose exec dbabrain dbabrain webhost bootstrap-admin     # the console's first account and its password, printed once
 cat logs/errors.log
 docker compose exec -T dbabrain sh -c 'echo "passphrase length: ${#DBABRAIN_SECRET_KEY}"'
 ```
@@ -208,6 +209,19 @@ belongs to uid 10001 now. For a hand edit, use `sudo`, then `sync-config` as in 
 
 ## 8. Upgrade
 
+**One script does the whole of it**, and the way back - [`upgrade.sh`](./upgrade.sh), run in the tool root:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/tanthanhkaka01/dba-brain/main/examples/docker-node/upgrade.sh && chmod +x upgrade.sh
+./upgrade.sh 0.24.0                        # to that version; `latest` follows the releases
+./upgrade.sh --back ~/dbabrain_backups/<the archive it named>      # the files, the store and the version of that moment
+```
+
+It asks for the passphrase and stops before the node is touched when that does not open the secret store. It keeps the running image under
+its own version, stops the node, saves everything it is made of and looks into the archive for the secret store and the store, moves the
+files, and starts the new version. Files the new version refuses are put back, and the old version runs again. A store on PostgreSQL is not
+in the archive: copy it first, from a machine that has PostgreSQL's client (`dbabrain db backup-store --folder <folder>`, or `pg_dump`), and say `--store-is-backed-up`. The rest of this section is the same by hand.
+
 ### Before: what runs, what is new, what is running right now
 
 ```bash
@@ -225,12 +239,10 @@ what to run.
 Stopping the container kills whatever it is running. The next start records a cut run as
 `stale_running_recovered`, so pick a minute with no backup or restore in progress.
 
-### Back up, keep the running image, pull the new one
+### Keep the running image, pull the new one
 
 ```bash
 V=0.24.0                                   # the version you are installing
-mkdir -p ~/dbabrain_backups
-tar czf ~/dbabrain_backups/before_$V.tgz config.json data assets docker-compose.yml .env
 docker tag $IMAGE:latest $IMAGE:$OLD       # BEFORE the pull, or the old image loses its name
 docker compose pull
 docker run --rm $IMAGE:latest dbabrain --version
@@ -243,10 +255,13 @@ built on the lab host before the release. The compose mechanics are the same.
 **Proves:** `docker image ls $IMAGE` shows `:$OLD`, the one you roll back to, beside the new
 image, and the new one prints `$V`.
 
-### Stop, and move `data/` with the new version
+### Stop, back up, and move `data/` with the new version
 
 ```bash
 docker compose stop
+mkdir -p ~/dbabrain_backups
+(umask 077; sudo tar czf - --numeric-owner config.json data assets runtime/dbabrain.sqlite* docker-compose.yml .env > ~/dbabrain_backups/before_$V.tgz)
+tar tzf ~/dbabrain_backups/before_$V.tgz | grep -E 'encrypted_secret_text.json$|sqlite$'      # both have to be there
 docker compose run --rm --no-deps -T dbabrain dbabrain common upgrade-config '{}'
 docker compose run --rm --no-deps -T dbabrain dbabrain common upgrade-config '{"dry_run": false}'
 docker compose run --rm --no-deps -T dbabrain dbabrain db --config config.json init
@@ -256,6 +271,10 @@ docker compose run --rm --no-deps -T dbabrain dbabrain db --config config.json s
 `docker compose run` starts a throwaway container of the **new** image, with the service's own
 mounts and no ports. The image's entrypoint is the daemon, so this is how a one-off command runs
 while the service is stopped.
+
+**The backup needs `sudo`, and the node stopped.** `data/` belongs to uid 10001: without `sudo`, `tar` leaves the secret store out and says
+so in one line. The SQLite store is in `runtime/`, and a copy of it while the node writes is no copy. The archive opens every database
+with the passphrase: keep it where only you read. A store on PostgreSQL is not in it: `pg_dump` it.
 
 What each command does:
 - **`upgrade-config`** moves your files to the field names and shapes the new version writes. It

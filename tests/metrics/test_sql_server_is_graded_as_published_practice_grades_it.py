@@ -277,6 +277,25 @@ def test_a_damaged_backup_pages_a_backup_without_checksums_is_noted_and_an_unkep
     assert "'summary'" in code, "a clean instance reads OK, not NO_DATA"
 
 
+def test_an_engine_that_never_had_an_update_is_said():
+    """14.0.1000.169, the build of the installation media of 2017, was OK: from that version there is no service pack to be below."""
+    code = _code("123_sqlserver_build_support.sql")
+    assert "@major >= 14 AND @level = 'RTM' AND SERVERPROPERTY('ProductUpdateReference') IS NULL" in code
+    assert code.index("@warning_days_before_end THEN 'LOGGING'") < code.index("WHEN @never_updated = 1 THEN 'LOGGING'") < code.index("ELSE 'OK'")
+    assert ", finding=never updated" in code
+
+
+@pytest.mark.parametrize("name", ["016_sqlserver_backup_job_status.sql", "legacy_2008r2/016_sqlserver_backup_job_status.sql"])
+def test_a_backup_job_is_told_by_what_its_steps_do(name):
+    """"UpdateIsFull" stood as one server's backup job, and three jobs called "Back Up Database" of another were not found."""
+    code = _code(name)
+    jobs = code[code.index("backup_jobs AS"):code.index("latest_run AS")]
+    assert "s.command LIKE '%BACKUP DATABASE%' OR s.command LIKE '%BACKUP LOG%'" in jobs and "s.command LIKE '%EXEC%BACKUP%'" in jobs
+    assert "NOT LIKE '%DISK%=%''NUL''%'" in jobs, "a log backed up to nowhere is no backup"
+    assert "j.name LIKE '%FULL%'" not in code and "j.name LIKE '%LOG%'" not in code
+    assert "s.subsystem = 'SSIS' AND j.name LIKE '%backup%'" in jobs, "a maintenance plan's step does not say what it does"
+
+
 def test_a_version_past_its_support_is_found_from_dates_the_json_states():
     settings = _metrics()["SQL_BUILD_SUPPORT"]["variants"][0]["sql_settings"]
     assert settings["end_of_support_13"] == 20260714 and settings["end_of_support_11"] == 20220712

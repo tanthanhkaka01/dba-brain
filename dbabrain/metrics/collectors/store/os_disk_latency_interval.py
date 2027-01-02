@@ -150,7 +150,7 @@ def evaluate(handover: dict, env: dict | None = None) -> list[dict]:
             graded = "" if ios >= min_ios else f" (fewer than {min_ios:g} {kind}s - not graded)"
             rows.append(store_reads.row(
                 f"{disk} {kind}", f"{per_io:.2f}", "ms", status,
-                f"{kind} {per_io:.1f} ms per I/O over {seconds:.0f}s{graded}, sustained {above} of {sustain}, "
+                f"{kind} {per_io:.1f} ms per I/O over {seconds:.0f}s{graded}, {store_reads.sustained_text(above, sustain, levels)}, "
                 f"ms_per_io={per_io:.2f}, ios_in_interval={ios:.0f}, ms_in_interval={spent:.0f}, "
                 f"iops={ios / seconds:.1f}, interval_seconds={seconds:.0f}, interval_clock={first['clock']}, "
                 f"counters_since={chain[0]['since']}, {limits}, {sources}"))

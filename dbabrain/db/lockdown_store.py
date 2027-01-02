@@ -4,10 +4,10 @@ While a lockdown is on, nothing that destroys or overwrites runs: no prune, no d
 file, no restore over a database that is there, no SQL that writes. Backups, the scrub, the
 metrics and the alerts keep running, so the evidence keeps accumulating while somebody looks.
 
-It is turned on by hand (``control.cli lockdown on``) or by the scrub itself: a backup run that
-finds :data:`AUTO_ENGAGE_FILES` or more stored backups changed or gone engages it (an
-attack is not waited out). **It is turned off by hand only** - nothing that
-was attacked decides that the attack is over.
+**It is turned on and off by hand only** (``control.cli lockdown``, ``/spbot_lockdown``). Until 2.11 a backup run
+that found three stored files changed or gone, or ransomware's marks, turned it on by itself; twice it did, and both times
+nothing had been attacked. What is found is said in a CRITICAL alert, with the files' names and how to turn this on: whether to stop is the
+DBA's to decide.
 
 One table, ``lockdowns``: one row per lockdown, open while ``ended_at`` is NULL. A partial unique
 index allows one open row; a row is never deleted, so the record of each one stays. It lives in the
@@ -26,8 +26,8 @@ from dbabrain.lib import errors
 
 #: Bumped when this table changes.
 LOCKDOWN_SCHEMA_VERSION = 1
-#: Files changed or gone in one scrub that engage a lockdown by themselves.
-AUTO_ENGAGE_FILES = 3
+#: What an alert of changed or vanished backups says of the lockdown: nothing is held back until somebody decides so.
+BY_HAND = "to hold every prune, delete and overwrite while you look: dbabrain control lockdown on, or /spbot_lockdown"
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS lockdowns
@@ -133,6 +133,8 @@ def lockdown_on(app_config: Any = None) -> bool:
 
 _PAGE_SOURCE: list[Any] = []
 _NOTICE: list[str] = []
+#: What else the pages of a run read of that store once (``db.report_declaration.page_blocks``): it goes with the store.
+READ_ONCE: dict[str, Any] = {}
 
 
 def watch_for_pages(source: Any) -> None:
@@ -141,6 +143,7 @@ def watch_for_pages(source: Any) -> None:
     empty, so a page rendered in a test or by hand reads no store."""
     _PAGE_SOURCE[:] = [source]
     _NOTICE.clear()
+    READ_ONCE.clear()
 
 
 def page_source() -> Any:

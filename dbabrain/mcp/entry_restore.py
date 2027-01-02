@@ -6,7 +6,9 @@ take every value from the request (rules R09): the caller stated the host, the O
 The schedule and ``backup_restore restore-workflow`` take a ``restore_id`` and build every step from the entry. So
 over MCP a restore is now that, and only that:
 
-* ``run-restore`` ``entry`` - ``{restore_id, point_in_time?, dry_run}``. ``dry_run`` is stated, never defaulted. A plan
+* ``run-restore`` ``entry`` - ``{restore_id, point_in_time?, dry_run, confirm_target?}``. ``dry_run`` is stated, never
+  defaulted. ``confirm_target`` is the target's server_id, which the command asks for the first time an entry with
+  ``overwrite_existing: true`` restores there: the caller says it, this module never fills it in. A plan
   runs to its end and is answered; a restore is **started** on the node, as Telegram's restore command starts it
   (detached, the passphrase in the environment it inherits), and the answer says how to follow it - a restore runs for
   longer than one MCP call may wait, and a call cut off could not say what it had done.
@@ -34,7 +36,7 @@ from dbabrain.lib.common_cli import was_stopped
 from dbabrain.lib.mcp_calls import McpToolError
 from dbabrain.lib.restore.moment import MomentError, utc_moment_text
 
-TAKES = {M.RESTORE_ENTRY: ("restore_id", "point_in_time", "dry_run"),
+TAKES = {M.RESTORE_ENTRY: ("restore_id", "point_in_time", "dry_run", "confirm_target"),
          M.RESTORE_ENTRY_PLAN: ("restore_id", "point_in_time")}
 #: A restore_id as restore_config.json writes them; never one that a command line would read as an option.
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
@@ -83,6 +85,9 @@ def argv_for(command: str, request: dict[str, Any], *, config_path: Path) -> lis
             moment = utc_moment_text(moment)
         except MomentError as exc:
             raise McpToolError(f"{exc} Nothing ran.") from exc
+    target = str(request.get("confirm_target") or "").strip()
+    if target and not _ID.fullmatch(target):
+        raise McpToolError(f"confirm_target {target!r} is not a server's name. Nothing ran.")
     if command == M.RESTORE_ENTRY:
         dry_run = request.get("dry_run")
         if not isinstance(dry_run, bool):
@@ -92,8 +97,8 @@ def argv_for(command: str, request: dict[str, Any], *, config_path: Path) -> lis
         dry_run = True
     command_line = _command()
     values = {"python": sys.executable, "config_path": str(config_path), "restore_id": restore_id,
-              "point_in_time": moment}
-    stated = {"point_in_time": bool(moment), "dry_run": dry_run}
+              "point_in_time": moment, "confirm_target": target}
+    stated = {"point_in_time": bool(moment), "dry_run": dry_run, "confirm_target": bool(target)}
     argv = _filled(command_line["command_argv"], values)
     for part in command_line.get("conditional_args") or []:
         if stated[part["parameter"]]:

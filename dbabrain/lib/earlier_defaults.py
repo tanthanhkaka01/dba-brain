@@ -475,6 +475,45 @@ def state_table_file_limit(document: Any, shipped: Any) -> list[dict[str, str]]:
     return changes
 
 
+#: What the bot command that reports a metric's history states since 2.11, beside the ``maximum`` of its ``hours``: how it runs in
+#: the background. A command that says how it runs, either way, is the node's own.
+_HISTORY_COMMAND = "metric-history-report"
+_HISTORY_RUN_FIELDS = ("background", "detached", "startup_grace_seconds", "timeout_seconds", "success_output_contains", "timeout_text")
+
+
+def state_metric_history_limit(document: Any, shipped: Any) -> list[dict[str, str]]:
+    """Give the bot's metric history command the largest number of hours a chat may ask for, and its run in the background
+    (``upgrade-config`` step ``metric-history-limit``). The values are the shipped command's; what the node states stays."""
+    def commands(of: Any) -> list[tuple[int, dict[str, Any]]]:
+        records = of.get("telegram_support_commands") if isinstance(of, dict) else None
+        return [(index, record["action_config"]) for index, record in enumerate(records if isinstance(records, list) else [])
+                if isinstance(record, dict) and isinstance(record.get("action_config"), dict)
+                and _HISTORY_COMMAND in (record["action_config"].get("command_argv") or [])]
+
+    def hours(config: dict[str, Any]) -> dict[str, Any]:
+        return next((item for item in config.get("parameters") or [] if isinstance(item, dict) and item.get("name") == "hours"), {})
+
+    ours = next((config for _index, config in commands(shipped)), None)
+    changes: list[dict[str, str]] = []
+    for index, config in commands(document):
+        asked, runs = hours(config), not ({"background", "detached"} & set(config))
+        if (not asked or "maximum" in asked) and not runs:
+            continue
+        if ours is None or hours(ours).get("maximum") is None:
+            raise ValueError(f"the shipped telegram_support_commands.json has no {_HISTORY_COMMAND} command with a maximum on its hours, so there is "
+                             "no value to write into this node's file and none is made up - this build is broken. Nothing was written.")
+        where = f"telegram_support_commands[{index}].action_config"
+        if asked and "maximum" not in asked:
+            asked["maximum"] = hours(ours)["maximum"]
+            changes.append({"where": f"{where}.parameters[hours]", "field": "maximum",
+                            "value": f"{asked['maximum']} (the most hours a chat may ask for, as the shipped command states it)"})
+        if runs:
+            added = {field: ours[field] for field in _HISTORY_RUN_FIELDS if field in ours and field not in config}
+            config.update(added)
+            changes.append({"where": where, "field": "background", "value": "true (as the shipped command runs: beside the bot, not in its pass)"})
+    return changes
+
+
 #: How long a level given to a Telegram username waits for its owner to write.
 PENDING_LEVEL_FIELD = "pending_level_seconds"
 

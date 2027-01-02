@@ -36,7 +36,7 @@ archived logs found*). The rest of this page is SQL Server, PostgreSQL and Oracl
   Run every command below from that root, with the secret key in the environment:
 
   ```bash
-  export DBABRAIN_SECRET_KEY='<your passphrase>'
+  read -rsp 'Passphrase: ' DBABRAIN_SECRET_KEY; echo; export DBABRAIN_SECRET_KEY
   ```
 
 - Two Ubuntu machines reachable over SSH. The SSH user needs sudo for `--install-docker`, which
@@ -51,8 +51,8 @@ archived logs found*). The rest of this page is SQL Server, PostgreSQL and Oracl
 - Store each machine's SSH password once. The request goes on stdin, never into argv:
 
   ```bash
-  echo '{"ref": "REMOTE_192_0_2_49_LABUSER", "value": "<ssh password>"}' | dbabrain common secret-set -
-  echo '{"ref": "REMOTE_192_0_2_50_LABUSER", "value": "<ssh password>"}' | dbabrain common secret-set -
+  dbabrain common secret-set REMOTE_192_0_2_49_LABUSER      # each asks for the SSH password, not shown
+  dbabrain common secret-set REMOTE_192_0_2_50_LABUSER
   ```
 
   The commands on this page are bash. In PowerShell, drop the `echo`: a quoted string piped
@@ -200,7 +200,7 @@ certificate. The certificate is exported to `<backup_dir>/_cert` and the restore
 target:
 
 ```bash
-echo '{"ref": "LAB_BACKUP_ENC", "value": "<a long random passphrase>"}' | dbabrain common secret-set -
+dbabrain common secret-set LAB_BACKUP_ENC      # a long random passphrase, asked for
 
 echo '{"backup_id": "MSSQL_LAB_A_FULL", "server_id": "LAB-192-0-2-49-MSSQL-1433",
   "backup_dir": "/opt/db_ops/backup/MSSQL_LAB_A",
