@@ -267,6 +267,7 @@ def test_a_linux_host_answers_whatever_it_has():
 
 
 #: What the collector asks a Linux host for, answered by a stand-in of each command. ``active``: the services that run.
+UFW = Path("/etc/ufw/ufw.conf")
 STAND_INS = {
     "id": 'case "$1" in -u) echo "${AS:-0}" ;; *) echo root ;; esac', "iptables": 'printf "%s" "${RULES:-}"', "nft": 'printf "%s" "${NFT:-}"', "sudo": "exit 1",
     "systemctl": 'case "$1" in is-active) case " ${ACTIVE:-} " in *" $3 "*) exit 0 ;; *) exit 3 ;; esac ;; list-unit-files) case " ${INSTALLED:-} " in *" ${3%.service} "*) echo "$3 enabled" ;; esac ;; esac',
@@ -277,13 +278,17 @@ def _guarded(folder, **host):
     """The rows of the kind ``firewall`` that say nothing at all is in force, on a host that answers so."""
     if BASH is None:
         pytest.skip("needs bash")
+    if UFW.is_file() and re.search(r"(?im)^ENABLED=yes", UFW.read_text(encoding="utf-8")):
+        pytest.skip("this machine's own ufw is switched on, and is in force")
     for name, answer in STAND_INS.items():
         (folder / name).write_text(f"#!/bin/bash\n{answer}\n", encoding="utf-8", newline="\n")
         (folder / name).chmod(0o755)
     done = subprocess.run([BASH, "-c", 'PATH="$(cd "$1" && pwd):$PATH"; export PATH; . "$2"', "bash", folder.as_posix(), (COLLECTORS / "linux" / f"{DEFENCES}.sh").as_posix()],
                           capture_output=True, text=True, timeout=60, env={**os.environ, **host})
     assert done.returncode == 0, done.stderr
-    rows = [row for row in json.loads(done.stdout) if row["metric_item"].startswith("firewall:") and row["metric_item"] != "firewall:ufw"]
+    rows = [row for row in json.loads(done.stdout) if row["metric_item"].startswith("firewall:")]
+    # No stand-in hides a ufw this machine has: switched off, its row stands where "none" does on a host without one.
+    rows = [row for row in rows if row["metric_item"] != "firewall:ufw"] or [{**row, "metric_item": "firewall:none"} for row in rows]
     assert rows, "no row says anything of a firewall"
     return [row["metric_item"] for row in rows if _facts(row).get("in_force") == "none"]
 

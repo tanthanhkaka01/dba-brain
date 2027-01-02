@@ -218,7 +218,7 @@ def _windows(tmp_path, **over):
     path = tmp_path / "fixture.json"
     path.write_text(json.dumps({**FIXTURE, **over}), encoding="utf-8")
     done = subprocess.run([POWERSHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(WINDOWS)], capture_output=True, text=True, timeout=60,
-                          env={**os.environ, "LISTENERS_FIXTURE": str(path)})
+                          env={**os.environ, **({} if os.name == "nt" else {"SystemRoot": r"C:\Windows"}), "LISTENERS_FIXTURE": str(path)})     # PowerShell on Linux has none
     assert done.returncode == 0, done.stderr
     return {row["metric_item"]: row for row in json.loads(done.stdout)}
 

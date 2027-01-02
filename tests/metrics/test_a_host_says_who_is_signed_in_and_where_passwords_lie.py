@@ -117,7 +117,7 @@ def test_a_terminal_at_the_console_and_inside_tmux_keeps_its_columns():
 
 
 LOGIND = """Name=anna
-Timestamp=Mon 2026-12-29 09:12:40 UTC
+Timestamp=Tue 2026-12-29 09:12:40 UTC
 TTY=pts/0
 RemoteHost=192.0.2.7
 Leader=4711
@@ -125,7 +125,7 @@ Class=user
 State=active
 
 Name=dev
-Timestamp=Tue 2026-12-30 08:00:44 UTC
+Timestamp=Wed 2026-12-30 08:00:44 UTC
 TTY=
 RemoteHost=192.0.2.12
 Leader=4712
@@ -133,13 +133,13 @@ Class=user
 State=active
 
 Name=dev
-Timestamp=Tue 2026-12-30 08:00:44 UTC
+Timestamp=Wed 2026-12-30 08:00:44 UTC
 TTY=
 Class=manager
 State=active
 
 Name=bob
-Timestamp=Mon 2026-12-29 07:00:00 UTC
+Timestamp=Tue 2026-12-29 07:00:00 UTC
 TTY=pts/3
 Class=user
 State=closing
