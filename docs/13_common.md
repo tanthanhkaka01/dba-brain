@@ -3352,7 +3352,7 @@ ref then differs on the two sides - the deploy stops at `SecretMergeConflict`.
 ## Publishing real pages safely (`showcase`)
 
 `build-showcase` copies the published HTML reports into a folder with every identifier this estate
-owns replaced by a stable fake one. The folder (`examples/showcase/`) is served at
+owns replaced by a stable fake one. Such pages are at
 [dbabrain.dev/reports/](https://dbabrain.dev/reports/). The reports are the best documentation
 dbabrain has - real fleets, real fragmentation, real verdicts, over real days - and every page names
 its operator.
@@ -3451,8 +3451,8 @@ running web host reading its archive and a folder of files has no host to ask.
 ### Where a shipped showcase lives, and what it costs to keep it honest
 
 The output goes to `runtime/showcase` and **not** to `examples/`, which ships: a scrubber that fails
-has to fail somewhere that cannot be published. Copying the certified folder into
-`examples/showcase/` is a separate, deliberate move: whatever is in `examples/` is what the world gets.
+has to fail somewhere that cannot be published. Putting the certified folder where it is served is a
+separate, deliberate move: whatever is there is what the world gets.
 
 What a first run on real pages will hit, and why each refusal is the feature:
 

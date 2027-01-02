@@ -321,10 +321,10 @@ two spellings disagree is reported and its file left alone.
 
 ## What it produces
 
-Before installing anything, look at the output. **[`examples/showcase/`](./examples/showcase)** holds
-the four report families a live estate publishes — fleet inventory, per-server metrics, index usage,
-SLA — captured whole, with every name that belongs to that estate replaced by a stable fake one.
-Real fleets, real fragmentation, real verdicts; nothing invented and nothing traceable.
+Before installing anything, look at the output. **[dbabrain.dev/reports/](https://dbabrain.dev/reports/)** shows
+the report pages a live estate publishes — fleet inventory, per-server metrics, index usage, SLA, backups and
+restores — with every name that belongs to that estate replaced by a stable fake one. Real fleets, real
+fragmentation, real verdicts; only the tables of a server's security hold made-up rows, and each of them says so.
 
 Four of those pages, as pictures — click one to open it full size:
 
@@ -347,19 +347,6 @@ connections.*
 
 *Index usage: total, unused, cold and droppable indexes per instance, with how long the counters
 cover.*
-
-A repository cannot show you an HTML page — GitHub renders `.html` as source — so they are published
-at [dbabrain.dev/reports/](https://dbabrain.dev/reports/) (from 2.1; GitHub Pages served them before), or you can serve
-the folder yourself:
-
-```bash
-cd examples/showcase
-python -m http.server 8000      # then open http://localhost:8000/
-```
-
-Most of those pages open straight from disk. The fleet metrics page does not: it is one page for the
-whole estate and fetches one series file per server as you pick it, and a browser refuses that from
-a `file://` page. That is the browser's rule, not a defect in the copy.
 
 ## Five minutes
 
@@ -719,7 +706,7 @@ See **[`docs/architecture.md`](./docs/architecture.md)**.
 | [`docs/security.md`](./docs/security.md) | Secrets, least privilege, the audit trail, air-gapped operation |
 | [`docs/architecture.md`](./docs/architecture.md) | The components, the layers, and the rules that keep them apart |
 | [`examples/`](./examples) | Worked configurations you can copy whole |
-| [`examples/showcase/`](./examples/showcase) | The pages a real estate publishes, scrubbed — what the output actually looks like |
+| [dbabrain.dev/reports/](https://dbabrain.dev/reports/) | The pages a real estate publishes, scrubbed — what the output actually looks like |
 
 | Component reference | |
 | --- | --- |

@@ -13,12 +13,11 @@ include CHANGELOG.md
 include LICENSE
 include NOTICE
 recursive-include docs *.md
-# The pictures the README and the docs show (0.28.0): four screenshots of the showcase pages and
+# The pictures the README and the docs show (0.28.0): four screenshots of the report pages and
 # two diagrams. `*.md` alone would ship pages whose pictures are missing from the same archive.
 recursive-include docs/img *.jpg *.svg
 
-# The worked examples, and the showcase of real published pages inside them. Added for 0.15.0,
-# when the operator ruled that `examples/` ships with every public release: a reader who takes the
-# sdist gets the two quickstart tool roots, the walkthroughs, and an actual estate's reports with
-# every name replaced - which is the only honest way to show what the output looks like.
+# The worked examples. Added for 0.15.0, when the operator ruled that `examples/` ships with every
+# public release: a reader who takes the sdist gets the two quickstart tool roots and the walkthroughs.
+# What the output looks like is at dbabrain.dev/reports/ alone (2.12).
 recursive-include examples *
